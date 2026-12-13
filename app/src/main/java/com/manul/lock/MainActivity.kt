@@ -194,6 +194,25 @@ private val categoryOneProtections = listOf(
 private val availableCategoryOneProtections =
     categoryOneProtections.filterNot { it.id == "mobile_data" }
 
+private val appInstallProtections = listOf(
+    Protection(
+        "unknown_sources",
+        "Block unknown-source installations",
+        "Prevent installation from unknown sources for this user. Device Owner required.",
+        "חסימת התקנה ממקורות לא מוכרים",
+        "מונעת התקנה ממקורות לא מוכרים עבור המשתמש הנוכחי. דורשת בעל מכשיר.",
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+    ),
+    Protection(
+        "uninstall_apps",
+        "Block app uninstallation",
+        "Prevent users from uninstalling apps. Device Owner required.",
+        "חסימת הסרת אפליקציות",
+        "מונעת ממשתמשים להסיר אפליקציות. דורשת בעל מכשיר.",
+        UserManager.DISALLOW_UNINSTALL_APPS,
+    ),
+)
+
 private val categories = listOf(
     Category("Network & Filtering", "Wi-Fi, mobile data, VPN", "◉", "3, 11", "רשת וסינון", "Wi-Fi, נתונים סלולריים ו-VPN"),
     Category("System & Display", "Device and screen controls", "▣", "4, 5", "מערכת ותצוגה", "בקרות מכשיר ומסך"),
@@ -295,13 +314,15 @@ private fun ManulApp(
     var adbBusy by remember { mutableStateOf(false) }
     var protectionStates by remember {
         mutableStateOf(
-            categoryOneProtections.associate { it.id to protectionIsActive(context, devicePolicyManager, it) } +
+            (categoryOneProtections + appInstallProtections).associate {
+                it.id to protectionIsActive(context, devicePolicyManager, it)
+            } +
                 stageFiveGuardRules.associate { it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled) },
         )
     }
     var favoriteStates by remember {
         mutableStateOf(
-            categoryOneProtections.associate {
+            (categoryOneProtections + appInstallProtections).associate {
                 it.id to preferences.getBoolean("favorite_${it.id}", false)
             } + stageFiveGuardRules.associate {
                 "guard_${it.id}" to preferences.getBoolean("favorite_guard_${it.id}", false)
@@ -314,7 +335,7 @@ private fun ManulApp(
     }
 
     fun refreshProtections() {
-        protectionStates = categoryOneProtections.associate {
+        protectionStates = (categoryOneProtections + appInstallProtections).associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
         } + stageFiveGuardRules.associate {
             it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
@@ -337,9 +358,15 @@ private fun ManulApp(
         }
         if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             try {
-                devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)
+                check(devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)) {
+                    if (hebrew) "Android לא אישר את שינוי שורת המצב." else "Android rejected the status bar change."
+                }
             } catch (error: SecurityException) {
                 categoryProtectionError = error.localizedMessage ?: strings.deviceOwnerRequired
+                app.recordLog("ERROR", "Android דחה שינוי של שורת המצב: ${error.message}")
+                return false
+            } catch (error: IllegalStateException) {
+                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
                 app.recordLog("ERROR", "Android דחה שינוי של שורת המצב: ${error.message}")
                 return false
             }
@@ -755,7 +782,7 @@ private fun ManulApp(
                 "favorites" -> FavoriteProtectionsScreen(
                     strings = strings,
                     protections = (
-                        categoryOneProtections +
+                        categoryOneProtections + appInstallProtections +
                             stageFiveGuardRules.map(::stageFiveProtection)
                         ).filter { favoriteStates[it.id] == true },
                     hebrew = hebrew,
@@ -828,6 +855,22 @@ private fun ManulApp(
                             onManageAllowlist = {
                                 wifiAllowlistReturnScreen = "category"
                                 screen = "wifi_allowlist"
+                            },
+                        )
+                    } else if (category.stage == "6, 7") {
+                        AppInstallRestrictionsScreen(
+                            strings = strings,
+                            hebrew = hebrew,
+                            protectionStates = protectionStates,
+                            favoriteStates = favoriteStates,
+                            checkboxMode = checkboxMode,
+                            controlsOnRight = controlsOnRight,
+                            error = categoryProtectionError,
+                            onBack = { screen = "home" },
+                            onToggle = ::applyProtection,
+                            onFavorite = { protection, favorite ->
+                                preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
+                                favoriteStates = favoriteStates + (protection.id to favorite)
                             },
                         )
                     } else if (category.stage.contains("5")) {
@@ -914,6 +957,9 @@ private fun ManulApp(
                     strings = strings,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
                     activeProtectionCount = availableCategoryOneProtections.count {
+                        protectionStates[it.id] == true
+                    },
+                    activeAppProtectionCount = appInstallProtections.count {
                         protectionStates[it.id] == true
                     },
                     categories = if (hebrew) {
@@ -1107,6 +1153,7 @@ private fun HomeScreen(
     strings: UiStrings,
     owner: Boolean,
     activeProtectionCount: Int,
+    activeAppProtectionCount: Int,
     categories: List<Category>,
     darkMode: Boolean,
     onCategory: (Category) -> Unit,
@@ -1231,6 +1278,8 @@ private fun HomeScreen(
                                     strings,
                                     protectionCount = if (category.stage.startsWith("3")) {
                                         strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
+                                    } else if (category.stage == "6, 7") {
+                                        strings.protectionCount(activeAppProtectionCount, appInstallProtections.size)
                                     } else {
                                         null
                                     },
@@ -1338,7 +1387,7 @@ private fun CategoryOneScreen(
         Text(strings.categoryOneDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             strings.protectionCount(
-                protectionStates.values.count { it },
+                availableCategoryOneProtections.count { protectionStates[it.id] == true },
                 availableCategoryOneProtections.size,
             ),
             color = MaterialTheme.colorScheme.primary,
@@ -1361,6 +1410,41 @@ private fun CategoryOneScreen(
                 onToggle = { onToggle(protection, it) },
                 onFavorite = { onFavorite(protection, !isFavorite) },
                 onManageAllowlist = if (protection.id == "wifi_allowlist") onManageAllowlist else null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppInstallRestrictionsScreen(
+    strings: UiStrings,
+    hebrew: Boolean,
+    protectionStates: Map<String, Boolean>,
+    favoriteStates: Map<String, Boolean>,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onToggle: (Protection, Boolean) -> Unit,
+    onFavorite: (Protection, Boolean) -> Unit,
+) {
+    PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
+        Text(strings.protectionCount(appInstallProtections.count { protectionStates[it.id] == true }, appInstallProtections.size))
+        if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+        appInstallProtections.forEach { protection ->
+            val favorite = favoriteStates[protection.id] == true
+            ProtectionSettingRow(
+                strings = strings,
+                protection = protection,
+                hebrew = hebrew,
+                enabled = protectionStates[protection.id] == true,
+                favorite = favorite,
+                checkboxMode = checkboxMode,
+                controlsOnRight = controlsOnRight,
+                allowedSsidCount = null,
+                onToggle = { onToggle(protection, it) },
+                onFavorite = { onFavorite(protection, !favorite) },
+                onManageAllowlist = null,
             )
         }
     }
