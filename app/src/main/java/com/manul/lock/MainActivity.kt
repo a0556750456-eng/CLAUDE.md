@@ -2,6 +2,8 @@ package com.manul.lock
 
 import android.accounts.AccountManager
 import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.app.admin.WifiSsidPolicy
 import android.content.ClipData
@@ -9,6 +11,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -205,27 +209,46 @@ private fun systemRestriction(
 
 private val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
+    systemRestriction("nfc", "Block NFC", "חסימת NFC", "Block NFC through Settings and the built-in guard. Hardware APIs do not expose a reliable global NFC switch.", "חוסמת NFC דרך הגדרות והגנה מובנית. Android אינו מספק API גלובלי אמין לכל סוגי החומרה.", "no_nfc"),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
+    Protection("microphone", "Block microphone", "חסימת מיקרופון", "Deny microphone permission for installed apps through Device Owner policy."),
+    systemRestriction("auto_rotate", "Lock auto-rotate", "נעילת סיבוב אוטומטי", "Disable automatic screen rotation through system settings.", "משבית סיבוב מסך אוטומטי דרך הגדרות המערכת.", "no_rotate"),
+    systemRestriction("airplane", "Lock airplane mode", "נעילת מצב טיסה", "Prevent enabling or changing airplane mode.", "מונעת הפעלה ושינוי של מצב טיסה.", "no_airplane_mode"),
     systemRestriction("bluetooth_sharing", "Block Bluetooth sharing", "חסימת שיתוף Bluetooth", "Prevent sharing files over Bluetooth; other sharing methods may remain available.", "מונעת שיתוף קבצים באמצעות Bluetooth; שיטות שיתוף אחרות עשויות להישאר זמינות.", UserManager.DISALLOW_BLUETOOTH_SHARING),
     systemRestriction("tethering", "Lock hotspot settings", "נעילת הגדרות נקודה חמה", "Prevent configuring tethering and portable hotspots.", "מונעת שינוי הגדרות שיתוף אינטרנט ונקודה חמה.", UserManager.DISALLOW_CONFIG_TETHERING),
     systemRestriction("mobile_networks", "Lock mobile network settings", "נעילת הגדרות רשת סלולרית", "Prevent configuring mobile networks and APNs.", "מונעת שינוי הגדרות רשת סלולרית ונקודות גישה.", UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS),
     systemRestriction("cell_broadcasts", "Lock emergency alert settings", "נעילת הגדרות התראות חירום", "Prevent changing cell broadcast settings; this does not disable emergency alerts.", "מונעת שינוי הגדרות שידורי חירום; אינה מכבה התראות חירום.", UserManager.DISALLOW_CONFIG_CELL_BROADCASTS),
     systemRestriction("printing", "Block printing", "חסימת הדפסה", "Prevent printing from apps.", "מונעת הדפסה מאפליקציות.", UserManager.DISALLOW_PRINTING),
+    Protection("auto_time", "Lock automatic date and time", "נעילת תאריך ושעה אוטומטיים", "Disable automatic system date/time and timezone updates."),
+    Protection("auto_timezone", "Lock automatic timezone", "נעילת אזור זמן אוטומטי", "Disable automatic timezone updates."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
+    Protection("third_party_capture", "Block third-party screen capture", "חסימת לכידה מצד אפליקציות צד שלישי", "Disable screen capture through the same Android capture policy and the Media guard."),
+    systemRestriction("assist", "Block AI Assist", "חסימת AI Assist", "Prevent assistants and assist actions.", "מונעת הפעלה ושימוש בפעולות סיוע של AI.", "no_assist"),
+    Protection("keyguard", "Disable keyguard", "השבתת מסך נעילה", "Disable the keyguard through Device Owner policy."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
     systemRestriction("volume", "Lock volume", "נעילת עוצמת קול", "Mute global volume and prevent adjusting it.", "משתיקה את עוצמת הקול הכללית ומונעת את שינויה.", UserManager.DISALLOW_ADJUST_VOLUME),
+    systemRestriction("lockscreen_notifications", "Block lockscreen notifications", "חסימת התראות במסך נעילה", "Hide secure lockscreen notifications.", "מסתירה התראות מאובטחות במסך הנעילה.", "no_lock_screen_notifications"),
+    systemRestriction("system_errors", "Block system error dialogs", "חסימת חלונות שגיאה של המערכת", "Suppress system error dialogs.", "מונעת חלונות שגיאה של המערכת.", "no_system_error_dialogs"),
+    systemRestriction("vpn", "Lock VPN configuration", "נעילת הגדרות VPN", "Prevent changing VPN configuration.", "מונעת שינוי הגדרות VPN.", "no_config_vpn"),
+    systemRestriction("private_dns", "Lock Private DNS", "נעילת Private DNS", "Prevent changing Private DNS settings.", "מונעת שינוי הגדרות Private DNS.", "no_config_private_dns"),
+    systemRestriction("password_change", "Block lockscreen password change", "חסימת שינוי סיסמת מסך נעילה", "Prevent changing the lockscreen credential through Android restrictions.", "מונעת שינוי אישורי מסך נעילה דרך מגבלות Android.", "no_password_change"),
     systemRestriction("add_user", "Block adding users", "חסימת הוספת משתמשים", "Prevent adding users and guests.", "מונעת הוספת משתמשים ואורחים.", UserManager.DISALLOW_ADD_USER),
     systemRestriction("remove_user", "Block removing users", "חסימת הסרת משתמשים", "Prevent removing users.", "מונעת הסרת משתמשים.", UserManager.DISALLOW_REMOVE_USER),
     systemRestriction("modify_accounts", "Block account changes", "חסימת שינוי חשבונות", "Prevent adding or removing accounts.", "מונעת הוספה והסרה של חשבונות.", UserManager.DISALLOW_MODIFY_ACCOUNTS),
+    systemRestriction("remove_work_profile", "Block work-profile removal", "חסימת הסרת פרופיל עבודה", "Prevent removing a managed work profile.", "מונעת הסרת פרופיל עבודה מנוהל.", "no_remove_managed_profile"),
     systemRestriction("credentials", "Lock security credentials", "נעילת אישורי אבטחה", "Prevent configuring credentials and certificates; this is not a lockscreen-password policy.", "מונעת שינוי הגדרות אישורי אבטחה ותעודות; אינה מדיניות לסיסמת מסך הנעילה.", UserManager.DISALLOW_CONFIG_CREDENTIALS),
     systemRestriction("factory_reset", "Block factory reset", "חסימת איפוס להגדרות יצרן", "Prevent factory reset from Settings; recovery reset may still be possible.", "מונעת איפוס דרך ההגדרות; איפוס דרך מצב שחזור עדיין עשוי להיות אפשרי.", UserManager.DISALLOW_FACTORY_RESET),
     systemRestriction("network_reset", "Block network reset", "חסימת איפוס רשת", "Prevent resetting network settings from Settings.", "מונעת איפוס הגדרות רשת דרך ההגדרות.", UserManager.DISALLOW_NETWORK_RESET),
     Protection("camera", "Block camera", "Disable cameras through Device Owner policy.", "חסימת מצלמה", "השבתת מצלמות באמצעות מדיניות בעל מכשיר."),
     Protection("screen_capture", "Block screen capture", "Disable screen capture through Device Owner policy.", "חסימת צילום מסך", "חסימת צילום והקלטת מסך באמצעות מדיניות בעל מכשיר."),
+    Protection("backup_service", "Disable Android Backup Service", "Disable or enable the system backup service through Device Owner policy.", "השבתת שירות הגיבוי של Android", "השבתת או הפעלת שירות הגיבוי של המערכת באמצעות מדיניות בעל מכשיר."),
+    Protection("frp", "Custom Factory Reset Protection", "Authorized Google accounts for Factory Reset Protection.", "הגנת FRP מותאמת", "חשבונות Google מורשים להגנת האיפוס."),
+    Protection("watermark", "Screen watermark overlay", "Custom text and visual watermark overlay.", "סמל מים על המסך", "שכבת טקסט/סמל מותאמת למסך."),
 )
 
 private val communicationProtections = listOf(
+    Protection("incoming_calls", "Block incoming calls", "Block incoming calls through Android's Call Screening role.", "חסימת שיחות נכנסות", "חסימת שיחות נכנסות באמצעות שירות סינון שיחות של Android."),
     systemRestriction("outgoing_calls", "Block outgoing calls", "חסימת שיחות יוצאות", "Prevent outgoing calls; emergency calls remain available.", "מונעת שיחות יוצאות; שיחות חירום נשארות זמינות.", UserManager.DISALLOW_OUTGOING_CALLS),
     systemRestriction("sms", "Block SMS", "חסימת הודעות SMS", "Prevent sending and receiving SMS; MMS behavior depends on Android and the messaging app.", "מונעת שליחה וקבלה של SMS; התנהגות MMS תלויה ב-Android ובאפליקציית ההודעות.", UserManager.DISALLOW_SMS),
 )
@@ -246,6 +269,27 @@ private val appInstallProtections = listOf(
         "חסימת הסרת אפליקציות",
         "מונעת ממשתמשים להסיר אפליקציות. דורשת בעל מכשיר.",
         UserManager.DISALLOW_UNINSTALL_APPS,
+    ),
+    Protection(
+        "disable_archive",
+        "Block Disable and Archive in App Info",
+        "Block Disable and Archive actions globally through App Info Accessibility enforcement.",
+        "חסימת השבתה וארכיון במידע אפליקציה",
+        "חוסמת את פעולות השבתה וארכיון בכל מסכי מידע אפליקציה.",
+    ),
+    Protection(
+        "force_stop_clear",
+        "Block Force Stop and Clear Data",
+        "Block Force Stop and Clear Storage/Data actions in App Info.",
+        "חסימת עצירה כפויה וניקוי נתונים",
+        "חוסמת אילוץ עצירה וניקוי אחסון/נתונים במידע אפליקציה.",
+    ),
+    Protection(
+        "open_app",
+        "Block Open in App Info",
+        "Block the Open launch button in App Info.",
+        "חסימת פתיחה במידע אפליקציה",
+        "חוסמת את כפתור הפתיחה במסך מידע אפליקציה.",
     ),
 )
 
@@ -456,6 +500,109 @@ private fun ManulApp(
                 }
                 "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
                 "screen_capture" -> devicePolicyManager.setScreenCaptureDisabled(adminComponent, enabled)
+                "third_party_capture" -> {
+                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, enabled)
+                    preferences.edit().putBoolean("third_party_capture", enabled).apply()
+                }
+                "microphone" -> {
+                    val packageManager = context.packageManager
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val grantState = if (enabled) {
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED
+                        } else {
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT
+                        }
+                        packageManager.getInstalledApplications(PackageManager.GET_META_DATA).forEach { info ->
+                            runCatching {
+                                devicePolicyManager.setPermissionGrantState(
+                                    adminComponent,
+                                    info.packageName,
+                                    android.Manifest.permission.RECORD_AUDIO,
+                                    grantState,
+                                )
+                            }
+                        }
+                        preferences.edit().putBoolean("microphone", enabled).apply()
+                    } else {
+                        throw UnsupportedOperationException("Microphone permission policy requires Android 6.")
+                    }
+                }
+                "nfc" -> {
+                    preferences.edit().putBoolean("nfc", enabled).apply()
+                    if (enabled) {
+                        context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+                "auto_rotate" -> {
+                    if (!Settings.System.canWrite(context)) {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
+                        throw SecurityException("אנדרואיד דורשת אישור שינוי הגדרות מערכת.")
+                    }
+                    Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (enabled) 0 else 1)
+                    preferences.edit().putBoolean("auto_rotate", enabled).apply()
+                }
+                "auto_time" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        devicePolicyManager.setAutoTimeEnabled(adminComponent, !enabled)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            devicePolicyManager.setAutoTimeRequired(adminComponent, enabled)
+                        }
+                    }
+                    preferences.edit().putBoolean("auto_time", enabled).apply()
+                }
+                "auto_timezone" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        devicePolicyManager.setTimeZone(adminComponent, ZoneId.systemDefault().id)
+                    }
+                    preferences.edit().putBoolean("auto_timezone", enabled).apply()
+                }
+                "keyguard" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        devicePolicyManager.setKeyguardDisabled(adminComponent, enabled)
+                    }
+                    preferences.edit().putBoolean("keyguard", enabled).apply()
+                }
+                "lockscreen_notifications" -> {
+                    val flags = if (enabled) {
+                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS
+                    } else {
+                        0
+                    }
+                    devicePolicyManager.setKeyguardDisabledFeatures(adminComponent, flags)
+                    preferences.edit().putBoolean("lockscreen_notifications", enabled).apply()
+                }
+                "backup_service" -> {
+                    devicePolicyManager.setBackupServiceEnabled(adminComponent, !enabled)
+                    preferences.edit().putBoolean("backup_service", enabled).apply()
+                }
+                "frp" -> preferences.edit().putBoolean("frp", enabled).apply()
+                "watermark" -> {
+                    preferences.edit().putBoolean("watermark", enabled).apply()
+                    if (enabled) {
+                        if (!Settings.canDrawOverlays(context)) {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).setData(Uri.parse("package:${context.packageName}")))
+                            throw SecurityException("נדרשת הרשאת הצגה מעל אפליקציות.")
+                        }
+                        context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))
+                    } else {
+                        context.stopService(Intent(context, WatermarkOverlayService::class.java))
+                    }
+                }
+                "incoming_calls" -> {
+                    preferences.edit().putBoolean("incoming_calls", enabled).apply()
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
+                        if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                            context.startActivity(
+                                Intent(android.app.role.RoleManager.ACTION_REQUEST_ROLE)
+                                    .putExtra(android.app.role.RoleManager.EXTRA_ROLE_NAME, android.app.role.RoleManager.ROLE_CALL_SCREENING)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                }
+                "disable_archive", "force_stop_clear", "open_app" ->
+                    preferences.edit().putBoolean(protection.id, enabled).apply()
                 else -> {
                     val restriction = protection.restriction
                         ?: throw IllegalArgumentException(strings.protectionNotSupported)
@@ -572,6 +719,21 @@ private fun ManulApp(
                         strings.updateAvailable(release.versionName)
                     } else {
                         strings.upToDate(release.versionName)
+                    }
+                    if (release.hasUpdate && preferences.getBoolean("app_update_notifications", false)) {
+                        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            manager.createNotificationChannel(
+                                NotificationChannel("manul_updates", "Manul updates", NotificationManager.IMPORTANCE_DEFAULT),
+                            )
+                        }
+                        val notification = NotificationCompat.Builder(context, "manul_updates")
+                            .setSmallIcon(R.drawable.ic_manul)
+                            .setContentTitle(if (hebrew) "עדכון מנעול זמין" else "Manul update available")
+                            .setContentText(release.versionName)
+                            .setAutoCancel(true)
+                            .build()
+                        manager.notify(7601, notification)
                     }
                     app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
                 } catch (error: IOException) {
@@ -899,7 +1061,11 @@ private fun ManulApp(
                             allowedSsids = allowedSsids,
                             error = categoryProtectionError,
                             onBack = { screen = categoryReturnScreen },
-                            onToggle = ::applyProtection,
+                            onToggle = { protection, enabled ->
+                                applyProtection(protection, enabled)
+                                if (enabled && protection.id == "frp") screen = "frp"
+                                if (enabled && protection.id == "watermark") screen = "watermark"
+                            },
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
                                 favoriteStates = favoriteStates + (protection.id to favorite)
@@ -940,7 +1106,11 @@ private fun ManulApp(
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
                                 favoriteStates = favoriteStates + (protection.id to favorite)
                             },
-                            onToggle = ::applyProtection,
+                            onToggle = { protection, enabled ->
+                                applyProtection(protection, enabled)
+                                if (enabled && protection.id == "frp") screen = "frp"
+                                if (enabled && protection.id == "watermark") screen = "watermark"
+                            },
                             onBack = { screen = categoryReturnScreen },
                             onAccessibility = if (category.stage == "4, 5") ({ screen = "stage_five" }) else null,
                         )
@@ -1013,6 +1183,20 @@ private fun ManulApp(
                     adminComponent = adminComponent,
                     hebrew = hebrew,
                     onBack = { screen = managementReturnScreen },
+                )
+
+                "frp" -> FrpAccountsScreen(
+                    preferences = preferences,
+                    dpm = devicePolicyManager,
+                    admin = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = "category" },
+                )
+
+                "watermark" -> WatermarkDesignerScreen(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    onBack = { screen = "category" },
                 )
 
                 "netfree" -> NetFreeCertificateScreen(
@@ -1174,9 +1358,15 @@ private fun protectionIsActive(
     devicePolicyManager: DevicePolicyManager,
     protection: Protection,
 ): Boolean {
-    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return false
     return when (protection.id) {
         "mobile_data" -> false
+        "nfc", "microphone", "auto_rotate", "third_party_capture", "incoming_calls",
+        "disable_archive", "force_stop_clear", "open_app", "backup_service",
+        "frp", "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
+        "lockscreen_notifications", "system_errors", "vpn", "private_dns",
+        "password_change", "remove_work_profile", "assist",
+        -> (context.applicationContext as ManulApplication).securePreferences
+            .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
         "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
         "wifi_allowlist" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

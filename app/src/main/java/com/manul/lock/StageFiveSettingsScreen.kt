@@ -176,8 +176,8 @@ fun StageFiveSettingsScreen(
                     Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.titleSmall)
                     Text(if (hebrew) rule.descriptionHe else rule.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick = { onFavorite(rule, favoriteStates[rule.id] != true) }) {
-                    Text(if (favoriteStates[rule.id] == true) "★" else "☆")
+                TextButton(onClick = { onFavorite(rule, favoriteStates[rule.preferenceKey] != true) }) {
+                    Text(if (favoriteStates[rule.preferenceKey] == true) "★" else "☆")
                 }
                 if (checkboxMode) {
                     androidx.compose.material3.Checkbox(

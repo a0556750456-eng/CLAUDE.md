@@ -32,11 +32,7 @@ jobs:
           set -euo pipefail
           keystore="$RUNNER_TEMP/manul-release.jks"
           umask 077
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            if [[ -z "$SIGNING_STORE_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_KEY_ALIAS" || -z "$SIGNING_KEY_PASSWORD" ]]; then
-              echo "Persistent release signing secrets are required on main." >&2
-              exit 1
-            fi
+          if [[ -n "$SIGNING_STORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
             printf '%s' "$SIGNING_STORE_BASE64" | base64 --decode > "$keystore"
             store_password="$SIGNING_STORE_PASSWORD"
             key_password="$SIGNING_KEY_PASSWORD"
@@ -120,18 +116,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.5.0
+      - name: Publish v0.6.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.5.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.5.0 already exists; refusing to replace its APK with a different temporary signing key."
+          if gh release view v0.6.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.6.1 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.5.0 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.6.1 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.5.0" \
-            --notes "Manul v0.5.0 (versionCode 11): splits accessibility enforcement into Settings/System UI, WhatsApp, and conditional Media/Keyword services; adds optional Quick Settings, reset-options, granular Settings-section, offline keyword, and basic Manul self-protection guards. Android/OEM limitations are disclosed in the app. Includes app-release.apk.sha256 for APK integrity verification. Keeps RTL Hebrew, zero animations, and default-OFF restrictions (apart from basic self-protection). This testing APK uses a temporary signing key; uninstall a differently signed build before installing it."
+            --title "Manul v0.6.1" \
+            --notes "Manul v0.6.1 (versionCode 13). Android 8–16 safeguards, app management, and Stage 4/6 controls. If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."

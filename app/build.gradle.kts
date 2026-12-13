@@ -40,8 +40,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.5.0"
+        versionCode = 13
+        versionName = "0.6.1"
     }
 
     signingConfigs {

@@ -1,6 +1,6 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Stage 5 (`0.5.0`, version code 11) provides a Hebrew-first RTL Compose interface, Device Owner network and hardware restrictions, package-scoped Accessibility services for Settings/System UI, WhatsApp, and conditional Media/Keyword rules, no-ADB permission setup, factory-reset Android Enterprise QR provisioning, GitHub self-updates, Room-backed error/event logs, a consent-based NetFree certificate manager, an Android Enterprise app catalog, and a phone-to-phone ADB provisioner.
+Manul is an Android device-management app. Stage 6 (`0.6.1`, version code 13) provides a Hebrew-first RTL Compose interface, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed error/event logs, a NetFree certificate manager, and a phone-to-phone ADB provisioner.
 
 Parental Controls require explicitly enabling the relevant Manul Accessibility service(s) in Android Settings. Settings/System UI, WhatsApp, and Media/Keyword rules use separate services; the media service narrows its package scope to selected apps unless the offline keyword rule is enabled. All restriction rules start OFF. Parents can choose App Info actions to block per app, redirect WhatsApp and WhatsApp Business Updates/Status/Channels to Chats, and block WebViews or full-screen video in selected apps. App Info blocking recognizes Hebrew/English labels and resource IDs across Settings/package-installer screens. Accessibility events are evaluated on-device only; content is not logged or transmitted.
 
@@ -31,7 +31,7 @@ Run (with the signing properties configured above):
 
 The signed APK is written to `app/build/outputs/apk/release/app-release.apk`. The release artifact is copied to `builds/app-release.apk`.
 
-GitHub Actions builds and verifies an APK, checks that it is at least 3 MB, and uploads it with a URL-safe SHA-256 checksum. Main-branch builds require repository secrets `MANUL_STORE_BASE64` (base64-encoded keystore), `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD`. Retain the keystore securely and reuse it for all releases; never commit it. Non-main builds use an ephemeral key and cannot be used for in-place updates.
+GitHub Actions builds and verifies an APK, checks that it is at least 3 MB, and uploads it with a URL-safe SHA-256 checksum. GitHub Actions uses repository secrets `MANUL_STORE_BASE64` (base64-encoded keystore), `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD` when all four are available. If any are missing, CI generates a temporary JKS automatically so the build and testing artifact are still produced; never commit a keystore or passwords. Non-secret builds use an ephemeral key and cannot be used for in-place updates.
 
 The in-app updater reads stable and prerelease releases from this repository's GitHub Releases API, including the App Center screen. Android verifies that an installed update is signed with the same signing identity; Device Owner can request installation without user confirmation on supported Android versions. Without Device Owner, the Android installer requires user interaction. The global update-disable option also blocks manual checks.
 

@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import android.content.pm.PackageManager as AndroidPackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,9 +71,10 @@ private data class ManagedApp(
     val suspended: Boolean?,
     val uninstallBlocked: Boolean?,
     val hidden: Boolean,
+    val disabled: Boolean,
 )
 
-private enum class AppFilter { LAUNCHER, USER, SYSTEM, ALL, PROTECTED }
+private enum class AppFilter { LAUNCHER, USER, SYSTEM, BLOCKED, DISABLED, ALL, PROTECTED }
 
 @Composable
 fun AppCatalogScreen(
@@ -108,6 +110,18 @@ fun AppCatalogScreen(
                     status = error.localizedMessage ?: if (hebrew) "התקנת APK נכשלה." else "APK installation failed."
                 } finally {
                     busy = false
+                }
+                var autoDisableNewApps by remember {
+                    mutableStateOf(preferences.getBoolean("auto_disable_new_apps", false))
+                }
+                var updateNotifications by remember {
+                    mutableStateOf(preferences.getBoolean("app_update_notifications", false))
+                }
+                var playStoreDisabled by remember {
+                    mutableStateOf(preferences.getBoolean("play_store_disabled", false))
+                }
+                var playStoreHidden by remember {
+                    mutableStateOf(preferences.getBoolean("play_store_hidden", false))
                 }
             }
         }
@@ -166,6 +180,8 @@ fun AppCatalogScreen(
             AppFilter.ALL -> true
             AppFilter.USER -> !app.system
             AppFilter.SYSTEM -> app.system
+            AppFilter.BLOCKED -> app.uninstallBlocked == true
+            AppFilter.DISABLED -> app.disabled || app.suspended == true
             AppFilter.PROTECTED ->
                 app.suspended == true || app.uninstallBlocked == true || app.hidden ||
                     app.packageName in parentalProtectedPackages
@@ -184,6 +200,10 @@ fun AppCatalogScreen(
             (if (app.uninstallBlocked == true) 1 else 0) +
             (if (app.hidden) 1 else 0)
     }
+    val blockedCount = apps.count { it.uninstallBlocked == true }
+    val hiddenCount = apps.count { it.hidden }
+    val disabledCount = apps.count { it.disabled || it.suspended == true }
+    val visibleCount = apps.count { !it.hidden }
     LazyColumn(
         Modifier.fillMaxSize().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -202,10 +222,95 @@ fun AppCatalogScreen(
                     }
                 }
                 Button(
-                    onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
+                    onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*")) },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (busy) strings.installing else strings.installApk) }
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (hebrew) "חסימה והסרה" else "Blocking and removal",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (hebrew) {
+                                "חסומות להסרה: $blockedCount · מוסתרות: $hiddenCount · מושבתות: $disabledCount · גלויות: $visibleCount"
+                            } else {
+                                "Uninstall blocked: $blockedCount · Hidden: $hiddenCount · Disabled: $disabledCount · Visible: $visibleCount"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                HorizontalAppSwitch(
+                    label = if (hebrew) "השבתה אוטומטית של אפליקציות מותקנות חדשות" else "Auto-disable newly installed apps",
+                    checked = autoDisableNewApps,
+                    enabled = !busy,
+                    onCheckedChange = { checked ->
+                        autoDisableNewApps = checked
+                        preferences.edit().putBoolean("auto_disable_new_apps", checked).apply()
+                    },
+                )
+                HorizontalAppSwitch(
+                    label = if (hebrew) "התראות על עדכוני אפליקציות" else "App update notifications",
+                    checked = updateNotifications,
+                    enabled = !busy,
+                    onCheckedChange = { checked ->
+                        updateNotifications = checked
+                        preferences.edit().putBoolean("app_update_notifications", checked).apply()
+                    },
+                )
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
+                        HorizontalAppSwitch(
+                            label = if (hebrew) "השבתת החנות בלבד" else "Disable Play Store",
+                            checked = playStoreDisabled,
+                            enabled = !busy,
+                            onCheckedChange = { checked ->
+                                if (!owner) showOwnerWarning = true
+                                else {
+                                    val result = runCatching {
+                                        devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", false)
+                                        context.packageManager.setApplicationEnabledSetting(
+                                            "com.android.vending",
+                                            if (checked) AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                            else AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                                            0,
+                                        )
+                                    }
+                                    if (result.isSuccess) {
+                                        playStoreDisabled = checked
+                                        preferences.edit().putBoolean("play_store_disabled", checked).apply()
+                                        refreshApps()
+                                    } else {
+                                        status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
+                                    }
+                                }
+                            },
+                        )
+                        HorizontalAppSwitch(
+                            label = if (hebrew) "הסתרת אייקון החנות בלבד" else "Hide Play Store icon",
+                            checked = playStoreHidden,
+                            enabled = !busy,
+                            onCheckedChange = { checked ->
+                                if (!owner) showOwnerWarning = true
+                                else {
+                                    val result = runCatching {
+                                        devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", checked)
+                                    }
+                                    if (result.isSuccess) {
+                                        playStoreHidden = checked
+                                        preferences.edit().putBoolean("play_store_hidden", checked).apply()
+                                        refreshApps()
+                                    } else {
+                                        status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
                 if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = query,
@@ -229,6 +334,8 @@ fun AppCatalogScreen(
                                         AppFilter.ALL -> strings.all
                                         AppFilter.USER -> strings.user
                                         AppFilter.SYSTEM -> strings.system
+                                        AppFilter.BLOCKED -> if (hebrew) "חסומות להסרה" else "Blocked"
+                                        AppFilter.DISABLED -> if (hebrew) "מושבתות" else "Disabled"
                                         AppFilter.PROTECTED -> if (hebrew) "מוגנות" else "Protected"
                                     },
                                 )
@@ -256,34 +363,91 @@ fun AppCatalogScreen(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (icon != null) {
-                        Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
-                    } else {
-                        Surface(
-                            modifier = Modifier.size(40.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (icon != null) {
+                            Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
+                        } else {
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
+                                }
                             }
                         }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Text(
+                                app.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        Text(
-                            app.packageName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            enabled = !busy && app.packageName != context.packageName,
+                            onClick = {
+                                if (!owner) showOwnerWarning = true
+                                else performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        requireNonessentialApp(context, app.packageName)
+                                        check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, !app.hidden)) {
+                                            strings.actionFailed
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text(if (hebrew) "הסתרה" else "Hide") }
+                        OutlinedButton(
+                            enabled = !busy && app.packageName != context.packageName,
+                            onClick = {
+                                if (!owner) showOwnerWarning = true
+                                else performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        requireNonessentialApp(context, app.packageName)
+                                        val state = if (app.disabled) {
+                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                                        } else {
+                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                        }
+                                        context.packageManager.setApplicationEnabledSetting(
+                                            app.packageName,
+                                            state,
+                                            0,
+                                        )
+                                    }
+                                }
+                            },
+                        ) { Text(if (hebrew) "השבתה" else "Disable") }
+                        OutlinedButton(
+                            enabled = !busy && app.packageName != context.packageName,
+                            onClick = {
+                                runCatching { requireNonessentialApp(context, app.packageName) }
+                                    .onSuccess {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                    .onFailure { error ->
+                                        status = error.localizedMessage ?: strings.actionFailed
+                                    }
+                            },
+                        ) { Text(if (hebrew) "הסרה" else "Uninstall") }
                     }
-                    if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
                 }
             }
         }
@@ -346,6 +510,27 @@ fun AppCatalogScreen(
                                     if (rejected.isNotEmpty()) {
                                         throw IllegalStateException(strings.rejected(rejected.joinToString()))
                                     }
+                                }
+                            }
+                        },
+                    )
+                    HorizontalAppSwitch(
+                        label = if (hebrew) "השבתה · Disable" else "Disable",
+                        checked = app.disabled,
+                        enabled = !busy && app.packageName != context.packageName,
+                        onCheckedChange = { disabled ->
+                            performAppAction(app.packageName) {
+                                withContext(Dispatchers.IO) {
+                                    requireNonessentialApp(context, app.packageName)
+                                    context.packageManager.setApplicationEnabledSetting(
+                                        app.packageName,
+                                        if (disabled) {
+                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                        } else {
+                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                                        },
+                                        0,
+                                    )
                                 }
                             }
                         },
@@ -485,6 +670,11 @@ private fun loadManagedApps(
                 false
             }
             val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
+            val enabledSetting = runCatching {
+                packageManager.getApplicationEnabledSetting(packageName)
+            }.getOrDefault(ApplicationInfo.FLAG_INSTALLED)
+            val disabled = enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
             ManagedApp(
                 packageName = packageName,
                 label = packageManager.getApplicationLabel(info).toString(),
@@ -493,6 +683,7 @@ private fun loadManagedApps(
                 suspended = suspended,
                 uninstallBlocked = uninstallBlocked,
                 hidden = hidden,
+                disabled = disabled,
             )
         }
         .sortedBy { it.label.lowercase() }

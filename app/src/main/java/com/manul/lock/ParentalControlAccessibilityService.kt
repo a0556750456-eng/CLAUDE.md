@@ -51,6 +51,9 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private var whatsappFilterEnabled = false
     private var hebrewEnabled = true
     private var keywordGuardEnabled = false
+    private var globalDisableArchive = false
+    private var globalForceStopClear = false
+    private var globalOpenApp = false
 
     private val preferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshRules() }
@@ -126,6 +129,9 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         hebrewEnabled = preferences.getBoolean(ParentalControlPreferences.KEY_HEBREW, true)
         keywordGuardEnabled = preferences.getBoolean("guard_on_screen_keyword", false) &&
             preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()
+        globalDisableArchive = preferences.getBoolean("disable_archive", false)
+        globalForceStopClear = preferences.getBoolean("force_stop_clear", false)
+        globalOpenApp = preferences.getBoolean("open_app", false)
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {
@@ -204,6 +210,18 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
         val appInfoScreen = isAppInfoScreen(screenText, viewIds + eventSourceId)
         if (!appInfoScreen) return
+        val globalActionBlocked =
+            (globalDisableArchive && actionFromClick in setOf("disable", "archive")) ||
+                (globalForceStopClear && actionFromClick in setOf("force_stop", "clear_data", "clear_cache")) ||
+                (globalOpenApp && actionFromClick == "open")
+        if (globalActionBlocked) {
+            val key = "settings:global:${actionFromClick ?: "app_info"}"
+            if (!isRecentBlock(key)) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                showBlockOverlay("פעולה זו חסומה על ידי מנעול", "This action is blocked by Manul.")
+            }
+            return
+        }
         val blockedPackage = matchingPackages.entries.firstOrNull { (_, actions) ->
             if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
                 actionFromClick != null && actionFromClick in actions
