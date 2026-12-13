@@ -301,6 +301,7 @@ private fun ManulApp(
     }
     var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
     var managementReturnScreen by remember { mutableStateOf("app_center") }
+    var categoryReturnScreen by remember { mutableStateOf("home") }
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
@@ -616,7 +617,7 @@ private fun ManulApp(
             showInfo -> showInfo = false
             showEmergency -> showEmergency = false
             screen == "category" -> {
-                screen = "home"
+                screen = categoryReturnScreen
                 selectedCategory = null
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
@@ -661,6 +662,10 @@ private fun ManulApp(
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
                             screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
+                            screen == "category" -> {
+                                screen = categoryReturnScreen
+                                selectedCategory = null
+                            }
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -846,7 +851,7 @@ private fun ManulApp(
                             controlsOnRight = controlsOnRight,
                             allowedSsids = allowedSsids,
                             error = categoryProtectionError,
-                            onBack = { screen = "home" },
+                            onBack = { screen = categoryReturnScreen },
                             onToggle = ::applyProtection,
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
@@ -866,7 +871,7 @@ private fun ManulApp(
                             checkboxMode = checkboxMode,
                             controlsOnRight = controlsOnRight,
                             error = categoryProtectionError,
-                            onBack = { screen = "home" },
+                            onBack = { screen = categoryReturnScreen },
                             onToggle = ::applyProtection,
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
@@ -895,6 +900,7 @@ private fun ManulApp(
 
                 "app_center" -> AppCenterScreen(
                     strings = strings,
+                    hebrew = hebrew,
                     updateBusy = updateBusy,
                     updateStatus = updateStatus,
                     release = availableRelease,
@@ -904,6 +910,11 @@ private fun ManulApp(
                     onManageApps = {
                         managementReturnScreen = "app_center"
                         screen = "app_catalog"
+                    },
+                    onAppRestrictions = {
+                        categoryReturnScreen = "app_center"
+                        selectedCategory = categories.first { it.stage == "6, 7" }
+                        screen = "category"
                     },
                     onManageNetFree = {
                         managementReturnScreen = "app_center"
@@ -969,6 +980,7 @@ private fun ManulApp(
                     },
                     darkMode = darkMode,
                     onCategory = {
+                        categoryReturnScreen = "home"
                         selectedCategory = it
                         screen = "category"
                     },
@@ -1688,6 +1700,7 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
 @Composable
 private fun AppCenterScreen(
     strings: UiStrings,
+    hebrew: Boolean,
     updateBusy: Boolean,
     updateStatus: String,
     release: GitHubRelease?,
@@ -1695,6 +1708,7 @@ private fun AppCenterScreen(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onManageApps: () -> Unit,
+    onAppRestrictions: () -> Unit,
     onManageNetFree: () -> Unit,
     onOpenProvisioner: () -> Unit,
     onOpenQuickProtection: () -> Unit,
@@ -1740,6 +1754,11 @@ private fun AppCenterScreen(
                 )
                 HorizontalDivider()
                 ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
+                ManulButton(
+                    if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                    onClick = onAppRestrictions,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
                 ManulButton(strings.provisionerButton, onClick = onOpenProvisioner, modifier = Modifier.fillMaxWidth())
                 ManulButton(strings.quickProtectionButton, onClick = onOpenQuickProtection, modifier = Modifier.fillMaxWidth())
