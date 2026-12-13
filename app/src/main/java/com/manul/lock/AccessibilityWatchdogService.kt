@@ -111,6 +111,8 @@ class AccessibilityWatchdogService : Service() {
                 var suspended = 0
                 var failed = 0
                 for (target in targets) {
+                    if (!preferences.getBoolean(ENABLED, false)) return@withLock
+                    if (target !in preferences.getStringSet(TARGETS, emptySet()).orEmpty()) continue
                     try {
                         if (isEssentialPackage(this@AccessibilityWatchdogService, target)) continue
                         if (dpm.isPackageSuspended(admin, target)) continue
@@ -128,6 +130,7 @@ class AccessibilityWatchdogService : Service() {
                         Log.e(TAG, "Cannot suspend $target", error)
                     }
                 }
+                if (!preferences.getBoolean(ENABLED, false)) return@withLock
                 val status = when {
                     failed > 0 -> "נגישות חסרה; השעיית $failed אפליקציות נכשלה"
                     targets.isEmpty() -> "נגישות חסרה; לא נבחרו אפליקציות להשעיה"

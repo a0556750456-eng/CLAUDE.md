@@ -504,12 +504,17 @@ private fun ManulApp(
                         )
                     }
                     val mobileSettings = mobileNetworkSettingsEnabled(context, devicePolicyManager)
+                    val lockSettings = keepMobileNetworkSettingsLocked(enabled, mobileSettings)
                     setRestriction(
                         devicePolicyManager,
                         adminComponent,
                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                        keepMobileNetworkSettingsLocked(enabled, mobileSettings),
+                        lockSettings,
                     )
+                    check(devicePolicyManager.getUserRestrictions(adminComponent)
+                        .getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false) == lockSettings) {
+                        strings.protectionApplyFailed
+                    }
                     preferences.edit()
                         .putBoolean("mobile_networks", mobileSettings)
                         .putBoolean("mobile_data", enabled)
@@ -535,12 +540,17 @@ private fun ManulApp(
                     }
                 }
                 "mobile_networks" -> {
+                    val lockSettings = keepMobileNetworkSettingsLocked(preferences.getBoolean("mobile_data", false), enabled)
                     setRestriction(
                         devicePolicyManager,
                         adminComponent,
                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                        keepMobileNetworkSettingsLocked(preferences.getBoolean("mobile_data", false), enabled),
+                        lockSettings,
                     )
+                    check(devicePolicyManager.getUserRestrictions(adminComponent)
+                        .getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false) == lockSettings) {
+                        strings.protectionApplyFailed
+                    }
                     preferences.edit().putBoolean("mobile_networks", enabled).apply()
                 }
                 "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
