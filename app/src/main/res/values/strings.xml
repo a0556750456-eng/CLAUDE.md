@@ -1,6 +1,10 @@
 <resources>
     <string name="app_name">מנעול Manul</string>
     <string name="device_admin_description">תכונות ניהול המכשיר של מנעול יופעלו רק לאחר ההגדרה ואישורכם.</string>
-    <string name="parental_accessibility_label">בקרת הורים של מנעול</string>
-    <string name="parental_accessibility_description">השירות אוכף רק את כללי האפליקציות שהפעלתם במנעול. אירועי נגישות מעובדים במכשיר ואינם נשמרים או נשלחים.</string>
+    <string name="settings_shade_accessibility_label">הגדרות ומגירת התראות של מנעול</string>
+    <string name="settings_shade_accessibility_description">מעבד אירועים נבחרים בהגדרות, במגירת ההתראות ובממשק המערכת רק לאכיפת כללים שהופעלו.</string>
+    <string name="whatsapp_accessibility_label">הגנת WhatsApp של מנעול</string>
+    <string name="whatsapp_accessibility_description">מעבד אירועים ב-WhatsApp וב-WhatsApp Business רק כאשר חסימת עדכונים וערוצים הופעלה.</string>
+    <string name="media_accessibility_label">הגנת מדיה ומילות מפתח של מנעול</string>
+    <string name="media_accessibility_description">השירות פעיל מול אפליקציות רלוונטיות בלבד כאשר חסימת מדיה או מילות מפתח הופעלה.</string>
 </resources>

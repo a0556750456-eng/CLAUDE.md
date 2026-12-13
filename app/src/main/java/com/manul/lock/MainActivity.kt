@@ -205,6 +205,14 @@ private val categories = listOf(
     Category("Schedules", "Limits, calendars and location", "◷", "10", "לוחות זמנים", "מגבלות, לוחות שנה ומיקום"),
 )
 
+private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
+    id = "guard_${rule.id}",
+    title = rule.title,
+    description = rule.description,
+    titleHe = rule.titleHe,
+    descriptionHe = rule.descriptionHe,
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -287,13 +295,16 @@ private fun ManulApp(
     var adbBusy by remember { mutableStateOf(false) }
     var protectionStates by remember {
         mutableStateOf(
-            categoryOneProtections.associate { it.id to protectionIsActive(context, devicePolicyManager, it) },
+            categoryOneProtections.associate { it.id to protectionIsActive(context, devicePolicyManager, it) } +
+                stageFiveGuardRules.associate { it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled) },
         )
     }
     var favoriteStates by remember {
         mutableStateOf(
             categoryOneProtections.associate {
                 it.id to preferences.getBoolean("favorite_${it.id}", false)
+            } + stageFiveGuardRules.associate {
+                "guard_${it.id}" to preferences.getBoolean("favorite_guard_${it.id}", false)
             },
         )
     }
@@ -305,6 +316,8 @@ private fun ManulApp(
     fun refreshProtections() {
         protectionStates = categoryOneProtections.associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
+        } + stageFiveGuardRules.associate {
+            it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
         }
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         if (protectionStates["wifi_lock"] == true && wifi.isWifiEnabled) {
@@ -313,6 +326,31 @@ private fun ManulApp(
                 app.recordLog("ERROR", "Android לא אפשר לכבות את ה-Wi-Fi לאחר הפעלת הנעילה.")
             }
         }
+    }
+
+    fun applyStageFiveGuard(rule: StageFiveGuardRule, enabled: Boolean): Boolean {
+        if (enabled && rule.id == "on_screen_keyword" &&
+            preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isEmpty()
+        ) {
+            categoryProtectionError = if (hebrew) "יש לשמור מילת מפתח לפני הפעלת החסימה." else "Save at least one keyword before enabling this guard."
+            return false
+        }
+        if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+            try {
+                devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)
+            } catch (error: SecurityException) {
+                categoryProtectionError = error.localizedMessage ?: strings.deviceOwnerRequired
+                app.recordLog("ERROR", "Android דחה שינוי של שורת המצב: ${error.message}")
+                return false
+            }
+        } else if (rule.id == "status_bar" && enabled) {
+            categoryProtectionError = strings.deviceOwnerRequired
+            return false
+        }
+        preferences.edit().putBoolean(rule.preferenceKey, enabled).apply()
+        protectionStates = protectionStates + (rule.preferenceKey to enabled)
+        categoryProtectionError = null
+        return true
     }
 
     fun applyProtection(protection: Protection, enabled: Boolean) {
@@ -716,7 +754,10 @@ private fun ManulApp(
 
                 "favorites" -> FavoriteProtectionsScreen(
                     strings = strings,
-                    protections = categoryOneProtections.filter { favoriteStates[it.id] == true },
+                    protections = (
+                        categoryOneProtections +
+                            stageFiveGuardRules.map(::stageFiveProtection)
+                        ).filter { favoriteStates[it.id] == true },
                     hebrew = hebrew,
                     protectionStates = protectionStates,
                     favoriteStates = favoriteStates,
@@ -724,7 +765,15 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     allowedSsids = allowedSsids,
                     onBack = { screen = "home" },
-                    onToggle = ::applyProtection,
+                    onToggle = { protection, enabled ->
+                        if (protection.id.startsWith("guard_")) {
+                            stageFiveGuardRules.firstOrNull { "guard_${it.id}" == protection.id }
+                                ?.let { applyStageFiveGuard(it, enabled) }
+                        } else {
+                            applyProtection(protection, enabled)
+                            protectionStates[protection.id] == enabled
+                        }
+                    },
                     onFavorite = { protection, favorite ->
                         preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
                         favoriteStates = favoriteStates + (protection.id to favorite)
@@ -780,6 +829,21 @@ private fun ManulApp(
                                 wifiAllowlistReturnScreen = "category"
                                 screen = "wifi_allowlist"
                             },
+                        )
+                    } else if (category.stage.contains("5")) {
+                        StageFiveSettingsScreen(
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            checkboxMode = checkboxMode,
+                            controlsOnRight = controlsOnRight,
+                            favoriteStates = favoriteStates,
+                            onFavorite = { rule, favorite ->
+                                val key = "guard_${rule.id}"
+                                preferences.edit().putBoolean("favorite_$key", favorite).apply()
+                                favoriteStates = favoriteStates + (key to favorite)
+                            },
+                            onToggle = ::applyStageFiveGuard,
+                            onBack = { screen = "home" },
                         )
                     } else {
                         CategoryScreen(category, strings, onBack = { screen = "home" })

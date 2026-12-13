@@ -67,17 +67,43 @@
             android:exported="false" />
 
         <service
-            android:name=".ParentalControlAccessibilityService"
-            android:description="@string/parental_accessibility_description"
+            android:name=".SettingsAndShadeAccessibilityService"
+            android:description="@string/settings_shade_accessibility_description"
             android:exported="true"
-            android:label="@string/parental_accessibility_label"
+            android:label="@string/settings_shade_accessibility_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/parental_control_accessibility_service" />
+                android:resource="@xml/settings_shade_accessibility_service" />
+        </service>
+        <service
+            android:name=".WhatsAppGuardAccessibilityService"
+            android:description="@string/whatsapp_accessibility_description"
+            android:exported="true"
+            android:label="@string/whatsapp_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/whatsapp_accessibility_service" />
+        </service>
+        <service
+            android:name=".MediaAndKeywordAccessibilityService"
+            android:description="@string/media_accessibility_description"
+            android:exported="true"
+            android:label="@string/media_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/media_accessibility_service" />
         </service>
 
         <service

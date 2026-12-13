@@ -1,4 +1,8 @@
 <resources>
-    <string name="parental_accessibility_label">Manul Parental Controls</string>
-    <string name="parental_accessibility_description">Applies only the app restrictions you explicitly enable in Manul. Accessibility events are processed on this device and are not recorded or transmitted.</string>
+    <string name="settings_shade_accessibility_label">Manul Settings and Shade Guard</string>
+    <string name="settings_shade_accessibility_description">Processes selected events in Settings, the notification shade, and System UI only for enabled rules.</string>
+    <string name="whatsapp_accessibility_label">Manul WhatsApp Guard</string>
+    <string name="whatsapp_accessibility_description">Processes WhatsApp and WhatsApp Business events only when Updates and Channels blocking is enabled.</string>
+    <string name="media_accessibility_label">Manul Media and Keyword Guard</string>
+    <string name="media_accessibility_description">Targets relevant apps only when media or keyword blocking rules are enabled.</string>
 </resources>
