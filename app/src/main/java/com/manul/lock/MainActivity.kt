@@ -1372,8 +1372,8 @@ private fun protectionIsActive(
         "password_change", "remove_work_profile", "assist",
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
-        "camera" -> devicePolicyManager.getCameraDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
-        "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
+        "camera" -> devicePolicyManager.getCameraDisabled(null)
+        "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(null)
         "wifi_allowlist" -> {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 (!devicePolicyManager.isDeviceOwnerApp(context.packageName) &&

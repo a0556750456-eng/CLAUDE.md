@@ -12,6 +12,8 @@ permissions:
 jobs:
   assemble-release:
     runs-on: ubuntu-latest
+    outputs:
+      persistent-signing: ${{ steps.signing.outputs.persistent-signing }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -22,6 +24,7 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Configure release signing
+        id: signing
         shell: bash
         env:
           SIGNING_STORE_BASE64: ${{ secrets.MANUL_STORE_BASE64 }}
@@ -33,11 +36,13 @@ jobs:
           keystore="$RUNNER_TEMP/manul-release.jks"
           umask 077
           if [[ -n "$SIGNING_STORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
+            echo "persistent-signing=true" >> "$GITHUB_OUTPUT"
             printf '%s' "$SIGNING_STORE_BASE64" | base64 --decode > "$keystore"
             store_password="$SIGNING_STORE_PASSWORD"
             key_password="$SIGNING_KEY_PASSWORD"
             key_alias="$SIGNING_KEY_ALIAS"
           else
+            echo "persistent-signing=false" >> "$GITHUB_OUTPUT"
             store_password="$(openssl rand -hex 32)"
             key_password="$(openssl rand -hex 32)"
             key_alias="manul"
@@ -135,6 +140,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Require persistent release signing
+        env:
+          PERSISTENT_SIGNING: ${{ needs.assemble-release.outputs.persistent-signing }}
+        run: |
+          if [[ "$PERSISTENT_SIGNING" != "true" ]]; then
+            echo "Release publishing requires the persistent MANUL signing secrets." >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: app-release-signed
@@ -153,4 +166,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Manul v0.6.3" \
-            --notes "Manul v0.6.3 (versionCode 15). Startup crash fixes and emulator launch verification. If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."
+            --notes "Manul v0.6.3 (versionCode 15). Startup crash fixes and emulator launch verification. v0.6.2 used a temporary signing key; this APK cannot upgrade it in place. Device Owner users may need to remove ownership or factory reset before reinstalling, which can erase data. Includes app-release.apk.sha256."
