@@ -13,7 +13,19 @@ class BootCompletedReceiver : BroadcastReceiver() {
             return
         }
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        val app = context.applicationContext as ManulApplication
+        val preferences = app.securePreferences
+        if (preferences.getBoolean("watermark", false)) {
+            try {
+                context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))
+            } catch (error: IllegalStateException) {
+                Log.e("ManulBoot", "Could not restart the watermark", error)
+                app.recordLog("ERROR", "הפעלת סימן המים לאחר אתחול נכשלה: ${error.message}")
+            } catch (error: SecurityException) {
+                Log.e("ManulBoot", "Could not restart the watermark", error)
+                app.recordLog("ERROR", "הפעלת סימן המים לאחר אתחול נכשלה: ${error.message}")
+            }
+        }
         if (preferences.getBoolean("boot_message", false)) {
             val message = if (preferences.getBoolean("hebrew", true)) {
                 "מנעול הופעלה לאחר אתחול המכשיר."

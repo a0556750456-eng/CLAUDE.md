@@ -499,10 +499,28 @@ private fun ManulApp(
                     throw UnsupportedOperationException(strings.mobileDataUnsupported)
                 }
                 "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
-                "screen_capture" -> devicePolicyManager.setScreenCaptureDisabled(adminComponent, enabled)
-                "third_party_capture" -> {
-                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, enabled)
-                    preferences.edit().putBoolean("third_party_capture", enabled).apply()
+                "screen_capture", "third_party_capture" -> {
+                    val screenCapture = if (protection.id == "screen_capture") {
+                        enabled
+                    } else {
+                        preferences.getBoolean(
+                            "screen_capture",
+                            devicePolicyManager.getScreenCaptureDisabled(adminComponent),
+                        )
+                    }
+                    val thirdPartyCapture = if (protection.id == "third_party_capture") {
+                        enabled
+                    } else {
+                        preferences.getBoolean("third_party_capture", false)
+                    }
+                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, screenCapture || thirdPartyCapture)
+                    check(devicePolicyManager.getScreenCaptureDisabled(adminComponent) == (screenCapture || thirdPartyCapture)) {
+                        strings.protectionApplyFailed
+                    }
+                    preferences.edit()
+                        .putBoolean("screen_capture", screenCapture)
+                        .putBoolean("third_party_capture", thirdPartyCapture)
+                        .apply()
                 }
                 "microphone" -> {
                     val packageManager = context.packageManager
@@ -598,14 +616,20 @@ private fun ManulApp(
                     devicePolicyManager.setFactoryResetProtectionPolicy(adminComponent, null)
                 }
                 "watermark" -> {
-                    preferences.edit().putBoolean("watermark", enabled).apply()
                     if (enabled) {
                         if (!Settings.canDrawOverlays(context)) {
                             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).setData(Uri.parse("package:${context.packageName}")))
                             throw SecurityException("נדרשת הרשאת הצגה מעל אפליקציות.")
                         }
-                        context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))
+                        preferences.edit().putBoolean("watermark", true).apply()
+                        try {
+                            context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))
+                        } catch (error: RuntimeException) {
+                            preferences.edit().putBoolean("watermark", false).apply()
+                            throw error
+                        }
                     } else {
+                        preferences.edit().putBoolean("watermark", false).apply()
                         context.stopService(Intent(context, WatermarkOverlayService::class.java))
                     }
                 }
@@ -1387,7 +1411,7 @@ private fun protectionIsActive(
 ): Boolean {
     return when (protection.id) {
         "mobile_data" -> false
-        "microphone", "auto_rotate", "third_party_capture", "incoming_calls",
+        "microphone", "auto_rotate", "incoming_calls",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
         "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
         "lockscreen_notifications", "system_errors", "vpn", "private_dns",
@@ -1395,7 +1419,11 @@ private fun protectionIsActive(
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(null)
-        "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(null)
+        "screen_capture", "third_party_capture" -> {
+            val disabled = devicePolicyManager.getScreenCaptureDisabled(null)
+            (context.applicationContext as ManulApplication).securePreferences
+                .getBoolean(protection.id, protection.id == "screen_capture" && disabled) && disabled
+        }
         "nfc" -> {
             val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
             if (Build.VERSION.SDK_INT >= 35) {
@@ -1412,7 +1440,7 @@ private fun protectionIsActive(
                 val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
                 try {
                     val policy = devicePolicyManager.getFactoryResetProtectionPolicy(admin)
-                    policy?.isFactoryResetProtectionEnabled == true && policy.factoryResetProtectionAccounts.isNotEmpty()
+                    policy?.isFactoryResetProtectionEnabled == true
                 } catch (error: SecurityException) {
                     android.util.Log.e("ManulPolicy", "Cannot read FRP policy", error)
                     false
@@ -1782,6 +1810,7 @@ private fun DevicePolicyScreen(
     onAccessibility: (() -> Unit)?,
     onFrpSettings: (() -> Unit)?,
 ) {
+    val context = LocalContext.current
     PageShell(title, strings.back, onBack) {
         Text(
             if (hebrew) "הבקרות דורשות בעל מכשיר. זמינות ואכיפה תלויות ב-Android וביצרן." else
@@ -1816,6 +1845,16 @@ private fun DevicePolicyScreen(
                 onFavorite = { onFavorite(protection, !favorite) },
                 onManageAllowlist = null,
             )
+            if (protection.id == "nfc" && protectionStates[protection.id] == true &&
+                Build.VERSION.SDK_INT < 35 &&
+                !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            ) {
+                Text(
+                    if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
+                        "The Accessibility service is off; the partial NFC settings guard is unavailable.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
