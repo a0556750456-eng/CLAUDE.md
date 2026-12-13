@@ -141,6 +141,15 @@
         </service>
 
         <service
+            android:name=".AccessibilityWatchdogService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Monitors user-enabled accessibility restrictions and suspends selected apps if a required service is disabled." />
+        </service>
+
+        <service
             android:name=".SettingsAndShadeAccessibilityService"
             android:description="@string/settings_shade_accessibility_description"
             android:exported="true"

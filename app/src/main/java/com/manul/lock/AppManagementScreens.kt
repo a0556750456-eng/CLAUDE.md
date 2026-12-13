@@ -95,6 +95,9 @@ fun AppCatalogScreen(
     var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var watchdogTargets by remember {
+        mutableStateOf(preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet()).orEmpty().toSet())
+    }
     var autoDisableNewApps by remember {
         mutableStateOf(preferences.getBoolean("auto_disable_new_apps", false))
     }
@@ -468,6 +471,25 @@ fun AppCatalogScreen(
                         if (hebrew) "המתגים האלה דורשים הרשאת Device Owner." else "These controls require Device Owner privileges.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    HorizontalAppSwitch(
+                        label = if (hebrew) "השעה אם שירות נגישות נדרש כבה" else "Suspend if a required Accessibility service is disabled",
+                        checked = app.packageName in watchdogTargets,
+                        enabled = !busy,
+                        onCheckedChange = { selected ->
+                            try {
+                                if (selected && isEssentialPackage(context, app.packageName)) {
+                                    status = if (hebrew) "לא ניתן לבחור יישום חיוני לניטור החירום." else "Essential apps cannot be selected for emergency suspension."
+                                } else {
+                                    watchdogTargets = if (selected) watchdogTargets + app.packageName else watchdogTargets - app.packageName
+                                    preferences.edit().putStringSet(AccessibilityWatchdogService.TARGETS, watchdogTargets).apply()
+                                    status = ""
+                                }
+                            } catch (error: SecurityException) {
+                                status = error.localizedMessage ?: strings.actionFailed
+                            }
+                        },
+                    )
+                    if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
                     HorizontalAppSwitch(
                         label = "${strings.hideApp} · ${strings.requiresDeviceOwner}",
                         checked = app.hidden,

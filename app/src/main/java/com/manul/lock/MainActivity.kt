@@ -219,8 +219,8 @@ private val systemProtections = listOf(
     systemRestriction("mobile_networks", "Lock mobile network settings", "נעילת הגדרות רשת סלולרית", "Prevent configuring mobile networks and APNs.", "מונעת שינוי הגדרות רשת סלולרית ונקודות גישה.", UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS),
     systemRestriction("cell_broadcasts", "Lock emergency alert settings", "נעילת הגדרות התראות חירום", "Prevent changing cell broadcast settings; this does not disable emergency alerts.", "מונעת שינוי הגדרות שידורי חירום; אינה מכבה התראות חירום.", UserManager.DISALLOW_CONFIG_CELL_BROADCASTS),
     systemRestriction("printing", "Block printing", "חסימת הדפסה", "Prevent printing from apps.", "מונעת הדפסה מאפליקציות.", UserManager.DISALLOW_PRINTING),
-    Protection("auto_time", "Lock automatic date and time", "Disable automatic system date/time and timezone updates.", "נעילת תאריך ושעה אוטומטיים", "השבתת עדכונים אוטומטיים של תאריך, שעה ואזור זמן."),
-    Protection("auto_timezone", "Lock automatic timezone", "Disable automatic timezone updates.", "נעילת אזור זמן אוטומטי", "השבתת עדכונים אוטומטיים של אזור הזמן."),
+    Protection("auto_time", "Require automatic date and time", "Require automatic time and prevent changing date/time settings.", "נעילת תאריך ושעה אוטומטיים", "מחייבת שעה אוטומטית ומונעת שינוי הגדרות תאריך ושעה."),
+    Protection("auto_timezone", "Require automatic timezone", "Require automatic timezone and prevent changing date/time settings. Android 11 or later.", "נעילת אזור זמן אוטומטי", "מחייבת אזור זמן אוטומטי ומונעת שינוי הגדרות התאריך והשעה. דורשת Android 11 ומעלה."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
     systemRestriction("assist", "Block AI Assist", "חסימת AI Assist", "Prevent assistants and assist actions.", "מונעת הפעלה ושימוש בפעולות סיוע של AI.", "no_assist"),
@@ -545,23 +545,38 @@ private fun ManulApp(
                     preferences.edit().putBoolean("auto_rotate", enabled).apply()
                 }
                 "auto_time" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        devicePolicyManager.setAutoTimeEnabled(adminComponent, !enabled)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            devicePolicyManager.setAutoTimeRequired(adminComponent, enabled)
-                        }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (enabled) devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
+                        setRestriction(
+                            devicePolicyManager,
+                            adminComponent,
+                            UserManager.DISALLOW_CONFIG_DATE_TIME,
+                            enabled || preferences.getBoolean("auto_timezone", false),
+                        )
+                    } else {
+                        devicePolicyManager.setAutoTimeRequired(adminComponent, enabled)
                     }
                     preferences.edit().putBoolean("auto_time", enabled).apply()
                 }
                 "auto_timezone" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        devicePolicyManager.setTimeZone(adminComponent, ZoneId.systemDefault().id)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        throw UnsupportedOperationException(
+                            if (hebrew) "נעילת אזור זמן אוטומטי דורשת Android 11 ומעלה." else
+                                "Requiring automatic timezone needs Android 11 or later.",
+                        )
                     }
+                    if (enabled) devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
+                    setRestriction(
+                        devicePolicyManager,
+                        adminComponent,
+                        UserManager.DISALLOW_CONFIG_DATE_TIME,
+                        enabled || preferences.getBoolean("auto_time", false),
+                    )
                     preferences.edit().putBoolean("auto_timezone", enabled).apply()
                 }
                 "keyguard" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        devicePolicyManager.setKeyguardDisabled(adminComponent, enabled)
+                    check(devicePolicyManager.setKeyguardDisabled(adminComponent, enabled)) {
+                        if (hebrew) "Android לא אישר את שינוי מסך הנעילה." else "Android did not allow the keyguard change."
                     }
                     preferences.edit().putBoolean("keyguard", enabled).apply()
                 }
@@ -610,16 +625,26 @@ private fun ManulApp(
                     }
                 }
                 "incoming_calls" -> {
-                    preferences.edit().putBoolean("incoming_calls", enabled).apply()
-                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (enabled) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            throw UnsupportedOperationException(
+                                if (hebrew) "סינון שיחות זה דורש Android 10 ומעלה." else
+                                    "This call screening requires Android 10 or later.",
+                            )
+                        }
                         val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
                         if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
                             context.startActivity(
                                 roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
+                            throw IllegalStateException(
+                                if (hebrew) "אשרו את תפקיד סינון השיחות והפעילו שוב את המתג." else
+                                    "Approve the call screening role, then enable the switch again.",
+                            )
                         }
                     }
+                    preferences.edit().putBoolean("incoming_calls", enabled).apply()
                 }
                 "disable_archive", "force_stop_clear", "open_app" ->
                     preferences.edit().putBoolean(protection.id, enabled).apply()
@@ -1387,7 +1412,7 @@ private fun protectionIsActive(
 ): Boolean {
     return when (protection.id) {
         "mobile_data" -> false
-        "auto_rotate", "incoming_calls",
+        "auto_rotate",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
         "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
         "lockscreen_notifications", "system_errors", "vpn", "private_dns",
@@ -1399,6 +1424,12 @@ private fun protectionIsActive(
             val disabled = devicePolicyManager.getScreenCaptureDisabled(null)
             (context.applicationContext as ManulApplication).securePreferences
                 .getBoolean(protection.id, protection.id == "screen_capture" && disabled) && disabled
+        }
+        "incoming_calls" -> {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                (context.applicationContext as ManulApplication).securePreferences.getBoolean("incoming_calls", false) &&
+                context.getSystemService(android.app.role.RoleManager::class.java)
+                    .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
         }
         "nfc" -> {
             val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager

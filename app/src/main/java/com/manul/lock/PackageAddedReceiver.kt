@@ -7,9 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.view.inputmethod.InputMethodManager
+import android.net.Uri
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.util.Log
+import android.view.inputmethod.InputMethodManager
 
 class PackageAddedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -21,8 +23,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
             packageName == context.packageName
         ) return
 
-        val packageManager = context.packageManager
-        if (isEssential(context, packageManager, packageName)) return
+        if (isEssentialPackage(context, packageName)) return
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
@@ -41,31 +42,38 @@ class PackageAddedReceiver : BroadcastReceiver() {
             (context.applicationContext as ManulApplication).recordLog("ERROR", "השבתת אפליקציה חדשה נכשלה: $packageName: ${error.message}")
         }
     }
+}
 
-    private fun isEssential(context: Context, packageManager: PackageManager, packageName: String): Boolean {
-        val protectedPackages = mutableSetOf(
-            "android",
-            "com.android.systemui",
-            "com.android.settings",
-            "com.google.android.gms",
-            "com.google.android.gsf",
-            context.packageName,
-        )
-        listOf(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-            Intent(Intent.ACTION_DIAL),
-            Intent(Settings.ACTION_SETTINGS),
-        ).forEach { launcherIntent ->
-            packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
-                .mapTo(protectedPackages) { it.activityInfo.packageName }
-        }
-        val inputMethods = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        inputMethods.inputMethodList.mapTo(protectedPackages) { it.packageName }
-        val info = runCatching {
-            packageManager.getApplicationInfo(packageName, 0)
-        }.getOrNull() ?: return true
-        return packageName in protectedPackages ||
-            info.flags and ApplicationInfo.FLAG_PERSISTENT != 0 ||
-            info.flags and ApplicationInfo.FLAG_SYSTEM != 0
+internal fun isEssentialPackage(context: Context, packageName: String): Boolean {
+    val packageManager = context.packageManager
+    val protectedPackages = mutableSetOf(
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        context.packageName,
+    )
+    listOf(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+        Intent(Intent.ACTION_DIAL),
+        Intent(Intent.ACTION_DIAL, Uri.parse("tel:")),
+        Intent(Settings.ACTION_SETTINGS),
+    ).forEach { launcherIntent ->
+        packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            .mapTo(protectedPackages) { it.activityInfo.packageName }
     }
+    val inputMethods = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    inputMethods.inputMethodList.mapTo(protectedPackages) { it.packageName }
+    val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+    telecom?.defaultDialerPackage?.let(protectedPackages::add)
+    val info = try {
+        packageManager.getApplicationInfo(packageName, 0)
+    } catch (error: PackageManager.NameNotFoundException) {
+        Log.w("ManulPackages", "Package no longer exists: $packageName", error)
+        return true
+    }
+    return packageName in protectedPackages ||
+        info.flags and ApplicationInfo.FLAG_PERSISTENT != 0 ||
+        info.flags and ApplicationInfo.FLAG_SYSTEM != 0
 }

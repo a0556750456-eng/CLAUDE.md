@@ -15,6 +15,17 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
+        if (preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)) {
+            try {
+                context.startForegroundService(Intent(context, AccessibilityWatchdogService::class.java))
+            } catch (error: IllegalStateException) {
+                Log.e("ManulBoot", "Could not restart accessibility watchdog", error)
+                app.recordLog("ERROR", "הפעלת ניטור הנגישות לאחר אתחול נכשלה: ${error.message}")
+            } catch (error: SecurityException) {
+                Log.e("ManulBoot", "Could not restart accessibility watchdog", error)
+                app.recordLog("ERROR", "הפעלת ניטור הנגישות לאחר אתחול נכשלה: ${error.message}")
+            }
+        }
         if (preferences.getBoolean("watermark", false)) {
             try {
                 context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))

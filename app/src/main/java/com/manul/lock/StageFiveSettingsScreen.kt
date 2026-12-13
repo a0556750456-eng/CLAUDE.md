@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,6 +98,12 @@ fun StageFiveSettingsScreen(
         mutableStateOf(preferences.getStringSet("guard_keywords", emptySet()).orEmpty().joinToString("\n"))
     }
     var message by remember { mutableStateOf("") }
+    var watchdogMessage by remember { mutableStateOf("") }
+    var watchdogEnabled by remember {
+        mutableStateOf(preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false))
+    }
+    var watchdogFavorite by remember { mutableStateOf(preferences.getBoolean("favorite_watchdog", false)) }
+    val watchdogRunning by AccessibilityWatchdogService.running.collectAsState()
     var serviceStatus by remember { mutableStateOf(readServiceStatus(context)) }
     val settingsServiceRequired = stageFiveGuardRules.any { rule ->
         rule.id != "status_bar" && enabledStates[rule.id] == true
@@ -114,6 +121,7 @@ fun StageFiveSettingsScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 serviceStatus = readServiceStatus(context)
+                watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
                 val settingsRulesActive = stageFiveGuardRules.any { rule ->
                     rule.id != "status_bar" && enabledStates[rule.id] == true
                 }
@@ -131,6 +139,16 @@ fun StageFiveSettingsScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == AccessibilityWatchdogService.ENABLED) {
+                watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     LazyColumn(
@@ -152,6 +170,68 @@ fun StageFiveSettingsScreen(
             if (watchdogWarning) {
                 Text(
                     if (hebrew) "אזהרת הגנה: שירות נגישות הדרוש לכללים פעילים אינו זמין." else "Watchdog warning: an Accessibility service required by active rules is unavailable.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (hebrew) "השעיית חירום בהיעדר נגישות" else "Emergency suspension when Accessibility is unavailable", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (hebrew) "מנטר את השירותים בהתראה קבועה ומשעה אפליקציות שנבחרו במרכז האפליקציות. לאחר מכן יש לשחרר אותן ידנית. אינו פועל לאחר עצירה מאולצת." else "Uses an ongoing notification and suspends apps selected in App Center. Afterwards, release them manually. It cannot run after force-stop.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = {
+                    watchdogFavorite = !watchdogFavorite
+                    preferences.edit().putBoolean("favorite_watchdog", watchdogFavorite).apply()
+                }) { Text(if (watchdogFavorite) "★" else "☆") }
+                val setWatchdog: (Boolean) -> Unit = { checked ->
+                    val dpm = context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+                    when {
+                        checked && !dpm.isDeviceOwnerApp(context.packageName) ->
+                            watchdogMessage = if (hebrew) "נדרשת הרשאת בעל מכשיר." else "Device Owner is required."
+                        checked && preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet()).orEmpty().isEmpty() ->
+                            watchdogMessage = if (hebrew) "בחרו אפליקציות לניטור חירום במרכז האפליקציות." else "Select emergency-watchdog apps in App Center."
+                        else -> {
+                            preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, checked).apply()
+                            try {
+                                if (checked) {
+                                    context.startForegroundService(Intent(context, AccessibilityWatchdogService::class.java))
+                                } else {
+                                    context.stopService(Intent(context, AccessibilityWatchdogService::class.java))
+                                }
+                                watchdogEnabled = checked
+                                watchdogMessage = if (!checked) {
+                                    if (hebrew) "אפליקציות שהושעו לא ישוחררו אוטומטית." else "Previously suspended apps are not automatically released."
+                                } else ""
+                            } catch (error: SecurityException) {
+                                preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, false).apply()
+                                watchdogEnabled = false
+                                watchdogMessage = error.localizedMessage ?: "Cannot start accessibility watchdog."
+                            } catch (error: IllegalStateException) {
+                                preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, false).apply()
+                                watchdogEnabled = false
+                                watchdogMessage = error.localizedMessage ?: "Cannot start accessibility watchdog."
+                            }
+                        }
+                    }
+                }
+                if (checkboxMode) {
+                    androidx.compose.material3.Checkbox(checked = watchdogEnabled, onCheckedChange = setWatchdog)
+                } else {
+                    Switch(checked = watchdogEnabled, onCheckedChange = setWatchdog)
+                }
+            }
+            if (watchdogMessage.isNotEmpty()) {
+                Text(watchdogMessage, color = MaterialTheme.colorScheme.error)
+            }
+            if (watchdogEnabled && !watchdogRunning) {
+                Text(
+                    if (hebrew) "אם הניטור לא הופעל, כבו והפעילו אותו שוב. בדקו את התראת השירות." else
+                        "If monitoring did not start, turn it off and on again. Check the service notification.",
                     color = MaterialTheme.colorScheme.error,
                 )
             }
