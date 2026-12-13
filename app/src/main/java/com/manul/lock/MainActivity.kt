@@ -76,7 +76,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -949,7 +948,7 @@ private fun OnboardingScreen(
         ManulButton(strings.openWirelessSettings, onClick = {
             onOpenSettings(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Intent(Settings.ACTION_WIRELESS_DEBUGGING_SETTINGS)
+                    Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS")
                 } else {
                     Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
                 },
