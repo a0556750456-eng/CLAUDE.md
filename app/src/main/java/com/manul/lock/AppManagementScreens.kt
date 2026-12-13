@@ -3,10 +3,13 @@ package com.manul.lock
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -301,13 +304,6 @@ fun AppCatalogScreen(
                         if (hebrew) "המתגים האלה דורשים הרשאת Device Owner." else "These controls require Device Owner privileges.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    if (!app.system) {
-                        Text(
-                            if (hebrew) "חסימת הסרה זו מיועדת לאפליקציות מערכת." else "System uninstall block applies only to system apps.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                     HorizontalAppSwitch(
                         label = "${strings.hideApp} · ${strings.requiresDeviceOwner}",
                         checked = app.hidden,
@@ -318,6 +314,7 @@ fun AppCatalogScreen(
                             } else {
                                 performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
+                                        if (hidden) requireNonessentialApp(context, app.packageName)
                                         val updated = devicePolicyManager.setApplicationHidden(
                                             adminComponent,
                                             app.packageName,
@@ -339,6 +336,7 @@ fun AppCatalogScreen(
                             } else {
                                 performAppAction(app.packageName) {
                                     val rejected = withContext(Dispatchers.IO) {
+                                        if (suspended) requireNonessentialApp(context, app.packageName)
                                         devicePolicyManager.setPackagesSuspended(
                                             adminComponent,
                                             arrayOf(app.packageName),
@@ -355,7 +353,7 @@ fun AppCatalogScreen(
                     HorizontalAppSwitch(
                         label = "${strings.blockUninstall} · ${strings.requiresDeviceOwner}",
                         checked = app.uninstallBlocked == true,
-                        enabled = !busy && app.packageName != context.packageName && app.system,
+                        enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { blocked ->
                             if (!owner) {
                                 showOwnerWarning = true
@@ -367,6 +365,9 @@ fun AppCatalogScreen(
                                             app.packageName,
                                             blocked,
                                         )
+                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == blocked) {
+                                            strings.actionFailed
+                                        }
                                     }
                                 }
                             }
@@ -395,6 +396,37 @@ fun AppCatalogScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showOwnerWarning = false }) { Text(strings.close) }
+            },
+        )
+    }
+}
+
+private fun requireNonessentialApp(context: Context, packageName: String) {
+    val packageManager = context.packageManager
+    val protectedPackages = mutableSetOf(
+        context.packageName,
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.google.android.gms",
+    )
+    listOf(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+        Intent(Intent.ACTION_DIAL),
+        Intent(Settings.ACTION_SETTINGS),
+    ).forEach { intent ->
+        packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            .mapTo(protectedPackages) { it.activityInfo.packageName }
+    }
+    val inputMethods = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    inputMethods.inputMethodList.mapTo(protectedPackages) { it.packageName }
+    val info = packageManager.getApplicationInfo(packageName, 0)
+    if (packageName in protectedPackages || info.flags and ApplicationInfo.FLAG_PERSISTENT != 0) {
+        throw IllegalStateException(
+            if ((context.applicationContext as ManulApplication).securePreferences.getBoolean("hebrew", true)) {
+                "לא ניתן להסתיר או להשעות אפליקציה חיונית למערכת."
+            } else {
+                "An essential system application cannot be hidden or suspended."
             },
         )
     }

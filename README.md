@@ -35,6 +35,8 @@ GitHub Actions builds and verifies an APK, checks that it is at least 3 MB, and 
 
 The in-app updater reads stable and prerelease releases from this repository's GitHub Releases API, including the App Center screen. Android verifies that an installed update is signed with the same signing identity; Device Owner can request installation without user confirmation on supported Android versions. Without Device Owner, the Android installer requires user interaction. The global update-disable option also blocks manual checks.
 
+Device Owner uninstall protection can be configured for user and system apps. App Center also prevents hiding or suspending identified home, dialer, Settings, keyboard, and other essential packages; Android may reject additional package operations.
+
 The Quick Protection wizard can request Accessibility, local VPN consent, overlay access, and standard Device Admin through Android system screens. These permissions do not grant Device Owner; local VPN consent alone does not start a VPN or route traffic. The factory-reset QR screen downloads the latest release APK, calculates its SHA-256 checksum, and encodes Android Enterprise Device Owner provisioning data for scanning from a reset device's setup flow.
 
 The `יומן תקלות (Logs)` screen stores crash and app-event records in Room and supports copying or clearing the log.
