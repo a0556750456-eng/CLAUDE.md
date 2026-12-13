@@ -85,9 +85,10 @@ fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
         onDispose { webView?.stopLoading(); webView?.destroy(); webView = null }
     }
     BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+        val controlsMaxHeight = maxHeight * 0.5f
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.5f).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().heightIn(max = controlsMaxHeight).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Button(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) { Text(if (hebrew) "חזרה להגדרות" else "Back to settings") }
