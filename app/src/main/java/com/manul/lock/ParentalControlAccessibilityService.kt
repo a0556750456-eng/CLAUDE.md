@@ -16,6 +16,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import android.widget.TextView
 
 object ParentalControlPreferences {
@@ -60,12 +61,9 @@ class ParentalControlAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val sourcePackage = event.packageName?.toString() ?: return
-        when (sourcePackage) {
-            SETTINGS_PACKAGE -> if (
-                settingsRulesByLabel.isEmpty() ||
-                event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED
-            ) return
-            WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE -> if (
+        when {
+            isSettingsPackage(sourcePackage) -> if (settingsRulesByLabel.isEmpty()) return
+            sourcePackage == WHATSAPP_PACKAGE || sourcePackage == WHATSAPP_BUSINESS_PACKAGE -> if (
                 !whatsappFilterEnabled ||
                 event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
                 event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -75,9 +73,10 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         }
         val root = rootInActiveWindow ?: return
         try {
-            when (sourcePackage) {
-                SETTINGS_PACKAGE -> guardSettingsActions(event, root)
-                WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE -> guardWhatsApp(event, root)
+            when {
+                isSettingsPackage(sourcePackage) -> guardSettingsActions(event, root)
+                sourcePackage == WHATSAPP_PACKAGE || sourcePackage == WHATSAPP_BUSINESS_PACKAGE ->
+                    guardWhatsApp(event, root)
                 else -> guardEmbeddedMedia(sourcePackage, event, root)
             }
         } finally {
@@ -98,14 +97,16 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         val rulesByPackage = ParentalControlPreferences.settingsActions.associateWith { action ->
             preferences.getStringSet(ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet()).orEmpty()
         }
+
         settingsRulesByLabel = rulesByPackage.flatMap { (action, packages) ->
             packages.mapNotNull { packageName ->
-                applicationLabel(packageName)
-                    ?.normalizeControlText()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { label -> label to action }
+                val labels = listOfNotNull(
+                    applicationLabel(packageName)?.normalizeControlText(),
+                    packageName.normalizeControlText(),
+                ).filter(String::isNotBlank)
+                labels.map { label -> label to action }
             }
-        }.groupBy({ it.first }, { it.second })
+        }.flatten().groupBy({ it.first }, { it.second })
             .mapValues { (_, actions) -> actions.toSet() }
         restrictedMediaPackages =
             preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet()
@@ -114,36 +115,80 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         hebrewEnabled = preferences.getBoolean(ParentalControlPreferences.KEY_HEBREW, true)
     }
 
-    private fun settingsActionsFor(screenText: String): Set<String> =
-        settingsRulesByLabel.entries
-            .filter { (label, _) -> screenText.contains(label) }
-            .flatMapTo(mutableSetOf()) { it.value }
+    private fun isSettingsPackage(packageName: String): Boolean =
+        packageName in SETTINGS_PACKAGES ||
+            packageName.contains("settings", ignoreCase = true) ||
+            packageName.contains("packageinstaller", ignoreCase = true) ||
+            packageName.contains("securitycenter", ignoreCase = true)
 
     private fun guardSettingsActions(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
-        if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
-        val screenText = collectText(root).joinToString(" ").normalizeControlText()
-        val restrictedActions = settingsActionsFor(screenText)
-        if (restrictedActions.isEmpty()) return
-
+        if (event.eventType !in SETTINGS_EVENT_TYPES) return
+        val nodes = collectSettingsNodes(root)
+        val screenText = nodes.flatMap { it.text }.joinToString(" ").normalizeControlText()
         val clickedText = buildList {
             addAll(event.text.map(CharSequence::toString))
             event.contentDescription?.let { add(it.toString()) }
             event.source?.let { node ->
                 node.text?.let { add(it.toString()) }
                 node.contentDescription?.let { add(it.toString()) }
+                node.viewIdResourceName?.let { add(it) }
                 node.recycle()
             }
         }.joinToString(" ").normalizeControlText()
 
-        val restrictedAction = settingsActionLabels.firstOrNull { (id, labels) ->
-            id in restrictedActions &&
-                labels.any { clickedText.contains(it.normalizeControlText()) }
+        val matchingRules = settingsRulesByLabel.entries
+            .filter { (label, _) ->
+                screenText.contains(label) || screenText.contains(label.normalizeControlText())
+            }
+            .flatMapTo(mutableSetOf()) { it.value }
+        if (matchingRules.isEmpty()) return
+
+        val appInfoControls = nodes.any { node ->
+            node.ids.any(::isAppInfoControlId)
         }
-        if (restrictedAction != null && !isRecentBlock("settings:$restrictedAction")) {
+        val clickedAction = settingsActionLabels.firstOrNull { (id, labels) ->
+            id in matchingRules && (
+                labels.any { clickedText.contains(it.normalizeControlText()) } ||
+                settingsResourceIds[id].orEmpty().any { clickedText.contains(it.normalizeControlText()) }
+                )
+        }
+        val visibleRestrictedAction = settingsActionLabels.any { (id, labels) ->
+            id in matchingRules && nodes.any { node ->
+                node.ids.any { viewId ->
+                    settingsResourceIds[id].orEmpty().any { viewId.contains(it.normalizeControlText()) }
+                } || node.text.any { text ->
+                    labels.any { text.normalizeControlText().contains(it.normalizeControlText()) }
+                }
+            }
+        }
+        val blockedAction = when {
+            clickedAction != null -> clickedAction.first
+            event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
+                appInfoControls && visibleRestrictedAction -> "app_info"
+            else -> null
+        }
+        if (blockedAction != null && !isRecentBlock("settings:$blockedAction")) {
             performGlobalAction(GLOBAL_ACTION_BACK)
-            showBlockOverlay("הפעולה חסומה לפי הגדרות ההורה.", "This action is blocked by a parent rule.")
+            showBlockOverlay(
+                "פעולה זו חסומה על ידי מנעול",
+                "This action is blocked by Manul.",
+            )
         }
     }
+
+    private fun collectSettingsNodes(root: AccessibilityNodeInfo): List<SettingsNode> =
+        buildList {
+            visitNodes(root) { node ->
+                val text = nodeText(node)
+                val ids = node.viewIdResourceName?.let(::listOf).orEmpty()
+                    .map { it.substringAfterLast('/') }
+                    .map { it.normalizeControlText() }
+                add(SettingsNode(text, ids))
+            }
+        }
+
+    private fun isAppInfoControlId(viewId: String): Boolean =
+        settingsResourceIds.values.flatten().any { viewId.contains(it.normalizeControlText()) }
 
     private fun guardWhatsApp(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         if (!whatsappFilterEnabled) return
@@ -277,6 +322,7 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         dismissOverlay()
         val message = if (hebrewEnabled) hebrewMessage else englishMessage
+        Toast.makeText(this, "פעולה זו חסומה על ידי מנעול", Toast.LENGTH_SHORT).show()
         val view = TextView(this).apply {
             text = message
             textSize = 17f
@@ -332,7 +378,22 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         normalizeControlText() == label.normalizeControlText()
 
     private companion object {
-        const val SETTINGS_PACKAGE = "com.android.settings"
+        val SETTINGS_PACKAGES = setOf(
+            "com.android.settings",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.google.android.settings.intelligence",
+            "com.android.settings.intelligence",
+            "com.samsung.android.settings",
+            "com.miui.securitycenter",
+            "com.samsung.android.lool",
+            "com.oneplus.security",
+        )
+        val SETTINGS_EVENT_TYPES = setOf(
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+        )
         const val WHATSAPP_PACKAGE = "com.whatsapp"
         const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
         const val BLOCK_DEBOUNCE_MS = 1_500L
@@ -342,16 +403,31 @@ class ParentalControlAccessibilityService : AccessibilityService() {
             "open" to listOf("Open", "פתיחה", "פתח"),
             "uninstall" to listOf("Uninstall", "הסר התקנה", "הסרה"),
             "disable" to listOf("Disable", "השבתה", "השבת"),
-            "archive" to listOf("Archive", "ארכיון", "העברה לארכיון"),
-            "force_stop" to listOf("Force stop", "כפיית עצירה", "עצירה כפויה"),
-            "clear_data" to listOf("Clear data", "ניקוי נתונים", "מחיקת נתונים"),
-            "clear_cache" to listOf("Clear cache", "ניקוי מטמון", "מחיקת מטמון"),
+            "archive" to listOf("Archive", "ארכיון", "העבר לארכיון"),
+            "force_stop" to listOf("Force stop", "אילוץ עצירה", "כפה עצירה"),
+            "clear_data" to listOf(
+                "Clear data", "Clear storage", "נקה נתונים", "נקה אחסון",
+            ),
+            "clear_cache" to listOf("Clear cache", "נקה מטמון"),
+        )
+        val settingsResourceIds = mapOf(
+            "open" to listOf("launch_button", "open_button", "button_open"),
+            "uninstall" to listOf("uninstall_button", "button_uninstall"),
+            "disable" to listOf("disable_button", "button_disable"),
+            "archive" to listOf("archive_button", "button_archive"),
+            "force_stop" to listOf("force_stop_button", "button_force_stop"),
+            "clear_data" to listOf(
+                "clear_data_button", "clear_storage_button", "button_clear_data", "storage_button",
+            ),
+            "clear_cache" to listOf("clear_cache_button", "button_clear_cache"),
         )
         val restrictedWhatsAppTabs = listOf(
             "Updates", "Status", "Channels", "עדכונים", "סטטוס", "ערוצים",
         )
         val chatsTabLabels = listOf("Chats", "צ'אטים", "שיחות")
     }
+
+    private data class SettingsNode(val text: List<String>, val ids: List<String>)
 }
 
 fun isParentalControlServiceEnabled(context: Context): Boolean {
