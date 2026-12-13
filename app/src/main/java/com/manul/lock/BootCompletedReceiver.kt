@@ -15,6 +15,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
+        if (preferences.getBoolean("mobile_data", false) &&
+            requestMobileDataOff(context) != MobileDataAttempt.DISABLED
+        ) {
+            app.recordLog("WARN", "לא אומת כיבוי נתונים סלולריים לאחר האתחול; יש לבדוק במכשיר.")
+        }
         if (preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)) {
             try {
                 context.startForegroundService(Intent(context, AccessibilityWatchdogService::class.java))

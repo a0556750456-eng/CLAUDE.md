@@ -18,11 +18,12 @@ internal fun watchdogRequirements(values: Map<String, *>, apiLevel: Int): Watchd
     val globalAppGuard = listOf("disable_archive", "force_stop_clear", "open_app")
         .any { values[it] == true }
     val nfcGuard = apiLevel < 35 && values["nfc"] == true
+    val mobileDataGuard = values["mobile_data"] == true
     val keywordGuard = values["guard_on_screen_keyword"] == true &&
         (values["guard_keywords"] as? Set<*>)?.isNotEmpty() == true
     val restrictedMedia = (values["parental_media_packages"] as? Set<*>)?.isNotEmpty() == true
     return WatchdogRequirements(
-        settings = settingsGuard || appSettingsGuard || globalAppGuard || nfcGuard,
+        settings = settingsGuard || appSettingsGuard || globalAppGuard || nfcGuard || mobileDataGuard,
         media = keywordGuard || restrictedMedia,
         whatsapp = values["parental_whatsapp_filter"] == true,
     )

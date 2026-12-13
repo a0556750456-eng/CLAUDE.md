@@ -149,6 +149,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun guardSettingsActions(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        enforceVisibleMobileDataSwitch(event, root)
         val screenText = collectText(root).joinToString(" ").normalizeControlText()
         val viewIds = collectViewIds(root)
         val source = event.source
@@ -291,6 +292,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun guardSystemUi(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        enforceVisibleMobileDataSwitch(event, root)
         val eventLabels = eventText(event)
         val text = (collectText(root) + eventLabels).joinToString(" ").normalizeControlText()
         val prefs = preferences ?: return
@@ -313,6 +315,33 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         if (blocked && !isRecentBlock("systemui:$text")) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             showBlockOverlay("הפעולה חסומה לפי הגדרות מנעול", "This action is blocked by Manul.")
+        }
+    }
+
+    private fun enforceVisibleMobileDataSwitch(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        if (preferences?.getBoolean("mobile_data", false) != true ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            event.packageName?.toString() !in setOf("com.android.settings", SYSTEM_UI_PACKAGE) ||
+            root.packageName?.toString() != event.packageName?.toString()
+        ) return
+        var attempted = false
+        visitNodes(root) { node ->
+            if (attempted || !node.isCheckable || !node.refresh() || !node.isVisibleToUser ||
+                !node.isEnabled || !node.isChecked || !nodeText(node).any(::isExplicitMobileDataLabel)
+            ) return@visitNodes
+            attempted = true
+            if (isRecentBlock("mobile_data")) return@visitNodes
+            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                Toast.makeText(
+                    this,
+                    if (hebrewEnabled) "התבקשה כיבוי נתונים סלולריים; יש לוודא את המצב." else
+                        "Requested mobile data off; verify the result.",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                android.util.Log.w("ManulMobileData", "Could not activate the visible mobile data switch")
+                (application as ManulApplication).recordLog("ERROR", "לא ניתן לכבות נתונים סלולריים דרך הנגישות.")
+            }
         }
     }
 
@@ -650,6 +679,9 @@ fun isAccessibilityServiceEnabled(
     context: Context,
     serviceClass: Class<out AccessibilityService>,
 ): Boolean {
+    if (Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 1) {
+        return false
+    }
     val component = ComponentName(context, serviceClass).flattenToString()
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,

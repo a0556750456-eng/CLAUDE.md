@@ -158,9 +158,9 @@ private val categoryOneProtections = listOf(
     Protection(
         "mobile_data",
         "Block mobile data",
-        "Unavailable to standard Device Owner apps; Android does not expose a supported per-transport mobile-data lock.",
+        "Best effort: lock mobile network settings and request mobile data off. Accessibility can turn off a visible, explicitly labeled switch. Wi-Fi and call/SMS policies are not changed; verify service on your carrier.",
         "חסימת אינטרנט סלולרי בלבד",
-        "לא זמין לאפליקציית בעל מכשיר רגילה; Android לא מספקת נעילה נתמכת של נתונים לפי סוג הרשת.",
+        "כמיטב יכולת Android: נעילת הגדרות סלולר ובקשה לכיבוי נתונים. הנגישות יכולה לכבות מתג מזוהה שמוצג על המסך. מדיניות Wi-Fi, שיחות ו-SMS אינה משתנה; יש לוודא את השירות אצל המפעיל.",
     ),
     Protection(
         "physical_media",
@@ -469,6 +469,7 @@ private fun ManulApp(
             categoryProtectionError = strings.deviceOwnerRequired
             return
         }
+        var warning: String? = null
         try {
             when (protection.id) {
                 "wifi_lock" -> {
@@ -496,7 +497,51 @@ private fun ManulApp(
                     )
                 }
                 "mobile_data" -> {
-                    throw UnsupportedOperationException(strings.mobileDataUnsupported)
+                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                        throw IllegalStateException(
+                            if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
+                                "Enable the Settings Accessibility service before using this guard.",
+                        )
+                    }
+                    val mobileSettings = mobileNetworkSettingsEnabled(context, devicePolicyManager)
+                    setRestriction(
+                        devicePolicyManager,
+                        adminComponent,
+                        UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                        keepMobileNetworkSettingsLocked(enabled, mobileSettings),
+                    )
+                    preferences.edit()
+                        .putBoolean("mobile_networks", mobileSettings)
+                        .putBoolean("mobile_data", enabled)
+                        .apply()
+                    if (enabled) {
+                        val attempt = requestMobileDataOff(context)
+                        warning = if (hebrew) {
+                            when (attempt) {
+                                MobileDataAttempt.DISABLED -> "הנתונים כובו במנוי ברירת המחדל. ודאו גם שאר המנויים; הנגישות היא כמיטב יכולתה."
+                                MobileDataAttempt.REQUESTED -> "נשלחה בקשת כיבוי, אך לא אומת מצב הנתונים. ודאו במכשיר."
+                                MobileDataAttempt.UNAVAILABLE -> "Android דחתה או אינה תומכת בכיבוי ישיר. הנגישות תנסה לכבות מתג מזוהה כשהוא מוצג; ודאו במכשיר."
+                            }
+                        } else {
+                            when (attempt) {
+                                MobileDataAttempt.DISABLED -> "Data is off for the default subscription. Verify other subscriptions; Accessibility is best effort."
+                                MobileDataAttempt.REQUESTED -> "The disable request was sent, but the data state could not be verified."
+                                MobileDataAttempt.UNAVAILABLE -> "Android denied or does not support direct control. Accessibility will try a visible, identified switch; verify on the device."
+                            }
+                        }
+                    } else {
+                        warning = if (hebrew) "הנתונים הסלולריים לא הופעלו מחדש אוטומטית." else
+                            "Mobile data was not automatically turned back on."
+                    }
+                }
+                "mobile_networks" -> {
+                    setRestriction(
+                        devicePolicyManager,
+                        adminComponent,
+                        UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                        keepMobileNetworkSettingsLocked(preferences.getBoolean("mobile_data", false), enabled),
+                    )
+                    preferences.edit().putBoolean("mobile_networks", enabled).apply()
                 }
                 "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
                 "screen_capture", "third_party_capture" -> {
@@ -654,7 +699,7 @@ private fun ManulApp(
                     setRestriction(devicePolicyManager, adminComponent, restriction, enabled)
                 }
             }
-            categoryProtectionError = null
+            categoryProtectionError = warning
             refreshProtections()
             check(protectionStates[protection.id] == enabled) {
                 if (hebrew) "מצב ההגבלה לא השתנה; ייתכן שמדיניות אחרת עדיין פעילה." else
@@ -670,7 +715,7 @@ private fun ManulApp(
         } catch (error: UnsupportedOperationException) {
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
         }
-        categoryProtectionError?.let {
+        categoryProtectionError?.takeIf { it != warning }?.let {
             app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $it")
         }
     }
@@ -1411,7 +1456,9 @@ private fun protectionIsActive(
     protection: Protection,
 ): Boolean {
     return when (protection.id) {
-        "mobile_data" -> false
+        "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
+            .getBoolean("mobile_data", false)
+        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager)
         "auto_rotate",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
         "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
@@ -1480,6 +1527,14 @@ private fun protectionIsActive(
             userManager.hasUserRestriction(restriction)
         } ?: false
     }
+}
+
+private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: DevicePolicyManager): Boolean {
+    val preferences = (context.applicationContext as ManulApplication).securePreferences
+    if (preferences.contains("mobile_networks")) return preferences.getBoolean("mobile_networks", false)
+    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return false
+    val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
+    return devicePolicyManager.getUserRestrictions(admin).getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false)
 }
 
 private fun setRestriction(
@@ -1971,20 +2026,17 @@ private fun ProtectionSettingRow(
     val description = if (hebrew) protection.descriptionHe else protection.description
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val controlAtStart = controlsOnRight == isRtl
-    val available = protection.id != "mobile_data"
     val control: @Composable () -> Unit = {
         if (checkboxMode) {
             Checkbox(
                 checked = enabled,
                 onCheckedChange = onToggle,
-                enabled = available,
                 modifier = Modifier.focusRing().focusable(),
             )
         } else {
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggle,
-                enabled = available,
                 modifier = Modifier.focusRing().focusable(),
             )
         }
@@ -2021,13 +2073,6 @@ private fun ProtectionSettingRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = if (enabled) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!available) {
-                Text(
-                    strings.mobileDataUnsupported,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
             if (allowedSsidCount != null && onManageAllowlist != null) {
                 Text(
                     strings.allowedSsidCount(allowedSsidCount),
@@ -2866,7 +2911,6 @@ private interface UiStrings {
     val deviceOwnerRequired: String
     val wifiDisableFailed: String
     val wifiAllowlistUnsupported: String
-    val mobileDataUnsupported: String
     val protectionApplyFailed: String
     val protectionNotSupported: String
     fun protectionCount(active: Int, total: Int): String
@@ -3025,7 +3069,6 @@ private object EnglishStrings : UiStrings {
     override val deviceOwnerRequired = "Set Manul as Device Owner before enabling this protection."
     override val wifiDisableFailed = "Android did not allow Manul to turn Wi-Fi off."
     override val wifiAllowlistUnsupported = "Wi-Fi allowlists require Android 13 or later."
-    override val mobileDataUnsupported = "Unavailable: Android does not expose a supported per-transport mobile-data lock to regular Device Owner apps."
     override val protectionApplyFailed = "Android could not apply this protection."
     override val protectionNotSupported = "This protection is not supported on this device."
     override fun protectionCount(active: Int, total: Int) = "Active: $active / $total"
@@ -3184,7 +3227,6 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val deviceOwnerRequired = "יש להגדיר את מנעול כבעל המכשיר לפני הפעלת ההגנה."
     override val wifiDisableFailed = "Android לא אפשר למנעול לכבות את ה-Wi-Fi."
     override val wifiAllowlistUnsupported = "רשימת רשתות Wi-Fi נתמכת ב-Android 13 ומעלה."
-    override val mobileDataUnsupported = "לא זמין: Android אינה מספקת לאפליקציית בעל מכשיר רגילה נעילה נתמכת של נתונים סלולריים בלבד."
     override val protectionApplyFailed = "Android לא הצליח להפעיל את ההגנה."
     override val protectionNotSupported = "ההגנה אינה נתמכת במכשיר הזה."
     override fun protectionCount(active: Int, total: Int) = "פעילות: $active / $total"

@@ -34,4 +34,11 @@ class WatchdogRulesTest {
         assertTrue(watchdogRequirements(values, 33).settings)
         assertFalse(watchdogRequirements(values, 35).settings)
     }
+
+    @Test
+    fun mobileDataFallbackRequiresSettingsService() {
+        val required = watchdogRequirements(mapOf("mobile_data" to true), 33)
+        assertTrue(watchdogNeedsSuspension(required, WatchdogRequirements(false, true, true)))
+        assertFalse(watchdogNeedsSuspension(required, WatchdogRequirements(true, false, false)))
+    }
 }

@@ -162,18 +162,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.6.3
+      - name: Publish v0.6.4
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.6.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.6.3 already exists; refusing to replace it."
+          if gh release view v0.6.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.6.4 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.6.3 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.6.4 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.6.3" \
-            --notes "Manul v0.6.3 (versionCode 15). Startup crash fixes and emulator launch verification. v0.6.2 used a temporary signing key; this APK cannot upgrade it in place. Device Owner users may need to remove ownership or factory reset before reinstalling, which can erase data. Includes app-release.apk.sha256."
+            --title "Manul v0.6.4" \
+            --notes "Manul v0.6.4 (versionCode 16). Mobile-data control is best effort and must be checked on the device; standard Device Owner privilege does not guarantee direct telephony control. The optional Accessibility watchdog requires Device Owner and a running foreground service, and does not automatically release suspended apps. API 30/33 emulator checks verify startup, not Device Owner enforcement. v0.6.2 used a temporary signing key and cannot be upgraded in place with this APK. Includes app-release.apk.sha256."
