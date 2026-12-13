@@ -167,17 +167,6 @@ fun StageFiveSettingsScreen(
                     }
                 }
 
-                private data class AccessibilityServiceStatus(
-                    val settings: Boolean,
-                    val whatsapp: Boolean,
-                    val media: Boolean,
-                )
-
-                private fun readServiceStatus(context: android.content.Context) = AccessibilityServiceStatus(
-                    settings = isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java),
-                    whatsapp = isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java),
-                    media = isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java),
-                )
             }
         }
         items(stageFiveGuardRules, key = { it.id }) { rule ->
@@ -208,6 +197,7 @@ fun StageFiveSettingsScreen(
                     )
                 }
             }
+
         }
         item {
             Text(if (hebrew) "מילות מפתח חסומות (נשמרות ומעובדות במכשיר בלבד)" else "Blocked keywords (stored and processed only on this device)", style = MaterialTheme.typography.titleMedium)
@@ -227,7 +217,21 @@ fun StageFiveSettingsScreen(
             }) {
                 Text(if (hebrew) "שמירת מילות מפתח" else "Save keywords")
             }
+
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
         }
     }
+
 }
+
+private data class AccessibilityServiceStatus(
+    val settings: Boolean,
+    val whatsapp: Boolean,
+    val media: Boolean,
+)
+
+private fun readServiceStatus(context: android.content.Context) = AccessibilityServiceStatus(
+    settings = isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java),
+    whatsapp = isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java),
+    media = isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java),
+)
