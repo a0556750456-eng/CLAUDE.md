@@ -11,8 +11,9 @@ adb logcat -d -s AndroidRuntime:E | tee "$RUNNER_TEMP/android-runtime.log" || fa
 if grep -q 'FATAL EXCEPTION' "$RUNNER_TEMP/android-runtime.log"; then
   failed=1
 fi
-if ! adb shell dumpsys activity activities | grep 'mResumedActivity:.*com.manul.lock/.MainActivity' >/dev/null; then
+if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.lock/\.MainActivity' >/dev/null; then
   echo "MainActivity is not resumed." >&2
+  adb shell dumpsys activity activities
   failed=1
 fi
 if (( failed )); then exit "$failed"; fi
@@ -21,7 +22,7 @@ echo "Clean launch passed; injecting a separate crash to verify the fallback."
 adb shell am crash com.manul.lock || exit 1
 fallback=0
 for attempt in {1..20}; do
-  if adb shell dumpsys activity activities | grep 'mResumedActivity:.*com.manul.lock/.CrashFallbackActivity' >/dev/null; then
+  if adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.lock/\.CrashFallbackActivity' >/dev/null; then
     fallback=1
     break
   fi
@@ -29,6 +30,7 @@ for attempt in {1..20}; do
 done
 if (( ! fallback )); then
   adb logcat -d -s AndroidRuntime:E ManulCrash:E
+  adb shell dumpsys activity activities
   echo "Crash fallback did not resume." >&2
   exit 1
 fi
