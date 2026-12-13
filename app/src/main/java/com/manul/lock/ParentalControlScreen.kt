@@ -1,0 +1,305 @@
+package com.manul.lock
+
+import android.content.Intent
+import android.content.SharedPreferences
+import android.provider.Settings
+import android.content.pm.PackageManager
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private data class ParentalApp(val packageName: String, val label: String)
+private data class ParentalRule(val id: String, val title: String, val titleHe: String)
+
+private val parentalSettingsRules = listOf(
+    ParentalRule("open", "Open", "פתיחה"),
+    ParentalRule("uninstall", "Uninstall", "הסרה"),
+    ParentalRule("disable", "Disable", "השבתה"),
+    ParentalRule("archive", "Archive", "העברה לארכיון"),
+    ParentalRule("force_stop", "Force Stop", "עצירה כפויה"),
+    ParentalRule("clear_data", "Clear Data", "מחיקת נתונים"),
+    ParentalRule("clear_cache", "Clear Cache", "מחיקת מטמון"),
+)
+
+@Composable
+fun ParentalControlScreen(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var apps by remember { mutableStateOf<List<ParentalApp>>(emptyList()) }
+    var search by remember { mutableStateOf("") }
+    var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
+    var mediaPackages by remember {
+        mutableStateOf(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet())
+    }
+    var whatsappFilter by remember {
+        mutableStateOf(preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
+    }
+    var serviceEnabled by remember { mutableStateOf(isParentalControlServiceEnabled(context)) }
+
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { loadParentalApps(context) }
+    }
+
+    val visibleApps = apps.filter {
+        it.label.contains(search, ignoreCase = true) || it.packageName.contains(search, ignoreCase = true)
+    }
+    val isRtl = hebrew
+    val controlAtStart = controlsOnRight == isRtl
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+                Text(
+                    if (hebrew) "בקרת הורים" else "Parental Controls",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hebrew) {
+                            if (serviceEnabled) "שירות הנגישות של מנעול פעיל." else "יש להפעיל את שירות הנגישות בהגדרות Android."
+                        } else {
+                            if (serviceEnabled) "Manul's Accessibility Service is enabled." else "Enable Manul's Accessibility Service in Android Settings."
+                        },
+                        color = if (serviceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (hebrew) {
+                            "השירות קורא אירועי נגישות רק כדי לאכוף את הכללים שבחרתם. התוכן נשאר במכשיר ואינו נשמר או נשלח."
+                        } else {
+                            "The service reads accessibility events only to enforce rules you choose. Content stays on-device and is not stored or sent."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open Accessibility Settings")
+                    }
+                }
+            }
+        }
+        item {
+            ParentalSwitch(
+                title = if (hebrew) "חסימת עדכונים וערוצים ב-WhatsApp" else "Block WhatsApp Updates and Channels",
+                description = if (hebrew) {
+                    "ב-WhatsApp וב-WhatsApp Business, מעבר לסטטוס או לערוצים יחזיר לצ'אטים."
+                } else {
+                    "In WhatsApp and WhatsApp Business, opening Status or Channels returns to Chats."
+                },
+                checked = whatsappFilter,
+                checkboxMode = checkboxMode,
+                controlAtStart = controlAtStart,
+                onCheckedChange = {
+                    whatsappFilter = it
+                    preferences.edit().putBoolean(ParentalControlPreferences.WHATSAPP_FILTER, it).apply()
+                },
+            )
+        }
+        item {
+            Text(
+                if (hebrew) "הגנה לפי אפליקציה" else "Per-app protection",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                if (hebrew) {
+                    "הפעילו כלל לכל אפליקציה ובחרו בנפרד אילו פעולות ניהול או סוגי מדיה לחסום. כל הכללים כבויים כברירת מחדל."
+                } else {
+                    "Enable rules per app and choose which management actions or media types to block. All rules are OFF by default."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
+                singleLine = true,
+            )
+        }
+        items(visibleApps, key = { it.packageName }) { app ->
+            val activeSettings = enabledSettings[app.packageName].orEmpty()
+            val mediaBlocked = app.packageName in mediaPackages
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(app.label, style = MaterialTheme.typography.titleMedium)
+                    Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ParentalSwitch(
+                        title = if (hebrew) "הגנה על פעולות ניהול" else "Protect management actions",
+                        description = if (hebrew) "חסימת פעולות נבחרות במסך פרטי האפליקציה." else "Block selected actions on this app's App Info screen.",
+                        checked = activeSettings.isNotEmpty(),
+                        checkboxMode = checkboxMode,
+                        controlAtStart = controlAtStart,
+                        onCheckedChange = { enabled ->
+                            val next = if (enabled) {
+                                activeSettings.ifEmpty { setOf("uninstall") }
+                            } else {
+                                emptySet()
+                            }
+                            enabledSettings = enabledSettings + (app.packageName to next)
+                            saveSettingsRules(preferences, enabledSettings)
+                        },
+                    )
+                    if (activeSettings.isNotEmpty()) {
+                        parentalSettingsRules.forEach { rule ->
+                            ParentalSwitch(
+                                title = if (hebrew) rule.titleHe else rule.title,
+                                description = null,
+                                checked = rule.id in activeSettings,
+                                checkboxMode = checkboxMode,
+                                controlAtStart = controlAtStart,
+                                onCheckedChange = { enabled ->
+                                    val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
+                                    enabledSettings = enabledSettings + (app.packageName to next)
+                                    saveSettingsRules(preferences, enabledSettings)
+                                },
+                            )
+                        }
+                    }
+                    ParentalSwitch(
+                        title = if (hebrew) "חסימת WebView ונגן וידאו מלא" else "Block WebViews and full-screen video",
+                        description = if (hebrew) {
+                            "בעת זיהוי WebView או נגן וידאו במסך מלא, מנעול יחזור לאחור."
+                        } else {
+                            "Manul navigates back when it detects a WebView or full-screen video player."
+                        },
+                        checked = mediaBlocked,
+                        checkboxMode = checkboxMode,
+                        controlAtStart = controlAtStart,
+                        onCheckedChange = { enabled ->
+                            mediaPackages = if (enabled) mediaPackages + app.packageName else mediaPackages - app.packageName
+                            preferences.edit().putStringSet(
+                                ParentalControlPreferences.MEDIA_PACKAGES,
+                                mediaPackages.toSet(),
+                            ).apply()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(context, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                serviceEnabled = isParentalControlServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+}
+
+@Composable
+private fun ParentalSwitch(
+    title: String,
+    description: String?,
+    checked: Boolean,
+    checkboxMode: Boolean,
+    controlAtStart: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (controlAtStart) ParentalControl(checked, checkboxMode, onCheckedChange)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (!controlAtStart) ParentalControl(checked, checkboxMode, onCheckedChange)
+    }
+}
+
+@Composable
+private fun ParentalControl(
+    checked: Boolean,
+    checkboxMode: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    if (checkboxMode) {
+        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+    } else {
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun loadSettingsRules(preferences: SharedPreferences): Map<String, Set<String>> {
+    val result = mutableMapOf<String, MutableSet<String>>()
+    ParentalControlPreferences.settingsActions.forEach { action ->
+        preferences.getStringSet(ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet())
+            .orEmpty()
+            .forEach { packageName -> result.getOrPut(packageName) { mutableSetOf() }.add(action) }
+    }
+    return result.mapValues { it.value.toSet() }
+}
+
+private fun saveSettingsRules(preferences: SharedPreferences, rules: Map<String, Set<String>>) {
+    preferences.edit().apply {
+        ParentalControlPreferences.settingsActions.forEach { action ->
+            putStringSet(
+                ParentalControlPreferences.SETTINGS_PREFIX + action,
+                rules.filterValues { action in it }.keys,
+            )
+        }
+    }.apply()
+}
+
+private fun loadParentalApps(context: Context): List<ParentalApp> =
+    context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+        .asSequence()
+        .filter { it.packageName != context.packageName }
+        .map { info -> ParentalApp(info.packageName, context.packageManager.getApplicationLabel(info).toString()) }
+        .sortedBy { it.label.lowercase() }
+        .toList()

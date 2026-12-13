@@ -1,6 +1,8 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Stage 4 (`0.4.0`, version code 7) provides a Hebrew-first RTL Compose interface, the existing six enforceable Category 1 Device Owner network and hardware restrictions, a Wi-Fi SSID allowlist, live protection counters, favorites, setup checks, GitHub self-updates, Room-backed error/event logs, a consent-based NetFree certificate manager, and an Android Enterprise app catalog.
+Manul is an Android device-management app. Stage 5 (`0.4.1`, version code 8) provides a Hebrew-first RTL Compose interface, Device Owner network and hardware restrictions, opt-in per-app parental controls, setup checks, GitHub self-updates, Room-backed error/event logs, a consent-based NetFree certificate manager, and an Android Enterprise app catalog.
+
+Parental Controls require explicitly enabling Manul's Accessibility Service in Android Settings. All rules start OFF. Parents can choose App Info actions to block per app, redirect WhatsApp and WhatsApp Business Updates/Status/Channels to Chats, and block WebViews or full-screen video in selected apps. Accessibility events are evaluated on-device only; content is not logged or transmitted.
 
 Category 1 protections and favorites start OFF. Enabling restrictions requires Manul to be Device Owner. The Wi-Fi SSID allowlist requires Android 13 or later. The mobile-data-only control is shown as unavailable because Android's public Device Owner APIs do not allow a regular app to disable cellular data while retaining Wi-Fi. A VPN implementation would need a full Wi-Fi traffic-forwarding tunnel; dropping packets would also break Wi-Fi internet.
 
@@ -33,6 +35,6 @@ The `יומן תקלות (Logs)` screen stores crash and app-event records in Ro
 
 The NetFree manager checks the `api.internal.netfree.link/user/0` endpoint and the Android CA store. It downloads the CA over HTTPS first (same-host HTTP fallback), validates the X.509 subject, and requires either Android's certificate-install confirmation or a separate explicit confirmation before a Device Owner calls `installCaCert`. The app catalog searches installed user and system apps, marks suspended/uninstall-blocked status, and exposes those actions only to a Device Owner or Profile Owner. APK installs use PackageInstaller with system user confirmation.
 
-Cleartext HTTP is allowed only for `netfree.link` and `api.internal.netfree.link`; all other hosts require TLS. GitHub Actions creates a temporary signing key for each build and publishes the v0.4.0 APK as a GitHub Release. Because the key is temporary, this release cannot update an APK signed by an earlier release; uninstall the previous build before installing it.
+Cleartext HTTP is allowed only for `netfree.link` and `api.internal.netfree.link`; all other hosts require TLS. GitHub Actions creates a temporary signing key for each build and publishes the v0.4.1 APK as a GitHub Release. Because the key is temporary, this release cannot update an APK signed by an earlier release; uninstall the previous build before installing it.
 
 On Android 11+, Wireless ADB setup discovers pairing and connection services with NSD and accepts the six-digit pairing code through a notification reply. Android 8–10 users can copy the USB ADB command. The Device Owner flow sends only the fixed `dpm set-device-owner` command and remains unavailable until AccountManager reports no visible Google accounts, the user confirms the system account list is clear, and they explicitly consent to the uninstall-protection consequences.

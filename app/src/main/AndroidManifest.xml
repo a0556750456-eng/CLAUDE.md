@@ -51,5 +51,19 @@
         <receiver
             android:name=".WirelessAdbPairReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".ParentalControlAccessibilityService"
+            android:description="@string/parental_accessibility_description"
+            android:exported="true"
+            android:label="@string/parental_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/parental_control_accessibility_service" />
+        </service>
     </application>
 </manifest>
