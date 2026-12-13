@@ -1,6 +1,6 @@
 # Manul (מנעול) — Build Status
 
-## Stage 6 (`v0.4.2`, versionCode 9)
+## Stage 6 (`v0.4.3`, versionCode 10)
 - Uses Android Gradle Plugin, Kotlin 2.0, Jetpack Compose, Material 3, Room/KSP, and EncryptedSharedPreferences.
 - Hebrew and RTL are enabled on first launch. Switches are the default control; the Info sheet can enable checkboxes and choose the physical side for controls.
 - AMOLED dark mode explicitly uses light foreground colors for backgrounds, surfaces, and surface variants.
@@ -15,11 +15,13 @@
 - The mobile-data-only row is intentionally unavailable: Android's public Device Owner APIs do not expose a supported way for a regular app to disable cellular data while retaining Wi-Fi. A local VPN would also intercept Wi-Fi traffic and require a full forwarding tunnel to preserve it, so the app does not claim that a packet drop filter provides this behavior.
 - The Category 1 home badge and protection ring display the live count of active supported policies. Each control has a persistent favorite star, and the Favorites screen lists starred controls. The Wi-Fi allowlist has a separate management screen for adding and removing SSIDs; an empty active list blocks all Wi-Fi networks.
 - The NetFree Certificate Manager checks `http://netfree.link/` reachability and AndroidCAStore, allows redirects only to `netfree.link` subdomains, and presents HTTPS and direct HTTP certificate downloads as separate user actions. It validates the X.509 certificate subject and validity, then requires Android's certificate confirmation or a separate explicit Device Owner confirmation before installation.
-- The App Catalog searches installed user and system packages, displays active suspended/uninstall-blocked indicators, and exposes per-app suspend/uninstall controls only while Manul is Device Owner or Profile Owner. APKs are installed through PackageInstaller with system confirmation.
-- Parental Controls are opt-in and require the user to enable Manul's AccessibilityService in Android Settings. Individual rules default OFF: per-app App Info actions (Open, Uninstall, Disable, Archive, Force Stop, Clear Data, Clear Cache), WhatsApp and WhatsApp Business Updates/Status/Channels redirection to Chats, and per-app WebView/video blocking. Accessibility events are evaluated locally, not logged or transmitted; rules are stored in encrypted preferences.
+- The App Catalog searches launcher, user, system, all, or protected applications in compact rows with per-app management in dialogs. Hide, suspend, and uninstall-block controls are labeled as Device Owner-only. APKs are installed through PackageInstaller with system confirmation.
+- Parental Controls are opt-in and require the user to enable Manul's AccessibilityService in Android Settings. Individual rules default OFF: per-app App Info actions (Open, Uninstall, Disable, Archive, Force Stop, Clear Data, Clear Cache), WhatsApp and WhatsApp Business Updates/Status/Channels redirection to Chats, and per-app WebView/video blocking. The App Info guard recognizes Hebrew/English button labels and resource IDs across Android Settings/package-installer screens and responds to window-state, content-change, and click events. Accessibility events are evaluated locally, not logged or transmitted; rules are stored in encrypted preferences.
+- The Quick Protection wizard requests Accessibility, local VPN consent, overlay, and standard Device Admin through Android system consent screens. These permissions do not grant Device Owner; requesting VPN consent does not start a VPN or route traffic.
+- The factory-reset QR screen downloads the current stable APK, computes its SHA-256 checksum, and generates Android Enterprise provisioning QR data for managed-device setup.
 - Build with `./gradlew assembleRelease`; release signing credentials are supplied outside the repository. The signed artifact is `builds/app-release.apk`.
 
 ## Release workflow
-GitHub Actions builds and verifies the APK on pushes and pull requests. A push to `main` publishes Release `v0.4.2` and attaches `app-release.apk`. The workflow generates a temporary keystore for each build; that APK cannot update an install signed with another key or receive future in-place updates.
+GitHub Actions builds and verifies the APK on pushes and pull requests. A push to `main` publishes Release `v0.4.3` and attaches `app-release.apk` plus its URL-safe SHA-256 checksum. The workflow generates a temporary keystore for each build; that APK cannot update an install signed with another key or receive future in-place updates.
 
 Never commit signing keys or passwords. Device Owner silent installation requires an authorized Device Owner and Android support; otherwise Android requires user confirmation. Wi-Fi SSID policies require Android 13 or later. Wi-Fi toggles may be restricted by Android version or the device manufacturer; failures are surfaced in the app.

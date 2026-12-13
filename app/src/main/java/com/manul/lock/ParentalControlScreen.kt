@@ -5,21 +5,34 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import android.content.pm.PackageManager
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,12 +42,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class ParentalApp(val packageName: String, val label: String)
+private data class ParentalApp(
+    val packageName: String,
+    val label: String,
+    val system: Boolean,
+    val launcher: Boolean,
+)
 private data class ParentalRule(val id: String, val title: String, val titleHe: String)
+private enum class ParentalAppFilter { LAUNCHER, USER, SYSTEM, ALL, PROTECTED }
 
 private val parentalSettingsRules = listOf(
     ParentalRule("open", "Open", "פתיחה"),
@@ -58,6 +79,8 @@ fun ParentalControlScreen(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var apps by remember { mutableStateOf<List<ParentalApp>>(emptyList()) }
     var search by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(ParentalAppFilter.LAUNCHER) }
+    var selectedApp by remember { mutableStateOf<ParentalApp?>(null) }
     var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
     var mediaPackages by remember {
         mutableStateOf(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet())
@@ -71,8 +94,20 @@ fun ParentalControlScreen(
         apps = withContext(Dispatchers.IO) { loadParentalApps(context) }
     }
 
-    val visibleApps = apps.filter {
-        it.label.contains(search, ignoreCase = true) || it.packageName.contains(search, ignoreCase = true)
+    val visibleApps = apps.filter { app ->
+        val hasRules = enabledSettings[app.packageName].orEmpty().isNotEmpty() ||
+            app.packageName in mediaPackages
+        val matchesFilter = when (filter) {
+            ParentalAppFilter.LAUNCHER -> app.launcher
+            ParentalAppFilter.USER -> !app.system
+            ParentalAppFilter.SYSTEM -> app.system
+            ParentalAppFilter.ALL -> true
+            ParentalAppFilter.PROTECTED -> hasRules
+        }
+        matchesFilter && (
+            app.label.contains(search, ignoreCase = true) ||
+                app.packageName.contains(search, ignoreCase = true)
+            )
     }
     val isRtl = hebrew
     val controlAtStart = controlsOnRight == isRtl
@@ -90,7 +125,7 @@ fun ParentalControlScreen(
                 )
             }
         }
-        item {
+        if (!serviceEnabled) item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(
                     Modifier.fillMaxWidth().padding(14.dp),
@@ -161,56 +196,132 @@ fun ParentalControlScreen(
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
                 singleLine = true,
             )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ParentalAppFilter.entries.forEach { option ->
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        label = {
+                            Text(
+                                when (option) {
+                                    ParentalAppFilter.LAUNCHER -> if (hebrew) "מסך הבית" else "Launcher"
+                                    ParentalAppFilter.USER -> if (hebrew) "מותקנות" else "User"
+                                    ParentalAppFilter.SYSTEM -> if (hebrew) "מערכת" else "System"
+                                    ParentalAppFilter.ALL -> if (hebrew) "הכל" else "All"
+                                    ParentalAppFilter.PROTECTED -> if (hebrew) "מוגנות" else "Protected"
+                                },
+                            )
+                        },
+                    )
+                }
+            }
         }
         items(visibleApps, key = { it.packageName }) { app ->
             val activeSettings = enabledSettings[app.packageName].orEmpty()
             val mediaBlocked = app.packageName in mediaPackages
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            val icon = remember(app.packageName) {
+                try {
+                    context.packageManager.getApplicationIcon(app.packageName).toBitmap().asImageBitmap()
+                } catch (_: PackageManager.NameNotFoundException) {
+                    null
+                }
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (icon != null) {
+                        Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
+                    } else {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        Text(
+                            app.packageName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    if (activeSettings.isNotEmpty() || mediaBlocked) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Text(
+                                if (hebrew) "מוגנת" else "Protected",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedApp?.let { app ->
+        val activeSettings = enabledSettings[app.packageName].orEmpty()
+        val mediaBlocked = app.packageName in mediaPackages
+        AlertDialog(
+            onDismissRequest = { selectedApp = null },
+            title = { Text(app.label, maxLines = 1) },
+            text = {
                 Column(
-                    Modifier.fillMaxWidth().padding(14.dp),
+                    Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(app.label, style = MaterialTheme.typography.titleMedium)
-                    Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        app.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     ParentalSwitch(
                         title = if (hebrew) "הגנה על פעולות ניהול" else "Protect management actions",
-                        description = if (hebrew) "חסימת פעולות נבחרות במסך פרטי האפליקציה." else "Block selected actions on this app's App Info screen.",
+                        description = null,
                         checked = activeSettings.isNotEmpty(),
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
                         onCheckedChange = { enabled ->
-                            val next = if (enabled) {
-                                activeSettings.ifEmpty { setOf("uninstall") }
-                            } else {
-                                emptySet()
-                            }
+                            val next = if (enabled) activeSettings.ifEmpty { setOf("uninstall") } else emptySet()
                             enabledSettings = enabledSettings + (app.packageName to next)
                             saveSettingsRules(preferences, enabledSettings)
                         },
                     )
-                    if (activeSettings.isNotEmpty()) {
-                        parentalSettingsRules.forEach { rule ->
-                            ParentalSwitch(
-                                title = if (hebrew) rule.titleHe else rule.title,
-                                description = null,
-                                checked = rule.id in activeSettings,
-                                checkboxMode = checkboxMode,
-                                controlAtStart = controlAtStart,
-                                onCheckedChange = { enabled ->
-                                    val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
-                                    enabledSettings = enabledSettings + (app.packageName to next)
-                                    saveSettingsRules(preferences, enabledSettings)
-                                },
-                            )
-                        }
+                    parentalSettingsRules.forEach { rule ->
+                        ParentalSwitch(
+                            title = if (hebrew) rule.titleHe else rule.title,
+                            description = null,
+                            checked = rule.id in activeSettings,
+                            checkboxMode = checkboxMode,
+                            controlAtStart = controlAtStart,
+                            onCheckedChange = { enabled ->
+                                val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
+                                enabledSettings = enabledSettings + (app.packageName to next)
+                                saveSettingsRules(preferences, enabledSettings)
+                            },
+                        )
                     }
                     ParentalSwitch(
                         title = if (hebrew) "חסימת WebView ונגן וידאו מלא" else "Block WebViews and full-screen video",
-                        description = if (hebrew) {
-                            "בעת זיהוי WebView או נגן וידאו במסך מלא, מנעול יחזור לאחור."
-                        } else {
-                            "Manul navigates back when it detects a WebView or full-screen video player."
-                        },
+                        description = null,
                         checked = mediaBlocked,
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
@@ -223,8 +334,13 @@ fun ParentalControlScreen(
                         },
                     )
                 }
-            }
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedApp = null }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
     }
 
     androidx.compose.runtime.DisposableEffect(context, lifecycleOwner) {
@@ -297,10 +413,23 @@ private fun saveSettingsRules(preferences: SharedPreferences, rules: Map<String,
     }.apply()
 }
 
-private fun loadParentalApps(context: Context): List<ParentalApp> =
-    context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+private fun loadParentalApps(context: Context): List<ParentalApp> {
+    val packageManager = context.packageManager
+    val launchablePackages = packageManager.queryIntentActivities(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+        PackageManager.MATCH_ALL,
+    ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+    return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
         .asSequence()
         .filter { it.packageName != context.packageName }
-        .map { info -> ParentalApp(info.packageName, context.packageManager.getApplicationLabel(info).toString()) }
+        .map { info ->
+            ParentalApp(
+                packageName = info.packageName,
+                label = packageManager.getApplicationLabel(info).toString(),
+                system = info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                launcher = info.packageName in launchablePackages,
+            )
+        }
         .sortedBy { it.label.lowercase() }
         .toList()
+}
