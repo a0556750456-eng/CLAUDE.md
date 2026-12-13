@@ -211,7 +211,7 @@ private val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
     systemRestriction("nfc", "Block NFC", "חסימת NFC", "Android 15+: disable the NFC radio. Earlier versions: block Beam and use a best-effort Settings guard; NFC itself can remain active.", "ב-Android 15 ומעלה מכבה את רכיב ה-NFC. בגרסאות קודמות נחסמים Beam ומסכי הגדרות כמיטב יכולתם; NFC עשוי להישאר פעיל.", UserManager.DISALLOW_OUTGOING_BEAM),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
-    Protection("microphone", "Block microphone", "Deny microphone permission for installed apps through Device Owner policy.", "חסימת מיקרופון", "שלילת הרשאת המיקרופון לאפליקציות מותקנות באמצעות מדיניות בעל מכשיר."),
+    systemRestriction("microphone", "Mute microphone", "השתקת מיקרופון", "Mute the microphone globally through Device Owner policy; this can also affect calls.", "משתיקה את המיקרופון בכל המכשיר באמצעות מדיניות בעל מכשיר; עשויה להשפיע גם על שיחות.", UserManager.DISALLOW_UNMUTE_MICROPHONE),
     systemRestriction("auto_rotate", "Lock auto-rotate", "נעילת סיבוב אוטומטי", "Disable automatic screen rotation through system settings.", "משבית סיבוב מסך אוטומטי דרך הגדרות המערכת.", "no_rotate"),
     systemRestriction("airplane", "Lock airplane mode", "נעילת מצב טיסה", "Prevent enabling or changing airplane mode.", "מונעת הפעלה ושינוי של מצב טיסה.", "no_airplane_mode"),
     systemRestriction("bluetooth_sharing", "Block Bluetooth sharing", "חסימת שיתוף Bluetooth", "Prevent sharing files over Bluetooth; other sharing methods may remain available.", "מונעת שיתוף קבצים באמצעות Bluetooth; שיטות שיתוף אחרות עשויות להישאר זמינות.", UserManager.DISALLOW_BLUETOOTH_SHARING),
@@ -520,29 +520,6 @@ private fun ManulApp(
                         .putBoolean("screen_capture", updated.screen)
                         .putBoolean("third_party_capture", updated.thirdParty)
                         .apply()
-                }
-                "microphone" -> {
-                    val packageManager = context.packageManager
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val grantState = if (enabled) {
-                            DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED
-                        } else {
-                            DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT
-                        }
-                        packageManager.getInstalledApplications(PackageManager.GET_META_DATA).forEach { info ->
-                            runCatching {
-                                devicePolicyManager.setPermissionGrantState(
-                                    adminComponent,
-                                    info.packageName,
-                                    android.Manifest.permission.RECORD_AUDIO,
-                                    grantState,
-                                )
-                            }
-                        }
-                        preferences.edit().putBoolean("microphone", enabled).apply()
-                    } else {
-                        throw UnsupportedOperationException("Microphone permission policy requires Android 6.")
-                    }
                 }
                 "nfc" -> {
                     if (enabled && Build.VERSION.SDK_INT < 35 &&
@@ -1410,7 +1387,7 @@ private fun protectionIsActive(
 ): Boolean {
     return when (protection.id) {
         "mobile_data" -> false
-        "microphone", "auto_rotate", "incoming_calls",
+        "auto_rotate", "incoming_calls",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
         "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
         "lockscreen_notifications", "system_errors", "vpn", "private_dns",
@@ -1851,6 +1828,15 @@ private fun DevicePolicyScreen(
                 Text(
                     if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
                         "The Accessibility service is off; the partial NFC settings guard is unavailable.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (protection.id == "microphone" &&
+                (context.applicationContext as ManulApplication).securePreferences.getBoolean("microphone", false)
+            ) {
+                Text(
+                    if (hebrew) "גרסה קודמת ייתכן שחסמה הרשאות מיקרופון לאפליקציות בנפרד; שינוי מתג זה אינו משחזר אותן." else
+                        "A previous version may have denied microphone permissions individually; this switch does not restore them.",
                     color = MaterialTheme.colorScheme.error,
                 )
             }
