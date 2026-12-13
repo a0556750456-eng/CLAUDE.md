@@ -12,16 +12,20 @@ import android.widget.ImageView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,9 +49,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -60,9 +67,9 @@ private data class ManagedApp(
     val label: String,
     val system: Boolean,
     val launcher: Boolean,
-    val hidden: Boolean?,
     val suspended: Boolean?,
     val uninstallBlocked: Boolean?,
+    val hidden: Boolean,
 )
 
 private enum class AppFilter { LAUNCHER, USER, SYSTEM, ALL, PROTECTED }
@@ -81,6 +88,9 @@ fun AppCatalogScreen(
     var apps by remember { mutableStateOf<List<ManagedApp>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(AppFilter.LAUNCHER) }
+    var selectedApp by remember { mutableStateOf<ManagedApp?>(null) }
+    var showOwnerWarning by remember { mutableStateOf(false) }
+    var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var selectedApp by remember { mutableStateOf<ManagedApp?>(null) }
@@ -119,6 +129,15 @@ fun AppCatalogScreen(
     }
 
     fun refreshApps() {
+        parentalProtectedPackages = buildSet {
+            addAll(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty())
+            ParentalControlPreferences.settingsActions.forEach { action ->
+                addAll(
+                    preferences.getStringSet(ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet())
+                        .orEmpty(),
+                )
+            }
+        }
         scope.launch {
             try {
                 apps = withContext(Dispatchers.IO) {
@@ -126,6 +145,24 @@ fun AppCatalogScreen(
                 }
             } catch (error: Exception) {
                 status = error.localizedMessage ?: strings.refreshFailed
+            }
+        }
+    }
+    fun performAppAction(packageName: String, action: suspend () -> Unit) {
+        scope.launch {
+            busy = true
+            try {
+                action()
+                status = strings.updated
+                val refreshedApps = withContext(Dispatchers.IO) {
+                    loadManagedApps(context, devicePolicyManager, adminComponent, owner)
+                }
+                apps = refreshedApps
+                selectedApp = refreshedApps.firstOrNull { it.packageName == packageName }
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: strings.actionFailed
+            } finally {
+                busy = false
             }
         }
     }
@@ -141,11 +178,11 @@ fun AppCatalogScreen(
     val filteredApps = apps.filter { app ->
         val matchesFilter = when (filter) {
             AppFilter.LAUNCHER -> app.launcher
+            AppFilter.ALL -> true
             AppFilter.USER -> !app.system
             AppFilter.SYSTEM -> app.system
-            AppFilter.ALL -> true
             AppFilter.PROTECTED ->
-                app.hidden == true || app.suspended == true || app.uninstallBlocked == true ||
+                app.suspended == true || app.uninstallBlocked == true || app.hidden ||
                     app.packageName in parentalProtectedPackages
         }
         matchesFilter && (
@@ -153,14 +190,10 @@ fun AppCatalogScreen(
                 app.packageName.contains(query, ignoreCase = true)
             )
     }
-    val activeRestrictions = filteredApps.count { app ->
-        app.packageName in parentalProtectedPackages ||
-            app.hidden == true || app.suspended == true || app.uninstallBlocked == true
-    }
-    val activePolicies = filteredApps.sumOf { app ->
-        (if (app.hidden == true) 1 else 0) +
-            (if (app.suspended == true) 1 else 0) +
-            (if (app.uninstallBlocked == true) 1 else 0)
+    val activeRestrictions = filteredApps.sumOf { app ->
+        (if (app.suspended == true) 1 else 0) +
+            (if (app.uninstallBlocked == true) 1 else 0) +
+            (if (app.hidden) 1 else 0)
     }
     fun setSuspended(app: ManagedApp, suspended: Boolean) {
         if (!owner) {
@@ -244,7 +277,7 @@ fun AppCatalogScreen(
                     singleLine = true,
                 )
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AppFilter.values().forEach { option ->
@@ -254,11 +287,11 @@ fun AppCatalogScreen(
                             label = {
                                 Text(
                                     when (option) {
+                                        AppFilter.LAUNCHER -> if (hebrew) "מסך הבית" else "Launcher"
                                         AppFilter.ALL -> strings.all
                                         AppFilter.USER -> strings.user
                                         AppFilter.SYSTEM -> strings.system
-                                        AppFilter.LAUNCHER -> strings.launcher
-                                        AppFilter.PROTECTED -> strings.protected
+                                        AppFilter.PROTECTED -> if (hebrew) "מוגנות" else "Protected"
                                     },
                                 )
                             },
@@ -272,81 +305,163 @@ fun AppCatalogScreen(
             }
         }
         items(filteredApps, key = { it.packageName }) { app ->
-            CompactManagedAppRow(
-                app,
-                context,
-                strings.protected,
-                app.packageName in parentalProtectedPackages ||
-                    app.hidden == true || app.suspended == true || app.uninstallBlocked == true,
-            ) { selectedApp = app }
+            val icon = remember(app.packageName) {
+                try {
+                    context.packageManager.getApplicationIcon(app.packageName).toBitmap().asImageBitmap()
+                } catch (_: PackageManager.NameNotFoundException) {
+                    null
+                }
+            }
+            val active = app.suspended == true || app.uninstallBlocked == true || app.hidden ||
+                app.packageName in parentalProtectedPackages
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (icon != null) {
+                        Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
+                    } else {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        Text(
+                            app.packageName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
+                }
+            }
         }
     }
+
     selectedApp?.let { app ->
         AlertDialog(
             onDismissRequest = { selectedApp = null },
-            title = { Text(app.label) },
+            title = { Text(app.label, maxLines = 1) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-                    StatusBadge(strings.deviceOwnerOnly)
-                    OwnerManagedSwitch(
-                        strings.hideApp,
-                        app.hidden == true,
-                        owner && app.hidden != null && app.packageName != context.packageName,
-                        strings.deviceOwnerOnly,
-                    ) { setHidden(app, it) }
-                    OwnerManagedSwitch(
-                        strings.suspend,
-                        app.suspended == true,
-                        owner && app.suspended != null && app.packageName != context.packageName,
-                        strings.deviceOwnerOnly,
-                    ) { setSuspended(app, it) }
-                    OwnerManagedSwitch(
-                        strings.blockUninstall,
-                        app.uninstallBlocked == true,
-                        owner && app.uninstallBlocked != null,
-                        strings.deviceOwnerOnly,
-                    ) { setUninstallBlocked(app, it) }
-                    if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        app.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (hebrew) "המתגים האלה דורשים הרשאת Device Owner." else "These controls require Device Owner privileges.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (!app.system) {
+                        Text(
+                            if (hebrew) "חסימת הסרה זו מיועדת לאפליקציות מערכת." else "System uninstall block applies only to system apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    HorizontalAppSwitch(
+                        label = "${strings.hideApp} · ${strings.requiresDeviceOwner}",
+                        checked = app.hidden,
+                        enabled = !busy && app.packageName != context.packageName,
+                        onCheckedChange = { hidden ->
+                            if (!owner) {
+                                showOwnerWarning = true
+                            } else {
+                                performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        val updated = devicePolicyManager.setApplicationHidden(
+                                            adminComponent,
+                                            app.packageName,
+                                            hidden,
+                                        )
+                                        if (!updated) throw IllegalStateException(strings.actionFailed)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    HorizontalAppSwitch(
+                        label = "${strings.suspend} · ${strings.requiresDeviceOwner}",
+                        checked = app.suspended == true,
+                        enabled = !busy && app.packageName != context.packageName,
+                        onCheckedChange = { suspended ->
+                            if (!owner) {
+                                showOwnerWarning = true
+                            } else {
+                                performAppAction(app.packageName) {
+                                    val rejected = withContext(Dispatchers.IO) {
+                                        devicePolicyManager.setPackagesSuspended(
+                                            adminComponent,
+                                            arrayOf(app.packageName),
+                                            suspended,
+                                        )
+                                    }
+                                    if (rejected.isNotEmpty()) {
+                                        throw IllegalStateException(strings.rejected(rejected.joinToString()))
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    HorizontalAppSwitch(
+                        label = "${strings.blockUninstall} · ${strings.requiresDeviceOwner}",
+                        checked = app.uninstallBlocked == true,
+                        enabled = !busy && app.packageName != context.packageName && app.system,
+                        onCheckedChange = { blocked ->
+                            if (!owner) {
+                                showOwnerWarning = true
+                            } else {
+                                performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        devicePolicyManager.setUninstallBlocked(
+                                            adminComponent,
+                                            app.packageName,
+                                            blocked,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
                 }
             },
-            confirmButton = { TextButton(onClick = { selectedApp = null }) { Text(strings.close) } },
+            confirmButton = {
+                TextButton(onClick = { selectedApp = null }) { Text(strings.close) }
+            },
         )
     }
-}
 
-@Composable
-private fun CompactManagedAppRow(
-    app: ManagedApp,
-    context: Context,
-    protectedLabel: String,
-    protected: Boolean,
-    onClick: () -> Unit,
-) {
-    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AndroidView(
-                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
-                update = { image -> image.setImageDrawable(runCatching {
-                    context.packageManager.getApplicationIcon(app.packageName)
-                }.getOrNull()) },
-                modifier = Modifier.size(38.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(app.label, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
+    if (showOwnerWarning) {
+        AlertDialog(
+            onDismissRequest = { showOwnerWarning = false },
+            title = { Text(strings.requiresDeviceOwner) },
+            text = {
                 Text(
-                    app.packageName,
-                    maxLines = 1,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (hebrew) {
+                        "הפעולה דורשת הרשאת Device Owner. אפשר להפעיל בקרות רגילות בלי ADB, אך Android אינו מאפשר לקבל הרשאת בעל מכשיר מתוך האפליקציה."
+                    } else {
+                        "This action requires Device Owner privileges. Standard controls can be enabled without ADB, but Android does not allow an app to grant itself Device Owner."
+                    },
                 )
-            }
-            if (protected) StatusBadge(protectedLabel)
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOwnerWarning = false }) { Text(strings.close) }
+            },
+        )
     }
 }
 
@@ -375,6 +490,7 @@ private fun OwnerManagedSwitch(
         )
         if (!enabled) TextButton(onClick = { onCheckedChange(!checked) }) { Text(ownerLabel) }
     }
+
 }
 
 @Composable
@@ -394,8 +510,9 @@ private fun loadManagedApps(
     owner: Boolean,
 ): List<ManagedApp> {
     val packageManager = context.packageManager
-    val launcherPackages = packageManager.queryIntentActivities(
-        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+    val launchablePackages = packageManager.queryIntentActivities(
+        android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
     return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -407,14 +524,15 @@ private fun loadManagedApps(
             } else {
                 false
             }
+            val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
             ManagedApp(
                 packageName = packageName,
                 label = packageManager.getApplicationLabel(info).toString(),
                 system = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
-                launcher = packageName in launcherPackages,
-                hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false,
+                launcher = packageName in launchablePackages,
                 suspended = suspended,
                 uninstallBlocked = uninstallBlocked,
+                hidden = hidden,
             )
         }
         .sortedBy { it.label.lowercase() }
@@ -441,6 +559,9 @@ private data class CatalogLanguage(
     val noRestrictions: String,
     val suspend: String,
     val blockUninstall: String,
+    val hideApp: String,
+    val requiresDeviceOwner: String,
+    val close: String,
     val actionFailed: String,
     val refreshFailed: String,
     val statusUnavailable: String,
@@ -461,21 +582,21 @@ private object CatalogStrings {
         subtitle = "Installed apps and their current management status.",
         adminActive = "Device Owner active",
         adminInactive = "Management controls unavailable",
-        adminInfo = "Hide, suspend, and system uninstall blocking require Manul to be Device Owner. These controls are per-app and visibly reflected below.",
+        adminInfo = "Hiding, suspending, and uninstall protection require Manul to be Device Owner. These controls are per-app and visibly reflected below.",
         installApk = "Choose APK to install",
         installing = "Starting system installer…",
         search = "Search apps or package names",
-        all = "All",
-        user = "User",
-        system = "System",
-        launcher = "Launcher",
-        protected = "Protected",
-        hideApp = "Hide app",
+        all = "All apps",
+        user = "User apps",
+        system = "System apps",
         suspended = "Suspended",
         uninstallBlocked = "Uninstall blocked",
         noRestrictions = "No restrictions",
         suspend = "Suspend app (focus / screen-time)",
-        blockUninstall = "System uninstall block",
+        blockUninstall = "Block system app uninstall",
+        hideApp = "Hide app",
+        requiresDeviceOwner = "Requires Device Owner",
+        close = "Close",
         actionFailed = "Android rejected the app management request.",
         refreshFailed = "Could not refresh the installed app catalog.",
         statusUnavailable = "Status unavailable",
@@ -492,9 +613,9 @@ private object CatalogStrings {
         back = "חזרה",
         title = "קטלוג אפליקציות",
         subtitle = "אפליקציות מותקנות ומצב הניהול הנוכחי שלהן.",
-        adminActive = "בעל המכשיר פעיל",
+        adminActive = "בעל מכשיר פעיל",
         adminInactive = "בקרות הניהול אינן זמינות",
-        adminInfo = "הסתרה, השהיה וחסימת הסרת מערכת דורשות שמנעול יהיה בעל המכשיר. ההגבלות מוצגות לכל אפליקציה.",
+        adminInfo = "הסתרה, השהיה והגנת הסרה דורשות הגדרת מנעול כבעל המכשיר. ההגבלות הן לכל אפליקציה ומוצגות בבירור.",
         installApk = "בחירת APK להתקנה",
         installing = "מפעיל את מתקין המערכת…",
         search = "חיפוש אפליקציה או שם חבילה",
@@ -508,7 +629,10 @@ private object CatalogStrings {
         uninstallBlocked = "הסרה חסומה",
         noRestrictions = "ללא הגבלות",
         suspend = "השהיית אפליקציה (מיקוד / זמן מסך)",
-        blockUninstall = "חסימת הסרת מערכת",
+        blockUninstall = "חסימת הסרת אפליקציית מערכת",
+        hideApp = "הסתרת אפליקציה",
+        requiresDeviceOwner = "דורש Device Owner",
+        close = "סגירה",
         actionFailed = "Android דחה את בקשת ניהול האפליקציה.",
         refreshFailed = "לא ניתן לרענן את קטלוג האפליקציות.",
         statusUnavailable = "המצב אינו זמין",

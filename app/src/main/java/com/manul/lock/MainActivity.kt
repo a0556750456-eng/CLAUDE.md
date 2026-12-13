@@ -555,9 +555,8 @@ private fun ManulApp(
                 selectedCategory = null
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-            screen == "app_catalog" || screen == "netfree" ||
-                screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
-            screen == "provisioner" -> screen = "app_center"
+            screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
+            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
@@ -596,7 +595,7 @@ private fun ManulApp(
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
-                            screen == "provisioner" -> screen = "app_center"
+                            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -804,8 +803,8 @@ private fun ManulApp(
                         screen = "netfree"
                     },
                     onOpenProvisioner = { screen = "provisioner" },
-                    onQuickSetup = { screen = "quick_setup" },
-                    onQrProvisioning = { screen = "qr_provisioning" },
+                    onOpenQuickProtection = { screen = "quick_protection" },
+                    onOpenFactoryQr = { screen = "factory_qr" },
                     onBack = { screen = "home" },
                 )
 
@@ -814,16 +813,14 @@ private fun ManulApp(
                     onBack = { screen = "app_center" },
                 )
 
-                "quick_setup" -> QuickProtectionSetupScreen(
+                "quick_protection" -> QuickProtectionScreen(
                     hebrew = hebrew,
-                    adminComponent = adminComponent,
-                    devicePolicyManager = devicePolicyManager,
-                    onBack = { screen = managementReturnScreen },
+                    onBack = { screen = "app_center" },
                 )
 
-                "qr_provisioning" -> FactoryResetQrScreen(
+                "factory_qr" -> FactoryResetQrScreen(
                     hebrew = hebrew,
-                    onBack = { screen = managementReturnScreen },
+                    onBack = { screen = "app_center" },
                 )
 
                 "app_catalog" -> AppCatalogScreen(
@@ -1550,8 +1547,8 @@ private fun AppCenterScreen(
     onManageApps: () -> Unit,
     onManageNetFree: () -> Unit,
     onOpenProvisioner: () -> Unit,
-    onQuickSetup: () -> Unit,
-    onQrProvisioning: () -> Unit,
+    onOpenQuickProtection: () -> Unit,
+    onOpenFactoryQr: () -> Unit,
     onBack: () -> Unit,
 ) {
     PageShell(strings.appCenter, strings.back, onBack) {
@@ -1595,8 +1592,8 @@ private fun AppCenterScreen(
                 ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
                 ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
                 ManulButton(strings.provisionerButton, onClick = onOpenProvisioner, modifier = Modifier.fillMaxWidth())
-                ManulButton(strings.quickSetupButton, onClick = onQuickSetup, modifier = Modifier.fillMaxWidth())
-                ManulButton(strings.qrProvisioningButton, onClick = onQrProvisioning, modifier = Modifier.fillMaxWidth())
+                ManulButton(strings.quickProtectionButton, onClick = onOpenQuickProtection, modifier = Modifier.fillMaxWidth())
+                ManulButton(strings.qrProvisioningButton, onClick = onOpenFactoryQr, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -2291,7 +2288,7 @@ private interface UiStrings {
     val netFreeDescription: String
     val netFreeButton: String
     val provisionerButton: String
-    val quickSetupButton: String
+    val quickProtectionButton: String
     val qrProvisioningButton: String
     val logsButton: String
     val logsTitle: String
@@ -2449,7 +2446,7 @@ private object EnglishStrings : UiStrings {
     override val netFreeDescription = "Check NetFree connectivity and Android CA status. Certificate installation always requires your confirmation."
     override val netFreeButton = "Open NetFree certificate manager"
     override val provisionerButton = "Provision another Android device"
-    override val quickSetupButton = "Quick protection without ADB"
+    override val quickProtectionButton = "Quick protection without ADB"
     override val qrProvisioningButton = "Factory-reset device QR"
     override val manageApps = "Open app catalog and management"
     override val logsButton = "Error log (Logs)"
@@ -2608,7 +2605,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val netFreeDescription = "בדיקת חיבור NetFree ומצב תעודות CA. התקנת תעודה תמיד דורשת אישור שלכם."
     override val netFreeButton = "פתיחת מנהל תעודת NetFree"
     override val provisionerButton = "הפעלת מכשיר Android אחר"
-    override val quickSetupButton = "הפעלה מהירה ללא ADB"
+    override val quickProtectionButton = "הפעלה מהירה ללא ADB"
     override val qrProvisioningButton = "קוד QR למכשיר מאופס"
     override val manageApps = "פתיחת קטלוג וניהול אפליקציות"
     override val logsButton = "יומן תקלות (Logs)"

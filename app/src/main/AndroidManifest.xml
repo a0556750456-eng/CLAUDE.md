@@ -30,6 +30,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ManulProvisioningActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".ManulDeviceAdminReceiver"
             android:description="@string/device_admin_description"
@@ -67,7 +81,7 @@
         </service>
 
         <service
-            android:name=".ManulLocalVpnService"
+            android:name=".LocalVpnPermissionService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>

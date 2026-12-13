@@ -82,12 +82,14 @@ jobs:
           fi
           mkdir -p builds
           cp "$apk" builds/app-release.apk
-          openssl dgst -sha256 -binary "$apk" | base64 -w0 > builds/app-release.apk.sha256
+          openssl dgst -sha256 -binary "$apk" | base64 -w0 | tr '+/' '-_' | tr -d '=' > builds/app-release.apk.sha256
           printf 'Verified signed APK: %s bytes\n' "$apk_size"
       - uses: actions/upload-artifact@v4
         with:
           name: app-release-signed
-          path: builds/app-release.apk
+          path: |
+            builds/app-release.apk
+            builds/app-release.apk.sha256
           if-no-files-found: error
 
   publish-release:
@@ -115,4 +117,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Manul v0.4.3" \
-            --notes "Manul v0.4.3 (versionCode 10): fixes Hebrew/OEM Accessibility App Info guards, adds compact app management with filters, one-tap OS permission setup, and Android Enterprise QR provisioning for factory-reset devices. Includes app-release.apk.sha256 for QR provisioning integrity verification. This testing APK uses a temporary signing key; uninstall it before installing a future release signed with a different key."
+            --notes "Manul v0.4.3 (versionCode 10): fixes Hebrew and resource-ID App Info accessibility blocking; adds compact, filtered app lists and per-app settings dialogs; adds no-ADB standard permission setup and an Android Enterprise factory-reset provisioning QR. Includes app-release.apk.sha256 for APK integrity verification. Keeps RTL Hebrew and zero-animations AMOLED dark mode. This testing APK uses a temporary signing key; uninstall it before installing a future release signed with a different key."
