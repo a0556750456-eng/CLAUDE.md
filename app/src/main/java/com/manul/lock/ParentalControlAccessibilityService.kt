@@ -163,20 +163,6 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectSettingsNodes(root: AccessibilityNodeInfo): List<SettingsNode> =
-        buildList {
-            visitNodes(root) { node ->
-                val text = nodeText(node)
-                val ids = node.viewIdResourceName?.let(::listOf).orEmpty()
-                    .map { it.substringAfterLast('/') }
-                    .map { it.normalizeControlText() }
-                add(SettingsNode(text, ids))
-            }
-        }
-
-    private fun isAppInfoControlId(viewId: String): Boolean =
-        settingsResourceIds.values.flatten().any { viewId.contains(it.normalizeControlText()) }
-
     private fun guardWhatsApp(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         if (!whatsappFilterEnabled) return
 
