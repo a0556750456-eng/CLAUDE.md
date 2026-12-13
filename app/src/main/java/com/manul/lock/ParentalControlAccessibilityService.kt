@@ -36,7 +36,11 @@ object ParentalControlPreferences {
     )
 }
 
-class ParentalControlAccessibilityService : AccessibilityService() {
+abstract class ManulGuardAccessibilityService : AccessibilityService() {
+    protected abstract val scope: GuardScope
+
+    protected enum class GuardScope { SETTINGS, WHATSAPP, MEDIA }
+
     private val handler = Handler(Looper.getMainLooper())
     private var preferences: SharedPreferences? = null
     private var blockOverlay: View? = null
@@ -46,6 +50,7 @@ class ParentalControlAccessibilityService : AccessibilityService() {
     private var restrictedMediaPackages: Set<String> = emptySet()
     private var whatsappFilterEnabled = false
     private var hebrewEnabled = true
+    private var keywordGuardEnabled = false
 
     private val preferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshRules() }
@@ -61,31 +66,34 @@ class ParentalControlAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val sourcePackage = event.packageName?.toString() ?: return
-        when {
-            isSettingsPackage(sourcePackage) -> if (
-                settingsRulesByPackage.isEmpty() ||
+        when (scope) {
+            GuardScope.SETTINGS -> if (
+                sourcePackage !in settingsPackages + SYSTEM_UI_PACKAGE ||
                 event.eventType !in settingsEventTypes
             ) return
-            sourcePackage == WHATSAPP_PACKAGE || sourcePackage == WHATSAPP_BUSINESS_PACKAGE -> if (
+            GuardScope.WHATSAPP -> if (
+                sourcePackage !in whatsappPackages ||
                 !whatsappFilterEnabled ||
-                event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
-                event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                event.eventType !in contentEventTypes
             ) return
-            sourcePackage in restrictedMediaPackages -> if (
-                event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-                event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED
+            GuardScope.MEDIA -> if (
+                (!keywordGuardEnabled && sourcePackage !in restrictedMediaPackages) ||
+                event.eventType !in mediaEventTypes
             ) return
-            else -> return
         }
         val root = rootInActiveWindow ?: return
         try {
-            when {
-                isSettingsPackage(sourcePackage) -> guardSettingsActions(event, root)
-                sourcePackage == WHATSAPP_PACKAGE || sourcePackage == WHATSAPP_BUSINESS_PACKAGE ->
-                    guardWhatsApp(event, root)
-                else -> guardEmbeddedMedia(sourcePackage, event, root)
+            when (scope) {
+                GuardScope.SETTINGS -> if (sourcePackage == SYSTEM_UI_PACKAGE) {
+                    guardSystemUi(event, root)
+                } else {
+                    guardSettingsActions(event, root)
+                }
+                GuardScope.WHATSAPP -> guardWhatsApp(event, root)
+                GuardScope.MEDIA -> {
+                    if (keywordGuardEnabled) guardKeywords(root)
+                    if (sourcePackage in restrictedMediaPackages) guardEmbeddedMedia(sourcePackage, event, root)
+                }
             }
         } finally {
             root.recycle()
@@ -116,6 +124,22 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         whatsappFilterEnabled =
             preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
         hebrewEnabled = preferences.getBoolean(ParentalControlPreferences.KEY_HEBREW, true)
+        keywordGuardEnabled = preferences.getBoolean("guard_on_screen_keyword", false) &&
+            preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()
+        if (scope == GuardScope.MEDIA) {
+            val info = serviceInfo
+            info.packageNames = when {
+                keywordGuardEnabled -> null
+                restrictedMediaPackages.isEmpty() -> arrayOf(packageName)
+                else -> restrictedMediaPackages.toTypedArray()
+            }
+            info.eventTypes = if (keywordGuardEnabled || restrictedMediaPackages.isNotEmpty()) {
+                mediaEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
+            } else {
+                0
+            }
+            setServiceInfo(info)
+        }
     }
 
     private fun guardSettingsActions(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
@@ -133,6 +157,38 @@ class ParentalControlAccessibilityService : AccessibilityService() {
                 node.recycle()
             }
         }.joinToString(" ").normalizeControlText()
+        val combinedText = "$screenText $clickedText"
+
+        if (preferences?.getBoolean("guard_anti_tamper", true) == true) {
+            val ownLabel = applicationLabel(packageName)?.normalizeControlText()
+            val ownAppInfo = ownLabel != null &&
+                combinedText.contains(ownLabel) &&
+                isAppInfoScreen(screenText, viewIds + eventSourceId)
+            val accessibilityEntry = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+                matchesAny(clickedText, listOf("מנעול", "Manul", "parental controls"))
+            if (ownAppInfo || accessibilityEntry) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                showBlockOverlay("הגדרות מנעול מוגנות", "Manul settings are protected.")
+                return
+            }
+        }
+
+        val headerText = collectText(root).take(5).joinToString(" ").normalizeControlText()
+        if (isBlockedSettingsSection(event, headerText, clickedText)) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
+            return
+        }
+
+        if (
+            preferences?.getBoolean("guard_reset_options", false) == true &&
+            matchesAny(combinedText, resetLabels)
+        ) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("אפשרויות האיפוס חסומות", "Reset options are blocked.")
+            return
+        }
+
         val actionFromClick = settingsActionLabels.firstOrNull { (id, labels) ->
             labels.any { clickedText.contains(it.normalizeControlText()) } ||
                 resourceIdsForAction[id].orEmpty().any { eventSourceId.endsWith(":id/$it") }
@@ -199,6 +255,80 @@ class ParentalControlAccessibilityService : AccessibilityService() {
 
         performGlobalAction(GLOBAL_ACTION_BACK)
         showBlockOverlay("תוכן מדיה זה חסום לפי הגדרות ההורה.", "This media is blocked by a parent rule.")
+    }
+
+    private fun guardSystemUi(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        val text = (collectText(root) + eventText(event)).joinToString(" ").normalizeControlText()
+        val prefs = preferences ?: return
+        val blocked = when {
+            prefs.getBoolean("guard_quick_settings_edit", false) &&
+                matchesAny(text, quickSettingsEditLabels) -> true
+            prefs.getBoolean("guard_quick_settings_gear", false) &&
+                matchesAny(text, quickSettingsGearLabels) -> true
+            prefs.getBoolean("guard_status_bar", false) &&
+                matchesAny(text, shadeLabels) -> true
+            prefs.getBoolean("guard_hardware_power", false) &&
+                matchesAny(text, powerMenuLabels) -> true
+            prefs.getBoolean("guard_hardware_screenshot", false) &&
+                matchesAny(text, screenshotLabels) -> true
+            else -> false
+        }
+        if (blocked && !isRecentBlock("systemui:$text")) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("הפעולה חסומה לפי הגדרות מנעול", "This action is blocked by Manul.")
+        }
+    }
+
+    private fun guardKeywords(root: AccessibilityNodeInfo) {
+        val phrases = preferences?.getStringSet("guard_keywords", emptySet()).orEmpty()
+            .map { it.normalizeControlText() }
+            .filter(String::isNotEmpty)
+        if (phrases.isEmpty()) return
+        var matched = false
+        var cleared = false
+        visitNodes(root) { node ->
+            if (matched) return@visitNodes
+            val text = nodeText(node).joinToString(" ").normalizeControlText()
+            if (phrases.any(text::contains)) {
+                matched = true
+                if (node.isEditable) {
+                    val args = android.os.Bundle().apply {
+                        putCharSequence(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            "",
+                        )
+                    }
+                    cleared = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+            }
+        }
+        if (!matched || isRecentBlock("keyword")) return
+        if (!cleared) performGlobalAction(GLOBAL_ACTION_BACK)
+        showBlockOverlay("התוכן חסום לפי מילת מפתח", "This content is blocked by a keyword rule.")
+    }
+
+    private fun isBlockedSettingsSection(
+        event: AccessibilityEvent,
+        headerText: String,
+        clickedText: String,
+    ): Boolean {
+        val prefs = preferences ?: return false
+        return settingsSections.any { section ->
+            prefs.getBoolean("guard_settings_${section.first}", false) &&
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+                    matchesAny(clickedText, section.second)
+                } else {
+                    matchesAny(headerText, section.second)
+                }
+        }
+    }
+
+    private fun matchesAny(text: String, labels: List<String>): Boolean {
+        val normalized = text.normalizeControlText()
+        return labels.any { label ->
+            val candidate = label.normalizeControlText()
+            candidate.isNotEmpty() && normalized.contains(candidate)
+        }
     }
 
     private fun applicationLabel(packageName: String): String? = try {
@@ -366,14 +496,62 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         normalizeControlText() == label.normalizeControlText()
 
     private companion object {
-        const val WHATSAPP_PACKAGE = "com.whatsapp"
-        const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+        const val SYSTEM_UI_PACKAGE = "com.android.systemui"
         const val BLOCK_DEBOUNCE_MS = 1_500L
         const val OVERLAY_DURATION_MS = 2_000L
+        val settingsPackages = setOf(
+            "com.android.settings",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+        )
+        val whatsappPackages = setOf("com.whatsapp", "com.whatsapp.w4b")
         val settingsEventTypes = setOf(
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
+        )
+        val contentEventTypes = setOf(
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+        )
+        val mediaEventTypes = setOf(
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+        )
+        val quickSettingsEditLabels = listOf("edit tiles", "edit", "עריכת אריחים", "עריכה")
+        val quickSettingsGearLabels = listOf("settings", "הגדרות")
+        val shadeLabels = listOf("internet", "bluetooth", "do not disturb", "אינטרנט", "בלוטות")
+        val powerMenuLabels = listOf("power menu", "power off", "restart", "כיבוי", "הפעלה מחדש")
+        val screenshotLabels = listOf("screenshot", "screen captured", "צילום מסך")
+        val resetLabels = listOf("reset options", "factory reset", "network reset", "איפוס", "אפשרויות איפוס")
+        val settingsSections = listOf(
+            "search" to listOf("search settings", "search", "חיפוש בהגדרות", "חיפוש"),
+            "network" to listOf("network & internet", "network and internet", "רשת ואינטרנט"),
+            "connected" to listOf("connected devices", "מכשירים מחוברים"),
+            "apps" to listOf("apps", "אפליקציות"),
+            "notifications" to listOf("notifications", "התראות"),
+            "battery" to listOf("battery", "סוללה"),
+            "storage" to listOf("storage", "אחסון"),
+            "sound" to listOf("sound & vibration", "sound and vibration", "צליל ורטט"),
+            "display" to listOf("display", "תצוגה"),
+            "wallpaper" to listOf("wallpaper & style", "wallpaper and style", "טפט וסגנון"),
+            "accessibility" to listOf("accessibility", "נגישות"),
+            "security" to listOf("security & privacy", "security and privacy", "אבטחה ופרטיות"),
+            "location" to listOf("location", "מיקום"),
+            "emergency" to listOf("safety & emergency", "safety and emergency", "בטיחות וחירום"),
+            "accounts" to listOf("passwords & accounts", "passwords and accounts", "סיסמאות וחשבונות"),
+            "wellbeing" to listOf("digital wellbeing", "רווחה דיגיטלית"),
+            "google" to listOf("google", "גוגל"),
+            "system" to listOf("system", "מערכת"),
+            "about" to listOf("about phone", "about device", "מידע על הטלפון"),
+            "scheduled_power" to listOf("scheduled power on/off", "scheduled power", "הפעלה וכיבוי מתוזמנים"),
+            "smart_key" to listOf("smart key", "מקש חכם"),
+            "smart_assistant" to listOf("smart assistant", "עוזר חכם"),
+            "smart_controls" to listOf("smart controls", "בקרות חכמות"),
+            "memory_expansion" to listOf("memory expansion", "הרחבת זיכרון"),
         )
         val appInfoResourceIds = setOf(
             "app_info",
@@ -409,24 +587,33 @@ class ParentalControlAccessibilityService : AccessibilityService() {
         val chatsTabLabels = listOf("Chats", "צ'אטים", "שיחות")
     }
 
-    private fun isSettingsPackage(packageName: String): Boolean =
-        packageName == "com.android.settings" ||
-            packageName == "com.google.android.packageinstaller" ||
-            packageName == "com.android.packageinstaller" ||
-            packageName.contains("permissioncontroller", ignoreCase = true) ||
-            packageName.contains("securitycenter", ignoreCase = true) ||
-            packageName.contains("settings", ignoreCase = true) ||
-            packageName.contains("packageinstaller", ignoreCase = true) ||
-            packageName.startsWith("com.samsung.") ||
-            packageName.startsWith("com.huawei.") ||
-            packageName.startsWith("com.coloros.") ||
-            packageName.startsWith("com.oplus.") ||
-            packageName.startsWith("com.vivo.")
+}
+
+class SettingsAndShadeAccessibilityService : ManulGuardAccessibilityService() {
+    protected override val scope = GuardScope.SETTINGS
+}
+
+class WhatsAppGuardAccessibilityService : ManulGuardAccessibilityService() {
+    protected override val scope = GuardScope.WHATSAPP
+}
+
+class MediaAndKeywordAccessibilityService : ManulGuardAccessibilityService() {
+    protected override val scope = GuardScope.MEDIA
 }
 
 fun isParentalControlServiceEnabled(context: Context): Boolean {
-    val component = ComponentName(context, ParentalControlAccessibilityService::class.java)
-        .flattenToString()
+    return listOf(
+        SettingsAndShadeAccessibilityService::class.java,
+        WhatsAppGuardAccessibilityService::class.java,
+        MediaAndKeywordAccessibilityService::class.java,
+    ).any { isAccessibilityServiceEnabled(context, it) }
+}
+
+fun isAccessibilityServiceEnabled(
+    context: Context,
+    serviceClass: Class<out AccessibilityService>,
+): Boolean {
+    val component = ComponentName(context, serviceClass).flattenToString()
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,

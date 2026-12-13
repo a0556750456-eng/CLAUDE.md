@@ -103,18 +103,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.4.3
+      - name: Publish v0.5.0
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.4.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.4.3 already exists; refusing to replace its APK with a different temporary signing key."
+          if gh release view v0.5.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.5.0 already exists; refusing to replace its APK with a different temporary signing key."
             exit 0
           fi
-          gh release create v0.4.3 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.5.0 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.4.3" \
-            --notes "Manul v0.4.3 (versionCode 10): fixes Hebrew and resource-ID App Info accessibility blocking; adds compact, filtered app lists and per-app settings dialogs; adds no-ADB standard permission setup and an Android Enterprise factory-reset provisioning QR. Includes app-release.apk.sha256 for APK integrity verification. Keeps RTL Hebrew and zero-animations AMOLED dark mode. This testing APK uses a temporary signing key; uninstall it before installing a future release signed with a different key."
+            --title "Manul v0.5.0" \
+            --notes "Manul v0.5.0 (versionCode 11): splits accessibility enforcement into Settings/System UI, WhatsApp, and conditional Media/Keyword services; adds optional Quick Settings, reset-options, granular Settings-section, offline keyword, and basic Manul self-protection guards. Android/OEM limitations are disclosed in the app. Includes app-release.apk.sha256 for APK integrity verification. Keeps RTL Hebrew, zero animations, and default-OFF restrictions (apart from basic self-protection). This testing APK uses a temporary signing key; uninstall a differently signed build before installing it."

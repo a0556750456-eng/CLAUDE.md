@@ -90,7 +90,19 @@ fun ParentalControlScreen(
     var whatsappFilter by remember {
         mutableStateOf(preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
     }
-    var serviceEnabled by remember { mutableStateOf(isParentalControlServiceEnabled(context)) }
+    var settingsServiceEnabled by remember {
+        mutableStateOf(isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java))
+    }
+    var whatsappServiceEnabled by remember {
+        mutableStateOf(isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java))
+    }
+    var mediaServiceEnabled by remember {
+        mutableStateOf(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java))
+    }
+    val accessibilityWatchdogWarning =
+        (enabledSettings.isNotEmpty() && !settingsServiceEnabled) ||
+            (whatsappFilter && !whatsappServiceEnabled) ||
+            (mediaPackages.isNotEmpty() && !mediaServiceEnabled)
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { loadParentalApps(context) }
@@ -127,7 +139,17 @@ fun ParentalControlScreen(
                 )
             }
         }
-        if (!serviceEnabled) item {
+        item {
+            Text(
+                if (hebrew) {
+                    "שירותים — הגדרות: ${if (settingsServiceEnabled) "פעיל" else "כבוי"} · WhatsApp: ${if (whatsappServiceEnabled) "פעיל" else "כבוי"} · מדיה: ${if (mediaServiceEnabled) "פעיל" else "כבוי"}"
+                } else {
+                    "Services — Settings: ${if (settingsServiceEnabled) "On" else "Off"} · WhatsApp: ${if (whatsappServiceEnabled) "On" else "Off"} · Media: ${if (mediaServiceEnabled) "On" else "Off"}"
+                },
+                color = if (accessibilityWatchdogWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (accessibilityWatchdogWarning) item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(
                     Modifier.fillMaxWidth().padding(14.dp),
@@ -135,11 +157,11 @@ fun ParentalControlScreen(
                 ) {
                     Text(
                         if (hebrew) {
-                            if (serviceEnabled) "שירות הנגישות של מנעול פעיל." else "יש להפעיל את שירות הנגישות בהגדרות Android."
+                            "אזהרה: שירות נגישות הדרוש לכללים הפעילים אינו זמין. יש לבדוק אותו בהגדרות Android."
                         } else {
-                            if (serviceEnabled) "Manul's Accessibility Service is enabled." else "Enable Manul's Accessibility Service in Android Settings."
+                            "Warning: an Accessibility service required by active rules is unavailable. Check it in Android Settings."
                         },
-                        color = if (serviceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
                     )
                     Text(
                         if (hebrew) {
@@ -348,7 +370,12 @@ fun ParentalControlScreen(
     androidx.compose.runtime.DisposableEffect(context, lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                serviceEnabled = isParentalControlServiceEnabled(context)
+                settingsServiceEnabled =
+                    isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                whatsappServiceEnabled =
+                    isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)
+                mediaServiceEnabled =
+                    isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
