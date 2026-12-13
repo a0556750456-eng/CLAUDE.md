@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,7 +60,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -96,11 +99,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private val ManulBlue = Color(0xFF38BDF8)
 private val ManulGreen = Color(0xFF10B981)
 private val DarkBackground = Color(0xFF090D12)
-private val DarkSurface = Color(0xFF111923)
+private val DarkSurface = Color(0xFF141A22)
 private val DarkPrimaryText = Color(0xFFF8FAFC)
 private val DarkSecondaryText = Color(0xFFCBD5E1)
 private val LightBackground = Color(0xFFF1F5F9)
@@ -174,7 +180,21 @@ private fun ManulApp(
     val scope = rememberCoroutineScope()
     var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
     var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
+    var controlsOnRight by remember { mutableStateOf(preferences.getBoolean("controls_on_right", true)) }
     var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", true)) }
+    var updateChannel by remember {
+        mutableStateOf(
+            if (preferences.getString("update_channel", UpdateChannel.STABLE.name) == UpdateChannel.PREBUILD.name) {
+                UpdateChannel.PREBUILD
+            } else {
+                UpdateChannel.STABLE
+            },
+        )
+    }
+    var updatesDisabled by remember { mutableStateOf(preferences.getBoolean("updates_disabled", false)) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("") }
+    var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
     var screen by remember {
         mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
     }
@@ -202,6 +222,7 @@ private fun ManulApp(
             protectionError = null
         } catch (error: SecurityException) {
             protectionError = error.localizedMessage ?: "Android rejected the uninstall protection request."
+            app.recordLog("ERROR", "הפעלת הגנת הסרה נכשלה: ${error.localizedMessage ?: "הרשאה נדחתה"}")
         }
     }
 
@@ -218,7 +239,8 @@ private fun ManulApp(
         ) {
             try {
                 AccountManager.get(context).getAccountsByType("com.google").size
-            } catch (_: SecurityException) {
+            } catch (error: SecurityException) {
+                app.recordLog("ERROR", "בדיקת חשבונות Google נדחתה: ${error.localizedMessage ?: "הרשאה נדחתה"}")
                 null
             }
         } else {
@@ -259,11 +281,12 @@ private fun ManulApp(
         darkColorScheme(
             primary = ManulBlue,
             secondary = ManulGreen,
-            background = background,
-            surface = surface,
-            onBackground = contentColor,
-            onSurface = contentColor,
-            onSurfaceVariant = DarkSecondaryText,
+            background = Color(0xFF090D12),
+            surface = Color(0xFF141A22),
+            surfaceVariant = Color(0xFF1E293B),
+            onBackground = Color(0xFFF8FAFC),
+            onSurface = Color(0xFFF8FAFC),
+            onSurfaceVariant = Color(0xFFCBD5E1),
         )
     } else {
         lightColorScheme(
@@ -284,7 +307,7 @@ private fun ManulApp(
                 screen = "home"
                 selectedCategory = null
             }
-            screen == "app_center" || screen == "preferences" -> screen = "home"
+            screen == "app_center" || screen == "preferences" || screen == "logs" -> screen = "home"
             screen == "wizard" -> {
                 preferences.edit().putBoolean("onboarding_done", true).apply()
                 screen = "home"
@@ -297,6 +320,10 @@ private fun ManulApp(
       androidx.compose.runtime.CompositionLocalProvider(
         LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
       ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+        ) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -334,6 +361,7 @@ private fun ManulApp(
                     checks = checks,
                     accountCount = accountCount,
                     checkboxMode = checkboxMode,
+                    controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
                     onProtectionConsent = {
                         protectionConsent = it
@@ -351,6 +379,7 @@ private fun ManulApp(
                     onPair = { host, port, code ->
                         adbBusy = true
                         adbStatus = strings.pairing
+                        app.recordLog("INFO", "התחיל צימוד ADB אלחוטי.")
                         scope.launch {
                             adbStatus = runAdbOperation(strings) {
                                 withContext(Dispatchers.IO) {
@@ -361,12 +390,17 @@ private fun ManulApp(
                                     }
                                 }
                             }
+                            app.recordLog(
+                                if (adbStatus == strings.paired) "INFO" else "ERROR",
+                                "אירוע צימוד ADB: $adbStatus",
+                            )
                             adbBusy = false
                         }
                     },
                     onConnect = { host, port ->
                         adbBusy = true
                         adbStatus = strings.connecting
+                        app.recordLog("INFO", "התחיל חיבור ADB אלחוטי.")
                         scope.launch {
                             adbStatus = runAdbOperation(strings) {
                                 withContext(Dispatchers.IO) {
@@ -377,12 +411,17 @@ private fun ManulApp(
                                     }
                                 }
                             }
+                            app.recordLog(
+                                if (adbStatus == strings.connected) "INFO" else "ERROR",
+                                "אירוע חיבור ADB: $adbStatus",
+                            )
                             adbBusy = false
                         }
                     },
                     onSetDeviceOwner = {
                         adbBusy = true
                         adbStatus = strings.settingDeviceOwner
+                        app.recordLog("INFO", "התחיל ניסיון להגדיר את מנעול כבעל המכשיר.")
                         scope.launch {
                             adbStatus = runAdbOperation(strings) {
                                 withContext(Dispatchers.IO) {
@@ -390,6 +429,11 @@ private fun ManulApp(
                                 }
                             }
                             adbBusy = false
+                            val ownerIsActive = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                            app.recordLog(
+                                if (ownerIsActive) "INFO" else "ERROR",
+                                "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else adbStatus}",
+                            )
                             refreshAccounts()
                             applySelfProtection()
                         }
@@ -405,8 +449,13 @@ private fun ManulApp(
                     darkMode = darkMode,
                     checkboxMode = checkboxMode,
                     hebrew = hebrew,
+                    controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
+                    onControlsOnRight = {
+                        controlsOnRight = it
+                        preferences.edit().putBoolean("controls_on_right", it).apply()
+                    },
                     onDarkMode = {
                         darkMode = it
                         preferences.edit().putBoolean("dark_mode", it).apply()
@@ -426,6 +475,18 @@ private fun ManulApp(
                     },
                     onBack = { screen = "home" },
                 )
+
+                "logs" -> {
+                    val entries by app.database.logDao().observeAll().collectAsState(initial = emptyList())
+                    LogsScreen(
+                        strings = strings,
+                        entries = entries,
+                        onBack = { screen = "home" },
+                        onClear = {
+                            scope.launch(Dispatchers.IO) { app.database.logDao().clear() }
+                        },
+                    )
+                }
 
                 "category" -> selectedCategory?.let { category ->
                     CategoryScreen(category, strings, onBack = { screen = "home" })
@@ -456,20 +517,123 @@ private fun ManulApp(
 
             if (showInfo) {
                 OverlaySheet(onDismiss = { showInfo = false }) {
-                    Text(strings.infoTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(strings.infoBody)
-                    Spacer(Modifier.height(8.dp))
-                    Text("com.manul.lock · 0.1.2", color = ManulBlue)
-                    Spacer(Modifier.height(16.dp))
-                    ManulButton(
-                        strings.switchLanguage,
-                        onClick = {
-                            hebrew = !hebrew
-                            preferences.edit().putBoolean("hebrew", hebrew).apply()
+                    InfoSheet(
+                        strings = strings,
+                        hebrew = hebrew,
+                        checkboxMode = checkboxMode,
+                        controlsOnRight = controlsOnRight,
+                        updateChannel = updateChannel,
+                        updatesDisabled = updatesDisabled,
+                        updateBusy = updateBusy,
+                        updateStatus = updateStatus,
+                        release = availableRelease,
+                        onLanguage = {
+                            hebrew = it
+                            preferences.edit().putBoolean("hebrew", it).apply()
                         },
+                        onCheckboxMode = {
+                            checkboxMode = it
+                            preferences.edit().putBoolean("checkbox_mode", it).apply()
+                        },
+                        onControlsOnRight = {
+                            controlsOnRight = it
+                            preferences.edit().putBoolean("controls_on_right", it).apply()
+                        },
+                        onUpdateChannel = {
+                            updateChannel = it
+                            preferences.edit().putString("update_channel", it.name).apply()
+                            availableRelease = null
+                        },
+                        onUpdatesDisabled = {
+                            updatesDisabled = it
+                            preferences.edit().putBoolean("updates_disabled", it).apply()
+                        },
+                        onCheckUpdates = {
+                            if (!updatesDisabled && !updateBusy) {
+                                updateBusy = true
+                                updateStatus = strings.checkingUpdates
+                                availableRelease = null
+                                scope.launch {
+                                    try {
+                                        val release = withContext(Dispatchers.IO) {
+                                            GitHubUpdateManager.checkForUpdate(updateChannel)
+                                        }
+                                        availableRelease = release
+                                        updateStatus = if (release.hasUpdate) {
+                                            strings.updateAvailable(release.versionName)
+                                        } else {
+                                            strings.upToDate(release.versionName)
+                                        }
+                                        app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
+                                    } catch (error: IOException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: org.json.JSONException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: IllegalStateException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: SecurityException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } finally {
+                                        updateBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        onInstallUpdate = {
+                            val release = availableRelease
+                            if (release != null && release.hasUpdate && !updatesDisabled && !updateBusy) {
+                                updateBusy = true
+                                updateStatus = strings.downloadingUpdate
+                                scope.launch {
+                                    try {
+                                        val apk = withContext(Dispatchers.IO) {
+                                            GitHubUpdateManager.downloadApk(
+                                                release,
+                                                java.io.File(context.cacheDir, "manul-update.apk"),
+                                            )
+                                        }
+                                        if (updatesDisabled) {
+                                            updateStatus = strings.updateCancelled
+                                            app.recordLog("INFO", "ההתקנה בוטלה כי העדכונים הושבתו בזמן ההורדה.")
+                                            return@launch
+                                        }
+                                        app.recordLog("INFO", "הורדת גרסה ${release.versionName} הסתיימה; התקנת העדכון החלה.")
+                                        installUpdate(context, apk, silentWhenDeviceOwner = true)
+                                        updateStatus = strings.installingUpdate
+                                    } catch (error: IOException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: IllegalArgumentException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: IllegalStateException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } catch (error: SecurityException) {
+                                        updateStatus = strings.updateFailed(error.localizedMessage)
+                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                                    } finally {
+                                        updateBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        onNetFree = {
+                            app.recordLog("INFO", "נפתחה הנחיית NetFree להגדרת תעודת CA.")
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://netfree.link/wiki/")),
+                            )
+                        },
+                        onLogs = {
+                            showInfo = false
+                            screen = "logs"
+                        },
+                        onClose = { showInfo = false },
                     )
-                    ManulButton(strings.close, onClick = { showInfo = false })
                 }
             }
 
@@ -485,6 +649,7 @@ private fun ManulApp(
                     })
                     ManulButton(strings.close, onClick = { showEmergency = false })
                 }
+              }
               }
             }
         }
@@ -593,8 +758,8 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("מנעול", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("MANUL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(
                     onClick = onPreferences,
@@ -724,6 +889,7 @@ private fun CategoryCard(category: Category, strings: UiStrings, onClick: () -> 
             Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
             Column {
                 Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(category.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 Text(strings.stageLabel(category.stage), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -736,8 +902,10 @@ private fun PreferencesScreen(
     darkMode: Boolean,
     checkboxMode: Boolean,
     hebrew: Boolean,
+    controlsOnRight: Boolean,
     protectionConsent: Boolean,
     protectionError: String?,
+    onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onHebrew: (Boolean) -> Unit,
@@ -745,10 +913,18 @@ private fun PreferencesScreen(
     onBack: () -> Unit,
 ) {
     PageShell(strings.preferences, strings.back, onBack) {
-        ToggleRow(strings.darkTheme, darkMode, checkboxMode, onDarkMode)
-        ToggleRow(strings.checkboxMode, checkboxMode, checkboxMode, onCheckboxMode)
-        ToggleRow(strings.hebrew, hebrew, checkboxMode, onHebrew)
-        ToggleRow(strings.selfProtectionConsent, protectionConsent, checkboxMode, onProtectionConsent)
+        ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
+        ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
+        ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
+        ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
+        ToggleRow(
+            strings.selfProtectionConsent,
+            strings.selfProtectionDescription,
+            protectionConsent,
+            checkboxMode,
+            controlsOnRight,
+            onProtectionConsent,
+        )
         Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (protectionError != null) {
             Text(protectionError, color = MaterialTheme.colorScheme.error)
@@ -762,6 +938,7 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
     PageShell(category.title, strings.back, onBack) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(category.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(category.subtitle, style = MaterialTheme.typography.titleMedium)
                 Text(strings.categoryStage(category.stage))
                 Text(strings.categoryPreview)
@@ -814,6 +991,7 @@ private fun OnboardingScreen(
     checks: List<SetupCheck>,
     accountCount: Int?,
     checkboxMode: Boolean,
+    controlsOnRight: Boolean,
     protectionConsent: Boolean,
     onProtectionConsent: (Boolean) -> Unit,
     protectionError: String?,
@@ -853,7 +1031,7 @@ private fun OnboardingScreen(
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(strings.welcome, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("מנעול · Manul 0.1.2", color = MaterialTheme.colorScheme.primary)
+                Text("${strings.appName} · Manul ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.primary)
             }
         }
         Text(strings.wizardIntro, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -948,8 +1126,10 @@ private fun OnboardingScreen(
         if (accountPermissionGranted && accountCount == 0) {
             ToggleRow(
                 strings.accountVerification,
+                strings.accountVerificationDescription,
                 accountsVerified,
                 checkboxMode,
+                controlsOnRight,
             ) {
                 accountsVerified = it
             }
@@ -957,8 +1137,10 @@ private fun OnboardingScreen(
 
         ToggleRow(
             strings.selfProtectionConsent,
+            strings.selfProtectionDescription,
             protectionConsent,
             checkboxMode,
+            controlsOnRight,
             onProtectionConsent,
         )
         if (protectionError != null) {
@@ -1075,27 +1257,39 @@ private fun PermissionRow(
 
 @Composable
 private fun ToggleRow(
-    label: String,
+    title: String,
+    description: String,
     checked: Boolean,
     checkboxMode: Boolean,
+    controlsOnRight: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Checkbox, onClick = { onCheckedChange(!checked) })
-            .controllerActivation { onCheckedChange(!checked) }
-            .focusRing()
-            .focusable()
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, modifier = Modifier.weight(1f))
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val controlAtStart = controlsOnRight == isRtl
+    val control: @Composable () -> Unit = {
         if (checkboxMode) {
             Checkbox(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
         } else {
             Switch(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
         }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = { onCheckedChange(!checked) })
+            .controllerActivation { onCheckedChange(!checked) }
+            .focusRing()
+            .focusable()
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (controlAtStart) control()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!controlAtStart) control()
     }
 }
 
@@ -1165,13 +1359,216 @@ private fun OverlaySheet(onDismiss: () -> Unit, content: @Composable ColumnScope
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         ) {
             Column(
-                Modifier.padding(22.dp).focusGroup(),
+                Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(22.dp).focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 content = content,
             )
         }
     }
 }
+
+@Composable
+private fun InfoSheet(
+    strings: UiStrings,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    updateChannel: UpdateChannel,
+    updatesDisabled: Boolean,
+    updateBusy: Boolean,
+    updateStatus: String,
+    release: GitHubRelease?,
+    onLanguage: (Boolean) -> Unit,
+    onCheckboxMode: (Boolean) -> Unit,
+    onControlsOnRight: (Boolean) -> Unit,
+    onUpdateChannel: (UpdateChannel) -> Unit,
+    onUpdatesDisabled: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onNetFree: () -> Unit,
+    onLogs: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(
+            painter = painterResource(R.drawable.ic_manul),
+            contentDescription = strings.appName,
+            modifier = Modifier.size(44.dp),
+        )
+        Column {
+            Text(strings.infoTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(strings.infoBody, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Text("com.manul.lock · ${BuildConfig.VERSION_NAME}", color = ManulBlue)
+    HorizontalDivider()
+
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(strings.languageTitle, fontWeight = FontWeight.SemiBold)
+        Text(strings.languageDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ManulButton("עברית", onClick = { onLanguage(true) }, modifier = Modifier.weight(1f), enabled = !hebrew)
+            ManulButton("English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), enabled = hebrew)
+        }
+    }
+
+    ToggleRow(
+        strings.updatesDisabled,
+        strings.updatesDisabledDescription,
+        updatesDisabled,
+        checkboxMode,
+        controlsOnRight,
+        onUpdatesDisabled,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(strings.updateChannelTitle, fontWeight = FontWeight.SemiBold)
+        Text(strings.updateChannelDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ManulButton(
+                strings.stableChannel,
+                onClick = { onUpdateChannel(UpdateChannel.STABLE) },
+                modifier = Modifier.weight(1f),
+                enabled = updateChannel != UpdateChannel.STABLE,
+            )
+            ManulButton(
+                strings.prebuildChannel,
+                onClick = { onUpdateChannel(UpdateChannel.PREBUILD) },
+                modifier = Modifier.weight(1f),
+                enabled = updateChannel != UpdateChannel.PREBUILD,
+            )
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(strings.checkUpdates, fontWeight = FontWeight.SemiBold)
+        Text(strings.checkUpdatesDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ManulButton(
+            strings.checkUpdates,
+            onClick = onCheckUpdates,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !updatesDisabled && !updateBusy,
+        )
+    }
+    if (updateStatus.isNotBlank()) {
+        Text(
+            updateStatus,
+            color = if (updateStatus.startsWith(strings.updateFailurePrefix)) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+        )
+    }
+    release?.let { available ->
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
+            Text(available.releaseNotes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (available.hasUpdate) {
+            ManulButton(
+                if (updateBusy) strings.downloadingUpdate else strings.downloadInstallUpdate,
+                onClick = onInstallUpdate,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !updatesDisabled && !updateBusy,
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(strings.netFreeTitle, fontWeight = FontWeight.SemiBold)
+        Text(strings.netFreeDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ManulButton(strings.netFreeButton, onClick = onNetFree, modifier = Modifier.fillMaxWidth())
+    }
+
+    ToggleRow(
+        strings.controlsOnRight,
+        strings.controlsOnRightDescription,
+        controlsOnRight,
+        checkboxMode,
+        controlsOnRight,
+        onControlsOnRight,
+    )
+    ToggleRow(
+        strings.checkboxMode,
+        strings.checkboxModeDescription,
+        checkboxMode,
+        checkboxMode,
+        controlsOnRight,
+        onCheckboxMode,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(strings.logsTitle, fontWeight = FontWeight.SemiBold)
+        Text(strings.logsDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ManulButton(strings.logsButton, onClick = onLogs, modifier = Modifier.fillMaxWidth())
+    }
+    ManulButton(strings.close, onClick = onClose, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun LogsScreen(
+    strings: UiStrings,
+    entries: List<LogEntity>,
+    onBack: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val context = LocalContext.current
+    PageShell(strings.logsTitle, strings.back, onBack) {
+        Text(strings.logsDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(strings.logActionsTitle, fontWeight = FontWeight.SemiBold)
+            Text(strings.logActionsDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ManulButton(
+                strings.copyLogs,
+                onClick = {
+                    val content = entries.joinToString("\n") { entry ->
+                        "${formatLogTimestamp(entry.timestampMillis)} · ${strings.severity(entry.severity)} · ${entry.description}"
+                    }
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(strings.logsTitle, content))
+                },
+                modifier = Modifier.weight(1f),
+                enabled = entries.isNotEmpty(),
+            )
+            ManulButton(
+                strings.clearLogs,
+                onClick = onClear,
+                modifier = Modifier.weight(1f),
+                color = Color(0xFFB91C1C),
+                enabled = entries.isNotEmpty(),
+            )
+        }
+        if (entries.isEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(strings.emptyLogsTitle, fontWeight = FontWeight.SemiBold)
+                    Text(strings.emptyLogsDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            entries.forEach { entry ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "${formatLogTimestamp(entry.timestampMillis)} · ${strings.severity(entry.severity)}",
+                            color = if (entry.severity == "ERROR") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(entry.description)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatLogTimestamp(timestampMillis: Long): String =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli(timestampMillis))
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1202,6 +1599,8 @@ private fun statusText(strings: UiStrings, value: Boolean?): String = when (valu
 }
 
 private interface UiStrings {
+    val appName: String
+    val brandDescription: String
     val preferences: String
     val info: String
     val back: String
@@ -1218,8 +1617,48 @@ private interface UiStrings {
     val emergency: String
     val stageOneNote: String
     val darkTheme: String
+    val darkThemeDescription: String
     val checkboxMode: String
+    val checkboxModeDescription: String
     val hebrew: String
+    val hebrewDescription: String
+    val controlsOnRight: String
+    val controlsOnRightDescription: String
+    val selfProtectionDescription: String
+    val accountVerificationDescription: String
+    val updatesDisabled: String
+    val updatesDisabledDescription: String
+    val updateChannelTitle: String
+    val updateChannelDescription: String
+    val stableChannel: String
+    val prebuildChannel: String
+    val checkUpdates: String
+    val checkUpdatesDescription: String
+    val checkingUpdates: String
+    val updateFailurePrefix: String
+    fun updateAvailable(version: String): String
+    fun upToDate(version: String): String
+    fun updateFailed(reason: String?): String
+    val downloadingUpdate: String
+    val installingUpdate: String
+    val updateCancelled: String
+    fun releaseNotesTitle(version: String): String
+    val downloadInstallUpdate: String
+    val languageTitle: String
+    val languageDescription: String
+    val netFreeTitle: String
+    val netFreeDescription: String
+    val netFreeButton: String
+    val logsButton: String
+    val logsTitle: String
+    val logsDescription: String
+    val copyLogs: String
+    val clearLogs: String
+    val logActionsTitle: String
+    val logActionsDescription: String
+    val emptyLogsTitle: String
+    val emptyLogsDescription: String
+    fun severity(value: String): String
     val noMotion: String
     val categoryPreview: String
     val defaultOff: String
@@ -1285,6 +1724,8 @@ private interface UiStrings {
 }
 
 private object EnglishStrings : UiStrings {
+    override val appName = "Manul"
+    override val brandDescription = "Device management"
     override val preferences = "Preferences"
     override val info = "Info"
     override val back = "Back"
@@ -1301,13 +1742,53 @@ private object EnglishStrings : UiStrings {
     override val emergency = "Emergency"
     override val stageOneNote = "Stage 1 provides setup and navigation. Restriction features remain off until a later stage."
     override val darkTheme = "AMOLED dark theme"
-    override val checkboxMode = "Use checkboxes instead of switches"
+    override val darkThemeDescription = "Use a dark background with readable light text."
+    override val checkboxMode = "Use checkboxes (instead of switches)"
+    override val checkboxModeDescription = "Show checkbox controls instead of switches throughout the app."
     override val hebrew = "Hebrew / RTL interface"
+    override val hebrewDescription = "Use Hebrew text and right-to-left screen layout."
+    override val controlsOnRight = "Control side: right / left"
+    override val controlsOnRightDescription = "Choose whether switches and checkboxes appear on the right or left."
+    override val selfProtectionDescription = "Allow Manul to block its uninstall while it is Device Owner."
+    override val accountVerificationDescription = "Confirm manually in Android Settings that no Google accounts remain."
+    override val updatesDisabled = "Disable all updates (including manual)"
+    override val updatesDisabledDescription = "Block update checks and installation from this app."
+    override val updateChannelTitle = "Update channel"
+    override val updateChannelDescription = "Choose stable releases or prerelease builds."
+    override val stableChannel = "Stable channel"
+    override val prebuildChannel = "Prebuild channel"
+    override val checkUpdates = "Check for updates"
+    override val checkUpdatesDescription = "Check GitHub for a newer APK and read its release notes."
+    override val checkingUpdates = "Checking GitHub for updates…"
+    override val updateFailurePrefix = "Update failed:"
+    override fun updateAvailable(version: String) = "Version $version is available."
+    override fun upToDate(version: String) = "Latest channel release is $version; this app is up to date."
+    override fun updateFailed(reason: String?) = "Update failed: ${reason ?: "unknown error"}"
+    override val downloadingUpdate = "Downloading update…"
+    override val installingUpdate = "Installing update…"
+    override val updateCancelled = "Update installation was cancelled because updates were disabled."
+    override fun releaseNotesTitle(version: String) = "Release notes · $version"
+    override val downloadInstallUpdate = "Download and install update"
+    override val languageTitle = "Language"
+    override val languageDescription = "Choose Hebrew with RTL layout or English with LTR layout."
+    override val netFreeTitle = "NetFree CA certificate setup"
+    override val netFreeDescription = "Open the official NetFree guide; install only a certificate obtained from NetFree."
+    override val netFreeButton = "Open NetFree certificate guide"
+    override val logsButton = "Error log (Logs)"
+    override val logsTitle = "Error and event log"
+    override val logsDescription = "Shows saved app errors, ADB and Device Owner activity, and update checks."
+    override val copyLogs = "Copy logs"
+    override val clearLogs = "Clear logs"
+    override val logActionsTitle = "Log actions"
+    override val logActionsDescription = "Copy the displayed records or remove all saved entries."
+    override val emptyLogsTitle = "No log entries"
+    override val emptyLogsDescription = "Errors and important app events will appear here."
+    override fun severity(value: String) = if (value == "ERROR") "Error" else "Information"
     override val noMotion = "Screen navigation is immediate with no transition effects."
     override val categoryPreview = "This category is included in the settings map. Its restriction controls will be introduced in the corresponding stage."
     override val defaultOff = "All restrictions are OFF by default."
     override val openWizard = "Continue setup"
-    override val appCenterEmpty = "No updates are configured in Stage 1."
+    override val appCenterEmpty = "Check and install releases from the Info and quick tools sheet."
     override val welcome = "Welcome to Manul"
     override val wizardIntro = "Review the setup checks below. Optional permissions are never enabled without your action."
     override val permissions = "Permission and setup checks"
@@ -1356,8 +1837,8 @@ private object EnglishStrings : UiStrings {
     override val connectionFailed = "Connection failed. Pair first and use the connection port."
     override val settingDeviceOwner = "Provisioning Device Owner…"
     override fun adbFailure(reason: String?) = "Wireless ADB failed: ${reason ?: "unknown error"}"
-    override val infoTitle = "Manul · Stage 1"
-    override val infoBody = "A privacy-focused device controls foundation. Device-owner setup and uninstall protection require explicit consent and are limited to devices you administer."
+    override val infoTitle = "Manul · Stage 2"
+    override val infoBody = "Device controls, release updates, and event logs. Device Owner can install verified app updates without a confirmation prompt."
     override val close = "Close"
     override val emergencyTitle = "Emergency"
     override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
@@ -1368,6 +1849,8 @@ private object EnglishStrings : UiStrings {
 }
 
 private object HebrewStrings : UiStrings by EnglishStrings {
+    override val appName = "מנעול"
+    override val brandDescription = "ניהול והגדרות מכשיר"
     override val preferences = "העדפות"
     override val info = "מידע"
     override val back = "חזרה"
@@ -1384,13 +1867,53 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val emergency = "חירום"
     override val stageOneNote = "שלב 1 כולל הגדרה וניווט. ההגבלות כבויות עד לשלב מאוחר יותר."
     override val darkTheme = "ערכת נושא AMOLED כהה"
-    override val checkboxMode = "השתמש בתיבות סימון במקום במתגים"
+    override val darkThemeDescription = "מציגה רקע כהה וטקסט בהיר וקריא."
+    override val checkboxMode = "השתמש בתיבות סימון (במקום מתגים)"
+    override val checkboxModeDescription = "הצגת תיבות סימון במקום מתגים בכל מסכי האפליקציה."
     override val hebrew = "ממשק עברי / ימין לשמאל"
+    override val hebrewDescription = "הצגת ממשק בעברית ובכיוון ימין לשמאל."
+    override val controlsOnRight = "צד הפקדים: ימין / שמאל"
+    override val controlsOnRightDescription = "בחירת הצד שבו יוצגו מתגים ותיבות סימון."
+    override val selfProtectionDescription = "מאפשר למנעול לחסום הסרה כל עוד הוא מוגדר כבעל המכשיר."
+    override val accountVerificationDescription = "אישור ידני בהגדרות Android שלא נותרו חשבונות Google."
+    override val updatesDisabled = "השבת את כל העדכונים (כולל ידניים)"
+    override val updatesDisabledDescription = "חסימת בדיקת עדכונים והתקנתם מתוך האפליקציה."
+    override val updateChannelTitle = "ערוץ עדכונים"
+    override val updateChannelDescription = "בחירת גרסאות יציבות או גרסאות פיתוח מקדימות."
+    override val stableChannel = "ערוץ יציב (Stable)"
+    override val prebuildChannel = "ערוץ פיתוח (Prebuild)"
+    override val checkUpdates = "בדיקת עדכונים"
+    override val checkUpdatesDescription = "בדיקת גרסה חדשה ב-GitHub והצגת הערות הגרסה."
+    override val checkingUpdates = "בודק עדכונים ב-GitHub…"
+    override val updateFailurePrefix = "בדיקת העדכון נכשלה:"
+    override fun updateAvailable(version: String) = "גרסה $version זמינה."
+    override fun upToDate(version: String) = "הגרסה האחרונה בערוץ היא $version; האפליקציה מעודכנת."
+    override fun updateFailed(reason: String?) = "בדיקת העדכון נכשלה: ${reason ?: "שגיאה לא ידועה"}"
+    override val downloadingUpdate = "מוריד עדכון…"
+    override val installingUpdate = "מתקין עדכון…"
+    override val updateCancelled = "התקנת העדכון בוטלה כי העדכונים הושבתו."
+    override fun releaseNotesTitle(version: String) = "הערות גרסה · $version"
+    override val downloadInstallUpdate = "הורדה והתקנת עדכון"
+    override val languageTitle = "שפת הממשק"
+    override val languageDescription = "בחירת עברית וכיוון ימין לשמאל, או English וכיוון שמאל לימין."
+    override val netFreeTitle = "הגדרת תעודת NetFree CA"
+    override val netFreeDescription = "פתיחת המדריך הרשמי של NetFree; התקינו תעודה שהורדה מ-NetFree בלבד."
+    override val netFreeButton = "פתיחת מדריך תעודת NetFree"
+    override val logsButton = "יומן תקלות (Logs)"
+    override val logsTitle = "יומן תקלות ואירועים"
+    override val logsDescription = "מציג שגיאות, אירועי ADB ובעל מכשיר, ובדיקות עדכונים."
+    override val copyLogs = "העתקת יומן"
+    override val clearLogs = "ניקוי יומן"
+    override val logActionsTitle = "פעולות ביומן"
+    override val logActionsDescription = "העתקת הרשומות המוצגות או מחיקת כל הרשומות השמורות."
+    override val emptyLogsTitle = "אין רשומות ביומן"
+    override val emptyLogsDescription = "שגיאות ואירועים חשובים באפליקציה יופיעו כאן."
+    override fun severity(value: String) = if (value == "ERROR") "שגיאה" else "מידע"
     override val noMotion = "המעבר בין מסכים מיידי וללא אפקטים."
     override val categoryPreview = "הקטגוריה מופיעה במפת ההגדרות. בקרי ההגבלה יתווספו בשלב המתאים."
     override val defaultOff = "כל ההגבלות כבויות כברירת מחדל."
     override val openWizard = "המשך הגדרה"
-    override val appCenterEmpty = "לא הוגדרו עדכונים בשלב 1."
+    override val appCenterEmpty = "בדיקת עדכונים והתקנת גרסאות זמינות בחלונית מידע וכלים מהירים."
     override val welcome = "ברוכים הבאים למנעול"
     override val wizardIntro = "בדקו את סטטוס ההגדרה. הרשאות אופציונליות לא מופעלות ללא פעולה שלכם."
     override val permissions = "בדיקות הרשאות והגדרה"
@@ -1439,8 +1962,8 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val connectionFailed = "החיבור נכשל. בצעו צימוד והשתמשו ביציאת החיבור."
     override val settingDeviceOwner = "מגדיר בעל מכשיר…"
     override fun adbFailure(reason: String?) = "פעולת ADB נכשלה: ${reason ?: "שגיאה לא ידועה"}"
-    override val infoTitle = "מנעול · שלב 1"
-    override val infoBody = "בסיס לניהול מכשיר תוך שמירה על פרטיות. הגדרת בעל מכשיר והגנת הסרה דורשות הסכמה מפורשת ומיועדות למכשירים שבניהולכם."
+    override val infoTitle = "מנעול · שלב 2"
+    override val infoBody = "ניהול מכשיר, עדכוני גרסאות ויומן אירועים. בעל מכשיר יכול להתקין עדכונים מאומתים ללא בקשת אישור."
     override val close = "סגירה"
     override val emergencyTitle = "חירום"
     override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."

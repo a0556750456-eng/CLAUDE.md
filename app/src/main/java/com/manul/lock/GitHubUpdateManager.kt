@@ -1,0 +1,260 @@
+package com.manul.lock
+
+import android.app.PendingIntent
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class GitHubRelease(
+    val tagName: String,
+    val versionName: String,
+    val releaseNotes: String,
+    val apkUrl: String,
+    val hasUpdate: Boolean,
+)
+
+object GitHubUpdateManager {
+    private const val RELEASES_URL =
+        "https://api.github.com/repos/a0556750456-eng/CLAUDE.md/releases?per_page=30"
+    private const val MAX_APK_BYTES = 100L * 1024L * 1024L
+
+    fun checkForUpdate(channel: UpdateChannel): GitHubRelease {
+        val connection = (URL(RELEASES_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+        }
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw IllegalStateException("GitHub API returned HTTP $status")
+            }
+            val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            val eligible = (0 until releases.length())
+                .map { releases.getJSONObject(it) }
+                .filter { !it.optBoolean("draft", true) }
+            val channelReleases = if (channel == UpdateChannel.PREBUILD) {
+                eligible.filter { it.optBoolean("prerelease", false) }
+                    .ifEmpty { eligible.filterNot { it.optBoolean("prerelease", false) } }
+            } else {
+                eligible.filterNot { it.optBoolean("prerelease", false) }
+            }
+            val release = channelReleases.maxWithOrNull { left, right ->
+                compareVersions(
+                    left.getString("tag_name").removePrefix("v").removePrefix("V"),
+                    right.getString("tag_name").removePrefix("v").removePrefix("V"),
+                )
+            }
+                ?: throw IllegalStateException("No release is available for this channel")
+            val tagName = release.getString("tag_name")
+            val versionName = tagName.removePrefix("v").removePrefix("V")
+            val assets = release.getJSONArray("assets")
+            val apkUrl = (0 until assets.length())
+                .map { assets.getJSONObject(it) }
+                .firstOrNull { it.optString("name") == "app-release.apk" }
+                ?.optString("browser_download_url")
+                ?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Release $tagName has no app-release.apk asset")
+            val assetUrl = URL(apkUrl)
+            if (
+                assetUrl.protocol != "https" ||
+                assetUrl.host != "github.com" ||
+                !assetUrl.path.startsWith("/a0556750456-eng/CLAUDE.md/releases/download/")
+            ) {
+                throw IllegalStateException("Release APK URL is not a trusted GitHub HTTPS URL")
+            }
+            return GitHubRelease(
+                tagName = tagName,
+                versionName = versionName,
+                releaseNotes = release.optString("body").ifBlank { "ללא הערות לגרסה זו." },
+                apkUrl = apkUrl,
+                hasUpdate = compareVersions(versionName, BuildConfig.VERSION_NAME) > 0,
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun downloadApk(release: GitHubRelease, destination: File): File {
+        val connection = openApkConnection(URL(release.apkUrl))
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw IllegalStateException("APK download returned HTTP $status")
+            }
+            val expectedLength = connection.contentLengthLong
+            if (expectedLength > MAX_APK_BYTES) {
+                throw IllegalStateException("APK exceeds the 100 MB download limit")
+            }
+            var downloaded = 0L
+            connection.inputStream.use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        downloaded += count
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw IllegalStateException("APK exceeds the 100 MB download limit")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (downloaded == 0L || (expectedLength >= 0 && downloaded != expectedLength)) {
+                throw IllegalStateException("APK download was incomplete")
+            }
+            return destination
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openApkConnection(initialUrl: URL): HttpURLConnection {
+        val allowedHosts = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+        var url = initialUrl
+        repeat(5) {
+            if (url.protocol != "https" || url.host !in allowedHosts) {
+                throw IllegalStateException("APK download redirected to an untrusted host")
+            }
+            val connection = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+                instanceFollowRedirects = false
+            }
+            val status = connection.responseCode
+            if (status in 300..399) {
+                val location = connection.getHeaderField("Location")
+                    ?: throw IllegalStateException("APK redirect had no destination")
+                url = URL(url, location)
+                connection.disconnect()
+            } else {
+                return connection
+            }
+        }
+        throw IllegalStateException("APK download exceeded the redirect limit")
+    }
+
+    private fun compareVersions(left: String, right: String): Int {
+        fun parse(value: String): Pair<List<Long>, List<String>?> {
+            val parts = value.substringBefore('+').split('-', limit = 2)
+            val numbers = parts[0].split('.').map { it.toLongOrNull() ?: throw IllegalStateException("Invalid release version: $value") }
+            val preRelease = parts.getOrNull(1)?.split('.')
+            return numbers to preRelease
+        }
+        val (leftNumbers, leftPreRelease) = parse(left)
+        val (rightNumbers, rightPreRelease) = parse(right)
+        for (index in 0 until maxOf(leftNumbers.size, rightNumbers.size)) {
+            val comparison = (leftNumbers.getOrElse(index) { 0 }).compareTo(rightNumbers.getOrElse(index) { 0 })
+            if (comparison != 0) return comparison
+        }
+        return when {
+            leftPreRelease == null && rightPreRelease != null -> 1
+            leftPreRelease != null && rightPreRelease == null -> -1
+            leftPreRelease == null && rightPreRelease == null -> 0
+            else -> {
+                val leftParts = requireNotNull(leftPreRelease)
+                val rightParts = requireNotNull(rightPreRelease)
+                for (index in 0 until maxOf(leftParts.size, rightParts.size)) {
+                    if (index >= leftParts.size) return -1
+                    if (index >= rightParts.size) return 1
+                    val leftPart = leftParts[index]
+                    val rightPart = rightParts[index]
+                    val leftNumber = leftPart.toLongOrNull()
+                    val rightNumber = rightPart.toLongOrNull()
+                    val comparison = when {
+                        leftNumber != null && rightNumber != null -> leftNumber.compareTo(rightNumber)
+                        leftNumber != null -> -1
+                        rightNumber != null -> 1
+                        else -> leftPart.compareTo(rightPart)
+                    }
+                    if (comparison != 0) return comparison
+                }
+                0
+            }
+        }
+    }
+}
+
+enum class UpdateChannel {
+    STABLE,
+    PREBUILD,
+}
+
+fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolean) {
+    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val isDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+    params.setAppPackageName(context.packageName)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        params.setRequireUserAction(
+            if (silentWhenDeviceOwner && isDeviceOwner) {
+                PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+            } else {
+                PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+            },
+        )
+    }
+
+    val installer = context.packageManager.packageInstaller
+    val sessionId = installer.createSession(params)
+    installer.openSession(sessionId).use { session ->
+        apkFile.inputStream().use { input ->
+            session.openWrite("manul-update.apk", 0, apkFile.length()).use { output ->
+                input.copyTo(output)
+                session.fsync(output)
+            }
+        }
+        val intent = Intent(context, UpdateInstallReceiver::class.java)
+            .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val statusIntent = PendingIntent.getBroadcast(context, sessionId, intent, flags)
+        session.commit(statusIntent.intentSender)
+    }
+}
+
+class UpdateInstallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(
+            PackageInstaller.EXTRA_STATUS,
+            PackageInstaller.STATUS_FAILURE,
+        )
+        val app = context.applicationContext as ManulApplication
+        when (status) {
+            PackageInstaller.STATUS_SUCCESS -> app.recordLog("INFO", "התקנת העדכון הושלמה בהצלחה.")
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                app.recordLog("INFO", "נדרשת אישור משתמש להשלמת התקנת העדכון.")
+                val confirmation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                confirmation?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (confirmation != null) context.startActivity(confirmation)
+            }
+            else -> {
+                val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                app.recordLog("ERROR", "התקנת העדכון נכשלה: ${detail ?: "קוד מצב $status"}")
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_INSTALL_STATUS = "com.manul.lock.UPDATE_INSTALL_STATUS"
+    }
+}

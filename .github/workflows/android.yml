@@ -113,7 +113,7 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.1.2
+      - name: Publish v0.2.0
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.1.2 release/app-release.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Manul v0.1.2" --notes "Stage 1 release: Hebrew-first RTL interface, improved dark-theme contrast, and direct permission settings."
+        run: gh release create v0.2.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Manul v0.2.0" --notes "Stage 2 release: Hebrew-first RTL controls, GitHub self-updates, Room-backed event logs, and dark-mode contrast fixes."
