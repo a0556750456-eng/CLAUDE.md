@@ -106,7 +106,6 @@ dependencies {
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
