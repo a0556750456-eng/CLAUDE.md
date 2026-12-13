@@ -195,7 +195,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         val clickedText = clickedLabels.joinToString(" ").normalizeControlText()
         val combinedText = "$screenText $clickedText"
 
-        if (preferences?.getBoolean("guard_anti_tamper", true) == true) {
+        if (preferences?.getBoolean("guard_anti_tamper", false) == true) {
             val ownLabel = applicationLabel(packageName)?.normalizeControlText()
             val ownAppInfo = ownLabel != null &&
                 combinedText.contains(ownLabel) &&

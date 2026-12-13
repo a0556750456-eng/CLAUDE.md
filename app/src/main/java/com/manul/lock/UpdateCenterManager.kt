@@ -11,7 +11,6 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.JsonReader
-import com.aurora.gplayapi.DeviceManager
 import com.aurora.gplayapi.data.models.AuthData
 import com.aurora.gplayapi.data.models.App
 import com.aurora.gplayapi.data.providers.DeviceInfoProvider
@@ -29,6 +28,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.Properties
 import java.util.UUID
 import java.util.jar.JarInputStream
 
@@ -80,9 +80,9 @@ object UpdateCenterManager {
                 val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
                     ?.takeIf(String::isNotBlank)
                     ?: throw IllegalStateException("Google AAS token is missing.")
-                AuthHelper.build(email, aasToken)
+                AuthHelper.build(email, aasToken, loadDeviceProperties(appContext))
             } else {
-                buildAnonymousAuthData()
+                buildAnonymousAuthData(appContext)
             }
             val detailsHelper = AppDetailsHelper(authData)
             installed.keys.toList().chunked(25).forEach { packageBatch ->
@@ -119,8 +119,8 @@ object UpdateCenterManager {
         )
     }
 
-    fun validateGoogleAccount(email: String, aasToken: String): String {
-        val authData = AuthHelper.build(email.trim(), aasToken.trim())
+    fun validateGoogleAccount(context: Context, email: String, aasToken: String): String {
+        val authData = AuthHelper.build(email.trim(), aasToken.trim(), loadDeviceProperties(context))
         return authData.userProfile?.name?.takeIf(String::isNotBlank) ?: email.trim()
     }
 
@@ -130,7 +130,7 @@ object UpdateCenterManager {
         try {
             val apks = when (update.source) {
                 AppUpdateSource.FDROID -> listOf(downloadFdroidApk(update, sessionFolder))
-                AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(update, preferences, sessionFolder)
+                AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(context, update, preferences, sessionFolder)
             }
             require(apks.isNotEmpty()) { "The update source returned no APK files." }
             installApkFiles(context, update.packageName, apks)
@@ -168,9 +168,13 @@ object UpdateCenterManager {
         )
     }
 
-    private fun buildAnonymousAuthData(): AuthData {
-        val properties = DeviceManager.loadProperties("px_3a.properties")
-            ?: throw IllegalStateException("Aurora device profile is unavailable.")
+    private fun loadDeviceProperties(context: Context): Properties =
+        Properties().apply {
+            context.resources.openRawResource(com.aurora.gplayapi.R.raw.gplayapi_px_3a).use { load(it) }
+        }
+
+    private fun buildAnonymousAuthData(context: Context): AuthData {
+        val properties = loadDeviceProperties(context)
         val deviceJson = JSONObject().apply {
             properties.stringPropertyNames().forEach { key ->
                 put(key, properties.getProperty(key))
@@ -374,6 +378,7 @@ object UpdateCenterManager {
     }
 
     private fun downloadGooglePlayApks(
+        context: Context,
         update: AppUpdate,
         preferences: SharedPreferences,
         folder: File,
@@ -385,9 +390,9 @@ object UpdateCenterManager {
             val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
                 ?.takeIf(String::isNotBlank)
                 ?: throw IllegalStateException("Google AAS token is missing.")
-            AuthHelper.build(accountEmail, aasToken)
+            AuthHelper.build(accountEmail, aasToken, loadDeviceProperties(context))
         } else {
-            buildAnonymousAuthData()
+            buildAnonymousAuthData(context)
         }
         val files = PurchaseHelper(authData)
             .purchase(update.packageName, update.availableVersionCode.toInt(), update.playOfferType)

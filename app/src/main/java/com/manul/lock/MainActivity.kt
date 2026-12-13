@@ -2541,7 +2541,7 @@ private fun AppCenterScreen(
         scope.launch {
             try {
                 val displayName = withContext(Dispatchers.IO) {
-                    UpdateCenterManager.validateGoogleAccount(googleEmail, googleAasToken)
+                    UpdateCenterManager.validateGoogleAccount(context, googleEmail, googleAasToken)
                 }
                 onSaveGoogleAccount(googleEmail.trim(), googleAasToken.trim(), displayName)
                 googleAccountConnected = true

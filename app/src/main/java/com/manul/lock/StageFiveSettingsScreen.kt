@@ -73,7 +73,7 @@ val stageFiveGuardRules = listOf(
     StageFiveGuardRule("settings_smart_assistant", "Smart Assistant", "עוזר חכם", "OEM-specific; availability depends on the device.", "תלוי ביצרן ובדגם."),
     StageFiveGuardRule("settings_smart_controls", "Smart Controls", "בקרות חכמות", "OEM-specific; availability depends on the device.", "תלוי ביצרן ובדגם."),
     StageFiveGuardRule("settings_memory_expansion", "Memory Expansion", "הרחבת זיכרון", "OEM-specific; availability depends on the device.", "תלוי ביצרן ובדגם."),
-    StageFiveGuardRule("anti_tamper", "Protect Manul settings", "הגנה על הגדרות מנעול", "Basic self-protection is ON by default. It is not a password lock and never re-enables Accessibility.", "הגנה בסיסית מופעלת כברירת מחדל. זו אינה נעילת סיסמה והיא לא מפעילה נגישות מחדש.", true),
+    StageFiveGuardRule("anti_tamper", "Protect Manul settings", "הגנה על הגדרות מנעול", "Basic self-protection is OFF by default. It is not a password lock and never re-enables Accessibility.", "הגנה בסיסית כבויה כברירת מחדל. זו אינה נעילת סיסמה והיא לא מפעילה נגישות מחדש."),
 )
 
 @Composable
@@ -164,7 +164,7 @@ fun StageFiveSettingsScreen(
                 )
             }
             Text(
-                if (hebrew) "ההגנות כבויות כברירת מחדל, למעט הגנה בסיסית על מנעול. חסימת מקשי חומרה היא כמיטב יכולת Android בלבד." else "Guards are OFF by default except basic Manul self-protection. Hardware-key blocking is best-effort only on Android.",
+                if (hebrew) "ההגנות כבויות כברירת מחדל. חסימת מקשי חומרה היא כמיטב יכולת Android בלבד." else "Guards are OFF by default. Hardware-key blocking is best-effort only on Android.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (watchdogWarning) {

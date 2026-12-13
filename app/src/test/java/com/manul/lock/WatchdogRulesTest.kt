@@ -6,6 +6,11 @@ import org.junit.Test
 
 class WatchdogRulesTest {
     @Test
+    fun allSystemGuardsDefaultOff() {
+        assertTrue(stageFiveGuardRules.all { !it.defaultEnabled })
+    }
+
+    @Test
     fun selfProtectionAloneDoesNotTriggerSuspension() {
         val required = watchdogRequirements(mapOf("guard_anti_tamper" to true), 33)
         assertFalse(watchdogNeedsSuspension(required, WatchdogRequirements(false, false, false)))

@@ -24,7 +24,7 @@ This file is the canonical, permanent specification for all 12 development stage
 
 ## Iron Rules
 
-1. **Safe defaults:** All restriction switches and feature toggles in all eight categories start OFF (`false`) on first launch, except basic self-protection of Manul. Password locks remain OFF through Stages 1–11 and may only be introduced in Stage 12. Every setting is independently configurable, has a persistent `☆` favorite, and contributes to a live `X/Y` active counter where applicable.
+1. **Safe defaults:** All restriction switches and feature toggles in all eight categories start OFF (`false`) on first launch, including basic self-protection of Manul. Password locks remain OFF through Stages 1–11 and may only be introduced in Stage 12. Every setting is independently configurable, has a persistent `☆` favorite, and contributes to a live `X/Y` active counter where applicable.
 2. **Consent and truthful enforcement:** Use Android's supported consent and Device Owner APIs. Do not claim a restriction succeeded if Android or an OEM refused it; surface the failure. Never silently enable permissions or conceal the presence of Manul.
 3. **Battery and event discipline:** No polling loops, no unnecessary wake locks, and no needless background work. Prefer targeted Accessibility events, platform callbacks, and exact alarms for scheduled work.
 4. **Accessibility scope:** Split event handling by package and purpose; inspect content locally, only to enforce explicitly enabled rules. Do not log, store, or transmit screen contents. Keep event types and package scope as narrow as the enabled rules permit.
@@ -40,7 +40,7 @@ This file is the canonical, permanent specification for all 12 development stage
 2. **Stage 2 (`0.2.0`) — GitHub Self-Updater and Logs:** GitHub Releases self-updater with Stable/Prebuild channel, disable-all-updates switch, PackageInstaller/silent-install request when Device Owner-authorized, and App Center update listing; automatic UncaughtExceptionHandler crash logger, Room logs and GitHub Issues report flow; language picker, switch/checkbox mode, and control alignment.
 3. **Stage 3 (`0.3.0`) — Network and Hardware Locks:** Category 1 Wi-Fi block and allowlist, mobile-data-only blocking where supported, external SD/USB OTG media, USB charge-only, Developer Options/ADB, and Safe Mode restrictions; live counters and `☆` favorites.
 4. **Stage 4 (`0.4.0`) — System Hardening and Communications:** Category 2 items 1–22 and 27: Location, NFC, Bluetooth, separate Camera/Microphone, rotation, Quick Share, Airplane mode, hotspot, APN, Cell Broadcasts, Printing, automatic time/timezone, screenshot/screen recording/Assist/Autofill, lockscreen/wallpaper/user icon/volume, lockscreen notifications/system error dialogs, VPN/Private DNS, device password, users/accounts/work profile, security certificates, custom FRP accounts, customizable Watermark overlay, Android Backup Service, and Factory/Network Reset. Category 3 incoming/outgoing calls and SMS blocking.
-5. **Stage 5 (`0.5.0`, versionCode 11) — Modular Accessibility and Screen/Button Guards:** Category 2 items 23–26: dedicated event-driven package-scoped Settings/SystemUI, WhatsApp, and conditional Media/Keyword Accessibility services; Quick Settings Edit Pencil and Settings Gear; `setStatusBarDisabled` with auto-collapse fallback; Reset Options; best-effort power-menu and screenshot surfaces; offline configurable on-screen keywords that clear text or go Back; an individual toggle for Settings Search and every listed Settings/OEM section; default-on basic Anti-Tamper for Manul App Info and Accessibility entry; event-driven Fail-Safe Watchdog. All restrictions are OFF except basic self-protection, and password locks remain OFF through Stage 11.
+5. **Stage 5 (`0.5.0`, versionCode 11) — Modular Accessibility and Screen/Button Guards:** Category 2 items 23–26: dedicated event-driven package-scoped Settings/SystemUI, WhatsApp, and conditional Media/Keyword Accessibility services; Quick Settings Edit Pencil and Settings Gear; `setStatusBarDisabled` with auto-collapse fallback; Reset Options; best-effort power-menu and screenshot surfaces; offline configurable on-screen keywords that clear text or go Back; an individual toggle for Settings Search and every listed Settings/OEM section; optional basic Anti-Tamper for Manul App Info and Accessibility entry; event-driven Fail-Safe Watchdog. All restrictions are OFF by default, and password locks remain OFF through Stage 11.
 6. **Stage 6 (`0.6.1`, versionCode 13) — App Management and Blocking:** Hide/block, disable, and uninstall list with summary counts, search, User/System/Blocked/Disabled filters, direct Hide/Disable/Uninstall controls, and essential-system-app protection; local `PACKAGE_ADDED` auto-disable with Dialer/IME/essential exemptions; app update notifications and per-app uninstall protection; internal APK/APKS/XAPK/APKM installer via `PackageInstaller` and file-manager intents; separate Google Play disable/hide controls preserving Play Services; unknown-source/global-uninstall restrictions; separate App Info Disable/Archive, Force Stop/Clear Storage/Data, and Open guards through Accessibility plus `setPackagesSuspended` where supported.
 7. **Stage 7 (`0.7.0`) — Media and In-App Content Blocking:** Global video playback blocker and message; external SD/USB video block and alert; YouTube Shorts and Instagram Reels blockers; internal System WebView blocker; whitelist-only internal Manul Browser; WhatsApp Channels and Status/Updates blocking.
 8. **Stage 8 (`0.8.0`) — App Center and Updates:** Updates tab; Google Account login by WebView using `com.aurora:gplayapi` OAuth/AAS token or anonymous mode; double-confirmed Google Account removal that wipes EncryptedSharedPreferences; F-Droid API index; Update All; Ignore Updates list.
@@ -131,8 +131,8 @@ This file is the canonical, permanent specification for all 12 development stage
 
 ### Category 6 — Self-Protection, Remote Admin, Maintenance and Passwords
 
-1. Basic Manul self-protection is the only exception to default-OFF restrictions; it must remain transparent and user-authorized.
-2. Stage 5 Anti-Tamper: default-on basic self-protection blocks navigation to Manul's own App Info and its Accessibility Settings entry. This is not a password lock, must not secretly re-enable Accessibility, and must not hide the app or its active services.
+1. Basic Manul self-protection is OFF by default and must remain transparent and user-authorized.
+2. Stage 5 Anti-Tamper: optional basic self-protection blocks navigation to Manul's own App Info and its Accessibility Settings entry. This is not a password lock, must not secretly re-enable Accessibility, and must not hide the app or its active services.
 3. Event-driven Fail-Safe Watchdog: when restrictions are active, report that required Accessibility enforcement is unavailable when an app/permission lifecycle event allows checking; never claim it can observe events after Android disables the service.
 4. Stage 12 remote management and Maintenance Mode require explicit setup, authentication, and user-visible status.
 5. Stage 12 backup/restore, reset, Device Owner removal, and self-uninstall tools must present clear confirmation and consequences.
@@ -169,7 +169,7 @@ The USB wizard copies the `.admin.ManulDeviceAdminReceiver` component. The legac
 - Target release: `v0.5.0`, `versionCode = 11`.
 - Stage 5 was released before the user requested Stage 6.
 - Keep GitHub Actions automatic release signing and verify the APK/signature before publishing. Never commit signing credentials. Explain signing-key continuity limitations when the workflow uses an ephemeral key.
-- Release notes and user-facing controls must accurately disclose Android/OEM limitations and keep all new policy toggles OFF by default, except transparent basic Anti-Tamper self-protection.
+- Release notes and user-facing controls must accurately disclose Android/OEM limitations and keep all new policy toggles OFF by default, including transparent basic Anti-Tamper self-protection.
 
 ## Stages 1–6 Audit and Delivery Record
 
@@ -225,7 +225,7 @@ Horizontal console with external-display detection, TV mode, notch spacer, promp
 
 ### Category 6 — Self-protection and maintenance
 
-Firebase two-way admin/managed modes, watchdog, tiered passwords/PIN/QR/NFC, anti-tamper, 15-minute maintenance, health checks, reset/removal/permanent-lock choices, stealth launch, and JSON backup/restore. Only explicitly documented basic anti-tamper may be ON by default.
+Firebase two-way admin/managed modes, watchdog, tiered passwords/PIN/QR/NFC, anti-tamper, 15-minute maintenance, health checks, reset/removal/permanent-lock choices, stealth launch, and JSON backup/restore. Basic anti-tamper is OFF by default.
 
 ### Category 7 — App Center and updates
 
@@ -420,7 +420,7 @@ Before any release: save and maintain this file, audit every source file and TOD
    - כלל הגדרת סיסמה: בעת הפעלת מתג הסיסמה בפעם הראשונה או בעת שינוי סיסמה, המערכת תחייב להקליד את הסיסמה החדשה **פעמיים** (`סיסמה/קוד` + `שוב אותו קוד`) ותשמור אותה בהצפנה חד-כיוונית (Hash — אינה ניתנת לקריאה בחזרה).
    - **קוד לקיוסק (Kiosk PIN):** קוד ספרות בלבד (לפחות 4 ספרות) עם הזנה כפולה שפותח את ניהול הקיוסק בלבד ואינו פותח את הדשבורד, ההגדרות הכלליות או מרכז האפליקציות (בעוד סיסמת המנהל הראשית פותחת הכל).
    - מתג שליטת מנהל: **"אפשר כניסה להגדרות קיוסק ולאונצ'ר ללא סיסמת מנהל"** (בהגדרות הראשיות — כבוי בברירת מחדל) + בורר 3 מצבים להרשאת כניסה למרכז האפליקציות (פתוח לעדכונים ללא סיסמה / פתוח עם סיסמת מנהל או קוד קיוסק / נעול לסיסמת מנהל בלבד).
-4. הגנה עצמית (Anti-Tamper — פעילה כברירת מחדל עבור אפליקציית החסימה עצמה):
+4. הגנה עצמית (Anti-Tamper — כבויה כברירת מחדל עבור אפליקציית החסימה עצמה):
    - חסימת גישה למסך "פרטי אפליקציה" (App Info) של "מנעול" בהגדרות דרך שירות הנגישות, למניעת עצירה מאולצת (Force Stop), השבתה, העברה לארכיון או מחיקת נתונים של האפליקציה עצמה.
    - בנוסף, חסימת לחיצה על שורת "מנעול" בתוך מסך "נגישות" (Accessibility) בהגדרות המערכת דרך שירות הנגישות, כדי למנוע כיבוי של שירות הנגישות מתוך הגדרות הנגישות עצמן (מבלי לחסום את שאר הגדרות המכשיר).
 5. מצב תחזוקה זמני (טכנאי) ובריאות המכשיר:
@@ -491,6 +491,7 @@ Before any release: save and maintain this file, audit every source file and TOD
 - The Stage 8 source target is `versionName = "0.8.0"` and `versionCode = 18`; Stage 9 remains unstarted.
 - GitHub update owner/repository are editable, default to `a0556750456-eng/CLAUDE.md`, and the optional PAT is stored only in `EncryptedSharedPreferences`. Stable and prerelease channels are separate; disabling updates defaults to OFF and blocks manual and automatic update actions.
 - Personal Google account support uses an email and user-supplied AAS token stored in encrypted preferences. The user approved this instead of embedded WebView OAuth because the documented `com.aurora:gplayapi` interface does not provide an embedded OAuth/AAS flow. Google passwords are never requested or stored. Anonymous mode requests a token from Aurora's dispenser.
+- Google Play integration uses the Maven Central artifact `com.auroraoss:gplayapi:3.3.1`, whose API and Kotlin metadata match this project. The device profile is loaded from the library's Android raw resources for both account modes.
 - App Center scans installed updatable packages through `com.aurora:gplayapi` and F-Droid's `index-v1.jar`; F-Droid APK checksums are verified before installation. Ignored package names are stored in Room with a non-destructive schema migration, excluded from notifications and Update All, and unchecked by default.
 - App updates are submitted through `PackageInstaller` sessions, including multiple APK splits. Android may still require user confirmation; silent installation is only requested when Device Owner and platform policy allow it.
 - Release publication remains conditional on the repository's persistent signing secrets and passing API 30/33 emulator verification. Those startup checks do not verify account login, external update APIs, or Device Owner installation behavior; device validation remains required.
