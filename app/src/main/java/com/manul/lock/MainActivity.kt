@@ -1226,17 +1226,18 @@ private fun CategoryOneScreen(
             Text(error, color = MaterialTheme.colorScheme.error)
         }
         protections.forEach { protection ->
+            val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
                 enabled = protectionStates[protection.id] == true,
-                favorite = favoriteStates[protection.id] == true,
+                favorite = isFavorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
                 allowedSsidCount = if (protection.id == "wifi_allowlist") allowedSsids.size else null,
                 onToggle = { onToggle(protection, it) },
-                onFavorite = { onFavorite(protection, !favorite) },
+                onFavorite = { onFavorite(protection, !isFavorite) },
                 onManageAllowlist = if (protection.id == "wifi_allowlist") onManageAllowlist else null,
             )
         }
@@ -1268,17 +1269,18 @@ private fun FavoriteProtectionsScreen(
             Text(strings.noFavorites, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         protections.forEach { protection ->
+            val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
                 enabled = protectionStates[protection.id] == true,
-                favorite = favoriteStates[protection.id] == true,
+                favorite = isFavorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
                 allowedSsidCount = if (protection.id == "wifi_allowlist") allowedSsids.size else null,
                 onToggle = { onToggle(protection, it) },
-                onFavorite = { onFavorite(protection, !favorite) },
+                onFavorite = { onFavorite(protection, !isFavorite) },
                 onManageAllowlist = if (protection.id == "wifi_allowlist") onManageAllowlist else null,
             )
         }
