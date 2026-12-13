@@ -318,16 +318,58 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as ManulApplication
-        val preferences = app.securePreferences
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        setContent {
-            ManulApp(
-                app = app,
-                preferences = preferences,
-                devicePolicyManager = dpm,
-                adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
-            )
+        try {
+            val app = application as ManulApplication
+            val preferences = app.securePreferences
+            val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            setContent {
+                ManulApp(
+                    app = app,
+                    preferences = preferences,
+                    devicePolicyManager = dpm,
+                    adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
+                )
+            }
+        } catch (error: Throwable) {
+            val report = android.util.Log.getStackTraceString(error)
+            ManulApplication.saveCrashReport(this, report)
+            setContent { StartupErrorScreen(report) }
+        }
+    }
+}
+
+@Composable
+private fun StartupErrorScreen(report: String) {
+    val context = LocalContext.current
+    MaterialTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("שגיאה בהפעלת האפליקציה", style = MaterialTheme.typography.headlineSmall)
+            Text(report, style = MaterialTheme.typography.bodySmall)
+            Button(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Manul crash", report))
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/a0556750456-eng/CLAUDE.md/issues/new"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: Exception) {
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("העתק שגיאה / דווח ל-GitHub")
+            }
         }
     }
 }
@@ -630,7 +672,7 @@ private fun ManulApp(
     }
 
     fun applySelfProtection() {
-        if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return
+        if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         try {
             devicePolicyManager.setUninstallBlocked(
@@ -658,7 +700,7 @@ private fun ManulApp(
         ) {
             try {
                 AccountManager.get(context).getAccountsByType("com.google").size
-            } catch (error: SecurityException) {
+            } catch (error: Exception) {
                 app.recordLog("ERROR", "בדיקת חשבונות Google נדחתה: ${error.localizedMessage ?: "הרשאה נדחתה"}")
                 null
             }
@@ -1317,28 +1359,34 @@ private fun ManulApp(
     }
 }
 
+private inline fun <T> safeCheck(default: T, block: () -> T): T =
+    try { block() } catch (_: Throwable) { default }
+
 private fun collectSetupChecks(context: Context, accountCount: Int?): List<SetupCheck> {
-    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-    val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    val accessibility = Settings.Secure.getInt(
-        context.contentResolver,
-        Settings.Secure.ACCESSIBILITY_ENABLED,
-        0,
-    ) == 1
-    val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            android.Manifest.permission.POST_NOTIFICATIONS,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+    val accessibility = safeCheck(false) {
+        Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
     }
-    val exactAlarms = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-    val batteryExempt = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-        powerManager.isIgnoringBatteryOptimizations(context.packageName)
-    val overlay = Settings.canDrawOverlays(context)
-    val owner = dpm.isDeviceOwnerApp(context.packageName)
+    val notifications = safeCheck(false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+    val exactAlarms = safeCheck(false) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+    }
+    val batteryExempt = safeCheck(false) {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }
+    val overlay = safeCheck(false) { Settings.canDrawOverlays(context) }
+    val owner = safeCheck(false) {
+        (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+            .isDeviceOwnerApp(context.packageName)
+    }
     val accountsReady = accountCount == 0
     val now = System.currentTimeMillis()
     return listOf(

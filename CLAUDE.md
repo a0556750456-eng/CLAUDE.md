@@ -172,3 +172,7 @@ The `v0.6.1` source update targets `versionName = "0.6.1"` and `versionCode = 13
 - Existing parental controls include per-app App Info actions, WhatsApp/WhatsApp Business Updates/Status/Channels redirection, and selected-app WebView/video controls. Accessibility processing remains local and does not store or transmit screen contents.
 - Preserve the GitHub Releases updater, Room-backed event/crash logs, PackageInstaller flow, NetFree certificate manager, Android Enterprise app catalog, factory-reset provisioning QR, and phone-to-phone Wireless ADB/Device Owner setup.
 - Device Owner-only actions remain visibly gated and report Android/OEM limitations. Do not silently grant privileges, bypass system consent, or claim VPN approval starts a VPN tunnel.
+
+## v0.6.2 Startup Crash Fix
+
+`versionName = "0.6.2"`, `versionCode = 14`. Release builds keep `isMinifyEnabled = false` and `isShrinkResources = false`. Room uses `fallbackToDestructiveMigration()`; `EncryptedSharedPreferences` creation recovers from Keystore failures by deleting the corrupted prefs and retrying, then falling back to plain prefs. Setup checks (DevicePolicyManager, accessibility, accounts) are guarded, and `MainActivity.onCreate` catches startup exceptions, saves them to the crash log, and shows a Hebrew error screen with a "העתק שגיאה / דווח ל-GitHub" button. GitHub Actions publishes `v0.6.2` with `app-release.apk`.

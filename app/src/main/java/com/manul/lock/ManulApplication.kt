@@ -1,6 +1,8 @@
 package com.manul.lock
 
 import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -98,23 +100,41 @@ class ManulApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        defaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler(crashHandler)
+        try {
+            defaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler(crashHandler)
+        } catch (_: Throwable) {
+        }
     }
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
             .addMigrations(MIGRATION_1_2)
+            .fallbackToDestructiveMigration()
             .build()
     }
 
-    val securePreferences by lazy {
+    val securePreferences: SharedPreferences by lazy {
+        try {
+            createEncryptedPreferences()
+        } catch (firstError: Exception) {
+            try {
+                deleteSharedPreferences(PREFS_NAME)
+                createEncryptedPreferences()
+            } catch (secondError: Exception) {
+                saveCrashReport(this, android.util.Log.getStackTraceString(secondError))
+                getSharedPreferences("manul_preferences_fallback", MODE_PRIVATE)
+            }
+        }
+    }
+
+    private fun createEncryptedPreferences(): SharedPreferences {
         val masterKey = MasterKey.Builder(this)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             this,
-            "manul_preferences",
+            PREFS_NAME,
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
@@ -134,6 +154,19 @@ class ManulApplication : Application() {
     }
 
     companion object {
+        private const val PREFS_NAME = "manul_preferences"
+
+        fun saveCrashReport(context: Context, report: String) {
+            try {
+                context.getSharedPreferences("manul_crash", MODE_PRIVATE).edit()
+                    .putString("last_crash", report)
+                    .putLong("last_crash_at", System.currentTimeMillis())
+                    .apply()
+                (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "קריסת הפעלה: " + report)
+            } catch (_: Throwable) {
+            }
+        }
+
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(

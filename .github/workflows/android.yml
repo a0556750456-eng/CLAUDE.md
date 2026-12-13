@@ -116,18 +116,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.6.1
+      - name: Publish v0.6.2
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.6.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.6.1 already exists; refusing to replace it."
+          if gh release view v0.6.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.6.2 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.6.1 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.6.2 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.6.1" \
-            --notes "Manul v0.6.1 (versionCode 13). Android 8–16 safeguards, app management, and Stage 4/6 controls. If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."
+            --title "Manul v0.6.2" \
+            --notes "Manul v0.6.2 (versionCode 14). Startup crash fixes (Room destructive fallback, Keystore recovery, on-screen crash report). If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."
