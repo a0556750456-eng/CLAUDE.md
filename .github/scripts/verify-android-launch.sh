@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+adb install -r release/app-release.apk || exit 1
+adb logcat -c || exit 1
+failed=0
+adb shell am start -W com.manul.lock/.MainActivity || failed=1
+sleep 8
+adb shell pidof com.manul.lock || failed=1
+adb logcat -d -s AndroidRuntime:E | tee "$RUNNER_TEMP/android-runtime.log" || failed=1
+if grep -q 'FATAL EXCEPTION' "$RUNNER_TEMP/android-runtime.log"; then
+  failed=1
+fi
+if ! adb shell dumpsys activity activities | grep 'mResumedActivity:.*com.manul.lock/.MainActivity' >/dev/null; then
+  echo "MainActivity is not resumed." >&2
+  failed=1
+fi
+if (( failed )); then exit "$failed"; fi
+
+echo "Clean launch passed; injecting a separate crash to verify the fallback."
+adb shell am crash com.manul.lock || exit 1
+fallback=0
+for attempt in {1..20}; do
+  if adb shell dumpsys activity activities | grep 'mResumedActivity:.*com.manul.lock/.CrashFallbackActivity' >/dev/null; then
+    fallback=1
+    break
+  fi
+  sleep 1
+done
+if (( ! fallback )); then
+  adb logcat -d -s AndroidRuntime:E ManulCrash:E
+  echo "Crash fallback did not resume." >&2
+  exit 1
+fi
+adb shell uiautomator dump /sdcard/crash-window.xml || exit 1
+if ! adb shell cat /sdcard/crash-window.xml | grep 'RemoteServiceException' >/dev/null; then
+  echo "Crash fallback did not display the injected stack trace." >&2
+  exit 1
+fi

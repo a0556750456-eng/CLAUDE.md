@@ -115,6 +115,24 @@ class ManulApplication : Application() {
             Process.killProcess(Process.myPid())
             kotlin.system.exitProcess(10)
         }
+        loggingScope.launch {
+            val traceFile = getFileStreamPath(CRASH_FILE)
+            val modifiedAt = traceFile.lastModified()
+            val crashPreferences = getSharedPreferences("manul_crash", MODE_PRIVATE)
+            if (modifiedAt > 0 && modifiedAt != crashPreferences.getLong("imported_trace_at", 0)) {
+                val summary = traceFile.bufferedReader().use { it.readLine() }.orEmpty()
+                database.logDao().insert(
+                    LogEntity(
+                        timestampMillis = modifiedAt,
+                        severity = "ERROR",
+                        description = "קריסת אפליקציה: $summary",
+                    ),
+                )
+                check(crashPreferences.edit().putLong("imported_trace_at", modifiedAt).commit()) {
+                    "Could not save crash log import marker"
+                }
+            }
+        }
     }
 
     val database: ManulDatabase by lazy {
