@@ -211,7 +211,6 @@ private val systemProtections = listOf(
     systemRestriction("mobile_networks", "Lock mobile network settings", "נעילת הגדרות רשת סלולרית", "Prevent configuring mobile networks and APNs.", "מונעת שינוי הגדרות רשת סלולרית ונקודות גישה.", UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS),
     systemRestriction("cell_broadcasts", "Lock emergency alert settings", "נעילת הגדרות התראות חירום", "Prevent changing cell broadcast settings; this does not disable emergency alerts.", "מונעת שינוי הגדרות שידורי חירום; אינה מכבה התראות חירום.", UserManager.DISALLOW_CONFIG_CELL_BROADCASTS),
     systemRestriction("printing", "Block printing", "חסימת הדפסה", "Prevent printing from apps.", "מונעת הדפסה מאפליקציות.", UserManager.DISALLOW_PRINTING),
-    systemRestriction("assist", "Block assist content", "חסימת תוכן לעוזר", "Prevent sharing screen assist content with privileged assistant apps; this does not disable every assistant.", "מונעת שיתוף תוכן מסך עם אפליקציות עוזר מורשות; אינה מכבה כל עוזר.", UserManager.DISALLOW_ASSIST),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
