@@ -33,6 +33,11 @@
         </activity>
 
         <activity
+            android:name=".CrashFallbackActivity"
+            android:exported="false"
+            android:process=":crash" />
+
+        <activity
             android:name=".ArchiveInstallerActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
