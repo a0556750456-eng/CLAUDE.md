@@ -3,13 +3,16 @@ package com.manul.lock
 import android.accounts.AccountManager
 import android.app.AlarmManager
 import android.app.admin.DevicePolicyManager
+import android.app.admin.WifiSsidPolicy
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.UserManager
 import android.provider.Settings
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.ComponentActivity
@@ -121,6 +124,74 @@ private data class Category(
     val subtitleHe: String,
 )
 
+private data class Protection(
+    val id: String,
+    val title: String,
+    val description: String,
+    val titleHe: String,
+    val descriptionHe: String,
+    val restriction: String? = null,
+)
+
+private val categoryOneProtections = listOf(
+    Protection(
+        "wifi_lock",
+        "Disable and lock Wi-Fi",
+        "Turn Wi-Fi off and prevent Wi-Fi configuration changes.",
+        "חסימת Wi-Fi מלאה",
+        "מכבה את ה-Wi-Fi ומונעת שינוי הגדרות רשת אלחוטית.",
+        UserManager.DISALLOW_CONFIG_WIFI,
+    ),
+    Protection(
+        "wifi_allowlist",
+        "Allowed Wi-Fi networks",
+        "Allow connections only to SSIDs in your list.",
+        "רשימת רשתות Wi-Fi מותרות",
+        "מאפשרת התחברות רק לרשתות ה-Wi-Fi שנוספו לרשימה.",
+    ),
+    Protection(
+        "mobile_data",
+        "Block mobile data",
+        "Unavailable to standard Device Owner apps; Android does not expose a supported per-transport mobile-data lock.",
+        "חסימת אינטרנט סלולרי בלבד",
+        "לא זמין לאפליקציית בעל מכשיר רגילה; Android לא מספקת נעילה נתמכת של נתונים לפי סוג הרשת.",
+    ),
+    Protection(
+        "physical_media",
+        "Block SD cards and USB OTG",
+        "Prevent mounting external storage devices.",
+        "חסימת מדיה חיצונית (SD ו-USB OTG)",
+        "מונעת חיבור ושימוש בכרטיסי SD ובכונני USB חיצוניים.",
+        UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+    ),
+    Protection(
+        "usb_file_transfer",
+        "Block USB file transfer",
+        "Disable file transfer over USB; charging remains available.",
+        "חסימת העברת קבצים ב-USB",
+        "מונעת העברת קבצים ב-USB ומשאירה טעינה בלבד.",
+        UserManager.DISALLOW_USB_FILE_TRANSFER,
+    ),
+    Protection(
+        "debugging",
+        "Block developer options and ADB",
+        "Disable debugging features, including USB and wireless ADB.",
+        "חסימת מצב מפתחים ו-ADB",
+        "מכבה תכונות ניפוי שגיאות, כולל ADB דרך USB ובאופן אלחוטי.",
+        UserManager.DISALLOW_DEBUGGING_FEATURES,
+    ),
+    Protection(
+        "safe_boot",
+        "Block Safe Mode",
+        "Prevent starting the device in Safe Mode.",
+        "חסימת אתחול למצב בטוח",
+        "מונעת אתחול המכשיר למצב בטוח.",
+        UserManager.DISALLOW_SAFE_BOOT,
+    ),
+)
+private val availableCategoryOneProtections =
+    categoryOneProtections.filterNot { it.id == "mobile_data" }
+
 private val categories = listOf(
     Category("Network & Filtering", "Wi-Fi, mobile data, VPN", "◉", "3, 11", "רשת וסינון", "Wi-Fi, נתונים סלולריים ו-VPN"),
     Category("System & Display", "Device and screen controls", "▣", "4, 5", "מערכת ותצוגה", "בקרות מכשיר ומסך"),
@@ -182,6 +253,7 @@ private fun ManulApp(
     var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
     var controlsOnRight by remember { mutableStateOf(preferences.getBoolean("controls_on_right", true)) }
     var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", true)) }
+    val strings = if (hebrew) HebrewStrings else EnglishStrings
     var updateChannel by remember {
         mutableStateOf(
             if (preferences.getString("update_channel", UpdateChannel.STABLE.name) == UpdateChannel.PREBUILD.name) {
@@ -198,17 +270,104 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
     }
+    var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var protectionConsent by remember {
         mutableStateOf(preferences.getBoolean("self_protection_consent", false))
     }
-    var protectionError by remember { mutableStateOf<String?>(null) }
+    var categoryProtectionError by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf(emptyList<SetupCheck>()) }
     var accountCount by remember { mutableStateOf<Int?>(null) }
     var adbStatus by remember { mutableStateOf("") }
     var adbBusy by remember { mutableStateOf(false) }
+    var protectionStates by remember {
+        mutableStateOf(
+            categoryOneProtections.associate { it.id to protectionIsActive(context, devicePolicyManager, it) },
+        )
+    }
+    var favoriteStates by remember {
+        mutableStateOf(
+            categoryOneProtections.associate {
+                it.id to preferences.getBoolean("favorite_${it.id}", false)
+            },
+        )
+    }
+    var protectionError by remember { mutableStateOf<String?>(null) }
+    var allowedSsids by remember {
+        mutableStateOf(preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty().toSet())
+    }
+
+    fun refreshProtections() {
+        protectionStates = categoryOneProtections.associate {
+            it.id to protectionIsActive(context, devicePolicyManager, it)
+        }
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        if (protectionStates["wifi_lock"] == true && wifi.isWifiEnabled) {
+            if (!wifi.setWifiEnabled(false)) {
+                categoryProtectionError = strings.wifiDisableFailed
+                app.recordLog("ERROR", "Android לא אפשר לכבות את ה-Wi-Fi לאחר הפעלת הנעילה.")
+            }
+        }
+    }
+
+    fun applyProtection(protection: Protection, enabled: Boolean) {
+        if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+            categoryProtectionError = strings.deviceOwnerRequired
+            return
+        }
+        try {
+            when (protection.id) {
+                "wifi_lock" -> {
+                    val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    if (enabled && !wifi.setWifiEnabled(false)) {
+                        throw IllegalStateException(strings.wifiDisableFailed)
+                    }
+                    setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, enabled)
+                }
+                "wifi_allowlist" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        throw UnsupportedOperationException(strings.wifiAllowlistUnsupported)
+                    }
+                    devicePolicyManager.setWifiSsidPolicy(
+                        if (enabled) {
+                            WifiSsidPolicy(
+                                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST,
+                                allowedSsids.mapTo(mutableSetOf()) {
+                                    android.net.wifi.WifiSsid.fromBytes(it.toByteArray(Charsets.UTF_8))
+                                },
+                            )
+                        } else {
+                            null
+                        },
+                    )
+                }
+                "mobile_data" -> {
+                    throw UnsupportedOperationException(strings.mobileDataUnsupported)
+                }
+                else -> {
+                    val restriction = protection.restriction
+                        ?: throw IllegalArgumentException(strings.protectionNotSupported)
+                    setRestriction(devicePolicyManager, adminComponent, restriction, enabled)
+                }
+            }
+            categoryProtectionError = null
+            refreshProtections()
+            app.recordLog("INFO", "${protection.titleHe}: ${if (enabled) "הופעלה" else "כובתה"}.")
+        } catch (error: SecurityException) {
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+        } catch (error: IllegalArgumentException) {
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+        } catch (error: IllegalStateException) {
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+        } catch (error: UnsupportedOperationException) {
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+        }
+        categoryProtectionError?.let {
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $it")
+        }
+    }
 
     fun applySelfProtection() {
         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return
@@ -256,16 +415,18 @@ private fun ManulApp(
     LaunchedEffect(Unit) {
         refreshAccounts()
         applySelfProtection()
+        refreshProtections()
     }
     LaunchedEffect(accountCount) {
         refreshSetupChecks()
     }
 
-    DisposableEffect(lifecycleOwner, protectionConsent, accountCount) {
+    DisposableEffect(lifecycleOwner, protectionConsent, accountCount, hebrew) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshAccounts()
                 applySelfProtection()
+                refreshProtections()
                 scope.launch { refreshSetupChecks() }
             }
         }
@@ -273,7 +434,6 @@ private fun ManulApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val strings = if (hebrew) HebrewStrings else EnglishStrings
     val background = if (darkMode) DarkBackground else LightBackground
     val surface = if (darkMode) DarkSurface else LightSurface
     val contentColor = if (darkMode) DarkPrimaryText else Color(0xFF17212B)
@@ -307,7 +467,9 @@ private fun ManulApp(
                 screen = "home"
                 selectedCategory = null
             }
-            screen == "app_center" || screen == "preferences" || screen == "logs" -> screen = "home"
+            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+            screen == "app_center" || screen == "preferences" || screen == "logs" ||
+                screen == "favorites" -> screen = "home"
             screen == "wizard" -> {
                 preferences.edit().putBoolean("onboarding_done", true).apply()
                 screen = "home"
@@ -340,6 +502,8 @@ private fun ManulApp(
                         when {
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
+                            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+                            screen == "favorites" -> screen = "home"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -488,8 +652,76 @@ private fun ManulApp(
                     )
                 }
 
+                "favorites" -> FavoriteProtectionsScreen(
+                    strings = strings,
+                    protections = categoryOneProtections.filter { favoriteStates[it.id] == true },
+                    hebrew = hebrew,
+                    protectionStates = protectionStates,
+                    favoriteStates = favoriteStates,
+                    checkboxMode = checkboxMode,
+                    controlsOnRight = controlsOnRight,
+                    allowedSsids = allowedSsids,
+                    onBack = { screen = "home" },
+                    onToggle = ::applyProtection,
+                    onFavorite = { protection, favorite ->
+                        preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
+                        favoriteStates = favoriteStates + (protection.id to favorite)
+                    },
+                    onManageAllowlist = {
+                        wifiAllowlistReturnScreen = "favorites"
+                        screen = "wifi_allowlist"
+                    },
+                    error = categoryProtectionError,
+                )
+
+                "wifi_allowlist" -> WifiAllowlistScreen(
+                    strings = strings,
+                    allowedSsids = allowedSsids,
+                    onBack = { screen = wifiAllowlistReturnScreen },
+                    onAdd = { ssid ->
+                        val updated = allowedSsids + ssid
+                        allowedSsids = updated
+                        preferences.edit().putStringSet("allowed_wifi_ssids", updated).apply()
+                        if (protectionStates["wifi_allowlist"] == true) {
+                            applyProtection(categoryOneProtections.first { it.id == "wifi_allowlist" }, true)
+                        }
+                    },
+                    onRemove = { ssid ->
+                        val updated = allowedSsids - ssid
+                        allowedSsids = updated
+                        preferences.edit().putStringSet("allowed_wifi_ssids", updated).apply()
+                        if (protectionStates["wifi_allowlist"] == true) {
+                            applyProtection(categoryOneProtections.first { it.id == "wifi_allowlist" }, true)
+                        }
+                    },
+                )
+
                 "category" -> selectedCategory?.let { category ->
-                    CategoryScreen(category, strings, onBack = { screen = "home" })
+                    if (category.stage.startsWith("3")) {
+                        CategoryOneScreen(
+                            strings = strings,
+                            protections = categoryOneProtections,
+                            hebrew = hebrew,
+                            protectionStates = protectionStates,
+                            favoriteStates = favoriteStates,
+                            checkboxMode = checkboxMode,
+                            controlsOnRight = controlsOnRight,
+                            allowedSsids = allowedSsids,
+                            error = categoryProtectionError,
+                            onBack = { screen = "home" },
+                            onToggle = ::applyProtection,
+                            onFavorite = { protection, favorite ->
+                                preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
+                                favoriteStates = favoriteStates + (protection.id to favorite)
+                            },
+                            onManageAllowlist = {
+                                wifiAllowlistReturnScreen = "category"
+                                screen = "wifi_allowlist"
+                            },
+                        )
+                    } else {
+                        CategoryScreen(category, strings, onBack = { screen = "home" })
+                    }
                 }
 
                 "app_center" -> AppCenterScreen(strings, onBack = { screen = "home" })
@@ -497,6 +729,7 @@ private fun ManulApp(
                 else -> HomeScreen(
                     strings = strings,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
+                    activeProtectionCount = protectionStates.values.count { it },
                     categories = if (hebrew) {
                         categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) }
                     } else {
@@ -508,6 +741,7 @@ private fun ManulApp(
                         screen = "category"
                     },
                     onSetup = { screen = "wizard" },
+                    onFavorites = { screen = "favorites" },
                     onPreferences = { screen = "preferences" },
                     onAppCenter = { screen = "app_center" },
                     onEmergency = { showEmergency = true },
@@ -691,6 +925,37 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     )
 }
 
+private fun protectionIsActive(
+    context: Context,
+    devicePolicyManager: DevicePolicyManager,
+    protection: Protection,
+): Boolean {
+    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return false
+    return when (protection.id) {
+        "mobile_data" -> false
+        "wifi_allowlist" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            devicePolicyManager.wifiSsidPolicy?.policyType ==
+            WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST
+        else -> protection.restriction?.let { restriction ->
+            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+            userManager.hasUserRestriction(restriction)
+        } ?: false
+    }
+}
+
+private fun setRestriction(
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
+    restriction: String,
+    enabled: Boolean,
+) {
+    if (enabled) {
+        devicePolicyManager.addUserRestriction(adminComponent, restriction)
+    } else {
+        devicePolicyManager.clearUserRestriction(adminComponent, restriction)
+    }
+}
+
 private fun runDeviceOwnerCommand(context: Context): String {
     val manager = ManulAdbConnectionManager.get(context)
     val stream = manager.openStream(LocalServices.SHELL)
@@ -727,10 +992,12 @@ private suspend fun runAdbOperation(
 private fun HomeScreen(
     strings: UiStrings,
     owner: Boolean,
+    activeProtectionCount: Int,
     categories: List<Category>,
     darkMode: Boolean,
     onCategory: (Category) -> Unit,
     onSetup: () -> Unit,
+    onFavorites: () -> Unit,
     onPreferences: () -> Unit,
     onAppCenter: () -> Unit,
     onEmergency: () -> Unit,
@@ -790,7 +1057,7 @@ private fun HomeScreen(
                             drawArc(
                                 color = accent,
                                 startAngle = -90f,
-                                sweepAngle = if (owner) 360f else 0f,
+                                sweepAngle = 360f * activeProtectionCount / availableCategoryOneProtections.size,
                                 useCenter = false,
                                 style = Stroke(width = 10.dp.toPx()),
                             )
@@ -813,6 +1080,11 @@ private fun HomeScreen(
                             if (owner) strings.ownerEnabled else strings.ownerNotEnabled,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        )
+                        Text(
+                            strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -839,7 +1111,16 @@ private fun HomeScreen(
                     ) {
                         rowCategories.forEach { category ->
                             Box(Modifier.weight(1f)) {
-                                CategoryCard(category, strings, onClick = { onCategory(category) })
+                                CategoryCard(
+                                    category,
+                                    strings,
+                                    protectionCount = if (category.stage.startsWith("3")) {
+                                        strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { onCategory(category) },
+                                )
                             }
                         }
                         repeat(columns - rowCategories.size) {
@@ -849,6 +1130,13 @@ private fun HomeScreen(
                     Spacer(Modifier.height(10.dp))
                 }
             }
+
+            ManulCard(
+                title = strings.favorites,
+                subtitle = strings.favoritesDescription,
+                icon = "★",
+                onClick = onFavorites,
+            )
 
             ManulCard(
                 title = strings.appCenter,
@@ -873,11 +1161,16 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun CategoryCard(category: Category, strings: UiStrings, onClick: () -> Unit) {
+private fun CategoryCard(
+    category: Category,
+    strings: UiStrings,
+    protectionCount: String?,
+    onClick: () -> Unit,
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(122.dp)
+            .height(148.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .controllerActivation(onClick)
             .focusRing()
@@ -891,6 +1184,242 @@ private fun CategoryCard(category: Category, strings: UiStrings, onClick: () -> 
                 Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
                 Text(category.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 Text(strings.stageLabel(category.stage), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (protectionCount != null) {
+                    Text(
+                        protectionCount,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryOneScreen(
+    strings: UiStrings,
+    protections: List<Protection>,
+    hebrew: Boolean,
+    protectionStates: Map<String, Boolean>,
+    favoriteStates: Map<String, Boolean>,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    allowedSsids: Set<String>,
+    error: String?,
+    onBack: () -> Unit,
+    onToggle: (Protection, Boolean) -> Unit,
+    onFavorite: (Protection, Boolean) -> Unit,
+    onManageAllowlist: () -> Unit,
+) {
+    PageShell(strings.categoryOneTitle, strings.back, onBack) {
+        Text(strings.categoryOneDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            strings.protectionCount(
+                protectionStates.values.count { it },
+                availableCategoryOneProtections.size,
+            ),
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
+        protections.forEach { protection ->
+            ProtectionSettingRow(
+                strings = strings,
+                protection = protection,
+                hebrew = hebrew,
+                enabled = protectionStates[protection.id] == true,
+                favorite = favoriteStates[protection.id] == true,
+                checkboxMode = checkboxMode,
+                controlsOnRight = controlsOnRight,
+                allowedSsidCount = if (protection.id == "wifi_allowlist") allowedSsids.size else null,
+                onToggle = { onToggle(protection, it) },
+                onFavorite = { onFavorite(protection, !favorite) },
+                onManageAllowlist = if (protection.id == "wifi_allowlist") onManageAllowlist else null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoriteProtectionsScreen(
+    strings: UiStrings,
+    protections: List<Protection>,
+    hebrew: Boolean,
+    protectionStates: Map<String, Boolean>,
+    favoriteStates: Map<String, Boolean>,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    allowedSsids: Set<String>,
+    onBack: () -> Unit,
+    onToggle: (Protection, Boolean) -> Unit,
+    onFavorite: (Protection, Boolean) -> Unit,
+    onManageAllowlist: () -> Unit,
+    error: String?,
+) {
+    PageShell(strings.favorites, strings.back, onBack) {
+        Text(strings.favoritesDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
+        if (protections.isEmpty()) {
+            Text(strings.noFavorites, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        protections.forEach { protection ->
+            ProtectionSettingRow(
+                strings = strings,
+                protection = protection,
+                hebrew = hebrew,
+                enabled = protectionStates[protection.id] == true,
+                favorite = favoriteStates[protection.id] == true,
+                checkboxMode = checkboxMode,
+                controlsOnRight = controlsOnRight,
+                allowedSsidCount = if (protection.id == "wifi_allowlist") allowedSsids.size else null,
+                onToggle = { onToggle(protection, it) },
+                onFavorite = { onFavorite(protection, !favorite) },
+                onManageAllowlist = if (protection.id == "wifi_allowlist") onManageAllowlist else null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProtectionSettingRow(
+    strings: UiStrings,
+    protection: Protection,
+    hebrew: Boolean,
+    enabled: Boolean,
+    favorite: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    allowedSsidCount: Int?,
+    onToggle: (Boolean) -> Unit,
+    onFavorite: () -> Unit,
+    onManageAllowlist: (() -> Unit)?,
+) {
+    val title = if (hebrew) protection.titleHe else protection.title
+    val description = if (hebrew) protection.descriptionHe else protection.description
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val controlAtStart = controlsOnRight == isRtl
+    val available = protection.id != "mobile_data"
+    val control: @Composable () -> Unit = {
+        if (checkboxMode) {
+            Checkbox(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                enabled = available,
+                modifier = Modifier.focusRing().focusable(),
+            )
+        } else {
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                enabled = available,
+                modifier = Modifier.focusRing().focusable(),
+            )
+        }
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (controlAtStart) control()
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onFavorite,
+                    modifier = Modifier.controllerActivation(onFavorite).focusRing().focusable(),
+                ) {
+                    Text(
+                        if (favorite) "★" else "☆",
+                        color = if (favorite) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+                if (!controlAtStart) control()
+            }
+            Text(
+                if (enabled) strings.enabled else strings.notEnabled,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!available) {
+                Text(
+                    strings.mobileDataUnsupported,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (allowedSsidCount != null && onManageAllowlist != null) {
+                Text(
+                    strings.allowedSsidCount(allowedSsidCount),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ManulButton(strings.manageAllowedNetworks, onManageAllowlist)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WifiAllowlistScreen(
+    strings: UiStrings,
+    allowedSsids: Set<String>,
+    onBack: () -> Unit,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    var ssid by remember { mutableStateOf("") }
+    PageShell(strings.wifiAllowlistTitle, strings.back, onBack) {
+        Text(strings.wifiAllowlistDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = ssid,
+                onValueChange = { ssid = it },
+                modifier = Modifier.weight(1f),
+                label = { Text(strings.ssidLabel) },
+                singleLine = true,
+            )
+            ManulButton(
+                strings.addSsid,
+                onClick = {
+                    val cleaned = ssid.trim()
+                    if (cleaned.isNotEmpty()) {
+                        onAdd(cleaned)
+                        ssid = ""
+                    }
+                },
+                enabled = ssid.trim().isNotEmpty(),
+            )
+        }
+        if (allowedSsids.isEmpty()) {
+            Text(strings.noAllowedSsids, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        allowedSsids.sorted().forEach { network ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(network, Modifier.weight(1f))
+                    ManulButton(strings.removeSsid, onClick = { onRemove(network) })
+                }
             }
         }
     }
@@ -1607,6 +2136,26 @@ private interface UiStrings {
     val switchLanguage: String
     val openSettings: String
     val protectionStatus: String
+    val favorites: String
+    val favoritesDescription: String
+    val noFavorites: String
+    val categoryOneTitle: String
+    val categoryOneDescription: String
+    val wifiAllowlistTitle: String
+    val wifiAllowlistDescription: String
+    val ssidLabel: String
+    val addSsid: String
+    val removeSsid: String
+    val noAllowedSsids: String
+    val manageAllowedNetworks: String
+    val deviceOwnerRequired: String
+    val wifiDisableFailed: String
+    val wifiAllowlistUnsupported: String
+    val mobileDataUnsupported: String
+    val protectionApplyFailed: String
+    val protectionNotSupported: String
+    fun protectionCount(active: Int, total: Int): String
+    fun allowedSsidCount(count: Int): String
     val deviceOwnerActive: String
     val deviceOwnerOff: String
     val ownerEnabled: String
@@ -1732,6 +2281,26 @@ private object EnglishStrings : UiStrings {
     override val switchLanguage = "עברית"
     override val openSettings = "Open settings"
     override val protectionStatus = "Protection status"
+    override val favorites = "Favorites"
+    override val favoritesDescription = "Your starred protection controls."
+    override val noFavorites = "No favorites yet. Star a protection row to add it here."
+    override val categoryOneTitle = "Basic network and hardware locks"
+    override val categoryOneDescription = "Device Owner controls are optional and start OFF. Android may limit availability by version or device manufacturer."
+    override val wifiAllowlistTitle = "Allowed Wi-Fi networks"
+    override val wifiAllowlistDescription = "Add exact Wi-Fi network names (SSIDs). When the allowlist is active, other Wi-Fi networks are blocked."
+    override val ssidLabel = "Network name (SSID)"
+    override val addSsid = "Add"
+    override val removeSsid = "Remove"
+    override val noAllowedSsids = "The list is empty; enabling the allowlist blocks all Wi-Fi networks."
+    override val manageAllowedNetworks = "Manage allowed networks"
+    override val deviceOwnerRequired = "Set Manul as Device Owner before enabling this protection."
+    override val wifiDisableFailed = "Android did not allow Manul to turn Wi-Fi off."
+    override val wifiAllowlistUnsupported = "Wi-Fi allowlists require Android 13 or later."
+    override val mobileDataUnsupported = "Unavailable: Android does not expose a supported per-transport mobile-data lock to regular Device Owner apps."
+    override val protectionApplyFailed = "Android could not apply this protection."
+    override val protectionNotSupported = "This protection is not supported on this device."
+    override fun protectionCount(active: Int, total: Int) = "Active: $active / $total"
+    override fun allowedSsidCount(count: Int) = "Allowed networks: $count"
     override val deviceOwnerActive = "DEVICE OWNER ACTIVE"
     override val deviceOwnerOff = "DEVICE OWNER NOT ENABLED"
     override val ownerEnabled = "Manul device-owner controls are available."
@@ -1740,7 +2309,7 @@ private object EnglishStrings : UiStrings {
     override val appCenter = "App Center"
     override val appCenterSubtitle = "Updates and app sources"
     override val emergency = "Emergency"
-    override val stageOneNote = "Stage 1 provides setup and navigation. Restriction features remain off until a later stage."
+    override val stageOneNote = "Stage 3 network and hardware controls start OFF and require Device Owner."
     override val darkTheme = "AMOLED dark theme"
     override val darkThemeDescription = "Use a dark background with readable light text."
     override val checkboxMode = "Use checkboxes (instead of switches)"
@@ -1837,8 +2406,8 @@ private object EnglishStrings : UiStrings {
     override val connectionFailed = "Connection failed. Pair first and use the connection port."
     override val settingDeviceOwner = "Provisioning Device Owner…"
     override fun adbFailure(reason: String?) = "Wireless ADB failed: ${reason ?: "unknown error"}"
-    override val infoTitle = "Manul · Stage 2"
-    override val infoBody = "Device controls, release updates, and event logs. Device Owner can install verified app updates without a confirmation prompt."
+    override val infoTitle = "Manul · Stage 3"
+    override val infoBody = "Optional network and hardware restrictions, release updates, and event logs. Device Owner can install verified app updates without a confirmation prompt."
     override val close = "Close"
     override val emergencyTitle = "Emergency"
     override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
@@ -1857,6 +2426,26 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val switchLanguage = "English"
     override val openSettings = "פתיחת הגדרות"
     override val protectionStatus = "מצב הגנה"
+    override val favorites = "מועדפים"
+    override val favoritesDescription = "בקרי ההגנה שסימנתם בכוכב."
+    override val noFavorites = "עדיין אין מועדפים. סמנו שורת הגנה בכוכב כדי להוסיף אותה לכאן."
+    override val categoryOneTitle = "נעילות רשת וחומרה בסיסיות"
+    override val categoryOneDescription = "בקרות בעל מכשיר הן אופציונליות ומתחילות כבויות. הזמינות תלויה בגרסת Android וביצרן."
+    override val wifiAllowlistTitle = "רשתות Wi-Fi מותרות"
+    override val wifiAllowlistDescription = "הוסיפו שמות מדויקים של רשתות Wi-Fi (SSID). כשהרשימה פעילה, החיבור לרשתות אחרות נחסם."
+    override val ssidLabel = "שם הרשת (SSID)"
+    override val addSsid = "הוספה"
+    override val removeSsid = "הסרה"
+    override val noAllowedSsids = "הרשימה ריקה; הפעלתה תחסום את כל רשתות ה-Wi-Fi."
+    override val manageAllowedNetworks = "ניהול רשתות מותרות"
+    override val deviceOwnerRequired = "יש להגדיר את מנעול כבעל המכשיר לפני הפעלת ההגנה."
+    override val wifiDisableFailed = "Android לא אפשר למנעול לכבות את ה-Wi-Fi."
+    override val wifiAllowlistUnsupported = "רשימת רשתות Wi-Fi נתמכת ב-Android 13 ומעלה."
+    override val mobileDataUnsupported = "לא זמין: Android אינה מספקת לאפליקציית בעל מכשיר רגילה נעילה נתמכת של נתונים סלולריים בלבד."
+    override val protectionApplyFailed = "Android לא הצליח להפעיל את ההגנה."
+    override val protectionNotSupported = "ההגנה אינה נתמכת במכשיר הזה."
+    override fun protectionCount(active: Int, total: Int) = "פעילות: $active / $total"
+    override fun allowedSsidCount(count: Int) = "רשתות מותרות: $count"
     override val deviceOwnerActive = "בעל המכשיר פעיל"
     override val deviceOwnerOff = "בעל המכשיר לא הופעל"
     override val ownerEnabled = "הגדרות בעל המכשיר של מנעול זמינות."
@@ -1865,7 +2454,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val appCenter = "מרכז אפליקציות"
     override val appCenterSubtitle = "עדכונים ומקורות אפליקציות"
     override val emergency = "חירום"
-    override val stageOneNote = "שלב 1 כולל הגדרה וניווט. ההגבלות כבויות עד לשלב מאוחר יותר."
+    override val stageOneNote = "בקרות הרשת והחומרה של שלב 3 כבויות כברירת מחדל ודורשות בעל מכשיר."
     override val darkTheme = "ערכת נושא AMOLED כהה"
     override val darkThemeDescription = "מציגה רקע כהה וטקסט בהיר וקריא."
     override val checkboxMode = "השתמש בתיבות סימון (במקום מתגים)"
@@ -1962,8 +2551,8 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val connectionFailed = "החיבור נכשל. בצעו צימוד והשתמשו ביציאת החיבור."
     override val settingDeviceOwner = "מגדיר בעל מכשיר…"
     override fun adbFailure(reason: String?) = "פעולת ADB נכשלה: ${reason ?: "שגיאה לא ידועה"}"
-    override val infoTitle = "מנעול · שלב 2"
-    override val infoBody = "ניהול מכשיר, עדכוני גרסאות ויומן אירועים. בעל מכשיר יכול להתקין עדכונים מאומתים ללא בקשת אישור."
+    override val infoTitle = "מנעול · שלב 3"
+    override val infoBody = "הגבלות רשת וחומרה אופציונליות, עדכוני גרסאות ויומן אירועים. בעל מכשיר יכול להתקין עדכונים מאומתים ללא בקשת אישור."
     override val close = "סגירה"
     override val emergencyTitle = "חירום"
     override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."

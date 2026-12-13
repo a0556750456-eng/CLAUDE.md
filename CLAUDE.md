@@ -1,6 +1,6 @@
 # Manul (מנעול) — Build Status
 
-## Stage 2 (`v0.2.0`, versionCode 4)
+## Stage 3 (`v0.3.0`, versionCode 5)
 - Uses Android Gradle Plugin, Kotlin 2.0, Jetpack Compose, Material 3, Room/KSP, and EncryptedSharedPreferences.
 - Hebrew and RTL are enabled on first launch. Switches are the default control; the Info sheet can enable checkboxes and choose the physical side for controls.
 - AMOLED dark mode explicitly uses light foreground colors for backgrounds, surfaces, and surface variants.
@@ -10,9 +10,12 @@
 - Room stores timestamped Hebrew error/event logs for crashes, ADB/Device Owner operations, and update checks. The logs screen supports copying and clearing entries.
 - Wireless ADB pairing/connect provisions Device Owner with only the fixed `dpm set-device-owner` command. Account visibility is verified manually before provisioning.
 - Uninstall protection remains opt-in, is applied only when Manul is Device Owner, and can be disabled again from Preferences.
+- Category 1 includes six enforceable Device Owner protections: Wi-Fi disable/configuration lock, Android 13+ Wi-Fi SSID allowlist, physical-media mount blocking, USB file-transfer blocking, debugging/ADB blocking, and Safe Mode blocking. Every protection starts OFF and must be explicitly enabled; Android or OEM limitations are reported instead of being represented as a successful state.
+- The mobile-data-only row is intentionally unavailable: Android's public Device Owner APIs do not expose a supported way for a regular app to disable cellular data while retaining Wi-Fi. A local VPN would also intercept Wi-Fi traffic and require a full forwarding tunnel to preserve it, so the app does not claim that a packet drop filter provides this behavior.
+- The Category 1 home badge and protection ring display the live count of active supported policies. Each control has a persistent favorite star, and the Favorites screen lists starred controls. The Wi-Fi allowlist has a separate management screen for adding and removing SSIDs; an empty active list blocks all Wi-Fi networks.
 - Build with `./gradlew assembleRelease`; release signing credentials are supplied outside the repository. The signed artifact is `builds/app-release.apk`.
 
 ## Release workflow
-GitHub Actions builds and verifies the APK on pushes and pull requests. Configure `MANUL_KEYSTORE_BASE64`, `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD` as repository secrets to retain the signing identity across releases. If those secrets are absent, Actions generates a temporary key; a manual dispatch on `main` still publishes `v0.2.0`, but that APK cannot update an install signed with another key or receive future in-place updates.
+GitHub Actions builds and verifies the APK on pushes and pull requests. A push to `main` publishes or updates Release `v0.3.0` and attaches `app-release.apk`. Configure `MANUL_KEYSTORE_BASE64`, `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD` as repository secrets to retain the signing identity across releases. If those secrets are absent, Actions generates a temporary key; that APK cannot update an install signed with another key or receive future in-place updates.
 
-Never commit signing keys or passwords. Device Owner silent installation requires an authorized Device Owner and Android support; otherwise Android requires user confirmation.
+Never commit signing keys or passwords. Device Owner silent installation requires an authorized Device Owner and Android support; otherwise Android requires user confirmation. Wi-Fi SSID policies require Android 13 or later. Wi-Fi toggles may be restricted by Android version or the device manufacturer; failures are surfaced in the app.

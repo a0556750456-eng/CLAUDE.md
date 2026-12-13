@@ -1,6 +1,8 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Stage 2 (`0.2.0`, version code 4) provides a Hebrew-first RTL Compose interface, setup checks, an opt-in Wireless ADB Device Owner wizard, GitHub self-updates, and Room-backed error/event logs.
+Manul is an Android device-management app. Stage 3 (`0.3.0`, version code 5) provides a Hebrew-first RTL Compose interface, six enforceable Category 1 Device Owner network and hardware restrictions, a Wi-Fi SSID allowlist, live protection counters, favorites, setup checks, GitHub self-updates, and Room-backed error/event logs.
+
+Category 1 protections and favorites start OFF. Enabling restrictions requires Manul to be Device Owner. The Wi-Fi SSID allowlist requires Android 13 or later. The mobile-data-only control is shown as unavailable because Android's public Device Owner APIs do not allow a regular app to disable cellular data while retaining Wi-Fi. A VPN implementation would need a full Wi-Fi traffic-forwarding tunnel; dropping packets would also break Wi-Fi internet.
 
 Switches and Hebrew/RTL are the defaults. The Info sheet provides language, update-channel, checkbox, and physical control-alignment settings. Dark mode uses explicit light text colors across the app.
 

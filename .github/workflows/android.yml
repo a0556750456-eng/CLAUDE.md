@@ -113,18 +113,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.2.0
+      - name: Publish v0.3.0
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v0.2.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v0.3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.3.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v0.2.0 release/app-release.apk \
+            gh release create v0.3.0 release/app-release.apk \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Manul v0.2.0" \
-              --notes "Stage 2 release: Hebrew-first RTL controls, GitHub self-updates, Room-backed event logs, and dark-mode contrast fixes."
+              --title "Manul v0.3.0" \
+              --notes "Stage 3 release: six supported Device Owner network and hardware locks, Wi-Fi SSID allowlist, live protection counters, and favorites. The mobile-data-only control is marked unavailable because Android exposes no supported standard Device Owner API for it."
           fi
