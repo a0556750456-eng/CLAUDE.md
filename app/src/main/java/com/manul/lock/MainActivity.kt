@@ -44,7 +44,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -101,6 +101,8 @@ private val ManulBlue = Color(0xFF38BDF8)
 private val ManulGreen = Color(0xFF10B981)
 private val DarkBackground = Color(0xFF090D12)
 private val DarkSurface = Color(0xFF111923)
+private val DarkPrimaryText = Color(0xFFF8FAFC)
+private val DarkSecondaryText = Color(0xFFCBD5E1)
 private val LightBackground = Color(0xFFF1F5F9)
 private val LightSurface = Color(0xFFFFFFFF)
 
@@ -172,7 +174,7 @@ private fun ManulApp(
     val scope = rememberCoroutineScope()
     var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
     var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
-    var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", false)) }
+    var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", true)) }
     var screen by remember {
         mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
     }
@@ -229,10 +231,6 @@ private fun ManulApp(
     ) { granted ->
         if (granted) refreshAccounts() else accountCount = null
     }
-    val notificationsPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {}
-
     LaunchedEffect(Unit) {
         refreshAccounts()
         applySelfProtection()
@@ -256,7 +254,7 @@ private fun ManulApp(
     val strings = if (hebrew) HebrewStrings else EnglishStrings
     val background = if (darkMode) DarkBackground else LightBackground
     val surface = if (darkMode) DarkSurface else LightSurface
-    val contentColor = if (darkMode) Color(0xFFE5EEF7) else Color(0xFF17212B)
+    val contentColor = if (darkMode) DarkPrimaryText else Color(0xFF17212B)
     val colorScheme = if (darkMode) {
         darkColorScheme(
             primary = ManulBlue,
@@ -265,6 +263,7 @@ private fun ManulApp(
             surface = surface,
             onBackground = contentColor,
             onSurface = contentColor,
+            onSurfaceVariant = DarkSecondaryText,
         )
     } else {
         lightColorScheme(
@@ -348,11 +347,6 @@ private fun ManulApp(
                         accountsPermissionLauncher.launch(android.Manifest.permission.GET_ACCOUNTS)
                     },
                     onRefreshAccounts = { refreshAccounts() },
-                    onRequestNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationsPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
                     onOpenSettings = { intent -> context.startActivity(intent) },
                     onPair = { host, port, code ->
                         adbBusy = true
@@ -466,8 +460,15 @@ private fun ManulApp(
                     Spacer(Modifier.height(8.dp))
                     Text(strings.infoBody)
                     Spacer(Modifier.height(8.dp))
-                    Text("com.manul.lock · 0.1.1", color = ManulBlue)
+                    Text("com.manul.lock · 0.1.2", color = ManulBlue)
                     Spacer(Modifier.height(16.dp))
+                    ManulButton(
+                        strings.switchLanguage,
+                        onClick = {
+                            hebrew = !hebrew
+                            preferences.edit().putBoolean("hebrew", hebrew).apply()
+                        },
+                    )
                     ManulButton(strings.close, onClick = { showInfo = false })
                 }
             }
@@ -673,7 +674,7 @@ private fun HomeScreen(
                     ) {
                         rowCategories.forEach { category ->
                             Box(Modifier.weight(1f)) {
-                                CategoryCard(category, onClick = { onCategory(category) })
+                                CategoryCard(category, strings, onClick = { onCategory(category) })
                             }
                         }
                         repeat(columns - rowCategories.size) {
@@ -700,14 +701,14 @@ private fun HomeScreen(
             Text(
                 strings.stageOneNote,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
+                color = if (darkMode) DarkSecondaryText else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
             )
         }
     }
 }
 
 @Composable
-private fun CategoryCard(category: Category, onClick: () -> Unit) {
+private fun CategoryCard(category: Category, strings: UiStrings, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -722,8 +723,8 @@ private fun CategoryCard(category: Category, onClick: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
             Column {
-                Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("Stage ${category.stage}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(strings.stageLabel(category.stage), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -743,22 +744,22 @@ private fun PreferencesScreen(
     onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
-    PageShell(strings.preferences, onBack) {
+    PageShell(strings.preferences, strings.back, onBack) {
         ToggleRow(strings.darkTheme, darkMode, checkboxMode, onDarkMode)
         ToggleRow(strings.checkboxMode, checkboxMode, checkboxMode, onCheckboxMode)
         ToggleRow(strings.hebrew, hebrew, checkboxMode, onHebrew)
         ToggleRow(strings.selfProtectionConsent, protectionConsent, checkboxMode, onProtectionConsent)
-        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (protectionError != null) {
             Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
-        Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () -> Unit) {
-    PageShell(category.title, onBack) {
+    PageShell(category.title, strings.back, onBack) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(category.subtitle, style = MaterialTheme.typography.titleMedium)
@@ -772,7 +773,7 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
 
 @Composable
 private fun AppCenterScreen(strings: UiStrings, onBack: () -> Unit) {
-    PageShell(strings.appCenter, onBack) {
+    PageShell(strings.appCenter, strings.back, onBack) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.appCenterSubtitle, style = MaterialTheme.typography.titleMedium)
@@ -783,7 +784,7 @@ private fun AppCenterScreen(strings: UiStrings, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PageShell(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun PageShell(title: String, backDescription: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -793,9 +794,15 @@ private fun PageShell(title: String, onBack: () -> Unit, content: @Composable Co
                 onClick = onBack,
                 modifier = Modifier.controllerActivation(onBack).focusRing().focusable(),
             ) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backDescription)
             }
-            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+            )
         }
         content()
     }
@@ -814,7 +821,6 @@ private fun OnboardingScreen(
     adbBusy: Boolean,
     onRequestAccounts: () -> Unit,
     onRefreshAccounts: () -> Unit,
-    onRequestNotifications: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
     onPair: (String, Int, String) -> Unit,
     onConnect: (String, Int) -> Unit,
@@ -847,10 +853,10 @@ private fun OnboardingScreen(
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(strings.welcome, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("מנעול · Manul 0.1.1", color = MaterialTheme.colorScheme.primary)
+                Text("מנעול · Manul 0.1.2", color = MaterialTheme.colorScheme.primary)
             }
         }
-        Text(strings.wizardIntro)
+        Text(strings.wizardIntro, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(strings.permissions, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
         PermissionRow(
@@ -858,12 +864,19 @@ private fun OnboardingScreen(
             statusText(strings, checked["accessibility"]?.granted),
             strings.accessibilityOptional,
             onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            actionLabel = strings.openSettings,
         )
         PermissionRow(
             strings.notifications,
             statusText(strings, checked["notifications"]?.granted),
             strings.notificationsOptional,
-            onClick = onRequestNotifications,
+            onClick = {
+                onOpenSettings(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                )
+            },
+            actionLabel = strings.openSettings,
         )
         PermissionRow(
             strings.exactAlarms,
@@ -875,8 +888,14 @@ private fun OnboardingScreen(
                         Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
                             .setData(Uri.parse("package:${context.packageName}")),
                     )
+                } else {
+                    onOpenSettings(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            .setData(Uri.parse("package:${context.packageName}")),
+                    )
                 }
             },
+            actionLabel = strings.openSettings,
         )
         PermissionRow(
             strings.battery,
@@ -890,6 +909,7 @@ private fun OnboardingScreen(
                     )
                 }
             },
+            actionLabel = strings.openSettings,
         )
         PermissionRow(
             strings.overlay,
@@ -903,6 +923,7 @@ private fun OnboardingScreen(
                     )
                 }
             },
+            actionLabel = strings.openSettings,
         )
         PermissionRow(
             strings.deviceOwner,
@@ -1014,6 +1035,7 @@ private fun PermissionRow(
     status: String,
     detail: String,
     onClick: (() -> Unit)?,
+    actionLabel: String? = null,
 ) {
     val cardModifier = if (onClick == null) {
         Modifier.fillMaxWidth()
@@ -1031,10 +1053,22 @@ private fun PermissionRow(
     ) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                Text(status, color = if (status.contains("Enabled") || status.contains("No Google")) ManulGreen else ManulBlue)
+                Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(
+                    status,
+                    color = if (
+                        status == EnglishStrings.enabled ||
+                        status == HebrewStrings.enabled ||
+                        status == EnglishStrings.noGoogleAccounts ||
+                        status == HebrewStrings.noGoogleAccounts
+                    ) ManulGreen else ManulBlue,
+                    maxLines = 2,
+                )
             }
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (actionLabel != null && onClick != null) {
+                ManulButton(actionLabel, onClick = onClick)
+            }
         }
     }
 }
@@ -1088,7 +1122,7 @@ private fun ManulCard(
             Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -1170,6 +1204,9 @@ private fun statusText(strings: UiStrings, value: Boolean?): String = when (valu
 private interface UiStrings {
     val preferences: String
     val info: String
+    val back: String
+    val switchLanguage: String
+    val openSettings: String
     val protectionStatus: String
     val deviceOwnerActive: String
     val deviceOwnerOff: String
@@ -1242,6 +1279,7 @@ private interface UiStrings {
     val emergencyTitle: String
     val emergencyBody: String
     val openDialer: String
+    fun stageLabel(stage: String): String
     fun categoryStage(stage: String): String
     fun accountsFound(count: Int): String
 }
@@ -1249,6 +1287,9 @@ private interface UiStrings {
 private object EnglishStrings : UiStrings {
     override val preferences = "Preferences"
     override val info = "Info"
+    override val back = "Back"
+    override val switchLanguage = "עברית"
+    override val openSettings = "Open settings"
     override val protectionStatus = "Protection status"
     override val deviceOwnerActive = "DEVICE OWNER ACTIVE"
     override val deviceOwnerOff = "DEVICE OWNER NOT ENABLED"
@@ -1321,6 +1362,7 @@ private object EnglishStrings : UiStrings {
     override val emergencyTitle = "Emergency"
     override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
     override val openDialer = "Open system dialer"
+    override fun stageLabel(stage: String) = "Stage $stage"
     override fun categoryStage(stage: String) = "Planned stages: $stage"
     override fun accountsFound(count: Int) = "$count Google account(s) detected"
 }
@@ -1328,6 +1370,9 @@ private object EnglishStrings : UiStrings {
 private object HebrewStrings : UiStrings by EnglishStrings {
     override val preferences = "העדפות"
     override val info = "מידע"
+    override val back = "חזרה"
+    override val switchLanguage = "English"
+    override val openSettings = "פתיחת הגדרות"
     override val protectionStatus = "מצב הגנה"
     override val deviceOwnerActive = "בעל המכשיר פעיל"
     override val deviceOwnerOff = "בעל המכשיר לא הופעל"
@@ -1400,6 +1445,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val emergencyTitle = "חירום"
     override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."
     override val openDialer = "פתיחת חייגן המערכת"
+    override fun stageLabel(stage: String) = "שלב $stage"
     override fun categoryStage(stage: String) = "שלבים מתוכננים: $stage"
     override fun accountsFound(count: Int) = "זוהו $count חשבונות Google"
 }

@@ -15,7 +15,7 @@
    - Declare exact `foregroundServiceType` (`specialUse` / `systemExempted` / `connectedDevice`) and `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` in `AndroidManifest.xml`.
    - **Event-Driven & Battery Safe:** Zero polling loops (`while(true)`), zero unnecessary `WakeLock`. Use targeted Accessibility events and `AlarmManager.setExactAndAllowWhileIdle` for schedules.
    - **No Stubs:** Never leave `// TODO` or empty buttons.
-4. **Versioning & GitHub Releases:** Start at `0.1.0` (`versionCode = 1`). Increment minor (`0.2.0` ... `1.2.0`) per stage, patch (`0.1.1`) for fixes. At stage end: `./gradlew assembleRelease`, copy APK to `builds/`, update `CLAUDE.md`, `git add . && git commit && git push`, and run `gh release create v0.1.0 builds/app-release.apk`.
+4. **Versioning & GitHub Releases:** Start at `0.1.0` (`versionCode = 1`). Increment minor (`0.2.0` ... `1.2.0`) per stage and patch for fixes. At stage end: `./gradlew assembleRelease`, copy APK to `builds/`, update `CLAUDE.md`, `git add . && git commit && git push`, and publish the matching versioned GitHub Release.
 5. **Mandatory Stop After Each Stage:** Build ONLY ONE stage at a time, publish the GitHub Release, and STOP to wait for user testing approval on a real device.
 6. **Boot Persistence:** `LOCKED_BOOT_COMPLETED` and `BOOT_COMPLETED` receiver (with optional toast toggle). Keep password locks OFF by default during Stages 1–11 until Stage 12.
 7. **Responsive UI & Full Gamepad / Keyboard / Mouse Navigation:**
@@ -24,7 +24,7 @@
    - **Zero Animations:** Disable screen transitions and heavy animations for instant response and OLED battery savings. AMOLED Dark (`#090D12`) default + Light Mode (`#F1F5F9`) + RTL Hebrew & English.
 
 ## 12-Stage Build Roadmap
-- **Stage 1 (`v0.1.0`) — Core Skeleton, UI & Onboarding:** Project setup, Manul vector logo, AMOLED Dark/Light theme, checkbox-mode toggle, full Gamepad/Keyboard/Mouse navigation, Home screen (Protection Status card, Settings grid, App Center entry, Info `ⓘ` sheet), Onboarding permission wizard (including `AccountManager` check warning user to temporarily remove Google accounts before `dpm set-device-owner`), built-in Wireless ADB client (`io.github.muntashirakon:libadb-android`) to set Device Owner, and automatic self-protection (`setUninstallBlocked` on Manul).
+- **Stage 1 (`v0.1.2`) — Core Skeleton, UI & Onboarding:** Project setup, Manul vector logo, Hebrew-first full RTL UI with English language toggle in the Info sheet, AMOLED Dark/Light theme, checkbox-mode toggle, full Gamepad/Keyboard/Mouse navigation, Home screen (Protection Status card, Settings grid, App Center entry, Info `ⓘ` sheet), Onboarding permission wizard with direct system settings buttons and `AccountManager` check warning user to temporarily remove Google accounts before `dpm set-device-owner`, built-in Wireless ADB client (`io.github.muntashirakon:libadb-android`) to set Device Owner, and automatic self-protection (`setUninstallBlocked` on Manul).
 - **Stage 2 (`v0.2.0`) — GitHub Self-Update & Logs:** Connect to GitHub Releases API (Stable vs Prebuild channel selector, Disable All Updates toggle, silent install via `PackageInstaller` + Device Owner) + Info sheet (`ⓘ`) with Crash/Error Logs viewer, language switcher, and right/left control alignment toggle.
 - **Stage 3 (`v0.3.0`) — Basic Network & Hardware Locks:** Category 1 items 1–2 & 6–9 (Wi-Fi block, Wi-Fi Allowlist, Mobile Data only block while keeping calls/SMS/Wi-Fi active, External media SD & USB OTG block, USB charge-only, Developer options/ADB block, Safe Mode block) + live counters and Favorites (`☆`).
 - **Stage 4 (`v0.4.0`) — System Hardening & Communications:** Category 2 items 1–22 & 27 (Location, NFC, Bluetooth, separate Camera & Microphone toggles, Auto-rotate, Nearby/Quick Share, Airplane mode, Hotspot/Tethering, Mobile network/APN settings, Cell broadcasts/emergency alerts, Printing, Auto date/time/timezone, Screenshot/Screen-capture/AI Assist/Autofill blocks, Keyguard disable, Wallpaper/User icon/Volume locks, Lockscreen notifications & System error dialogs, VPN/Private DNS lock, Device password change lock, Add/Remove users & Modify accounts/Remove work profile locks, Security certificates install lock, Custom FRP Google accounts policy, Custom screen Watermark overlay designer, Android Backup service toggle `setBackupServiceEnabled`, Factory/Network reset locks) + Category 3 (Block incoming calls, outgoing calls, and SMS).
@@ -121,7 +121,7 @@
 ### Category 6: Self-Protection, Remote Admin, Maintenance & Passwords
 
 ## Build Status
-- **Stage 1 (`v0.1.1`, versionCode 2) — COMPLETE**
+- **Stage 1 (`v0.1.2`, versionCode 3) — COMPLETE**
   - Real Android Gradle Plugin project with Kotlin 2.0, Jetpack Compose, Material 3, Room/KSP, and EncryptedSharedPreferences.
   - Compose home, onboarding, responsive category grid, RTL theme support, and keyboard/gamepad/mouse navigation implemented.
   - Wireless ADB pairing/connect uses the fixed Device Owner provisioning command.
