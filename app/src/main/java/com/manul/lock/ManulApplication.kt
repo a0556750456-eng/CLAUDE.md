@@ -147,14 +147,9 @@ class ManulApplication : Application() {
     val securePreferences: SharedPreferences by lazy {
         try {
             createEncryptedPreferences()
-        } catch (firstError: Exception) {
-            try {
-                deleteSharedPreferences(PREFS_NAME)
-                createEncryptedPreferences()
-            } catch (secondError: Exception) {
-                saveCrashReport(this, android.util.Log.getStackTraceString(secondError))
-                getSharedPreferences("manul_preferences_fallback", MODE_PRIVATE)
-            }
+        } catch (error: Exception) {
+            Log.e("ManulPreferences", "Could not open encrypted preferences", error)
+            throw IllegalStateException("Could not open encrypted preferences; existing data was preserved.", error)
         }
     }
 

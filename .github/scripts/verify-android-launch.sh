@@ -40,7 +40,8 @@ if ! grep -q 'RemoteServiceException' "$RUNNER_TEMP/crash-window.xml"; then
   echo "Crash fallback did not display the injected stack trace." >&2
   exit 1
 fi
-if ! grep -q 'דווח ל-GitHub' "$RUNNER_TEMP/crash-window.xml"; then
+if ! grep -q 'resource-id="com.manul.lock:id/crash_report_button"' "$RUNNER_TEMP/crash-window.xml"; then
   echo "Crash fallback did not display the GitHub report button." >&2
+  cat "$RUNNER_TEMP/crash-window.xml" >&2
   exit 1
 fi

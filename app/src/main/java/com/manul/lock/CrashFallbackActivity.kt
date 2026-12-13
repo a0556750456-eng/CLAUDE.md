@@ -38,6 +38,7 @@ class CrashFallbackActivity : Activity() {
             })
         })
         root.addView(Button(this).apply {
+            id = R.id.crash_report_button
             text = "דווח ל-GitHub"
             setOnClickListener {
                 val body = Uri.encode(report.take(7000))
