@@ -452,6 +452,7 @@ private fun ManulApp(
                         selectedCategory = it
                         screen = "category"
                     },
+                    onSetup = { screen = "wizard" },
                     onPreferences = { screen = "preferences" },
                     onAppCenter = { screen = "app_center" },
                     onEmergency = { showEmergency = true },
@@ -563,6 +564,7 @@ private fun HomeScreen(
     categories: List<Category>,
     darkMode: Boolean,
     onCategory: (Category) -> Unit,
+    onSetup: () -> Unit,
     onPreferences: () -> Unit,
     onAppCenter: () -> Unit,
     onEmergency: () -> Unit,
@@ -647,6 +649,13 @@ private fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         )
                     }
+                }
+                if (!owner) {
+                    ManulButton(
+                        strings.openWizard,
+                        onClick = onSetup,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 
@@ -758,7 +767,6 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
                 Text(strings.defaultOff, color = ManulGreen, fontWeight = FontWeight.SemiBold)
             }
         }
-        ManulButton(strings.openWizard, onClick = onBack)
     }
 }
 
@@ -1118,7 +1126,7 @@ private fun OverlaySheet(onDismiss: () -> Unit, content: @Composable ColumnScope
         contentAlignment = Alignment.BottomCenter,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = false) {},
+            modifier = Modifier.fillMaxWidth().clickable(onClick = {}),
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         ) {
@@ -1256,7 +1264,7 @@ private object EnglishStrings : UiStrings {
     override val noMotion = "Screen navigation is immediate with no transition effects."
     override val categoryPreview = "This category is included in the settings map. Its restriction controls will be introduced in the corresponding stage."
     override val defaultOff = "All restrictions are OFF by default."
-    override val openWizard = "Return to setup"
+    override val openWizard = "Continue setup"
     override val appCenterEmpty = "No updates are configured in Stage 1."
     override val welcome = "Welcome to Manul"
     override val wizardIntro = "Review the setup checks below. Optional permissions are never enabled without your action."
@@ -1335,7 +1343,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val noMotion = "המעבר בין מסכים מיידי וללא אפקטים."
     override val categoryPreview = "הקטגוריה מופיעה במפת ההגדרות. בקרי ההגבלה יתווספו בשלב המתאים."
     override val defaultOff = "כל ההגבלות כבויות כברירת מחדל."
-    override val openWizard = "חזרה להגדרה"
+    override val openWizard = "המשך הגדרה"
     override val appCenterEmpty = "לא הוגדרו עדכונים בשלב 1."
     override val welcome = "ברוכים הבאים למנעול"
     override val wizardIntro = "בדקו את סטטוס ההגדרה. הרשאות אופציונליות לא מופעלות ללא פעולה שלכם."
