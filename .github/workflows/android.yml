@@ -103,7 +103,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: assemble-release
     runs-on: ubuntu-latest
     permissions:
@@ -116,4 +116,15 @@ jobs:
       - name: Publish v0.2.0
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create v0.2.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Manul v0.2.0" --notes "Stage 2 release: Hebrew-first RTL controls, GitHub self-updates, Room-backed event logs, and dark-mode contrast fixes."
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.2.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v0.2.0 release/app-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Manul v0.2.0" \
+              --notes "Stage 2 release: Hebrew-first RTL controls, GitHub self-updates, Room-backed event logs, and dark-mode contrast fixes."
+          fi
