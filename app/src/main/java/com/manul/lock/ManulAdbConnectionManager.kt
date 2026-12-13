@@ -75,7 +75,7 @@ class ManulAdbConnectionManager private constructor(
 
     private fun runTargetShellCommand(command: String): String {
         val stream = openStream(LocalServices.SHELL)
-        try {
+        return try {
             stream.openOutputStream().use { output ->
                 output.write("$command\nexit\n".toByteArray(Charsets.UTF_8))
                 output.flush()
