@@ -112,7 +112,7 @@ This file is the canonical, permanent specification for all 12 development stage
 
 ### Category 5 — Launcher and Kiosk Modes (planned Stage 9; default OFF)
 
-1. Horizontal Manul Console, optional landscape orientation and external-display auto-launch; Android TV app mode, notch spacer, A/B/X/Y or PlayStation prompt styles, featured cards/tiles, HUD, search, device settings, time/battery/connectivity, gamepad indicator, pinning and shortcuts. Support D-pad/stick, keyboard, and mouse; include optional bottom bar and user-configurable controls. Themes may include AMOLED Dark and Gold-Light; no background music.
+1. Horizontal Manul Console with forced landscape, optional external-display auto-launch through DisplayListener (HDMI/USB-C/DeX), Android TV app mode, Notch Spacer, A/B/X/Y or `✕/○/□/△` prompt styles, large featured card and right-side cover tiles, instant Hero background, HUD with Manul icon/custom tabs/search/device settings/sync/Bluetooth/time/battery/cellular/Wi-Fi/gamepad status, D-pad/stick/keyboard/mouse navigation, Select for App Drawer, Y/△ pin and unpin, Start+Select Force Stop, Home drawer, emulator shortcuts, custom button mapper, ROM shortcuts, and bottom quick bar. Provide tile size choices, AMOLED Dark and Gold-Light themes, optional Quick Bar, and no background music.
 2. Single-app/site kiosk with user-authorized LockTask, one locked URL, optional relaunch handling and time/battery badge.
 3. Multi-app/web tiles with grid/list, folders, Hebrew/Gregorian date, Parashat HaShavua, 15 offline wallpapers and optional gallery picker.
 4. Kiosk controls: strict LockTask, explicit power-off choice, custom shade gestures/shortcut, optional system status-bar restriction, configurable cellular/Wi-Fi/Bluetooth/location/flashlight/RAM/volume/brightness controls, and direct Manul/Kiosk settings entry. Password gates are Stage 12 only.
@@ -152,3 +152,11 @@ This file is the canonical, permanent specification for all 12 development stage
 - Implement only Stage 5; do not begin Stage 6 until the user confirms real-device testing.
 - Keep GitHub Actions automatic release signing and verify the APK/signature before publishing. Never commit signing credentials. Explain signing-key continuity limitations when the workflow uses an ephemeral key.
 - Release notes and user-facing controls must accurately disclose Android/OEM limitations and keep all new policy toggles OFF by default, except transparent basic Anti-Tamper self-protection.
+
+## Carried-Forward Features to Preserve
+
+- The Hebrew-first RTL Compose application, English language option, AMOLED Dark/Light themes, favorites, counters, checkbox mode, responsive navigation, and onboarding flow remain in place.
+- Category 1 Device Owner policies include Wi-Fi lock/allowlist, physical-media mount blocking, USB file-transfer restriction, debugging/ADB restriction, and Safe Mode restriction. Platform-unavailable mobile-data-only blocking remains explicitly unavailable rather than falsely claimed.
+- Existing parental controls include per-app App Info actions, WhatsApp/WhatsApp Business Updates/Status/Channels redirection, and selected-app WebView/video controls. Accessibility processing remains local and does not store or transmit screen contents.
+- Preserve the GitHub Releases updater, Room-backed event/crash logs, PackageInstaller flow, NetFree certificate manager, Android Enterprise app catalog, factory-reset provisioning QR, and phone-to-phone Wireless ADB/Device Owner setup.
+- Device Owner-only actions remain visibly gated and report Android/OEM limitations. Do not silently grant privileges, bypass system consent, or claim VPN approval starts a VPN tunnel.
