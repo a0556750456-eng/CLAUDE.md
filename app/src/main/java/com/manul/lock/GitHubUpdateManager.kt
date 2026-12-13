@@ -234,10 +234,18 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE,
         )
         val app = context.applicationContext as ManulApplication
+        val isAppInstall = intent.getStringExtra(EXTRA_INSTALL_KIND) == KIND_APP
         when (status) {
-            PackageInstaller.STATUS_SUCCESS -> app.recordLog("INFO", "התקנת העדכון הושלמה בהצלחה.")
+            PackageInstaller.STATUS_SUCCESS -> app.recordLog(
+                "INFO",
+                if (isAppInstall) "התקנת האפליקציה הושלמה בהצלחה." else "התקנת העדכון הושלמה בהצלחה.",
+            )
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                app.recordLog("INFO", "נדרשת אישור משתמש להשלמת התקנת העדכון.")
+                app.recordLog(
+                    "INFO",
+                    if (isAppInstall) "נדרש אישור משתמש להשלמת התקנת אפליקציה."
+                    else "נדרשת אישור משתמש להשלמת התקנת העדכון.",
+                )
                 val confirmation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 } else {
@@ -249,12 +257,17 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             else -> {
                 val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                app.recordLog("ERROR", "התקנת העדכון נכשלה: ${detail ?: "קוד מצב $status"}")
+                app.recordLog(
+                    "ERROR",
+                    "${if (isAppInstall) "התקנת האפליקציה" else "התקנת העדכון"} נכשלה: ${detail ?: "קוד מצב $status"}",
+                )
             }
         }
     }
 
     companion object {
         const val ACTION_INSTALL_STATUS = "com.manul.lock.UPDATE_INSTALL_STATUS"
+        const val EXTRA_INSTALL_KIND = "install_kind"
+        const val KIND_APP = "app"
     }
 }

@@ -273,6 +273,7 @@ private fun ManulApp(
         mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
     }
     var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
+    var managementReturnScreen by remember { mutableStateOf("app_center") }
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
@@ -554,6 +555,7 @@ private fun ManulApp(
                 selectedCategory = null
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+            screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" -> screen = "home"
             screen == "wizard" -> {
@@ -589,6 +591,7 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+                            screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
                             screen == "favorites" -> screen = "home"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
@@ -788,7 +791,29 @@ private fun ManulApp(
                     updatesDisabled = updatesDisabled,
                     onCheckUpdates = checkForUpdates,
                     onInstallUpdate = installAvailableUpdate,
+                    onManageApps = {
+                        managementReturnScreen = "app_center"
+                        screen = "app_catalog"
+                    },
+                    onManageNetFree = {
+                        managementReturnScreen = "app_center"
+                        screen = "netfree"
+                    },
                     onBack = { screen = "home" },
+                )
+
+                "app_catalog" -> AppCatalogScreen(
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = managementReturnScreen },
+                )
+
+                "netfree" -> NetFreeCertificateScreen(
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = managementReturnScreen },
                 )
 
                 else -> HomeScreen(
@@ -850,10 +875,9 @@ private fun ManulApp(
                         onCheckUpdates = checkForUpdates,
                         onInstallUpdate = installAvailableUpdate,
                         onNetFree = {
-                            app.recordLog("INFO", "נפתחה הנחיית NetFree להגדרת תעודת CA.")
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://netfree.link/wiki/")),
-                            )
+                            managementReturnScreen = "home"
+                            showInfo = false
+                            screen = "netfree"
                         },
                         onLogs = {
                             showInfo = false
@@ -1481,6 +1505,8 @@ private fun AppCenterScreen(
     updatesDisabled: Boolean,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onManageApps: () -> Unit,
+    onManageNetFree: () -> Unit,
     onBack: () -> Unit,
 ) {
     PageShell(strings.appCenter, strings.back, onBack) {
@@ -1520,6 +1546,9 @@ private fun AppCenterScreen(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !updatesDisabled && !updateBusy,
                 )
+                HorizontalDivider()
+                ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
+                ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -2175,6 +2204,7 @@ private interface UiStrings {
     val appCenterUpdatesTitle: String
     val appCenterUpdatesDescription: String
     val appCenterUpdateAvailable: String
+    val manageApps: String
     val emergency: String
     val stageOneNote: String
     val darkTheme: String
@@ -2329,7 +2359,7 @@ private object EnglishStrings : UiStrings {
     override val appCenterUpdatesDescription = "Check GitHub Releases and install a verified update without leaving App Center."
     override val appCenterUpdateAvailable = "An update for Manul is available"
     override val emergency = "Emergency"
-    override val stageOneNote = "Stage 3 network and hardware controls start OFF and require Device Owner."
+    override val stageOneNote = "Stage 4 network and hardware controls start OFF and require Device Owner."
     override val darkTheme = "AMOLED dark theme"
     override val darkThemeDescription = "Use a dark background with readable light text."
     override val checkboxMode = "Use checkboxes (instead of switches)"
@@ -2361,8 +2391,9 @@ private object EnglishStrings : UiStrings {
     override val languageTitle = "Language"
     override val languageDescription = "Choose Hebrew with RTL layout or English with LTR layout."
     override val netFreeTitle = "NetFree CA certificate setup"
-    override val netFreeDescription = "Open the official NetFree guide; install only a certificate obtained from NetFree."
-    override val netFreeButton = "Open NetFree certificate guide"
+    override val netFreeDescription = "Check NetFree connectivity and Android CA status. Certificate installation always requires your confirmation."
+    override val netFreeButton = "Open NetFree certificate manager"
+    override val manageApps = "Open app catalog and management"
     override val logsButton = "Error log (Logs)"
     override val logsTitle = "Error and event log"
     override val logsDescription = "Shows saved app errors, ADB and Device Owner activity, and update checks."
@@ -2431,7 +2462,7 @@ private object EnglishStrings : UiStrings {
     override val connectionFailed = "Connection failed. Pair first and use the connection port."
     override val settingDeviceOwner = "Provisioning Device Owner…"
     override fun adbFailure(reason: String?) = "Wireless ADB failed: ${reason ?: "unknown error"}"
-    override val infoTitle = "Manul · Stage 3"
+    override val infoTitle = "Manul · Stage 4"
     override val infoBody = "Optional network and hardware restrictions, release updates, and event logs. Device Owner can install verified app updates without a confirmation prompt."
     override val close = "Close"
     override val emergencyTitle = "Emergency"
@@ -2482,7 +2513,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val appCenterUpdatesDescription = "בדיקת GitHub Releases והתקנת עדכון מאומת ישירות ממרכז האפליקציות."
     override val appCenterUpdateAvailable = "עדכון זמין עבור מנעול"
     override val emergency = "חירום"
-    override val stageOneNote = "בקרות הרשת והחומרה של שלב 3 כבויות כברירת מחדל ודורשות בעל מכשיר."
+    override val stageOneNote = "בקרות הרשת והחומרה של שלב 4 כבויות כברירת מחדל ודורשות בעל מכשיר."
     override val darkTheme = "ערכת נושא AMOLED כהה"
     override val darkThemeDescription = "מציגה רקע כהה וטקסט בהיר וקריא."
     override val checkboxMode = "השתמש בתיבות סימון (במקום מתגים)"
@@ -2514,8 +2545,9 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val languageTitle = "שפת הממשק"
     override val languageDescription = "בחירת עברית וכיוון ימין לשמאל, או English וכיוון שמאל לימין."
     override val netFreeTitle = "הגדרת תעודת NetFree CA"
-    override val netFreeDescription = "פתיחת המדריך הרשמי של NetFree; התקינו תעודה שהורדה מ-NetFree בלבד."
-    override val netFreeButton = "פתיחת מדריך תעודת NetFree"
+    override val netFreeDescription = "בדיקת חיבור NetFree ומצב תעודות CA. התקנת תעודה תמיד דורשת אישור שלכם."
+    override val netFreeButton = "פתיחת מנהל תעודת NetFree"
+    override val manageApps = "פתיחת קטלוג וניהול אפליקציות"
     override val logsButton = "יומן תקלות (Logs)"
     override val logsTitle = "יומן תקלות ואירועים"
     override val logsDescription = "מציג שגיאות, אירועי ADB ובעל מכשיר, ובדיקות עדכונים."
@@ -2584,7 +2616,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val connectionFailed = "החיבור נכשל. בצעו צימוד והשתמשו ביציאת החיבור."
     override val settingDeviceOwner = "מגדיר בעל מכשיר…"
     override fun adbFailure(reason: String?) = "פעולת ADB נכשלה: ${reason ?: "שגיאה לא ידועה"}"
-    override val infoTitle = "מנעול · שלב 3"
+    override val infoTitle = "מנעול · שלב 4"
     override val infoBody = "הגבלות רשת וחומרה אופציונליות, עדכוני גרסאות ויומן אירועים. בעל מכשיר יכול להתקין עדכונים מאומתים ללא בקשת אישור."
     override val close = "סגירה"
     override val emergencyTitle = "חירום"
