@@ -2,6 +2,12 @@
 
 The six-part Hebrew specification is preserved verbatim in `SPEC_MASTER.md` and in the historical snapshot at the end of this file. The summaries below are not a substitute for that complete specification; implementation must also account for Android platform limitations and verification results.
 
+## Stage 1–6 verification status
+
+The stages are **not yet fully verified or complete**. An emulator startup check is not a Device Owner or feature-completeness test. Known unresolved examples include mobile-data-only blocking, NFC enforcement, independent screen-capture policies, custom FRP policy, microphone coverage, watermark foreground-service requirements, the Accessibility fail-safe watchdog, and full keyboard/gamepad focus coverage. Several restrictions depend on Android version, device-owner provisioning, or OEM behavior and must not be presented as enforced without verification. In particular, do not use the current custom FRP implementation as proof of a safe recovery configuration.
+
+The boot receiver does not reapply or clear Device Owner restrictions: those policies are persisted by Android, and changing them from stale local preferences can weaken protection. The optional reboot message defaults to OFF. Tests on API 30 and 33 cover a clean startup and a separately injected crash; they do not prove all feature behavior. The `v0.6.4` release must not be published as a completed audit until the outstanding work and relevant Device Owner tests are complete.
+
 This file is the canonical, permanent specification for all 12 development stages and the eight product categories. Implement and release one stage at a time; after each release, stop and wait for device-testing approval before starting another stage.
 
 ## Core Identity and Platform
