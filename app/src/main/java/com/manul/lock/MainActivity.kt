@@ -253,6 +253,16 @@ private val communicationProtections = listOf(
     systemRestriction("sms", "Block SMS", "חסימת הודעות SMS", "Prevent sending and receiving SMS; MMS behavior depends on Android and the messaging app.", "מונעת שליחה וקבלה של SMS; התנהגות MMS תלויה ב-Android ובאפליקציית ההודעות.", UserManager.DISALLOW_SMS),
 )
 
+private val stageSevenProtections = listOf(
+    Protection(ParentalControlPreferences.WHATSAPP_CHANNELS, "Block WhatsApp Channels", "Returns from Updates or Channels; requires the WhatsApp accessibility service. Detection is best effort.", "חסימת ערוצים בוואטסאפ", "חזרה מעדכונים או ערוצים; דורש שירות נגישות WhatsApp. הזיהוי אינו מובטח."),
+    Protection(ParentalControlPreferences.WHATSAPP_STATUS, "Block WhatsApp Statuses", "Returns from recognized status viewers; requires the WhatsApp accessibility service. Detection is best effort.", "חסימת סטטוסים בוואטסאפ", "חזרה מצפייה בסטטוס מזוהה; דורש שירות נגישות WhatsApp. הזיהוי אינו מובטח."),
+    Protection(ParentalControlPreferences.WEBVIEW, "Block in-app browsers (WebView)", "Closes recognized WebViews and custom tabs outside Manul; requires media accessibility. Detection is best effort.", "חסימת דפדפנים פנימיים (WebView)", "סוגר דפדפנים פנימיים מזוהים מחוץ למנעול; דורש שירות נגישות מדיה. הזיהוי אינו מובטח."),
+    Protection(ParentalControlPreferences.VIDEO, "Block general video playback", "Closes recognized video players; requires media accessibility. Some players do not expose playback.", "חסימת ניגון וידאו כללית", "סוגר נגני וידאו מזוהים; דורש שירות נגישות מדיה. לא כל הנגנים חושפים את הניגון."),
+    Protection(ParentalControlPreferences.EXTERNAL_VIDEO, "Block external storage video playback", "Closes recognized players only when the exposed file path identifies removable storage; many apps hide the source.", "חסימת הפעלת וידאו מאחסון חיצוני", "סוגר נגן מזוהה רק כשנתיב הגלוי מזהה אחסון נשלף; אפליקציות רבות מסתירות את המקור."),
+    Protection(ParentalControlPreferences.SHORTS, "Block YouTube Shorts", "Closes recognized Shorts screens; app updates may affect detection.", "חסימת YouTube Shorts", "סוגר מסכי Shorts מזוהים; עדכוני האפליקציה עלולים להשפיע על הזיהוי."),
+    Protection(ParentalControlPreferences.REELS, "Block Instagram Reels", "Closes recognized Reels screens; app updates may affect detection.", "חסימת Instagram Reels", "סוגר מסכי Reels מזוהים; עדכוני האפליקציה עלולים להשפיע על הזיהוי."),
+)
+
 private val appInstallProtections = listOf(
     Protection(
         "unknown_sources",
@@ -291,7 +301,7 @@ private val appInstallProtections = listOf(
         "חסימת פתיחה במידע אפליקציה",
         "חוסמת את כפתור הפתיחה במסך מידע אפליקציה.",
     ),
-)
+) + stageSevenProtections
 
 private val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
@@ -332,7 +342,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun Modifier.controllerActivation(onClick: () -> Unit): Modifier =
+internal fun Modifier.controllerActivation(onClick: () -> Unit): Modifier =
     pointerHoverIcon(PointerIcon.Hand).onPreviewKeyEvent { event ->
         val keyCode = event.nativeKeyEvent.keyCode
         if (
@@ -465,6 +475,12 @@ private fun ManulApp(
     }
 
     fun applyProtection(protection: Protection, enabled: Boolean) {
+        if (protection in stageSevenProtections) {
+            preferences.edit().putBoolean(protection.id, enabled).apply()
+            protectionStates = protectionStates + (protection.id to enabled)
+            categoryProtectionError = null
+            return
+        }
         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             categoryProtectionError = strings.deviceOwnerRequired
             return
@@ -929,6 +945,7 @@ private fun ManulApp(
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "stage_five" -> screen = "category"
+            screen == "manul_browser" || screen == "browser_sites" -> screen = "category"
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
@@ -959,7 +976,7 @@ private fun ManulApp(
                     if (
                         event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
                         (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
-                            keyCode == AndroidKeyEvent.KEYCODE_DEL ||
+                            (keyCode == AndroidKeyEvent.KEYCODE_DEL && screen != "browser_sites") ||
                             keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
                     ) {
                         when {
@@ -967,6 +984,7 @@ private fun ManulApp(
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "stage_five" -> screen = "category"
+                            screen == "manul_browser" || screen == "browser_sites" -> screen = "category"
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
@@ -1184,6 +1202,8 @@ private fun ManulApp(
                             controlsOnRight = controlsOnRight,
                             error = categoryProtectionError,
                             onBack = { screen = categoryReturnScreen },
+                            onBrowser = { screen = "manul_browser" },
+                            onBrowserSites = { screen = "browser_sites" },
                             onToggle = ::applyProtection,
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
@@ -1314,6 +1334,9 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     onBack = { screen = "home" },
                 )
+
+                "manul_browser" -> ManulBrowserScreen(preferences, hebrew, onBack = { screen = "category" })
+                "browser_sites" -> BrowserSitesScreen(preferences, hebrew, onBack = { screen = "category" })
 
                 else -> HomeScreen(
                     strings = strings,
@@ -1465,6 +1488,9 @@ private fun protectionIsActive(
     devicePolicyManager: DevicePolicyManager,
     protection: Protection,
 ): Boolean {
+    if (protection in stageSevenProtections) {
+        return (context.applicationContext as ManulApplication).securePreferences.getBoolean(protection.id, false)
+    }
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean("mobile_data", false)
@@ -1950,10 +1976,23 @@ private fun AppInstallRestrictionsScreen(
     controlsOnRight: Boolean,
     error: String?,
     onBack: () -> Unit,
+    onBrowser: () -> Unit,
+    onBrowserSites: () -> Unit,
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
 ) {
     PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
+        ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth())
+        val context = LocalContext.current
+        Text(
+            if (hebrew) "החסימות תלויות בשירותי הנגישות של WhatsApp ומדיה. הזיהוי מקומי ולפי המידע שהאפליקציות חושפות; הוא אינו מובטח."
+            else "Blocking depends on the WhatsApp and Media accessibility services. Detection is local and limited to information exposed by apps; it is not guaranteed.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ManulButton(if (hebrew) "פתיחת הגדרות נגישות" else "Open accessibility settings", {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, Modifier.fillMaxWidth())
         Text(strings.protectionCount(appInstallProtections.count { protectionStates[it.id] == true }, appInstallProtections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
         appInstallProtections.forEach { protection ->
@@ -2869,7 +2908,7 @@ private fun formatLogTimestamp(timestampMillis: Long): String =
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Modifier.focusRing(): Modifier {
+internal fun Modifier.focusRing(): Modifier {
     var focused by remember { mutableStateOf(false) }
     val requester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()

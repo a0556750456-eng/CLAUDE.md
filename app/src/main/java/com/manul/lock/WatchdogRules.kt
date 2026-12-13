@@ -24,8 +24,11 @@ internal fun watchdogRequirements(values: Map<String, *>, apiLevel: Int): Watchd
     val restrictedMedia = (values["parental_media_packages"] as? Set<*>)?.isNotEmpty() == true
     return WatchdogRequirements(
         settings = settingsGuard || appSettingsGuard || globalAppGuard || nfcGuard || mobileDataGuard,
-        media = keywordGuard || restrictedMedia,
-        whatsapp = values["parental_whatsapp_filter"] == true,
+        media = keywordGuard || restrictedMedia || listOf(
+            "stage7_webview", "stage7_video", "stage7_external_video", "stage7_shorts", "stage7_reels",
+        ).any { values[it] == true },
+        whatsapp = listOf("parental_whatsapp_filter", "stage7_whatsapp_channels", "stage7_whatsapp_status")
+            .any { values[it] == true },
     )
 }
 

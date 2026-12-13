@@ -158,6 +158,10 @@ This file is the canonical, permanent specification for all 12 development stage
 6. Geofencing automation with clear location permission and battery implications.
 7. Use event-driven platform scheduling and exact alarms where authorized; no polling loops.
 
+## Stage 7 source and limitations
+
+The Stage 7 source targets `0.7.0` (versionCode 17). Its opt-in media and app-specific rules use the existing event-driven Accessibility services; detection depends on the active service and the UI nodes or class names exposed by third-party apps. Player surfaces and removable-storage origins are often hidden, and app updates can change identifiers. The HTTPS-only internal browser disables JavaScript, file/content access, pop-ups, geolocation and downloads. It checks allowed domains and subdomains in navigation and resource callbacks, but Android WebView does not expose every redirect or network mechanism to those callbacks; this is not a guaranteed firewall. No VPN tunnel is introduced by this stage. Existing watchdog and mobile-data limitations continue to apply. API 30/33 startup checks do not verify these features; physical-device testing remains necessary.
+
 ## Stage 5 Delivery Record (historical)
 
 - Target release: `v0.5.0`, `versionCode = 11`.

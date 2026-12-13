@@ -21,6 +21,13 @@ import android.widget.TextView
 
 object ParentalControlPreferences {
     const val WHATSAPP_FILTER = "parental_whatsapp_filter"
+    const val WHATSAPP_CHANNELS = "stage7_whatsapp_channels"
+    const val WHATSAPP_STATUS = "stage7_whatsapp_status"
+    const val WEBVIEW = "stage7_webview"
+    const val VIDEO = "stage7_video"
+    const val EXTERNAL_VIDEO = "stage7_external_video"
+    const val SHORTS = "stage7_shorts"
+    const val REELS = "stage7_reels"
     const val MEDIA_PACKAGES = "parental_media_packages"
     const val SETTINGS_PREFIX = "parental_settings_"
     const val KEY_HEBREW = "hebrew"
@@ -49,6 +56,13 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private var settingsRulesByPackage: Map<String, Set<String>> = emptyMap()
     private var restrictedMediaPackages: Set<String> = emptySet()
     private var whatsappFilterEnabled = false
+    private var channelsEnabled = false
+    private var statusEnabled = false
+    private var webViewEnabled = false
+    private var videoEnabled = false
+    private var externalVideoEnabled = false
+    private var shortsEnabled = false
+    private var reelsEnabled = false
     private var hebrewEnabled = true
     private var keywordGuardEnabled = false
     private var globalDisableArchive = false
@@ -76,11 +90,14 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             ) return
             GuardScope.WHATSAPP -> if (
                 sourcePackage !in whatsappPackages ||
-                !whatsappFilterEnabled ||
+                !(whatsappFilterEnabled || channelsEnabled || statusEnabled) ||
                 event.eventType !in contentEventTypes
             ) return
             GuardScope.MEDIA -> if (
-                (!keywordGuardEnabled && sourcePackage !in restrictedMediaPackages) ||
+                (!keywordGuardEnabled && sourcePackage !in restrictedMediaPackages &&
+                    !webViewEnabled && !videoEnabled && !externalVideoEnabled &&
+                    !(shortsEnabled && sourcePackage == "com.google.android.youtube") &&
+                    !(reelsEnabled && sourcePackage == "com.instagram.android")) ||
                 event.eventType !in mediaEventTypes
             ) return
         }
@@ -96,6 +113,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
                 GuardScope.MEDIA -> {
                     if (keywordGuardEnabled) guardKeywords(root)
                     if (sourcePackage in restrictedMediaPackages) guardEmbeddedMedia(sourcePackage, event, root)
+                    if (sourcePackage != packageName) guardStageSeven(sourcePackage, event, root)
                 }
             }
         } finally {
@@ -126,6 +144,13 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet()
         whatsappFilterEnabled =
             preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
+        channelsEnabled = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_CHANNELS, false)
+        statusEnabled = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_STATUS, false)
+        webViewEnabled = preferences.getBoolean(ParentalControlPreferences.WEBVIEW, false)
+        videoEnabled = preferences.getBoolean(ParentalControlPreferences.VIDEO, false)
+        externalVideoEnabled = preferences.getBoolean(ParentalControlPreferences.EXTERNAL_VIDEO, false)
+        shortsEnabled = preferences.getBoolean(ParentalControlPreferences.SHORTS, false)
+        reelsEnabled = preferences.getBoolean(ParentalControlPreferences.REELS, false)
         hebrewEnabled = preferences.getBoolean(ParentalControlPreferences.KEY_HEBREW, true)
         keywordGuardEnabled = preferences.getBoolean("guard_on_screen_keyword", false) &&
             preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()
@@ -135,11 +160,14 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {
-                keywordGuardEnabled -> null
-                restrictedMediaPackages.isEmpty() -> arrayOf(packageName)
-                else -> restrictedMediaPackages.toTypedArray()
+                keywordGuardEnabled || webViewEnabled || videoEnabled || externalVideoEnabled -> null
+                else -> (restrictedMediaPackages +
+                    (if (shortsEnabled) setOf("com.google.android.youtube") else emptySet()) +
+                    (if (reelsEnabled) setOf("com.instagram.android") else emptySet()))
+                    .ifEmpty { setOf(packageName) }.toTypedArray()
             }
-            info.eventTypes = if (keywordGuardEnabled || restrictedMediaPackages.isNotEmpty()) {
+            info.eventTypes = if (keywordGuardEnabled || restrictedMediaPackages.isNotEmpty() ||
+                webViewEnabled || videoEnabled || externalVideoEnabled || shortsEnabled || reelsEnabled) {
                 mediaEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
             } else {
                 0
@@ -253,24 +281,96 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun guardWhatsApp(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
-        if (!whatsappFilterEnabled) return
+        val channels = whatsappFilterEnabled || channelsEnabled
+        val status = whatsappFilterEnabled || statusEnabled
+        val restrictedTabs = if (channels) restrictedWhatsAppTabs else emptyList()
 
         val clickedRestrictedTab = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-            eventText(event).any { text -> restrictedWhatsAppTabs.any { text.matchesControlLabel(it) } }
+            eventText(event).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } }
         var selectedRestrictedTab = false
+        var statusViewer = status && event.className?.toString()?.contains("StatusPlayback", true) == true
         visitNodes(root) { node ->
             if (
                 !selectedRestrictedTab && (node.isSelected || node.isChecked) &&
-                nodeText(node).any { text -> restrictedWhatsAppTabs.any { text.matchesControlLabel(it) } }
+                nodeText(node).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } }
             ) {
                 selectedRestrictedTab = true
             }
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            if (status && node.isVisibleToUser &&
+                (id.contains("status_playback") || id.contains("status_viewer"))) statusViewer = true
         }
-        if (!clickedRestrictedTab && !selectedRestrictedTab) return
+        if (!clickedRestrictedTab && !selectedRestrictedTab && !statusViewer) return
         if (isRecentBlock("whatsapp")) return
 
-        if (!clickChatsTab(root)) performGlobalAction(GLOBAL_ACTION_BACK)
-        showBlockOverlay("תוכן עדכונים וערוצים חסום.", "Updates and Channels are blocked.")
+        if (clickChatsTab(root) || performGlobalAction(GLOBAL_ACTION_BACK)) {
+            showBlockOverlay("תוכן WhatsApp חסום.", "WhatsApp content is blocked.")
+        } else {
+            android.util.Log.w("ManulStage7", "Could not return from WhatsApp content")
+            Toast.makeText(this, if (hebrewEnabled) "לא ניתן לחזור ממסך WhatsApp" else "Could not leave the WhatsApp screen", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun guardStageSeven(pkg: String, event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        if (event.eventType !in contentEventTypes || root.packageName?.toString() != pkg) return
+        var web = event.className?.toString()?.contains("CustomTab", true) == true
+        var video = false
+        var videoSurface = false
+        var playbackControl = false
+        var shortForm = false
+        val evidence = mutableListOf<String>()
+        visitNodes(root) { node ->
+            if (!node.isVisibleToUser) return@visitNodes
+            val cls = node.className?.toString().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val labels = nodeText(node)
+            if (cls == "android.webkit.WebView" || cls.contains("CustomTabs", true)) web = true
+            if (cls.contains("VideoView", true) || cls.contains("PlayerView", true) ||
+                cls.contains("VideoPlayer", true) || id.endsWith(":id/exo_player_view")) video = true
+            if (cls.contains("SurfaceView", true) || cls.contains("TextureView", true)) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val screenArea = resources.displayMetrics.widthPixels.toLong() * resources.displayMetrics.heightPixels
+                if (screenArea > 0 && bounds.width().toLong() * bounds.height() * 100 >= screenArea * 60) {
+                    videoSurface = true
+                }
+            }
+            if (id.endsWith(":id/exo_pause") || id.endsWith(":id/video_pause") ||
+                labels.any { it.matchesControlLabel("Pause video") || it.matchesControlLabel("השהיית וידאו") }) {
+                playbackControl = true
+            }
+            evidence.addAll(labels)
+            val selected = node.isSelected || node.isChecked
+            if (pkg == "com.google.android.youtube" && shortsEnabled &&
+                ((selected && labels.any { it.matchesControlLabel("Shorts") }) ||
+                    id.contains("shorts_player") || id.contains("reel_watch"))) shortForm = true
+            if (pkg == "com.instagram.android" && reelsEnabled &&
+                ((selected && labels.any { it.matchesControlLabel("Reels") || it.matchesControlLabel("רילס") }) ||
+                    id.contains("clips_viewer") || id.contains("reels_viewer"))) shortForm = true
+        }
+        video = video || (videoSurface && playbackControl)
+        val content = evidence.joinToString(" ")
+        val external = externalVideoEnabled && video && isExternalVideoEvidence(content)
+        val reason = when {
+            external -> "external"
+            videoEnabled && video -> "video"
+            webViewEnabled && web -> "web"
+            shortForm -> "short"
+            else -> return
+        }
+        if (isRecentBlock("stage7:$pkg:$reason")) return
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            android.util.Log.w("ManulStage7", "Android rejected back action")
+            Toast.makeText(this, if (hebrewEnabled) "לא ניתן לסגור את המסך" else "Could not close the screen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val message = when (reason) {
+            "external" -> if (hebrewEnabled) "הפעלת וידאו מאחסון חיצוני חסומה" else "Video playback from external storage is blocked"
+            "video" -> if (hebrewEnabled) "ניגון וידאו חסום במכשיר" else "Video playback is blocked on this device"
+            "web" -> if (hebrewEnabled) "דפדפן פנימי חסום" else "In-app browser blocked"
+            else -> if (hebrewEnabled) "סרטונים קצרים חסומים" else "Short videos are blocked"
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun guardEmbeddedMedia(
@@ -586,6 +686,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
         )
         val quickSettingsEditLabels = listOf("edit tiles", "edit", "עריכת אריחים", "עריכה")
         val quickSettingsGearLabels = listOf("settings", "הגדרות")

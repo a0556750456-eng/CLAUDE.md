@@ -41,4 +41,11 @@ class WatchdogRulesTest {
         assertTrue(watchdogNeedsSuspension(required, WatchdogRequirements(false, true, true)))
         assertFalse(watchdogNeedsSuspension(required, WatchdogRequirements(true, false, false)))
     }
+
+    @Test
+    fun stageSevenRulesRequireTheirCorrespondingService() {
+        assertTrue(watchdogRequirements(mapOf("stage7_whatsapp_status" to true), 33).whatsapp)
+        assertTrue(watchdogRequirements(mapOf("stage7_shorts" to true), 33).media)
+        assertFalse(watchdogRequirements(emptyMap<String, Boolean>(), 33).media)
+    }
 }
