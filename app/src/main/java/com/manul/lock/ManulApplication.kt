@@ -1,8 +1,12 @@
 package com.manul.lock
 
 import android.app.Application
+import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Process
+import android.util.Log
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -23,8 +27,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Entity(tableName = "setup_checks")
 data class SetupCheck(
@@ -78,32 +84,36 @@ class ManulApplication : Application() {
         },
     )
 
-    private val crashHandler = Thread.UncaughtExceptionHandler { thread, error ->
-        try {
-            runBlocking(Dispatchers.IO) {
-                database.logDao().insert(
-                    LogEntity(
-                        timestampMillis = Instant.now().toEpochMilli(),
-                        severity = "ERROR",
-                        description = "קריסת אפליקציה: ${error.javaClass.simpleName}: ${error.message ?: "ללא פרטים"}",
-                    ),
-                )
-            }
-        } catch (loggingError: Exception) {
-            error.addSuppressed(loggingError)
-        }
-        defaultUncaughtExceptionHandler?.uncaughtException(thread, error)
-            ?: android.os.Process.killProcess(android.os.Process.myPid())
-    }
-
-    private var defaultUncaughtExceptionHandler: Thread.UncaughtExceptionHandler? = null
-
     override fun onCreate() {
         super.onCreate()
-        try {
-            defaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
-            Thread.setDefaultUncaughtExceptionHandler(crashHandler)
-        } catch (_: Throwable) {
+        val processName = (getSystemService(ACTIVITY_SERVICE) as ActivityManager)
+            .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
+        if (processName == "$packageName:crash") return
+
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val handlingCrash = AtomicBoolean(false)
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (handlingCrash.compareAndSet(false, true)) {
+                try {
+                    val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
+                    openFileOutput(CRASH_FILE, MODE_PRIVATE).bufferedWriter().use { writer ->
+                        writer.write(trace)
+                    }
+                } catch (writeError: Throwable) {
+                    Log.e("ManulCrash", "Could not write crash trace", writeError)
+                }
+                try {
+                    startActivity(
+                        Intent(this, CrashFallbackActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                    )
+                } catch (launchError: Throwable) {
+                    Log.e("ManulCrash", "Could not launch crash fallback", launchError)
+                }
+            }
+            previousHandler?.uncaughtException(thread, error)
+            Process.killProcess(Process.myPid())
+            kotlin.system.exitProcess(10)
         }
     }
 
@@ -154,6 +164,7 @@ class ManulApplication : Application() {
     }
 
     companion object {
+        const val CRASH_FILE = "crash_trace.txt"
         private const val PREFS_NAME = "manul_preferences"
 
         fun saveCrashReport(context: Context, report: String) {

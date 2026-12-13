@@ -21,29 +21,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Download v0.6.2 for diagnosis
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.6.2 --repo "$GITHUB_REPOSITORY" --pattern app-release.apk --dir "$RUNNER_TEMP"
-      - name: Diagnose v0.6.2 launch
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 33
-          target: default
-          arch: x86_64
-          disable-animations: true
-          script: |
-            adb install -r "$RUNNER_TEMP/app-release.apk"
-            adb logcat -c
-            adb shell am start -W com.manul.lock/.MainActivity
-            sleep 8
-            adb shell pidof com.manul.lock || true
-            adb logcat -d -s AndroidRuntime:E
       - name: Configure release signing
         shell: bash
         env:
@@ -128,9 +105,67 @@ jobs:
             builds/app-release.apk.sha256
           if-no-files-found: error
 
+  verify-emulator:
+    needs: assemble-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-signed
+          path: release
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify release launch
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: |
+            set -uo pipefail
+            adb install -r release/app-release.apk || exit 1
+            adb logcat -c || exit 1
+            failed=0
+            adb shell am start -W com.manul.lock/.MainActivity || failed=1
+            sleep 8
+            adb shell pidof com.manul.lock || failed=1
+            adb logcat -d -s AndroidRuntime:E | tee "$RUNNER_TEMP/android-runtime.log" || failed=1
+            if grep -q 'FATAL EXCEPTION' "$RUNNER_TEMP/android-runtime.log"; then
+              failed=1
+            fi
+            if ! adb shell dumpsys activity activities | grep -q 'mResumedActivity:.*com.manul.lock/.MainActivity'; then
+              echo "MainActivity is not resumed." >&2
+              failed=1
+            fi
+            if (( failed )); then exit "$failed"; fi
+            echo "Clean launch passed; injecting a separate crash to verify the fallback."
+            adb shell am crash com.manul.lock || exit 1
+            fallback=0
+            for attempt in {1..20}; do
+              if adb shell dumpsys activity activities | grep -q 'mResumedActivity:.*com.manul.lock/.CrashFallbackActivity'; then
+                fallback=1
+                break
+              fi
+              sleep 1
+            done
+            if (( ! fallback )); then
+              adb logcat -d -s AndroidRuntime:E ManulCrash:E
+              echo "Crash fallback did not resume." >&2
+              exit 1
+            fi
+            adb shell uiautomator dump /sdcard/crash-window.xml
+            if ! adb shell cat /sdcard/crash-window.xml | grep -q 'RemoteServiceException'; then
+              echo "Crash fallback did not display the injected stack trace." >&2
+              exit 1
+            fi
+
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: assemble-release
+    needs: [assemble-release, verify-emulator]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -139,18 +174,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.6.2
+      - name: Publish v0.6.3
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.6.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.6.2 already exists; refusing to replace it."
+          if gh release view v0.6.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.6.3 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.6.2 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.6.3 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.6.2" \
-            --notes "Manul v0.6.2 (versionCode 14). Startup crash fixes (Room destructive fallback, Keystore recovery, on-screen crash report). If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."
+            --title "Manul v0.6.3" \
+            --notes "Manul v0.6.3 (versionCode 15). Startup crash fixes and emulator launch verification. If repository signing secrets are unavailable, this build uses a workflow-generated testing keystore. Includes app-release.apk.sha256."

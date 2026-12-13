@@ -318,58 +318,16 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try {
-            val app = application as ManulApplication
-            val preferences = app.securePreferences
-            val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            setContent {
-                ManulApp(
-                    app = app,
-                    preferences = preferences,
-                    devicePolicyManager = dpm,
-                    adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
-                )
-            }
-        } catch (error: Throwable) {
-            val report = android.util.Log.getStackTraceString(error)
-            ManulApplication.saveCrashReport(this, report)
-            setContent { StartupErrorScreen(report) }
-        }
-    }
-}
-
-@Composable
-private fun StartupErrorScreen(report: String) {
-    val context = LocalContext.current
-    MaterialTheme {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("שגיאה בהפעלת האפליקציה", style = MaterialTheme.typography.headlineSmall)
-            Text(report, style = MaterialTheme.typography.bodySmall)
-            Button(
-                onClick = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Manul crash", report))
-                    try {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/a0556750456-eng/CLAUDE.md/issues/new"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    } catch (_: Exception) {
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("העתק שגיאה / דווח ל-GitHub")
-            }
+        val app = application as ManulApplication
+        val preferences = app.securePreferences
+        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        setContent {
+            ManulApp(
+                app = app,
+                preferences = preferences,
+                devicePolicyManager = dpm,
+                adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
+            )
         }
     }
 }
@@ -1416,9 +1374,22 @@ private fun protectionIsActive(
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
         "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(ComponentName(context, ManulDeviceAdminReceiver::class.java))
-        "wifi_allowlist" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            devicePolicyManager.wifiSsidPolicy?.policyType ==
-            WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST
+        "wifi_allowlist" -> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                (!devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
+                    !devicePolicyManager.isProfileOwnerApp(context.packageName))
+            ) {
+                false
+            } else {
+                try {
+                    devicePolicyManager.wifiSsidPolicy?.policyType ==
+                        WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST
+                } catch (error: SecurityException) {
+                    android.util.Log.w("ManulPolicy", "Cannot read Wi-Fi SSID policy", error)
+                    false
+                }
+            }
+        }
         else -> protection.restriction?.let { restriction ->
             val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
             userManager.hasUserRestriction(restriction)
