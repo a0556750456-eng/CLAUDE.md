@@ -209,7 +209,7 @@ private fun systemRestriction(
 
 private val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
-    systemRestriction("nfc", "Block NFC", "חסימת NFC", "Block NFC through Settings and the built-in guard. Hardware APIs do not expose a reliable global NFC switch.", "חוסמת NFC דרך הגדרות והגנה מובנית. Android אינו מספק API גלובלי אמין לכל סוגי החומרה.", "no_nfc"),
+    systemRestriction("nfc", "Block NFC", "חסימת NFC", "Android 15+: disable the NFC radio. Earlier versions: block Beam and use a best-effort Settings guard; NFC itself can remain active.", "ב-Android 15 ומעלה מכבה את רכיב ה-NFC. בגרסאות קודמות נחסמים Beam ומסכי הגדרות כמיטב יכולתם; NFC עשוי להישאר פעיל.", UserManager.DISALLOW_OUTGOING_BEAM),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
     Protection("microphone", "Block microphone", "Deny microphone permission for installed apps through Device Owner policy.", "חסימת מיקרופון", "שלילת הרשאת המיקרופון לאפליקציות מותקנות באמצעות מדיניות בעל מכשיר."),
     systemRestriction("auto_rotate", "Lock auto-rotate", "נעילת סיבוב אוטומטי", "Disable automatic screen rotation through system settings.", "משבית סיבוב מסך אוטומטי דרך הגדרות המערכת.", "no_rotate"),
@@ -528,10 +528,19 @@ private fun ManulApp(
                     }
                 }
                 "nfc" -> {
-                    preferences.edit().putBoolean("nfc", enabled).apply()
-                    if (enabled) {
-                        context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    if (enabled && Build.VERSION.SDK_INT < 35 &&
+                        !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                    ) {
+                        throw IllegalStateException(
+                            if (hebrew) "בגרסה זו נדרש שירות הנגישות של מנעול; הוא אינו מבטיח כיבוי NFC." else
+                                "This version requires Manul's Accessibility service; it cannot guarantee the NFC radio is off.",
+                        )
                     }
+                    setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_OUTGOING_BEAM, enabled)
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO, enabled)
+                    }
+                    preferences.edit().putBoolean("nfc", enabled).apply()
                 }
                 "auto_rotate" -> {
                     if (!Settings.System.canWrite(context)) {
@@ -575,7 +584,19 @@ private fun ManulApp(
                     devicePolicyManager.setBackupServiceEnabled(adminComponent, !enabled)
                     preferences.edit().putBoolean("backup_service", enabled).apply()
                 }
-                "frp" -> preferences.edit().putBoolean("frp", enabled).apply()
+                "frp" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        throw UnsupportedOperationException(
+                            if (hebrew) "מדיניות FRP מותאמת דורשת Android 11 ומעלה." else
+                                "Custom FRP policy requires Android 11 or later.",
+                        )
+                    }
+                    if (enabled) {
+                        screen = "frp"
+                        return
+                    }
+                    devicePolicyManager.setFactoryResetProtectionPolicy(adminComponent, null)
+                }
                 "watermark" -> {
                     preferences.edit().putBoolean("watermark", enabled).apply()
                     if (enabled) {
@@ -1062,7 +1083,6 @@ private fun ManulApp(
                             onBack = { screen = categoryReturnScreen },
                             onToggle = { protection, enabled ->
                                 applyProtection(protection, enabled)
-                                if (enabled && protection.id == "frp") screen = "frp"
                                 if (enabled && protection.id == "watermark") screen = "watermark"
                             },
                             onFavorite = { protection, favorite ->
@@ -1107,11 +1127,11 @@ private fun ManulApp(
                             },
                             onToggle = { protection, enabled ->
                                 applyProtection(protection, enabled)
-                                if (enabled && protection.id == "frp") screen = "frp"
                                 if (enabled && protection.id == "watermark") screen = "watermark"
                             },
                             onBack = { screen = categoryReturnScreen },
                             onAccessibility = if (category.stage == "4, 5") ({ screen = "stage_five" }) else null,
+                            onFrpSettings = if (category.stage == "4, 5") ({ screen = "frp" }) else null,
                         )
                     } else {
                         CategoryScreen(category, strings, onBack = { screen = "home" })
@@ -1185,11 +1205,13 @@ private fun ManulApp(
                 )
 
                 "frp" -> FrpAccountsScreen(
-                    preferences = preferences,
                     dpm = devicePolicyManager,
                     admin = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = "category" },
+                    onBack = {
+                        refreshProtections()
+                        screen = "category"
+                    },
                 )
 
                 "watermark" -> WatermarkDesignerScreen(
@@ -1365,15 +1387,43 @@ private fun protectionIsActive(
 ): Boolean {
     return when (protection.id) {
         "mobile_data" -> false
-        "nfc", "microphone", "auto_rotate", "third_party_capture", "incoming_calls",
+        "microphone", "auto_rotate", "third_party_capture", "incoming_calls",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
-        "frp", "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
+        "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
         "lockscreen_notifications", "system_errors", "vpn", "private_dns",
         "password_change", "remove_work_profile", "assist",
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(null)
         "screen_capture" -> devicePolicyManager.getScreenCaptureDisabled(null)
+        "nfc" -> {
+            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+            if (Build.VERSION.SDK_INT >= 35) {
+                userManager.hasUserRestriction(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
+            } else {
+                userManager.hasUserRestriction(UserManager.DISALLOW_OUTGOING_BEAM) &&
+                    (context.applicationContext as ManulApplication).securePreferences.getBoolean("nfc", false)
+            }
+        }
+        "frp" -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                devicePolicyManager.isDeviceOwnerApp(context.packageName)
+            ) {
+                val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
+                try {
+                    val policy = devicePolicyManager.getFactoryResetProtectionPolicy(admin)
+                    policy?.isFactoryResetProtectionEnabled == true && policy.factoryResetProtectionAccounts.isNotEmpty()
+                } catch (error: SecurityException) {
+                    android.util.Log.e("ManulPolicy", "Cannot read FRP policy", error)
+                    false
+                } catch (error: UnsupportedOperationException) {
+                    android.util.Log.e("ManulPolicy", "FRP policy is not supported", error)
+                    false
+                }
+            } else {
+                false
+            }
+        }
         "wifi_allowlist" -> {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 (!devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
@@ -1730,6 +1780,7 @@ private fun DevicePolicyScreen(
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
     onAccessibility: (() -> Unit)?,
+    onFrpSettings: (() -> Unit)?,
 ) {
     PageShell(title, strings.back, onBack) {
         Text(
@@ -1740,6 +1791,9 @@ private fun DevicePolicyScreen(
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
         if (onAccessibility != null) {
             ManulButton(if (hebrew) "בקרות נגישות והגדרות" else "Accessibility and Settings guards", onAccessibility)
+            if (onFrpSettings != null) {
+                ManulButton(if (hebrew) "הגדרת FRP מותאם" else "Configure custom FRP", onFrpSettings)
+            }
         } else {
             Text(
                 if (hebrew) "חסימת שיחות נכנסות אינה נתמכת במדיניות בעל מכשיר רגילה." else

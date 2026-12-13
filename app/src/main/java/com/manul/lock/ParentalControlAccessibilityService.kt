@@ -180,6 +180,19 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         }
 
         val headerText = collectText(root).take(5).joinToString(" ").normalizeControlText()
+        val nfcGuardEnabled = preferences?.getBoolean("nfc", false) == true &&
+            android.os.Build.VERSION.SDK_INT < 35
+        val nfcSettings = event.className?.toString()?.contains("nfc", ignoreCase = true) == true ||
+            listOf("nfc", "near field communication").any { headerText == it.normalizeControlText() }
+        val nfcClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            listOf("nfc", "near field communication").any { clickedText == it.normalizeControlText() }
+        if (nfcGuardEnabled && (nfcSettings || nfcClick)) {
+            if (!isRecentBlock("settings:nfc")) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                showBlockOverlay("הגדרות NFC חסומות כמיטב יכולת הנגישות", "NFC settings are blocked on a best-effort basis.")
+            }
+            return
+        }
         if (isBlockedSettingsSection(event, headerText, clickedText)) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
@@ -277,9 +290,15 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun guardSystemUi(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
-        val text = (collectText(root) + eventText(event)).joinToString(" ").normalizeControlText()
+        val eventLabels = eventText(event)
+        val text = (collectText(root) + eventLabels).joinToString(" ").normalizeControlText()
         val prefs = preferences ?: return
         val blocked = when {
+            prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35 &&
+                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+                eventLabels.any { label ->
+                    label.matchesControlLabel("NFC") || label.matchesControlLabel("Near field communication")
+                } -> true
             prefs.getBoolean("guard_quick_settings_edit", false) &&
                 matchesAny(text, quickSettingsEditLabels) -> true
             prefs.getBoolean("guard_quick_settings_gear", false) &&

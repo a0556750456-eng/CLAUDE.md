@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -25,6 +26,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +38,6 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun FrpAccountsScreen(
-    preferences: SharedPreferences,
     dpm: DevicePolicyManager,
     admin: ComponentName,
     hebrew: Boolean,
@@ -44,28 +45,27 @@ fun FrpAccountsScreen(
 ) {
     val context = LocalContext.current
     var accountInput by remember { mutableStateOf("") }
-    var accounts by remember {
-        mutableStateOf(preferences.getStringSet("frp_accounts", emptySet()).orEmpty().toSet())
-    }
+    var accounts by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
+    var policyLoaded by remember { mutableStateOf(false) }
+    var confirmApply by remember { mutableStateOf(false) }
 
-    fun applyPolicy(enabledAccounts: Set<String>) {
+    LaunchedEffect(dpm, admin) {
         if (!dpm.isDeviceOwnerApp(context.packageName)) {
             status = if (hebrew) "נדרשת הרשאת בעל מכשיר." else "Device Owner is required."
-            return
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            status = if (hebrew) "FRP מותאם דורש Android 11 ומעלה." else "Custom FRP requires Android 11 or newer."
+        } else {
+            try {
+                accounts = dpm.getFactoryResetProtectionPolicy(admin)
+                    ?.factoryResetProtectionAccounts.orEmpty().toSet()
+                policyLoaded = true
+            } catch (error: SecurityException) {
+                status = error.localizedMessage ?: "Android rejected the FRP policy query."
+            } catch (error: UnsupportedOperationException) {
+                status = error.localizedMessage ?: "FRP policy is not supported on this device."
+            }
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            status = if (hebrew) "FRP מותאם דורש Android 9 ומעלה." else "Custom FRP requires Android 9 or newer."
-            return
-        }
-        val policy = FactoryResetProtectionPolicy.Builder()
-            .setFactoryResetProtectionEnabled(true)
-            .setFactoryResetProtectionAccounts(enabledAccounts.toList())
-            .build()
-        dpm.setFactoryResetProtectionPolicy(admin, policy)
-        preferences.edit().putStringSet("frp_accounts", enabledAccounts).apply()
-        preferences.edit().putBoolean("frp", enabledAccounts.isNotEmpty()).apply()
-        status = if (hebrew) "מדיניות FRP עודכנה." else "FRP policy updated."
     }
 
     Column(
@@ -75,42 +75,86 @@ fun FrpAccountsScreen(
         Row { TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") } }
         Text(if (hebrew) "חשבונות FRP מורשים" else "Authorized FRP accounts", style = MaterialTheme.typography.titleLarge)
         Text(
-            if (hebrew) "הוסף כתובות Google מורשות לאחר אימות בעל מכשיר." else "Add authorized Google account addresses after Device Owner activation.",
+            if (hebrew) "יש להזין מזהה Google מספרי (User ID), לא כתובת אימייל. מזהה שגוי עלול לנעול את המכשיר לאחר איפוס; ודאו אותו לפני החלת המדיניות." else "Enter a numeric Google User ID, not an email address. An incorrect ID can lock the device after reset; verify it before applying the policy.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
             value = accountInput,
             onValueChange = { accountInput = it },
-            label = { Text(if (hebrew) "כתובת חשבון Google" else "Google account") },
+            label = { Text(if (hebrew) "מזהה Google מספרי" else "Numeric Google User ID") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
         Button(
             onClick = {
                 val value = accountInput.trim()
-                if (value.isNotEmpty()) {
-                    val updated = accounts + value
-                    accounts = updated
+                if (isValidFrpAccountId(value)) {
+                    accounts = accounts + value
                     accountInput = ""
-                    applyPolicy(updated)
+                    status = ""
+                } else {
+                    status = if (hebrew) "יש להזין מזהה Google מספרי תקין." else "Enter a valid numeric Google User ID."
                 }
             },
+            enabled = policyLoaded,
         ) { Text(if (hebrew) "הוספה" else "Add") }
         accounts.forEach { account ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(account, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
-                        val updated = accounts - account
-                        accounts = updated
-                        applyPolicy(updated)
+                        accounts = accounts - account
                     }) { Text(if (hebrew) "הסרה" else "Remove") }
                 }
             }
         }
+        Button(
+            enabled = policyLoaded && accounts.isNotEmpty() && accounts.all(::isValidFrpAccountId),
+            onClick = { confirmApply = true },
+        ) { Text(if (hebrew) "החלת מדיניות FRP" else "Apply FRP policy") }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
     }
+    if (confirmApply) {
+        AlertDialog(
+            onDismissRequest = { confirmApply = false },
+            title = { Text(if (hebrew) "אישור מדיניות FRP" else "Confirm FRP policy") },
+            text = {
+                Text(if (hebrew) "לאחר איפוס לא מהימן רק החשבונות שבחרתם עשויים לשחרר את המכשיר. מזהה שגוי עלול לגרום לנעילה. להמשיך?" else "After an untrusted reset only the selected accounts may unlock the device. Incorrect IDs may lock you out. Continue?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmApply = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            val policy = FactoryResetProtectionPolicy.Builder()
+                                .setFactoryResetProtectionEnabled(true)
+                                .setFactoryResetProtectionAccounts(accounts.sorted())
+                                .build()
+                            dpm.setFactoryResetProtectionPolicy(admin, policy)
+                            val actual = dpm.getFactoryResetProtectionPolicy(admin)
+                            check(actual?.isFactoryResetProtectionEnabled == true &&
+                                actual.factoryResetProtectionAccounts.toSet() == accounts
+                            ) { "Android did not retain the requested FRP policy." }
+                            status = if (hebrew) "מדיניות FRP נשמרה ב-Android." else "FRP policy saved by Android."
+                        } catch (error: SecurityException) {
+                            status = error.localizedMessage ?: "Android rejected the FRP policy."
+                        } catch (error: IllegalArgumentException) {
+                            status = error.localizedMessage ?: "Android rejected the FRP accounts."
+                        } catch (error: IllegalStateException) {
+                            status = error.localizedMessage ?: "FRP policy verification failed."
+                        } catch (error: UnsupportedOperationException) {
+                            status = error.localizedMessage ?: "FRP policy is not supported on this device."
+                        }
+                    }
+                }) { Text(if (hebrew) "החלה" else "Apply") }
+            },
+            dismissButton = { TextButton(onClick = { confirmApply = false }) { Text(if (hebrew) "ביטול" else "Cancel") } },
+        )
+    }
 }
+
+internal fun isValidFrpAccountId(value: String): Boolean =
+    value.length in 5..32 && value.all { it in '0'..'9' }
 
 @Composable
 fun WatermarkDesignerScreen(
