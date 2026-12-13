@@ -37,10 +37,12 @@ jobs:
           umask 077
           if [[ -n "$SIGNING_STORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
             echo "persistent-signing=true" >> "$GITHUB_OUTPUT"
-            printf '%s' "$SIGNING_STORE_BASE64" | base64 --decode > "$keystore"
-            store_password="$SIGNING_STORE_PASSWORD"
-            key_password="$SIGNING_KEY_PASSWORD"
-            key_alias="$SIGNING_KEY_ALIAS"
+            # Tolerate stray whitespace/newlines introduced when pasting secrets
+            printf '%s' "$SIGNING_STORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore" \
+              || { echo "MANUL_STORE_BASE64 is not valid base64." >&2; exit 1; }
+            store_password="$(printf '%s' "$SIGNING_STORE_PASSWORD" | tr -d '\r\n')"
+            key_password="$(printf '%s' "$SIGNING_KEY_PASSWORD" | tr -d '\r\n')"
+            key_alias="$(printf '%s' "$SIGNING_KEY_ALIAS" | tr -d '\r\n')"
           else
             echo "persistent-signing=false" >> "$GITHUB_OUTPUT"
             store_password="$(openssl rand -hex 32)"
@@ -59,7 +61,11 @@ jobs:
               -dname "CN=Manul Development Build, OU=Android, O=Manul, C=US" \
               -noprompt
           fi
-          keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" >/dev/null
+          if ! keytool_out="$(keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" 2>&1)"; then
+            echo "Keystore validation failed (check MANUL_STORE_BASE64 content, store password, and key alias):" >&2
+            echo "$keytool_out" | sed -E 's/^(Your keystore contains).*/\1/' >&2
+            exit 1
+          fi
 
           for value in "$store_password" "$key_alias" "$key_password"; do
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
