@@ -500,26 +500,25 @@ private fun ManulApp(
                 }
                 "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
                 "screen_capture", "third_party_capture" -> {
-                    val screenCapture = if (protection.id == "screen_capture") {
-                        enabled
-                    } else {
-                        preferences.getBoolean(
+                    val current = CaptureRestrictions(
+                        screen = preferences.getBoolean(
                             "screen_capture",
                             devicePolicyManager.getScreenCaptureDisabled(adminComponent),
-                        )
-                    }
-                    val thirdPartyCapture = if (protection.id == "third_party_capture") {
-                        enabled
+                        ),
+                        thirdParty = preferences.getBoolean("third_party_capture", false),
+                    )
+                    val updated = if (protection.id == "screen_capture") {
+                        current.withScreen(enabled)
                     } else {
-                        preferences.getBoolean("third_party_capture", false)
+                        current.withThirdParty(enabled)
                     }
-                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, screenCapture || thirdPartyCapture)
-                    check(devicePolicyManager.getScreenCaptureDisabled(adminComponent) == (screenCapture || thirdPartyCapture)) {
+                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, updated.platformBlocked)
+                    check(devicePolicyManager.getScreenCaptureDisabled(adminComponent) == updated.platformBlocked) {
                         strings.protectionApplyFailed
                     }
                     preferences.edit()
-                        .putBoolean("screen_capture", screenCapture)
-                        .putBoolean("third_party_capture", thirdPartyCapture)
+                        .putBoolean("screen_capture", updated.screen)
+                        .putBoolean("third_party_capture", updated.thirdParty)
                         .apply()
                 }
                 "microphone" -> {
