@@ -40,8 +40,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.7.0"
+        versionCode = 18
+        versionName = "0.8.0"
     }
 
     signingConfigs {
@@ -96,6 +96,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.aurora:gplayapi:3.6.4")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

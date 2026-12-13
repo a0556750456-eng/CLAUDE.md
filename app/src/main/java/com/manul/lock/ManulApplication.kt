@@ -72,10 +72,33 @@ interface LogDao {
     suspend fun clear()
 }
 
-@Database(entities = [SetupCheck::class, LogEntity::class], version = 2, exportSchema = false)
+@Entity(tableName = "ignored_updates")
+data class IgnoredUpdate(
+    @PrimaryKey val packageName: String,
+    val ignoredAtMillis: Long,
+)
+
+@Dao
+interface IgnoredUpdateDao {
+    @Query("SELECT * FROM ignored_updates ORDER BY packageName COLLATE NOCASE")
+    fun observeAll(): Flow<List<IgnoredUpdate>>
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    suspend fun ignore(update: IgnoredUpdate)
+
+    @Query("DELETE FROM ignored_updates WHERE packageName = :packageName")
+    suspend fun unignore(packageName: String)
+}
+
+@Database(
+    entities = [SetupCheck::class, LogEntity::class, IgnoredUpdate::class],
+    version = 3,
+    exportSchema = false,
+)
 abstract class ManulDatabase : RoomDatabase() {
     abstract fun setupCheckDao(): SetupCheckDao
     abstract fun logDao(): LogDao
+    abstract fun ignoredUpdateDao(): IgnoredUpdateDao
 }
 
 class ManulApplication : Application() {
@@ -139,7 +162,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -199,6 +222,14 @@ class ManulApplication : Application() {
                     "CREATE TABLE IF NOT EXISTS `logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMillis` INTEGER NOT NULL, `severity` TEXT NOT NULL, `description` TEXT NOT NULL)",
                 )
                 database.execSQL("CREATE INDEX IF NOT EXISTS `index_logs_timestampMillis` ON `logs` (`timestampMillis`)")
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ignored_updates` (`packageName` TEXT NOT NULL, `ignoredAtMillis` INTEGER NOT NULL, PRIMARY KEY(`packageName`))",
+                )
             }
         }
     }

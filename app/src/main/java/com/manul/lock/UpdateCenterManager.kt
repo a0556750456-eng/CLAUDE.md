@@ -1,0 +1,540 @@
+package com.manul.lock
+
+import android.app.PendingIntent
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.JsonReader
+import com.aurora.gplayapi.DeviceManager
+import com.aurora.gplayapi.data.models.AuthData
+import com.aurora.gplayapi.data.models.App
+import com.aurora.gplayapi.data.providers.DeviceInfoProvider
+import com.aurora.gplayapi.helpers.AppDetailsHelper
+import com.aurora.gplayapi.helpers.AuthHelper
+import com.aurora.gplayapi.helpers.PurchaseHelper
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStreamReader
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+import java.util.jar.JarInputStream
+
+enum class AppUpdateSource {
+    GOOGLE_PLAY,
+    FDROID,
+}
+
+data class AppUpdate(
+    val packageName: String,
+    val appName: String,
+    val installedVersion: String,
+    val availableVersion: String,
+    val availableVersionCode: Long,
+    val source: AppUpdateSource,
+    val sizeBytes: Long,
+    val changelog: String,
+    val playOfferType: Int = 0,
+    val fdroidApkName: String? = null,
+    val fdroidSha256: String? = null,
+)
+
+data class UpdateScanResult(
+    val updates: List<AppUpdate>,
+    val sourceErrors: List<String>,
+)
+
+object UpdateCenterManager {
+    private const val FDROID_INDEX_URL = "https://f-droid.org/repo/index-v1.jar"
+    private const val AURORA_DISPENSER_URL = "https://auroraoss.com/api/auth"
+    private const val MAX_INDEX_BYTES = 128L * 1024L * 1024L
+    private const val MAX_APK_BYTES = 250L * 1024L * 1024L
+
+    fun scanInstalledApps(context: Context, preferences: SharedPreferences): UpdateScanResult {
+        val appContext = context.applicationContext
+        val packageManager = appContext.packageManager
+        val installed = packageManager.getInstalledPackages(PackageManager.GET_META_DATA)
+            .asSequence()
+            .filter { it.packageName != appContext.packageName && isUpdatablePackage(it) }
+            .associateBy { it.packageName }
+        val updates = mutableMapOf<String, AppUpdate>()
+        val errors = mutableListOf<String>()
+
+        try {
+            val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
+                val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
+                    ?.takeIf(String::isNotBlank)
+                    ?: throw IllegalStateException("Google account email is missing.")
+                val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
+                    ?.takeIf(String::isNotBlank)
+                    ?: throw IllegalStateException("Google AAS token is missing.")
+                AuthHelper.build(email, aasToken)
+            } else {
+                buildAnonymousAuthData()
+            }
+            val detailsHelper = AppDetailsHelper(authData)
+            installed.keys.toList().chunked(25).forEach { packageBatch ->
+                val details = detailsHelper.getAppByPackageName(packageBatch)
+                details.forEach { app ->
+                    val packageInfo = installed[app.packageName] ?: return@forEach
+                    if (app.versionCode.toLong() > packageInfo.versionCodeLong()) {
+                        updates[app.packageName] = app.toUpdate(packageInfo, packageManager)
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            errors += "Google Play scan failed (${error.javaClass.simpleName})."
+        }
+
+        try {
+            val fdroidUpdates = scanFdroidIndex(installed, packageManager)
+            fdroidUpdates.forEach { candidate ->
+                val previous = updates[candidate.packageName]
+                if (previous == null || candidate.availableVersionCode > previous.availableVersionCode) {
+                    updates[candidate.packageName] = candidate
+                }
+            }
+        } catch (error: Exception) {
+            errors += "F-Droid scan failed (${error.javaClass.simpleName})."
+        }
+
+        if (errors.size == 2) {
+            throw IllegalStateException(errors.joinToString("\n"))
+        }
+        return UpdateScanResult(
+            updates = updates.values.sortedBy { it.appName.lowercase(Locale.ROOT) },
+            sourceErrors = errors,
+        )
+    }
+
+    fun validateGoogleAccount(email: String, aasToken: String): String {
+        val authData = AuthHelper.build(email.trim(), aasToken.trim())
+        return authData.userProfile?.name?.takeIf(String::isNotBlank) ?: email.trim()
+    }
+
+    fun installUpdate(context: Context, update: AppUpdate, preferences: SharedPreferences) {
+        val sessionFolder = File(context.cacheDir, "app-update-${UUID.randomUUID()}")
+        check(sessionFolder.mkdirs()) { "Could not create an app update cache directory." }
+        try {
+            val apks = when (update.source) {
+                AppUpdateSource.FDROID -> listOf(downloadFdroidApk(update, sessionFolder))
+                AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(update, preferences, sessionFolder)
+            }
+            require(apks.isNotEmpty()) { "The update source returned no APK files." }
+            installApkFiles(context, update.packageName, apks)
+        } finally {
+            sessionFolder.listFiles()?.forEach { file ->
+                if (!file.delete()) file.deleteOnExit()
+            }
+            if (!sessionFolder.delete()) sessionFolder.deleteOnExit()
+        }
+    }
+
+    private fun isUpdatablePackage(packageInfo: PackageInfo): Boolean {
+        val flags = packageInfo.applicationInfo?.flags ?: return false
+        return flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
+            flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
+    }
+
+    private fun PackageInfo.versionCodeLong(): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) longVersionCode else versionCode.toLong()
+
+    private fun App.toUpdate(packageInfo: PackageInfo, packageManager: PackageManager): AppUpdate {
+        val label = packageManager.getApplicationLabel(
+            requireNotNull(packageInfo.applicationInfo) { "Installed package metadata is unavailable." },
+        ).toString()
+        return AppUpdate(
+            packageName = packageName,
+            appName = displayName.ifBlank { label },
+            installedVersion = packageInfo.versionName.orEmpty().ifBlank { packageInfo.versionCodeLong().toString() },
+            availableVersion = versionName.ifBlank { versionCode.toString() },
+            availableVersionCode = versionCode.toLong(),
+            source = AppUpdateSource.GOOGLE_PLAY,
+            sizeBytes = size,
+            changelog = changes,
+            playOfferType = offerType,
+        )
+    }
+
+    private fun buildAnonymousAuthData(): AuthData {
+        val properties = DeviceManager.loadProperties("px_3a.properties")
+            ?: throw IllegalStateException("Aurora device profile is unavailable.")
+        val deviceJson = JSONObject().apply {
+            properties.stringPropertyNames().forEach { key ->
+                put(key, properties.getProperty(key))
+            }
+        }.toString()
+        val response = postJson(AURORA_DISPENSER_URL, deviceJson)
+        val tokenResponse = JSONObject(response)
+        val email = tokenResponse.optString("email").takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("Aurora dispenser did not return an account email.")
+        val authToken = (tokenResponse.optString("auth").ifBlank { tokenResponse.optString("authToken") })
+            .takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("Aurora dispenser did not return an auth token.")
+        val locale = Locale.getDefault()
+        return AuthHelper.buildInsecure(
+            email,
+            authToken,
+            locale,
+            DeviceInfoProvider(properties, locale.toString()),
+        )
+    }
+
+    private fun postJson(url: String, body: String): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+        }
+        try {
+            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) {
+                throw IllegalStateException("Aurora dispenser returned HTTP $status.")
+            }
+            return response
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun scanFdroidIndex(
+        installed: Map<String, PackageInfo>,
+        packageManager: PackageManager,
+    ): List<AppUpdate> {
+        val connection = openTrustedDownloadConnection(URL(FDROID_INDEX_URL), "f-droid.org")
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("F-Droid index returned HTTP ${connection.responseCode}.")
+            }
+            val expectedLength = connection.contentLengthLong
+            if (expectedLength > MAX_INDEX_BYTES) {
+                throw IllegalStateException("F-Droid index exceeds the 128 MB size limit.")
+            }
+            JarInputStream(connection.inputStream).use { jar ->
+                var entry = jar.nextJarEntry
+                while (entry != null) {
+                    if (entry.name == "index-v1.json") {
+                        val reader = JsonReader(
+                            InputStreamReader(BoundedInputStream(jar, MAX_INDEX_BYTES), Charsets.UTF_8),
+                        )
+                        return readFdroidPackages(reader, installed, packageManager)
+                    }
+                    entry = jar.nextJarEntry
+                }
+            }
+            throw IllegalStateException("F-Droid index archive does not contain index-v1.json.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun readFdroidPackages(
+        reader: JsonReader,
+        installed: Map<String, PackageInfo>,
+        packageManager: PackageManager,
+    ): List<AppUpdate> {
+        val updates = mutableListOf<AppUpdate>()
+        reader.use {
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val name = reader.nextName()
+                if (name != "packages") {
+                    reader.skipValue()
+                    continue
+                }
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val packageName = reader.nextName()
+                    val installedPackage = installed[packageName]
+                    if (installedPackage == null) {
+                        reader.skipValue()
+                        continue
+                    }
+                    val candidate = readFdroidVersions(reader, packageName, installedPackage, packageManager)
+                    if (candidate != null) updates += candidate
+                }
+                reader.endObject()
+            }
+            reader.endObject()
+        }
+        return updates
+    }
+
+    private fun readFdroidVersions(
+        reader: JsonReader,
+        packageName: String,
+        installedPackage: PackageInfo,
+        packageManager: PackageManager,
+    ): AppUpdate? {
+        var best: FdroidVersion? = null
+        reader.beginArray()
+        while (reader.hasNext()) {
+            var versionCode = -1L
+            var versionName = ""
+            var apkName = ""
+            var sizeBytes = 0L
+            var hash = ""
+            var hashType = ""
+            var changelog = ""
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "versionCode" -> versionCode = reader.nextLong()
+                    "versionName" -> versionName = reader.nextString()
+                    "apkName" -> apkName = reader.nextString()
+                    "size" -> sizeBytes = reader.nextLong()
+                    "hash" -> hash = reader.nextString()
+                    "hashType" -> hashType = reader.nextString()
+                    "whatsNew" -> changelog = reader.nextString()
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (
+                versionCode > installedPackage.versionCodeLong() &&
+                (best == null || versionCode > best.versionCode)
+            ) {
+                best = FdroidVersion(versionCode, versionName, apkName, sizeBytes, hash, hashType, changelog)
+            }
+        }
+        reader.endArray()
+        val latest = best ?: return null
+        val safeApkName = latest.apkName.takeIf {
+            it.isNotBlank() && '/' !in it && '\\' !in it && it != "." && it != ".."
+        } ?: throw IllegalStateException("F-Droid returned an invalid APK name for $packageName.")
+        val sha256 = latest.hash.takeIf {
+            latest.hashType.equals("sha256", ignoreCase = true) && it.matches(Regex("[a-fA-F0-9]{64}"))
+        } ?: throw IllegalStateException("F-Droid did not provide a valid SHA-256 for $packageName.")
+        val label = packageManager.getApplicationLabel(
+            requireNotNull(installedPackage.applicationInfo) { "Installed package metadata is unavailable." },
+        ).toString()
+        return AppUpdate(
+            packageName = packageName,
+            appName = label,
+            installedVersion = installedPackage.versionName.orEmpty()
+                .ifBlank { installedPackage.versionCodeLong().toString() },
+            availableVersion = latest.versionName.ifBlank { latest.versionCode.toString() },
+            availableVersionCode = latest.versionCode,
+            source = AppUpdateSource.FDROID,
+            sizeBytes = latest.sizeBytes,
+            changelog = latest.changelog,
+            fdroidApkName = safeApkName,
+            fdroidSha256 = sha256.lowercase(Locale.ROOT),
+        )
+    }
+
+    private data class FdroidVersion(
+        val versionCode: Long,
+        val versionName: String,
+        val apkName: String,
+        val sizeBytes: Long,
+        val hash: String,
+        val hashType: String,
+        val changelog: String,
+    )
+
+    private fun downloadFdroidApk(update: AppUpdate, folder: File): File {
+        val apkName = requireNotNull(update.fdroidApkName)
+        val expectedHash = requireNotNull(update.fdroidSha256)
+        val url = URL("https://f-droid.org/repo/$apkName")
+        val downloaded = downloadToFile(url, File(folder, "base.apk"), allowedHost = "f-droid.org")
+        val digest = MessageDigest.getInstance("SHA-256")
+        downloaded.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+        check(actualHash.equals(expectedHash, ignoreCase = true)) {
+            "F-Droid APK checksum did not match the index."
+        }
+        return downloaded
+    }
+
+    private fun downloadGooglePlayApks(
+        update: AppUpdate,
+        preferences: SharedPreferences,
+        folder: File,
+    ): List<File> {
+        val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
+        val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
+            val accountEmail = email?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Google account email is missing.")
+            val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
+                ?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Google AAS token is missing.")
+            AuthHelper.build(accountEmail, aasToken)
+        } else {
+            buildAnonymousAuthData()
+        }
+        val files = PurchaseHelper(authData)
+            .purchase(update.packageName, update.availableVersionCode.toInt(), update.playOfferType)
+            .filter { it.type == com.aurora.gplayapi.data.models.File.FileType.BASE ||
+                it.type == com.aurora.gplayapi.data.models.File.FileType.SPLIT }
+        require(files.any { it.type == com.aurora.gplayapi.data.models.File.FileType.BASE }) {
+            "Google Play did not return a base APK."
+        }
+        return files.mapIndexed { index, file ->
+            val name = if (file.type == com.aurora.gplayapi.data.models.File.FileType.BASE) {
+                "base.apk"
+            } else {
+                "split-$index.apk"
+            }
+            downloadToFile(URL(file.url), File(folder, name), allowedHost = null)
+        }
+    }
+
+    private fun downloadToFile(initialUrl: URL, destination: File, allowedHost: String?): File {
+        val connection = openTrustedDownloadConnection(initialUrl, allowedHost)
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("APK download returned HTTP ${connection.responseCode}.")
+            }
+            val contentLength = connection.contentLengthLong
+            if (contentLength > MAX_APK_BYTES) {
+                throw IllegalStateException("APK exceeds the 250 MB download limit.")
+            }
+            var bytes = 0L
+            connection.inputStream.use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        bytes += read
+                        if (bytes > MAX_APK_BYTES) {
+                            throw IllegalStateException("APK exceeds the 250 MB download limit.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (bytes == 0L || contentLength >= 0 && bytes != contentLength) {
+                throw IllegalStateException("APK download was incomplete.")
+            }
+            return destination
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openTrustedDownloadConnection(initialUrl: URL, allowedHost: String?): HttpURLConnection {
+        var url = initialUrl
+        repeat(5) {
+            val host = url.host.lowercase(Locale.ROOT)
+            val isGoogleHost = host == "google.com" || host.endsWith(".google.com") ||
+                host == "googleusercontent.com" || host.endsWith(".googleusercontent.com") ||
+                host == "googleapis.com" || host.endsWith(".googleapis.com") ||
+                host.endsWith(".gvt1.com")
+            if (url.protocol != "https" || (allowedHost != null && host != allowedHost) ||
+                (allowedHost == null && !isGoogleHost)
+            ) {
+                throw IllegalStateException("APK download redirected to an untrusted host.")
+            }
+            val connection = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+            }
+            val status = connection.responseCode
+            if (status in 300..399) {
+                val location = connection.getHeaderField("Location")
+                    ?: throw IllegalStateException("APK redirect had no destination.")
+                url = URL(url, location)
+                connection.disconnect()
+            } else {
+                return connection
+            }
+        }
+        throw IllegalStateException("APK download exceeded the redirect limit.")
+    }
+
+    private fun installApkFiles(context: Context, packageName: String, files: List<File>) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(packageName)
+        val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val deviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            params.setRequireUserAction(
+                if (deviceOwner) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                else PackageInstaller.SessionParams.USER_ACTION_REQUIRED,
+            )
+        }
+        val sessionId = installer.createSession(params)
+        try {
+            installer.openSession(sessionId).use { session ->
+                files.forEachIndexed { index, file ->
+                    require(file.isFile && file.length() > 0) { "Downloaded APK file is missing or empty." }
+                    session.openWrite("update-$index.apk", 0, file.length()).use { output ->
+                        file.inputStream().use { input -> input.copyTo(output) }
+                        session.fsync(output)
+                    }
+                }
+                val statusIntent = Intent(context, UpdateInstallReceiver::class.java)
+                    .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+                    .putExtra(UpdateInstallReceiver.EXTRA_INSTALL_KIND, UpdateInstallReceiver.KIND_APP)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val callback = PendingIntent.getBroadcast(context, sessionId, statusIntent, flags)
+                session.commit(callback.intentSender)
+            }
+        } catch (error: Exception) {
+            installer.abandonSession(sessionId)
+            throw error
+        }
+    }
+
+    private class BoundedInputStream(input: InputStream, private val maxBytes: Long) : FilterInputStream(input) {
+        private var bytesRead = 0L
+
+        override fun read(): Int {
+            val value = super.read()
+            if (value >= 0) countBytes(1)
+            return value
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val count = super.read(buffer, offset, length)
+            if (count > 0) countBytes(count.toLong())
+            return count
+        }
+
+        private fun countBytes(count: Long) {
+            bytesRead += count
+            if (bytesRead > maxBytes) throw IOException("F-Droid index entry exceeds the 128 MB size limit.")
+        }
+    }
+
+    const val GOOGLE_ACCOUNT_MODE = "gplay_account_mode"
+    const val GOOGLE_ACCOUNT_EMAIL = "gplay_account_email"
+    const val GOOGLE_ACCOUNT_NAME = "gplay_account_name"
+    const val GOOGLE_ACCOUNT_AAS_TOKEN = "gplay_account_aas_token"
+    const val MODE_ANONYMOUS = "ANONYMOUS"
+    const val MODE_GOOGLE = "GOOGLE"
+}

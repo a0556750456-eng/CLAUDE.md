@@ -485,3 +485,12 @@ Before any release: save and maintain this file, audit every source file and TOD
 3. **בדיקת אמולטור, פרסום `v0.6.4` ועצירה מוחלטת לפני שלב 7:**
    - עדכן את `versionName` ל-`"0.6.4"` (`versionCode = 16`), דחוף ל-`main` כך ש-GitHub Actions יריץ את בדיקת האמולטור האוטומטית ויפרסם Release `v0.6.4` עם `app-release.apk`.
    - **עצור מיד בסיום `v0.6.4` והמתן להוראה מפורשת ממני לפני שתתחיל לבנות את שלב 7!**
+
+## Stage 8 implementation record — target `v0.8.0`
+
+- The Stage 8 source target is `versionName = "0.8.0"` and `versionCode = 18`; Stage 9 remains unstarted.
+- GitHub update owner/repository are editable, default to `a0556750456-eng/CLAUDE.md`, and the optional PAT is stored only in `EncryptedSharedPreferences`. Stable and prerelease channels are separate; disabling updates defaults to OFF and blocks manual and automatic update actions.
+- Personal Google account support uses an email and user-supplied AAS token stored in encrypted preferences. The user approved this instead of embedded WebView OAuth because the documented `com.aurora:gplayapi` interface does not provide an embedded OAuth/AAS flow. Google passwords are never requested or stored. Anonymous mode requests a token from Aurora's dispenser.
+- App Center scans installed updatable packages through `com.aurora:gplayapi` and F-Droid's `index-v1.jar`; F-Droid APK checksums are verified before installation. Ignored package names are stored in Room with a non-destructive schema migration, excluded from notifications and Update All, and unchecked by default.
+- App updates are submitted through `PackageInstaller` sessions, including multiple APK splits. Android may still require user confirmation; silent installation is only requested when Device Owner and platform policy allow it.
+- Release publication remains conditional on the repository's persistent signing secrets and passing API 30/33 emulator verification. Those startup checks do not verify account login, external update APIs, or Device Owner installation behavior; device validation remains required.

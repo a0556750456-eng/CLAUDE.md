@@ -19,20 +19,34 @@ data class GitHubRelease(
     val releaseNotes: String,
     val apkUrl: String,
     val hasUpdate: Boolean,
+    val repositoryOwner: String,
+    val repositoryName: String,
+    val expectedSha256: String?,
+    val assetSizeBytes: Long,
 )
 
 object GitHubUpdateManager {
-    private const val RELEASES_URL =
-        "https://api.github.com/repos/a0556750456-eng/CLAUDE.md/releases?per_page=30"
     private const val MAX_APK_BYTES = 100L * 1024L * 1024L
+    const val DEFAULT_OWNER = "a0556750456-eng"
+    const val DEFAULT_REPO = "CLAUDE.md"
 
-    fun checkForUpdate(channel: UpdateChannel): GitHubRelease {
-        val connection = (URL(RELEASES_URL).openConnection() as HttpURLConnection).apply {
+    fun checkForUpdate(
+        channel: UpdateChannel,
+        owner: String = DEFAULT_OWNER,
+        repo: String = DEFAULT_REPO,
+        token: String? = null,
+    ): GitHubRelease {
+        require(isValidRepositoryPart(owner) && isValidRepositoryPart(repo)) {
+            "GitHub owner or repository name is invalid."
+        }
+        val releasesUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=30"
+        val connection = (URL(releasesUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+            token?.takeIf(String::isNotBlank)?.let { setRequestProperty("Authorization", "Bearer $it") }
         }
         try {
             val status = connection.responseCode
@@ -45,7 +59,6 @@ object GitHubUpdateManager {
                 .filter { !it.optBoolean("draft", true) }
             val channelReleases = if (channel == UpdateChannel.PREBUILD) {
                 eligible.filter { it.optBoolean("prerelease", false) }
-                    .ifEmpty { eligible.filterNot { it.optBoolean("prerelease", false) } }
             } else {
                 eligible.filterNot { it.optBoolean("prerelease", false) }
             }
@@ -59,34 +72,46 @@ object GitHubUpdateManager {
             val tagName = release.getString("tag_name")
             val versionName = tagName.removePrefix("v").removePrefix("V")
             val assets = release.getJSONArray("assets")
-            val apkUrl = (0 until assets.length())
+            val apkAsset = (0 until assets.length())
                 .map { assets.getJSONObject(it) }
                 .firstOrNull { it.optString("name") == "app-release.apk" }
-                ?.optString("browser_download_url")
-                ?.takeIf(String::isNotBlank)
                 ?: throw IllegalStateException("Release $tagName has no app-release.apk asset")
+            val apkUrl = apkAsset.optString("browser_download_url").takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Release $tagName has no app-release.apk download URL")
             val assetUrl = URL(apkUrl)
             if (
                 assetUrl.protocol != "https" ||
                 assetUrl.host != "github.com" ||
-                !assetUrl.path.startsWith("/a0556750456-eng/CLAUDE.md/releases/download/")
+                !assetUrl.path.startsWith("/$owner/$repo/releases/download/")
             ) {
                 throw IllegalStateException("Release APK URL is not a trusted GitHub HTTPS URL")
             }
+            val digest = apkAsset.optString("digest")
+                .removePrefix("sha256:")
+                .takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
             return GitHubRelease(
                 tagName = tagName,
                 versionName = versionName,
                 releaseNotes = release.optString("body").ifBlank { "ללא הערות לגרסה זו." },
                 apkUrl = apkUrl,
                 hasUpdate = compareVersions(versionName, BuildConfig.VERSION_NAME) > 0,
+                repositoryOwner = owner,
+                repositoryName = repo,
+                expectedSha256 = digest,
+                assetSizeBytes = apkAsset.optLong("size", 0L),
             )
         } finally {
             connection.disconnect()
         }
     }
 
-    fun downloadApk(release: GitHubRelease, destination: File): File {
-        val connection = openApkConnection(URL(release.apkUrl))
+    fun downloadApk(release: GitHubRelease, destination: File, token: String? = null): File {
+        val connection = openApkConnection(
+            URL(release.apkUrl),
+            release.repositoryOwner,
+            release.repositoryName,
+            token,
+        )
         try {
             val status = connection.responseCode
             if (status !in 200..299) {
@@ -97,6 +122,7 @@ object GitHubUpdateManager {
                 throw IllegalStateException("APK exceeds the 100 MB download limit")
             }
             var downloaded = 0L
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
             connection.inputStream.use { input ->
                 FileOutputStream(destination).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -107,6 +133,7 @@ object GitHubUpdateManager {
                         if (downloaded > MAX_APK_BYTES) {
                             throw IllegalStateException("APK exceeds the 100 MB download limit")
                         }
+                        digest.update(buffer, 0, count)
                         output.write(buffer, 0, count)
                     }
                     output.fd.sync()
@@ -115,17 +142,32 @@ object GitHubUpdateManager {
             if (downloaded == 0L || (expectedLength >= 0 && downloaded != expectedLength)) {
                 throw IllegalStateException("APK download was incomplete")
             }
+            if (release.expectedSha256 != null) {
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha256.equals(release.expectedSha256, ignoreCase = true)) {
+                    throw IllegalStateException("Downloaded APK checksum does not match the GitHub release digest.")
+                }
+            }
             return destination
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun openApkConnection(initialUrl: URL): HttpURLConnection {
+    private fun openApkConnection(
+        initialUrl: URL,
+        owner: String,
+        repo: String,
+        token: String?,
+    ): HttpURLConnection {
         val allowedHosts = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
         var url = initialUrl
         repeat(5) {
-            if (url.protocol != "https" || url.host !in allowedHosts) {
+            if (
+                url.protocol != "https" ||
+                url.host !in allowedHosts ||
+                (url.host == "github.com" && !url.path.startsWith("/$owner/$repo/releases/download/"))
+            ) {
                 throw IllegalStateException("APK download redirected to an untrusted host")
             }
             val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -134,6 +176,9 @@ object GitHubUpdateManager {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
                 instanceFollowRedirects = false
+                if (url.host == "github.com") {
+                    token?.takeIf(String::isNotBlank)?.let { setRequestProperty("Authorization", "Bearer $it") }
+                }
             }
             val status = connection.responseCode
             if (status in 300..399) {
@@ -147,6 +192,9 @@ object GitHubUpdateManager {
         }
         throw IllegalStateException("APK download exceeded the redirect limit")
     }
+
+    private fun isValidRepositoryPart(value: String): Boolean =
+        value.length in 1..100 && value.matches(Regex("[A-Za-z0-9_.-]+"))
 
     private fun compareVersions(left: String, right: String): Int {
         fun parse(value: String): Pair<List<Long>, List<String>?> {
