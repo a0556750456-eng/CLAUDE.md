@@ -100,18 +100,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.4.0
+      - name: Publish v0.4.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.4.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.4.0 already exists; refusing to replace its APK with a different temporary signing key."
+          if gh release view v0.4.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.4.1 already exists; refusing to replace its APK with a different temporary signing key."
             exit 0
           fi
-          gh release create v0.4.0 release/app-release.apk \
+          gh release create v0.4.1 release/app-release.apk \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.4.0" \
-            --notes "Manul v0.4.0 (versionCode 7): consent-based NetFree CA manager, app catalog and Android Enterprise management dashboard, and system-confirmed APK installation. This testing APK uses a temporary signing key; uninstall it before installing any future release."
+            --title "Manul v0.4.1" \
+            --notes "Manul v0.4.1 (versionCode 8): explicit, user-enabled parental Accessibility controls for per-app Settings actions, WhatsApp Updates/Channels, WebViews, and full-screen video. Rules default OFF; accessibility events are handled on-device and are not stored or transmitted. This testing APK uses a temporary signing key; uninstall it before installing any future release."

@@ -1,0 +1,4 @@
+<resources>
+    <string name="parental_accessibility_label">Manul Parental Controls</string>
+    <string name="parental_accessibility_description">Applies only the app restrictions you explicitly enable in Manul. Accessibility events are processed on this device and are not recorded or transmitted.</string>
+</resources>

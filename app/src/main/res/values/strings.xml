@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">מנעול Manul</string>
     <string name="device_admin_description">תכונות ניהול המכשיר של מנעול יופעלו רק לאחר ההגדרה ואישורכם.</string>
+    <string name="parental_accessibility_label">בקרת הורים של מנעול</string>
+    <string name="parental_accessibility_description">השירות אוכף רק את כללי האפליקציות שהפעלתם במנעול. אירועי נגישות מעובדים במכשיר ואינם נשמרים או נשלחים.</string>
 </resources>

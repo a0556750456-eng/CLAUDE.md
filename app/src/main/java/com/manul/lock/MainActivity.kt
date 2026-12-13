@@ -557,7 +557,7 @@ private fun ManulApp(
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
-                screen == "favorites" -> screen = "home"
+                screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
                 preferences.edit().putBoolean("onboarding_done", true).apply()
                 screen = "home"
@@ -592,7 +592,7 @@ private fun ManulApp(
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-                            screen == "favorites" -> screen = "home"
+                            screen == "favorites" || screen == "parental_controls" -> screen = "home"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -816,6 +816,14 @@ private fun ManulApp(
                     onBack = { screen = managementReturnScreen },
                 )
 
+                "parental_controls" -> ParentalControlScreen(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    checkboxMode = checkboxMode,
+                    controlsOnRight = controlsOnRight,
+                    onBack = { screen = "home" },
+                )
+
                 else -> HomeScreen(
                     strings = strings,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
@@ -832,6 +840,7 @@ private fun ManulApp(
                     },
                     onSetup = { screen = "wizard" },
                     onFavorites = { screen = "favorites" },
+                    onParentalControls = { screen = "parental_controls" },
                     onPreferences = { screen = "preferences" },
                     onAppCenter = { screen = "app_center" },
                     onEmergency = { showEmergency = true },
@@ -1015,6 +1024,7 @@ private fun HomeScreen(
     onCategory: (Category) -> Unit,
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
+    onParentalControls: () -> Unit,
     onPreferences: () -> Unit,
     onAppCenter: () -> Unit,
     onEmergency: () -> Unit,
@@ -1153,6 +1163,13 @@ private fun HomeScreen(
                 subtitle = strings.favoritesDescription,
                 icon = "★",
                 onClick = onFavorites,
+            )
+
+            ManulCard(
+                title = strings.parentalControls,
+                subtitle = strings.parentalControlsDescription,
+                icon = "▣",
+                onClick = onParentalControls,
             )
 
             ManulCard(
@@ -2174,6 +2191,8 @@ private interface UiStrings {
     val switchLanguage: String
     val openSettings: String
     val protectionStatus: String
+    val parentalControls: String
+    val parentalControlsDescription: String
     val favorites: String
     val favoritesDescription: String
     val noFavorites: String
@@ -2328,6 +2347,8 @@ private object EnglishStrings : UiStrings {
     override val switchLanguage = "עברית"
     override val openSettings = "Open settings"
     override val protectionStatus = "Protection status"
+    override val parentalControls = "Parental Controls"
+    override val parentalControlsDescription = "Choose app management and media restrictions."
     override val favorites = "Favorites"
     override val favoritesDescription = "Your starred protection controls."
     override val noFavorites = "No favorites yet. Star a protection row to add it here."
@@ -2359,7 +2380,7 @@ private object EnglishStrings : UiStrings {
     override val appCenterUpdatesDescription = "Check GitHub Releases and install a verified update without leaving App Center."
     override val appCenterUpdateAvailable = "An update for Manul is available"
     override val emergency = "Emergency"
-    override val stageOneNote = "Stage 4 network and hardware controls start OFF and require Device Owner."
+    override val stageOneNote = "Parental Accessibility rules start OFF; service access is enabled explicitly in Android Settings."
     override val darkTheme = "AMOLED dark theme"
     override val darkThemeDescription = "Use a dark background with readable light text."
     override val checkboxMode = "Use checkboxes (instead of switches)"
@@ -2462,8 +2483,8 @@ private object EnglishStrings : UiStrings {
     override val connectionFailed = "Connection failed. Pair first and use the connection port."
     override val settingDeviceOwner = "Provisioning Device Owner…"
     override fun adbFailure(reason: String?) = "Wireless ADB failed: ${reason ?: "unknown error"}"
-    override val infoTitle = "Manul · Stage 4"
-    override val infoBody = "Optional network and hardware restrictions, release updates, and event logs. Device Owner can install verified app updates without a confirmation prompt."
+    override val infoTitle = "Manul · Stage 5"
+    override val infoBody = "Optional parental Accessibility rules, network and hardware restrictions, release updates, and event logs."
     override val close = "Close"
     override val emergencyTitle = "Emergency"
     override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
@@ -2482,6 +2503,8 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val switchLanguage = "English"
     override val openSettings = "פתיחת הגדרות"
     override val protectionStatus = "מצב הגנה"
+    override val parentalControls = "בקרת הורים"
+    override val parentalControlsDescription = "בחירת הגבלות לניהול אפליקציות ולמדיה."
     override val favorites = "מועדפים"
     override val favoritesDescription = "בקרי ההגנה שסימנתם בכוכב."
     override val noFavorites = "עדיין אין מועדפים. סמנו שורת הגנה בכוכב כדי להוסיף אותה לכאן."
@@ -2513,7 +2536,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val appCenterUpdatesDescription = "בדיקת GitHub Releases והתקנת עדכון מאומת ישירות ממרכז האפליקציות."
     override val appCenterUpdateAvailable = "עדכון זמין עבור מנעול"
     override val emergency = "חירום"
-    override val stageOneNote = "בקרות הרשת והחומרה של שלב 4 כבויות כברירת מחדל ודורשות בעל מכשיר."
+    override val stageOneNote = "כללי נגישות לבקרת הורים כבויים כברירת מחדל ודורשים הפעלה מפורשת בהגדרות Android."
     override val darkTheme = "ערכת נושא AMOLED כהה"
     override val darkThemeDescription = "מציגה רקע כהה וטקסט בהיר וקריא."
     override val checkboxMode = "השתמש בתיבות סימון (במקום מתגים)"
@@ -2616,8 +2639,8 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val connectionFailed = "החיבור נכשל. בצעו צימוד והשתמשו ביציאת החיבור."
     override val settingDeviceOwner = "מגדיר בעל מכשיר…"
     override fun adbFailure(reason: String?) = "פעולת ADB נכשלה: ${reason ?: "שגיאה לא ידועה"}"
-    override val infoTitle = "מנעול · שלב 4"
-    override val infoBody = "הגבלות רשת וחומרה אופציונליות, עדכוני גרסאות ויומן אירועים. בעל מכשיר יכול להתקין עדכונים מאומתים ללא בקשת אישור."
+    override val infoTitle = "מנעול · שלב 5"
+    override val infoBody = "כללי נגישות אופציונליים לבקרת הורים, הגבלות רשת וחומרה, עדכוני גרסאות ויומן אירועים."
     override val close = "סגירה"
     override val emergencyTitle = "חירום"
     override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."
