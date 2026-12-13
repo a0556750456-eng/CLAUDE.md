@@ -1,0 +1,1396 @@
+package com.manul.lock
+
+import android.accounts.AccountManager
+import android.app.AlarmManager
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.muntashirakon.adb.LocalServices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.GeneralSecurityException
+
+private val ManulBlue = Color(0xFF38BDF8)
+private val ManulGreen = Color(0xFF10B981)
+private val DarkBackground = Color(0xFF090D12)
+private val DarkSurface = Color(0xFF111923)
+private val LightBackground = Color(0xFFF1F5F9)
+private val LightSurface = Color(0xFFFFFFFF)
+
+private data class Category(
+    val title: String,
+    val subtitle: String,
+    val icon: String,
+    val stage: String,
+    val titleHe: String,
+    val subtitleHe: String,
+)
+
+private val categories = listOf(
+    Category("Network & Filtering", "Wi-Fi, mobile data, VPN", "◉", "3, 11", "רשת וסינון", "Wi-Fi, נתונים סלולריים ו-VPN"),
+    Category("System & Display", "Device and screen controls", "▣", "4, 5", "מערכת ותצוגה", "בקרות מכשיר ומסך"),
+    Category("Communications", "Calls and messages", "⌕", "4", "תקשורת", "שיחות והודעות"),
+    Category("Apps & Content", "App management and filters", "▦", "6, 7", "אפליקציות ותוכן", "ניהול אפליקציות וסינון"),
+    Category("Launcher & Kiosk", "Console and kiosk modes", "⌂", "9", "מפעיל וקיוסק", "מצבי קונסולה וקיוסק"),
+    Category("Protection & Admin", "Device owner and maintenance", "⬡", "1, 12", "הגנה וניהול", "בעל מכשיר ותחזוקה"),
+    Category("App Center", "Updates and app sources", "↓", "2, 8", "מרכז אפליקציות", "עדכונים ומקורות אפליקציות"),
+    Category("Schedules", "Limits, calendars and location", "◷", "10", "לוחות זמנים", "מגבלות, לוחות שנה ומיקום"),
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as ManulApplication
+        val preferences = app.securePreferences
+        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        setContent {
+            ManulApp(
+                app = app,
+                preferences = preferences,
+                devicePolicyManager = dpm,
+                adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
+            )
+        }
+    }
+}
+
+private fun Modifier.controllerActivation(onClick: () -> Unit): Modifier =
+    pointerHoverIcon(PointerIcon.Hand).onPreviewKeyEvent { event ->
+        val keyCode = event.nativeKeyEvent.keyCode
+        if (
+            event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
+            event.nativeKeyEvent.repeatCount == 0 &&
+            (keyCode == AndroidKeyEvent.KEYCODE_BUTTON_A ||
+                keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+                keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER ||
+                keyCode == AndroidKeyEvent.KEYCODE_SPACE)
+        ) {
+            onClick()
+            true
+        } else {
+            false
+        }
+    }
+
+@Composable
+private fun ManulApp(
+    app: ManulApplication,
+    preferences: android.content.SharedPreferences,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
+    var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
+    var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", false)) }
+    var screen by remember {
+        mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
+    }
+    var selectedCategory by remember { mutableStateOf<Category?>(null) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showEmergency by remember { mutableStateOf(false) }
+    var protectionConsent by remember {
+        mutableStateOf(preferences.getBoolean("self_protection_consent", false))
+    }
+    var protectionError by remember { mutableStateOf<String?>(null) }
+    var checks by remember { mutableStateOf(emptyList<SetupCheck>()) }
+    var accountCount by remember { mutableStateOf<Int?>(null) }
+    var adbStatus by remember { mutableStateOf("") }
+    var adbBusy by remember { mutableStateOf(false) }
+
+    fun applySelfProtection() {
+        if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            devicePolicyManager.setUninstallBlocked(
+                adminComponent,
+                context.packageName,
+                protectionConsent,
+            )
+            protectionError = null
+        } catch (error: SecurityException) {
+            protectionError = error.localizedMessage ?: "Android rejected the uninstall protection request."
+        }
+    }
+
+    suspend fun refreshSetupChecks() {
+        val latest = collectSetupChecks(context, accountCount)
+        checks = latest
+        app.database.setupCheckDao().saveAll(latest)
+    }
+
+    fun refreshAccounts() {
+        accountCount = if (
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.GET_ACCOUNTS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                AccountManager.get(context).getAccountsByType("com.google").size
+            } catch (_: SecurityException) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+
+    val accountsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) refreshAccounts() else accountCount = null
+    }
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+
+    LaunchedEffect(Unit) {
+        refreshAccounts()
+        applySelfProtection()
+    }
+    LaunchedEffect(accountCount) {
+        refreshSetupChecks()
+    }
+
+    DisposableEffect(lifecycleOwner, protectionConsent, accountCount) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshAccounts()
+                applySelfProtection()
+                scope.launch { refreshSetupChecks() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val strings = if (hebrew) HebrewStrings else EnglishStrings
+    val background = if (darkMode) DarkBackground else LightBackground
+    val surface = if (darkMode) DarkSurface else LightSurface
+    val contentColor = if (darkMode) Color(0xFFE5EEF7) else Color(0xFF17212B)
+    val colorScheme = if (darkMode) {
+        darkColorScheme(
+            primary = ManulBlue,
+            secondary = ManulGreen,
+            background = background,
+            surface = surface,
+            onBackground = contentColor,
+            onSurface = contentColor,
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF0369A1),
+            secondary = Color(0xFF047857),
+            background = background,
+            surface = surface,
+            onBackground = contentColor,
+            onSurface = contentColor,
+        )
+    }
+
+    BackHandler(enabled = showInfo || showEmergency || screen != "home") {
+        when {
+            showInfo -> showInfo = false
+            showEmergency -> showEmergency = false
+            screen == "category" -> {
+                screen = "home"
+                selectedCategory = null
+            }
+            screen == "app_center" || screen == "preferences" -> screen = "home"
+            screen == "wizard" -> {
+                preferences.edit().putBoolean("onboarding_done", true).apply()
+                screen = "home"
+            }
+            else -> screen = "home"
+        }
+    }
+
+    MaterialTheme(colorScheme = colorScheme) {
+      androidx.compose.runtime.CompositionLocalProvider(
+        LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
+      ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(background)
+                .safeDrawingPadding()
+                .onPreviewKeyEvent { event ->
+                    val keyCode = event.nativeKeyEvent.keyCode
+                    if (
+                        event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
+                        (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
+                            keyCode == AndroidKeyEvent.KEYCODE_DEL ||
+                            keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
+                    ) {
+                        when {
+                            showInfo -> showInfo = false
+                            showEmergency -> showEmergency = false
+                            screen != "home" && screen != "wizard" -> {
+                                screen = "home"
+                                selectedCategory = null
+                            }
+                            screen == "wizard" -> {
+                                preferences.edit().putBoolean("onboarding_done", true).apply()
+                                screen = "home"
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                },
+        ) {
+            when (screen) {
+                "wizard" -> OnboardingScreen(
+                    strings = strings,
+                    checks = checks,
+                    accountCount = accountCount,
+                    checkboxMode = checkboxMode,
+                    protectionConsent = protectionConsent,
+                    onProtectionConsent = {
+                        protectionConsent = it
+                        preferences.edit().putBoolean("self_protection_consent", it).apply()
+                        applySelfProtection()
+                    },
+                    protectionError = protectionError,
+                    adbStatus = adbStatus,
+                    adbBusy = adbBusy,
+                    onRequestAccounts = {
+                        accountsPermissionLauncher.launch(android.Manifest.permission.GET_ACCOUNTS)
+                    },
+                    onRefreshAccounts = { refreshAccounts() },
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationsPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onOpenSettings = { intent -> context.startActivity(intent) },
+                    onPair = { host, port, code ->
+                        adbBusy = true
+                        adbStatus = strings.pairing
+                        scope.launch {
+                            adbStatus = runAdbOperation(strings) {
+                                withContext(Dispatchers.IO) {
+                                    if (ManulAdbConnectionManager.get(context).pair(host, port, code)) {
+                                        strings.paired
+                                    } else {
+                                        strings.pairingFailed
+                                    }
+                                }
+                            }
+                            adbBusy = false
+                        }
+                    },
+                    onConnect = { host, port ->
+                        adbBusy = true
+                        adbStatus = strings.connecting
+                        scope.launch {
+                            adbStatus = runAdbOperation(strings) {
+                                withContext(Dispatchers.IO) {
+                                    if (ManulAdbConnectionManager.get(context).connect(host, port)) {
+                                        strings.connected
+                                    } else {
+                                        strings.connectionFailed
+                                    }
+                                }
+                            }
+                            adbBusy = false
+                        }
+                    },
+                    onSetDeviceOwner = {
+                        adbBusy = true
+                        adbStatus = strings.settingDeviceOwner
+                        scope.launch {
+                            adbStatus = runAdbOperation(strings) {
+                                withContext(Dispatchers.IO) {
+                                    runDeviceOwnerCommand(context)
+                                }
+                            }
+                            adbBusy = false
+                            refreshAccounts()
+                            applySelfProtection()
+                        }
+                    },
+                    onFinish = {
+                        preferences.edit().putBoolean("onboarding_done", true).apply()
+                        screen = "home"
+                    },
+                )
+
+                "preferences" -> PreferencesScreen(
+                    strings = strings,
+                    darkMode = darkMode,
+                    checkboxMode = checkboxMode,
+                    hebrew = hebrew,
+                    protectionConsent = protectionConsent,
+                    protectionError = protectionError,
+                    onDarkMode = {
+                        darkMode = it
+                        preferences.edit().putBoolean("dark_mode", it).apply()
+                    },
+                    onCheckboxMode = {
+                        checkboxMode = it
+                        preferences.edit().putBoolean("checkbox_mode", it).apply()
+                    },
+                    onHebrew = {
+                        hebrew = it
+                        preferences.edit().putBoolean("hebrew", it).apply()
+                    },
+                    onProtectionConsent = {
+                        protectionConsent = it
+                        preferences.edit().putBoolean("self_protection_consent", it).apply()
+                        applySelfProtection()
+                    },
+                    onBack = { screen = "home" },
+                )
+
+                "category" -> selectedCategory?.let { category ->
+                    CategoryScreen(category, strings, onBack = { screen = "home" })
+                }
+
+                "app_center" -> AppCenterScreen(strings, onBack = { screen = "home" })
+
+                else -> HomeScreen(
+                    strings = strings,
+                    owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
+                    categories = if (hebrew) {
+                        categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) }
+                    } else {
+                        categories
+                    },
+                    darkMode = darkMode,
+                    onCategory = {
+                        selectedCategory = it
+                        screen = "category"
+                    },
+                    onPreferences = { screen = "preferences" },
+                    onAppCenter = { screen = "app_center" },
+                    onEmergency = { showEmergency = true },
+                    onInfo = { showInfo = true },
+                )
+            }
+
+            if (showInfo) {
+                OverlaySheet(onDismiss = { showInfo = false }) {
+                    Text(strings.infoTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(strings.infoBody)
+                    Spacer(Modifier.height(8.dp))
+                    Text("com.manul.lock · 0.1.1", color = ManulBlue)
+                    Spacer(Modifier.height(16.dp))
+                    ManulButton(strings.close, onClick = { showInfo = false })
+                }
+            }
+
+            if (showEmergency) {
+                OverlaySheet(onDismiss = { showEmergency = false }) {
+                    Text(strings.emergencyTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(strings.emergencyBody)
+                    Spacer(Modifier.height(16.dp))
+                    ManulButton(strings.openDialer, onClick = {
+                        context.startActivity(Intent(Intent.ACTION_DIAL))
+                        showEmergency = false
+                    })
+                    ManulButton(strings.close, onClick = { showEmergency = false })
+                }
+              }
+            }
+        }
+    }
+}
+
+private fun collectSetupChecks(context: Context, accountCount: Int?): List<SetupCheck> {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val accessibility = Settings.Secure.getInt(
+        context.contentResolver,
+        Settings.Secure.ACCESSIBILITY_ENABLED,
+        0,
+    ) == 1
+    val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    val exactAlarms = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+    val batteryExempt = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+        powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    val overlay = Settings.canDrawOverlays(context)
+    val owner = dpm.isDeviceOwnerApp(context.packageName)
+    val accountsReady = accountCount == 0
+    val now = System.currentTimeMillis()
+    return listOf(
+        SetupCheck("accessibility", accessibility, now),
+        SetupCheck("notifications", notifications, now),
+        SetupCheck("exact_alarms", exactAlarms, now),
+        SetupCheck("battery", batteryExempt, now),
+        SetupCheck("overlay", overlay, now),
+        SetupCheck("device_owner", owner, now),
+        SetupCheck("accounts", accountsReady, now),
+    )
+}
+
+private fun runDeviceOwnerCommand(context: Context): String {
+    val manager = ManulAdbConnectionManager.get(context)
+    val stream = manager.openStream(LocalServices.SHELL)
+    try {
+        stream.openOutputStream().apply {
+            write("dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver\nexit\n".toByteArray())
+            flush()
+        }
+        stream.openInputStream().bufferedReader().use { it.readText() }
+            .ifBlank { "No output was returned. Reopen Manul to check Device Owner status." }
+    } finally {
+        stream.close()
+    }
+}
+
+private suspend fun runAdbOperation(
+    strings: UiStrings,
+    operation: suspend () -> String,
+): String = try {
+    operation()
+} catch (error: IOException) {
+    strings.adbFailure(error.localizedMessage)
+} catch (error: GeneralSecurityException) {
+    strings.adbFailure(error.localizedMessage)
+} catch (error: SecurityException) {
+    strings.adbFailure(error.localizedMessage)
+} catch (error: IllegalArgumentException) {
+    strings.adbFailure(error.localizedMessage)
+} catch (error: IllegalStateException) {
+    strings.adbFailure(error.localizedMessage)
+}
+
+@Composable
+private fun HomeScreen(
+    strings: UiStrings,
+    owner: Boolean,
+    categories: List<Category>,
+    darkMode: Boolean,
+    onCategory: (Category) -> Unit,
+    onPreferences: () -> Unit,
+    onAppCenter: () -> Unit,
+    onEmergency: () -> Unit,
+    onInfo: () -> Unit,
+) {
+    val accent = if (owner) ManulGreen else ManulBlue
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { insets ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(insets)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .focusGroup(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_manul),
+                    contentDescription = "Manul",
+                    modifier = Modifier.size(44.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("מנעול", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("MANUL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
+                    onClick = onPreferences,
+                    modifier = Modifier.controllerActivation(onPreferences).focusRing().focusable(),
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = strings.preferences)
+                }
+                IconButton(
+                    onClick = onInfo,
+                    modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = strings.info)
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = if (darkMode) DarkSurface else LightSurface),
+                shape = RoundedCornerShape(22.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(92.dp)) {
+                            drawCircle(color = accent.copy(alpha = 0.18f), style = Stroke(width = 10.dp.toPx()))
+                            drawArc(
+                                color = accent,
+                                startAngle = -90f,
+                                sweepAngle = if (owner) 360f else 0f,
+                                useCenter = false,
+                                style = Stroke(width = 10.dp.toPx()),
+                            )
+                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_manul),
+                            contentDescription = null,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(strings.protectionStatus, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            if (owner) strings.deviceOwnerActive else strings.deviceOwnerOff,
+                            color = accent,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            if (owner) strings.ownerEnabled else strings.ownerNotEnabled,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        )
+                    }
+                }
+            }
+
+            Text(strings.settings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = when {
+                    maxWidth >= 720.dp -> 4
+                    maxWidth >= 320.dp -> 2
+                    else -> 1
+                }
+                categories.chunked(columns).forEach { rowCategories ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowCategories.forEach { category ->
+                            Box(Modifier.weight(1f)) {
+                                CategoryCard(category, onClick = { onCategory(category) })
+                            }
+                        }
+                        repeat(columns - rowCategories.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
+            ManulCard(
+                title = strings.appCenter,
+                subtitle = strings.appCenterSubtitle,
+                icon = "↓",
+                onClick = onAppCenter,
+            )
+
+            ManulButton(
+                strings.emergency,
+                onClick = onEmergency,
+                modifier = Modifier.fillMaxWidth(),
+                color = Color(0xFFB91C1C),
+            )
+            Text(
+                strings.stageOneNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryCard(category: Category, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(122.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .controllerActivation(onClick)
+            .focusRing()
+            .focusable(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+            Column {
+                Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Stage ${category.stage}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreferencesScreen(
+    strings: UiStrings,
+    darkMode: Boolean,
+    checkboxMode: Boolean,
+    hebrew: Boolean,
+    protectionConsent: Boolean,
+    protectionError: String?,
+    onDarkMode: (Boolean) -> Unit,
+    onCheckboxMode: (Boolean) -> Unit,
+    onHebrew: (Boolean) -> Unit,
+    onProtectionConsent: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    PageShell(strings.preferences, onBack) {
+        ToggleRow(strings.darkTheme, darkMode, checkboxMode, onDarkMode)
+        ToggleRow(strings.checkboxMode, checkboxMode, checkboxMode, onCheckboxMode)
+        ToggleRow(strings.hebrew, hebrew, checkboxMode, onHebrew)
+        ToggleRow(strings.selfProtectionConsent, protectionConsent, checkboxMode, onProtectionConsent)
+        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        if (protectionError != null) {
+            Text(protectionError, color = MaterialTheme.colorScheme.error)
+        }
+        Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+    }
+}
+
+@Composable
+private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () -> Unit) {
+    PageShell(category.title, onBack) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(category.subtitle, style = MaterialTheme.typography.titleMedium)
+                Text(strings.categoryStage(category.stage))
+                Text(strings.categoryPreview)
+                Text(strings.defaultOff, color = ManulGreen, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        ManulButton(strings.openWizard, onClick = onBack)
+    }
+}
+
+@Composable
+private fun AppCenterScreen(strings: UiStrings, onBack: () -> Unit) {
+    PageShell(strings.appCenter, onBack) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(strings.appCenterSubtitle, style = MaterialTheme.typography.titleMedium)
+                Text(strings.appCenterEmpty)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageShell(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.controllerActivation(onBack).focusRing().focusable(),
+            ) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+            }
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun OnboardingScreen(
+    strings: UiStrings,
+    checks: List<SetupCheck>,
+    accountCount: Int?,
+    checkboxMode: Boolean,
+    protectionConsent: Boolean,
+    onProtectionConsent: (Boolean) -> Unit,
+    protectionError: String?,
+    adbStatus: String,
+    adbBusy: Boolean,
+    onRequestAccounts: () -> Unit,
+    onRefreshAccounts: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onOpenSettings: (Intent) -> Unit,
+    onPair: (String, Int, String) -> Unit,
+    onConnect: (String, Int) -> Unit,
+    onSetDeviceOwner: () -> Unit,
+    onFinish: () -> Unit,
+) {
+    var host by remember { mutableStateOf("") }
+    var pairingPort by remember { mutableStateOf("") }
+    var pairingCode by remember { mutableStateOf("") }
+    var connectPort by remember { mutableStateOf("") }
+    var accountsVerified by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val owner = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+        .isDeviceOwnerApp(context.packageName)
+    val accountPermissionGranted = ContextCompat.checkSelfPermission(
+        context,
+        android.Manifest.permission.GET_ACCOUNTS,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val checked = checks.associateBy { it.id }
+    LaunchedEffect(accountCount, accountPermissionGranted) {
+        if (!accountPermissionGranted || accountCount != 0) accountsVerified = false
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_manul), contentDescription = "Manul", modifier = Modifier.size(46.dp))
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(strings.welcome, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("מנעול · Manul 0.1.1", color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Text(strings.wizardIntro)
+        Text(strings.permissions, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        PermissionRow(
+            strings.accessibility,
+            statusText(strings, checked["accessibility"]?.granted),
+            strings.accessibilityOptional,
+            onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+        )
+        PermissionRow(
+            strings.notifications,
+            statusText(strings, checked["notifications"]?.granted),
+            strings.notificationsOptional,
+            onClick = onRequestNotifications,
+        )
+        PermissionRow(
+            strings.exactAlarms,
+            statusText(strings, checked["exact_alarms"]?.granted),
+            strings.exactAlarmsOptional,
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    onOpenSettings(
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                            .setData(Uri.parse("package:${context.packageName}")),
+                    )
+                }
+            },
+        )
+        PermissionRow(
+            strings.battery,
+            statusText(strings, checked["battery"]?.granted),
+            strings.batteryOptional,
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    onOpenSettings(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                            .setData(Uri.parse("package:${context.packageName}")),
+                    )
+                }
+            },
+        )
+        PermissionRow(
+            strings.overlay,
+            statusText(strings, checked["overlay"]?.granted),
+            strings.overlayOptional,
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    onOpenSettings(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                            .setData(Uri.parse("package:${context.packageName}")),
+                    )
+                }
+            },
+        )
+        PermissionRow(
+            strings.deviceOwner,
+            if (owner) strings.enabled else strings.notEnabled,
+            strings.deviceOwnerSummary,
+            onClick = null,
+        )
+        PermissionRow(
+            strings.googleAccounts,
+            when {
+                !accountPermissionGranted -> strings.permissionNeeded
+                accountCount == null -> strings.checkAgain
+                accountCount == 0 -> strings.noGoogleAccounts
+                else -> strings.accountsFound(accountCount)
+            },
+            if (accountCount != null && accountCount > 0) strings.removeAccountsWarning else strings.accountCountPrivacy,
+            onClick = if (accountPermissionGranted) onRefreshAccounts else onRequestAccounts,
+        )
+        ManulButton(strings.accountSettings, onClick = {
+            onOpenSettings(Intent(Settings.ACTION_SYNC_SETTINGS))
+        })
+        if (accountPermissionGranted && accountCount == 0) {
+            ToggleRow(
+                strings.accountVerification,
+                accountsVerified,
+                checkboxMode,
+            ) {
+                accountsVerified = it
+            }
+        }
+
+        ToggleRow(
+            strings.selfProtectionConsent,
+            protectionConsent,
+            checkboxMode,
+            onProtectionConsent,
+        )
+        if (protectionError != null) {
+            Text(protectionError, color = MaterialTheme.colorScheme.error)
+        }
+
+        Text(strings.wirelessAdb, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(strings.wirelessAdbSteps)
+        ManulButton(strings.openWirelessSettings, onClick = {
+            onOpenSettings(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Intent(Settings.ACTION_WIRELESS_DEBUGGING_SETTINGS)
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                },
+            )
+        })
+        OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth().focusRing(), label = { Text(strings.deviceIp) }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                pairingPort,
+                { pairingPort = it },
+                Modifier.weight(1f).focusRing(),
+                label = { Text(strings.pairingPort) },
+                singleLine = true,
+            )
+            OutlinedTextField(
+                pairingCode,
+                { pairingCode = it },
+                Modifier.weight(1f).focusRing(),
+                label = { Text(strings.pairingCode) },
+                singleLine = true,
+            )
+        }
+        ManulButton(
+            strings.pair,
+            enabled = !adbBusy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                host.isNotBlank() && pairingPort.toIntOrNull() != null && pairingCode.isNotBlank(),
+            onClick = { onPair(host.trim(), pairingPort.toInt(), pairingCode.trim()) },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                connectPort,
+                { connectPort = it },
+                Modifier.weight(1f).focusRing(),
+                label = { Text(strings.connectPort) },
+                singleLine = true,
+            )
+            ManulButton(
+                strings.connect,
+                enabled = !adbBusy && host.isNotBlank() && connectPort.toIntOrNull() != null,
+                onClick = { onConnect(host.trim(), connectPort.toInt()) },
+            )
+        }
+        if (adbStatus.isNotBlank()) Text(adbStatus)
+        ManulButton(
+            strings.setDeviceOwner,
+            enabled = !adbBusy && owner.not() && accountPermissionGranted &&
+                accountCount == 0 && accountsVerified && protectionConsent,
+            onClick = onSetDeviceOwner,
+        )
+        Text(strings.ownerConsentHint, style = MaterialTheme.typography.bodySmall)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ManulButton(strings.skip, onClick = onFinish, modifier = Modifier.weight(1f))
+            ManulButton(strings.finish, onClick = onFinish, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    status: String,
+    detail: String,
+    onClick: (() -> Unit)?,
+) {
+    val cardModifier = if (onClick == null) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .controllerActivation(onClick)
+            .focusRing()
+            .focusable()
+    }
+    Card(
+        modifier = cardModifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Text(status, color = if (status.contains("Enabled") || status.contains("No Google")) ManulGreen else ManulBlue)
+            }
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    checkboxMode: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Checkbox, onClick = { onCheckedChange(!checked) })
+            .controllerActivation { onCheckedChange(!checked) }
+            .focusRing()
+            .focusable()
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        if (checkboxMode) {
+            Checkbox(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
+        } else {
+            Switch(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
+        }
+    }
+}
+
+@Composable
+private fun ManulCard(
+    title: String,
+    subtitle: String,
+    icon: String,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .controllerActivation(onClick)
+            .focusRing()
+            .focusable(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManulButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color? = null,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.controllerActivation(onClick).focusRing().focusable(),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = color ?: MaterialTheme.colorScheme.primary,
+        ),
+    ) {
+        Text(label)
+    }
+}
+
+@Composable
+private fun OverlaySheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xB8000000))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().clickable(enabled = false) {},
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        ) {
+            Column(
+                Modifier.padding(22.dp).focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.focusRing(): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val requester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    return bringIntoViewRequester(requester).onFocusChanged {
+        focused = it.isFocused
+        if (it.isFocused) scope.launch { requester.bringIntoView() }
+    }
+        .drawWithContent {
+            drawContent()
+            if (focused) {
+                drawRoundRect(
+                    color = ManulBlue,
+                    style = Stroke(width = 3.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
+                )
+            }
+        }
+}
+
+private fun statusText(strings: UiStrings, value: Boolean?): String = when (value) {
+    true -> strings.enabled
+    false -> strings.notEnabled
+    null -> strings.checking
+}
+
+private interface UiStrings {
+    val preferences: String
+    val info: String
+    val protectionStatus: String
+    val deviceOwnerActive: String
+    val deviceOwnerOff: String
+    val ownerEnabled: String
+    val ownerNotEnabled: String
+    val settings: String
+    val appCenter: String
+    val appCenterSubtitle: String
+    val emergency: String
+    val stageOneNote: String
+    val darkTheme: String
+    val checkboxMode: String
+    val hebrew: String
+    val noMotion: String
+    val categoryPreview: String
+    val defaultOff: String
+    val openWizard: String
+    val appCenterEmpty: String
+    val welcome: String
+    val wizardIntro: String
+    val permissions: String
+    val accessibility: String
+    val accessibilityOptional: String
+    val notifications: String
+    val notificationsOptional: String
+    val exactAlarms: String
+    val exactAlarmsOptional: String
+    val battery: String
+    val batteryOptional: String
+    val overlay: String
+    val overlayOptional: String
+    val deviceOwner: String
+    val deviceOwnerSummary: String
+    val googleAccounts: String
+    val permissionNeeded: String
+    val checkAgain: String
+    val noGoogleAccounts: String
+    val removeAccountsWarning: String
+    val accountCountPrivacy: String
+    val accountSettings: String
+    val accountVerification: String
+    val selfProtectionConsent: String
+    val wirelessAdb: String
+    val wirelessAdbSteps: String
+    val openWirelessSettings: String
+    val deviceIp: String
+    val pairingPort: String
+    val pairingCode: String
+    val pair: String
+    val connectPort: String
+    val connect: String
+    val setDeviceOwner: String
+    val ownerConsentHint: String
+    val skip: String
+    val finish: String
+    val enabled: String
+    val notEnabled: String
+    val checking: String
+    val pairing: String
+    val paired: String
+    val pairingFailed: String
+    val connecting: String
+    val connected: String
+    val connectionFailed: String
+    val settingDeviceOwner: String
+    fun adbFailure(reason: String?): String
+    val infoTitle: String
+    val infoBody: String
+    val close: String
+    val emergencyTitle: String
+    val emergencyBody: String
+    val openDialer: String
+    fun categoryStage(stage: String): String
+    fun accountsFound(count: Int): String
+}
+
+private object EnglishStrings : UiStrings {
+    override val preferences = "Preferences"
+    override val info = "Info"
+    override val protectionStatus = "Protection status"
+    override val deviceOwnerActive = "DEVICE OWNER ACTIVE"
+    override val deviceOwnerOff = "DEVICE OWNER NOT ENABLED"
+    override val ownerEnabled = "Manul device-owner controls are available."
+    override val ownerNotEnabled = "Complete setup to enable device-owner features."
+    override val settings = "Settings"
+    override val appCenter = "App Center"
+    override val appCenterSubtitle = "Updates and app sources"
+    override val emergency = "Emergency"
+    override val stageOneNote = "Stage 1 provides setup and navigation. Restriction features remain off until a later stage."
+    override val darkTheme = "AMOLED dark theme"
+    override val checkboxMode = "Use checkboxes instead of switches"
+    override val hebrew = "Hebrew / RTL interface"
+    override val noMotion = "Screen navigation is immediate with no transition effects."
+    override val categoryPreview = "This category is included in the settings map. Its restriction controls will be introduced in the corresponding stage."
+    override val defaultOff = "All restrictions are OFF by default."
+    override val openWizard = "Return to setup"
+    override val appCenterEmpty = "No updates are configured in Stage 1."
+    override val welcome = "Welcome to Manul"
+    override val wizardIntro = "Review the setup checks below. Optional permissions are never enabled without your action."
+    override val permissions = "Permission and setup checks"
+    override val accessibility = "Accessibility"
+    override val accessibilityOptional = "Checked for status. Not required by Stage 1."
+    override val notifications = "Notifications"
+    override val notificationsOptional = "Optional; used only when Manul adds notifications."
+    override val exactAlarms = "Exact alarms"
+    override val exactAlarmsOptional = "Optional; no schedule is enabled in Stage 1."
+    override val battery = "Battery optimization"
+    override val batteryOptional = "Optional; Manul has no background watchdog in Stage 1."
+    override val overlay = "Display over other apps"
+    override val overlayOptional = "Optional; no overlay is used in Stage 1."
+    override val deviceOwner = "Device Owner"
+    override val deviceOwnerSummary = "Optional system-level setup. Only continue on a device you own or administer."
+    override val googleAccounts = "Google accounts"
+    override val permissionNeeded = "Account access needed"
+    override val checkAgain = "Not checked"
+    override val noGoogleAccounts = "No Google accounts detected"
+    override val removeAccountsWarning = "Remove Google accounts temporarily before setting Device Owner."
+    override val accountCountPrivacy = "Account visibility can be limited by Android. Confirm the account list in Settings; names are never stored."
+    override val accountSettings = "Open Android account settings"
+    override val accountVerification = "I checked Android Settings and confirmed no Google accounts remain."
+    override val selfProtectionConsent = "I understand and allow Manul to block its uninstall while it is Device Owner."
+    override val wirelessAdb = "Wireless ADB setup"
+    override val wirelessAdbSteps = "On the same Wi-Fi network, enable Wireless debugging in Developer options. Pair using the pairing port and code shown on the device, then connect using its separate connection port."
+    override val openWirelessSettings = "Open Wireless debugging settings"
+    override val deviceIp = "Device IP address"
+    override val pairingPort = "Pairing port"
+    override val pairingCode = "Pairing code"
+    override val pair = "Pair"
+    override val connectPort = "Connection port"
+    override val connect = "Connect"
+    override val setDeviceOwner = "Set Manul as Device Owner"
+    override val ownerConsentHint = "This sends only the Device Owner provisioning command over the paired ADB connection. Continue only after AccountManager reports no accounts, you verify the list in Android Settings, and you explicitly consent above. Removing Device Owner later requires ADB deprovisioning or a factory reset."
+    override val skip = "Skip for now"
+    override val finish = "Finish setup"
+    override val enabled = "Enabled"
+    override val notEnabled = "Not enabled"
+    override val checking = "Checking"
+    override val pairing = "Pairing…"
+    override val paired = "Paired. Connect using the Wireless debugging connection port."
+    override val pairingFailed = "Pairing failed. Check the IP, pairing port and code."
+    override val connecting = "Connecting…"
+    override val connected = "Connected to Wireless debugging."
+    override val connectionFailed = "Connection failed. Pair first and use the connection port."
+    override val settingDeviceOwner = "Provisioning Device Owner…"
+    override fun adbFailure(reason: String?) = "Wireless ADB failed: ${reason ?: "unknown error"}"
+    override val infoTitle = "Manul · Stage 1"
+    override val infoBody = "A privacy-focused device controls foundation. Device-owner setup and uninstall protection require explicit consent and are limited to devices you administer."
+    override val close = "Close"
+    override val emergencyTitle = "Emergency"
+    override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
+    override val openDialer = "Open system dialer"
+    override fun categoryStage(stage: String) = "Planned stages: $stage"
+    override fun accountsFound(count: Int) = "$count Google account(s) detected"
+}
+
+private object HebrewStrings : UiStrings by EnglishStrings {
+    override val preferences = "העדפות"
+    override val info = "מידע"
+    override val protectionStatus = "מצב הגנה"
+    override val deviceOwnerActive = "בעל המכשיר פעיל"
+    override val deviceOwnerOff = "בעל המכשיר לא הופעל"
+    override val ownerEnabled = "הגדרות בעל המכשיר של מנעול זמינות."
+    override val ownerNotEnabled = "השלימו את ההגדרה להפעלת תכונות בעל המכשיר."
+    override val settings = "הגדרות"
+    override val appCenter = "מרכז אפליקציות"
+    override val appCenterSubtitle = "עדכונים ומקורות אפליקציות"
+    override val emergency = "חירום"
+    override val stageOneNote = "שלב 1 כולל הגדרה וניווט. ההגבלות כבויות עד לשלב מאוחר יותר."
+    override val darkTheme = "ערכת נושא AMOLED כהה"
+    override val checkboxMode = "השתמש בתיבות סימון במקום במתגים"
+    override val hebrew = "ממשק עברי / ימין לשמאל"
+    override val noMotion = "המעבר בין מסכים מיידי וללא אפקטים."
+    override val categoryPreview = "הקטגוריה מופיעה במפת ההגדרות. בקרי ההגבלה יתווספו בשלב המתאים."
+    override val defaultOff = "כל ההגבלות כבויות כברירת מחדל."
+    override val openWizard = "חזרה להגדרה"
+    override val appCenterEmpty = "לא הוגדרו עדכונים בשלב 1."
+    override val welcome = "ברוכים הבאים למנעול"
+    override val wizardIntro = "בדקו את סטטוס ההגדרה. הרשאות אופציונליות לא מופעלות ללא פעולה שלכם."
+    override val permissions = "בדיקות הרשאות והגדרה"
+    override val accessibility = "נגישות"
+    override val accessibilityOptional = "נבדק. לא נדרש בשלב 1."
+    override val notifications = "התראות"
+    override val notificationsOptional = "אופציונלי; ישמש להתראות בשלבים עתידיים."
+    override val exactAlarms = "התראות מדויקות"
+    override val exactAlarmsOptional = "אופציונלי; אין לוחות זמנים פעילים בשלב 1."
+    override val battery = "מיטוב סוללה"
+    override val batteryOptional = "אופציונלי; בשלב 1 אין שירות רקע פעיל."
+    override val overlay = "הצגה מעל אפליקציות אחרות"
+    override val overlayOptional = "אופציונלי; בשלב 1 לא נעשה שימוש בשכבת-על."
+    override val deviceOwner = "בעל המכשיר"
+    override val deviceOwnerSummary = "הגדרת מערכת אופציונלית. המשיכו רק במכשיר שבבעלותכם או בניהולכם."
+    override val googleAccounts = "חשבונות Google"
+    override val permissionNeeded = "נדרשת גישה לחשבונות"
+    override val checkAgain = "לא נבדק"
+    override val noGoogleAccounts = "לא זוהו חשבונות Google"
+    override val removeAccountsWarning = "יש להסיר זמנית חשבונות Google לפני הגדרת בעל המכשיר."
+    override val accountCountPrivacy = "Android עשויה להגביל את נראות החשבונות. בדקו בהגדרות; שמות אינם נשמרים."
+    override val accountSettings = "פתיחת הגדרות חשבונות Android"
+    override val accountVerification = "בדקתי בהגדרות Android והסרתי את כל חשבונות Google."
+    override val selfProtectionConsent = "אני מבין/ה ומאשר/ת חסימת הסרת מנעול כל עוד הוא בעל המכשיר."
+    override val wirelessAdb = "הגדרת ADB אלחוטי"
+    override val wirelessAdbSteps = "באותה רשת Wi-Fi, הפעילו ניפוי אלחוטי באפשרויות למפתחים. בצעו צימוד עם היציאה והקוד שמופיעים במכשיר, ואז התחברו עם יציאת החיבור הנפרדת."
+    override val openWirelessSettings = "פתיחת הגדרות ניפוי אלחוטי"
+    override val deviceIp = "כתובת IP של המכשיר"
+    override val pairingPort = "יציאת צימוד"
+    override val pairingCode = "קוד צימוד"
+    override val pair = "צימוד"
+    override val connectPort = "יציאת חיבור"
+    override val connect = "חיבור"
+    override val setDeviceOwner = "הגדרת מנעול כבעל המכשיר"
+    override val ownerConsentHint = "הפקודה היחידה שתישלח בחיבור ADB היא הגדרת בעל מכשיר. המשיכו רק לאחר שבדיקת AccountManager נקייה, אימות הרשימה בהגדרות Android ואישור מפורש. להסרת בעל המכשיר נדרש ADB או איפוס להגדרות היצרן."
+    override val skip = "דילוג לעת עתה"
+    override val finish = "סיום הגדרה"
+    override val enabled = "מופעל"
+    override val notEnabled = "לא מופעל"
+    override val checking = "בודק"
+    override val pairing = "מתבצע צימוד…"
+    override val paired = "הצימוד הצליח. התחברו באמצעות יציאת החיבור."
+    override val pairingFailed = "הצימוד נכשל. בדקו כתובת IP, יציאה וקוד."
+    override val connecting = "מתחבר…"
+    override val connected = "החיבור לניפוי אלחוטי הצליח."
+    override val connectionFailed = "החיבור נכשל. בצעו צימוד והשתמשו ביציאת החיבור."
+    override val settingDeviceOwner = "מגדיר בעל מכשיר…"
+    override fun adbFailure(reason: String?) = "פעולת ADB נכשלה: ${reason ?: "שגיאה לא ידועה"}"
+    override val infoTitle = "מנעול · שלב 1"
+    override val infoBody = "בסיס לניהול מכשיר תוך שמירה על פרטיות. הגדרת בעל מכשיר והגנת הסרה דורשות הסכמה מפורשת ומיועדות למכשירים שבניהולכם."
+    override val close = "סגירה"
+    override val emergencyTitle = "חירום"
+    override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."
+    override val openDialer = "פתיחת חייגן המערכת"
+    override fun categoryStage(stage: String) = "שלבים מתוכננים: $stage"
+    override fun accountsFound(count: Int) = "זוהו $count חשבונות Google"
+}

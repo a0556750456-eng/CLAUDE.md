@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">מנעול Manul</string>
+    <string name="device_admin_description">Manul device-owner functions are enabled only after setup and your confirmation.</string>
+</resources>
