@@ -125,6 +125,10 @@ fun AppCatalogScreen(
                 app.packageName.contains(query, ignoreCase = true)
             )
     }
+    val activeRestrictions = filteredApps.sumOf { app ->
+        (if (app.suspended == true) 1 else 0) +
+            (if (app.uninstallBlocked == true) 1 else 0)
+    }
     LazyColumn(
         Modifier.fillMaxSize().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -172,7 +176,10 @@ fun AppCatalogScreen(
                         )
                     }
                 }
-                Text(strings.count(filteredApps.size), style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "${strings.count(filteredApps.size)} · ${strings.activeCount(activeRestrictions)}",
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
         }
         items(filteredApps, key = { it.packageName }) { app ->
@@ -340,6 +347,7 @@ private data class CatalogLanguage(
     val updated: String,
     val rejected: (String) -> String,
     val count: (Int) -> String,
+    val activeCount: (Int) -> String,
 )
 
 private object CatalogStrings {
@@ -367,6 +375,7 @@ private object CatalogStrings {
         updated = "Management status updated.",
         rejected = { "Android did not suspend: $it" },
         count = { "$it apps" },
+        activeCount = { "$it active app restrictions" },
     )
     val hebrew = CatalogLanguage(
         back = "חזרה",
@@ -392,6 +401,7 @@ private object CatalogStrings {
         updated = "מצב הניהול עודכן.",
         rejected = { "Android לא השהה: $it" },
         count = { "$it אפליקציות" },
+        activeCount = { "$it הגבלות פעילות" },
     )
 }
 
