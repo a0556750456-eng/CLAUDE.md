@@ -18,6 +18,7 @@ data class NetFreeCertificate(
     val bytes: ByteArray,
     val subject: String,
     val sha256: String,
+    val downloadedOverHttp: Boolean,
 )
 
 object NetFreeCertificateManager {
@@ -66,8 +67,19 @@ object NetFreeCertificateManager {
         return false
     }
 
-    fun downloadCertificate(useHttp: Boolean = false): NetFreeCertificate =
-        downloadCertificateFrom(if (useHttp) HTTP_CERTIFICATE_URL else CERTIFICATE_URL)
+    fun downloadCertificate(useHttp: Boolean = false): NetFreeCertificate {
+        if (useHttp) return downloadCertificateFrom(HTTP_CERTIFICATE_URL)
+        return try {
+            downloadCertificateFrom(CERTIFICATE_URL)
+        } catch (httpsError: IOException) {
+            try {
+                downloadCertificateFrom(HTTP_CERTIFICATE_URL)
+            } catch (httpError: IOException) {
+                httpError.addSuppressed(httpsError)
+                throw httpError
+            }
+        }
+    }
 
     private fun requestStatus(initialUrl: String): Int {
         val connection = openConnection(initialUrl, allowHttp = true)
@@ -115,7 +127,7 @@ object NetFreeCertificateManager {
             val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(certificate.encoded)
                 .joinToString(":") { "%02X".format(it) }
-            return NetFreeCertificate(bytes, subject, fingerprint)
+            return NetFreeCertificate(bytes, subject, fingerprint, initialUrl.startsWith("http://"))
         } finally {
             connection.disconnect()
         }
@@ -137,12 +149,17 @@ object NetFreeCertificateManager {
                 setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
                 instanceFollowRedirects = false
             }
-            val status = connection.responseCode
+            val status = try {
+                connection.responseCode
+            } catch (error: IOException) {
+                connection.disconnect()
+                throw error
+            }
             if (status in 300..399) {
                 val location = connection.getHeaderField("Location")
-                    ?: throw IOException("NetFree redirect had no destination")
-                val redirectedUrl = URL(url, location)
                 connection.disconnect()
+                if (location == null) throw IOException("NetFree redirect had no destination")
+                val redirectedUrl = URL(url, location)
                 if (url.protocol == "https" && redirectedUrl.protocol != "https") {
                     throw IOException("NetFree attempted to downgrade an HTTPS connection")
                 }

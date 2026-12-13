@@ -11,6 +11,8 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.JsonReader
+import android.util.JsonToken
+import com.aurora.gplayapi.GooglePlayApi
 import com.aurora.gplayapi.data.models.AuthData
 import com.aurora.gplayapi.data.models.App
 import com.aurora.gplayapi.data.providers.DeviceInfoProvider
@@ -54,6 +56,7 @@ data class AppUpdate(
 data class UpdateScanResult(
     val updates: List<AppUpdate>,
     val sourceErrors: List<String>,
+    val successfulSources: Int,
 )
 
 object UpdateCenterManager {
@@ -71,6 +74,7 @@ object UpdateCenterManager {
             .associateBy { it.packageName }
         val updates = mutableMapOf<String, AppUpdate>()
         val errors = mutableListOf<String>()
+        var successfulSources = 0
 
         try {
             val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
@@ -80,22 +84,34 @@ object UpdateCenterManager {
                 val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
                     ?.takeIf(String::isNotBlank)
                     ?: throw IllegalStateException("Google AAS token is missing.")
-                AuthHelper.build(email, aasToken, loadDeviceProperties(appContext))
+                buildGoogleAuthData(appContext, email, aasToken)
             } else {
                 buildAnonymousAuthData(appContext)
             }
             val detailsHelper = AppDetailsHelper(authData)
-            installed.keys.toList().chunked(25).forEach { packageBatch ->
-                val details = detailsHelper.getAppByPackageName(packageBatch)
-                details.forEach { app ->
-                    val packageInfo = installed[app.packageName] ?: return@forEach
-                    if (app.versionCode.toLong() > packageInfo.versionCodeLong()) {
-                        updates[app.packageName] = app.toUpdate(packageInfo, packageManager)
+            val batches = installed.keys.toList().chunked(25)
+            var successfulBatches = 0
+            var failedBatches = 0
+            batches.forEach { packageBatch ->
+                try {
+                    val details = detailsHelper.getAppByPackageName(packageBatch)
+                    details.forEach appLoop@{ app ->
+                        val packageInfo = installed[app.packageName] ?: return@appLoop
+                        if (app.versionCode.toLong() > packageInfo.versionCodeLong()) {
+                            updates[app.packageName] = app.toUpdate(packageInfo, packageManager)
+                        }
                     }
+                    successfulBatches++
+                } catch (error: Exception) {
+                    android.util.Log.w("UpdateCenter", "A Google Play package batch failed (${error.javaClass.simpleName}).")
+                    failedBatches++
                 }
             }
+            if (successfulBatches > 0 || batches.isEmpty()) successfulSources++
+            if (failedBatches > 0) errors += "Google Play could not scan $failedBatches package groups."
         } catch (error: Exception) {
-            errors += "Google Play scan failed (${error.javaClass.simpleName})."
+            android.util.Log.w("UpdateCenter", "Google Play scan failed (${error.javaClass.simpleName}).")
+            errors += "Google Play scan failed; check the account and network connection."
         }
 
         try {
@@ -106,22 +122,17 @@ object UpdateCenterManager {
                     updates[candidate.packageName] = candidate
                 }
             }
+            successfulSources++
         } catch (error: Exception) {
-            errors += "F-Droid scan failed (${error.javaClass.simpleName})."
+            android.util.Log.w("UpdateCenter", "F-Droid scan failed.", error)
+            errors += "F-Droid scan failed; check the network connection."
         }
 
-        if (errors.size == 2) {
-            throw IllegalStateException(errors.joinToString("\n"))
-        }
         return UpdateScanResult(
             updates = updates.values.sortedBy { it.appName.lowercase(Locale.ROOT) },
             sourceErrors = errors,
+            successfulSources = successfulSources,
         )
-    }
-
-    fun validateGoogleAccount(context: Context, email: String, aasToken: String): String {
-        val authData = AuthHelper.build(email.trim(), aasToken.trim(), loadDeviceProperties(context))
-        return authData.userProfile?.name?.takeIf(String::isNotBlank) ?: email.trim()
     }
 
     fun installUpdate(context: Context, update: AppUpdate, preferences: SharedPreferences) {
@@ -173,6 +184,23 @@ object UpdateCenterManager {
             context.resources.openRawResource(com.aurora.gplayapi.R.raw.gplayapi_px_3a).use { load(it) }
         }
 
+    private fun buildGoogleAuthData(context: Context, email: String, aasToken: String): AuthData {
+        val locale = Locale.getDefault()
+        val device = DeviceInfoProvider(loadDeviceProperties(context), locale.toString())
+        val data = AuthData(email, aasToken).apply {
+            this.locale = locale
+            deviceInfoProvider = device
+        }
+        val api = GooglePlayApi(data)
+        val deviceId = api.generateGsfId(device)
+        if (deviceId.isBlank() || deviceId == "0") throw IOException("Google Play device check-in failed.")
+        data.deviceConfigToken = api.uploadDeviceConfig(device).uploadDeviceConfigToken
+        if (data.deviceConfigToken.isBlank()) throw IOException("Google Play device configuration failed.")
+        data.authToken = api.generateToken(aasToken, GooglePlayApi.Service.GOOGLE_PLAY)
+        if (data.authToken.isBlank()) throw IOException("Google Play authentication failed.")
+        return data
+    }
+
     private fun buildAnonymousAuthData(context: Context): AuthData {
         val properties = loadDeviceProperties(context)
         val deviceJson = JSONObject().apply {
@@ -180,39 +208,64 @@ object UpdateCenterManager {
                 put(key, properties.getProperty(key))
             }
         }.toString()
-        val response = postJson(AURORA_DISPENSER_URL, deviceJson)
-        val tokenResponse = JSONObject(response)
-        val email = tokenResponse.optString("email").takeIf(String::isNotBlank)
-            ?: throw IllegalStateException("Aurora dispenser did not return an account email.")
-        val authToken = (tokenResponse.optString("auth").ifBlank { tokenResponse.optString("authToken") })
-            .takeIf(String::isNotBlank)
-            ?: throw IllegalStateException("Aurora dispenser did not return an auth token.")
         val locale = Locale.getDefault()
-        return AuthHelper.buildInsecure(
-            email,
-            authToken,
-            locale,
-            DeviceInfoProvider(properties, locale.toString()),
-        )
+        val device = DeviceInfoProvider(properties, locale.toString())
+        try {
+            val bundle = JSONObject(postJson(AURORA_DISPENSER_URL, deviceJson))
+            val email = bundle.getString("email").takeIf(String::isNotBlank)
+                ?: throw IOException("Aurora dispenser did not return an account email.")
+            val token = bundle.getString("authToken").takeIf(String::isNotBlank)
+                ?: throw IOException("Aurora dispenser did not return an auth token.")
+            val gsfId = bundle.getString("gsfId").takeIf(String::isNotBlank)
+                ?: throw IOException("Aurora dispenser did not return a device ID.")
+            val config = bundle.getString("deviceConfigToken").takeIf(String::isNotBlank)
+                ?: throw IOException("Aurora dispenser did not return a device configuration.")
+            return AuthData(email, token, true).apply {
+                this.locale = locale
+                deviceInfoProvider = device
+                this.gsfId = gsfId
+                deviceConfigToken = config
+                deviceCheckInConsistencyToken = bundle.optString("deviceCheckInConsistencyToken")
+                dfeCookie = bundle.optString("dfeCookie")
+                isAnonymous = true
+            }
+        } catch (postError: Exception) {
+            try {
+                val tokenResponse = JSONObject(getJson(AURORA_DISPENSER_URL))
+                val email = tokenResponse.getString("email").takeIf(String::isNotBlank)
+                    ?: throw IOException("Aurora dispenser did not return an account email.")
+                val token = tokenResponse.getString("auth").takeIf(String::isNotBlank)
+                    ?: throw IOException("Aurora dispenser did not return an auth token.")
+                return AuthHelper.buildInsecure(email, token, locale, device)
+            } catch (getError: Exception) {
+                getError.addSuppressed(postError)
+                throw IOException("Anonymous Google Play authentication failed.", getError)
+            }
+        }
     }
 
-    private fun postJson(url: String, body: String): String {
+    private fun postJson(url: String, body: String): String = dispenserRequest(url, body)
+
+    private fun getJson(url: String): String = dispenserRequest(url, null)
+
+    private fun dispenserRequest(url: String, body: String?): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
-            requestMethod = "POST"
-            doOutput = true
+            requestMethod = if (body == null) "GET" else "POST"
+            doOutput = body != null
+            instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
         }
         try {
-            connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
+            if (body != null) connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299) {
-                throw IllegalStateException("Aurora dispenser returned HTTP $status.")
+                throw IOException("Aurora dispenser returned HTTP $status.")
             }
             return response
         } finally {
@@ -301,14 +354,23 @@ object UpdateCenterManager {
             var changelog = ""
             reader.beginObject()
             while (reader.hasNext()) {
-                when (reader.nextName()) {
+                val field = reader.nextName()
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull()
+                    continue
+                }
+                when (field) {
                     "versionCode" -> versionCode = reader.nextLong()
                     "versionName" -> versionName = reader.nextString()
                     "apkName" -> apkName = reader.nextString()
                     "size" -> sizeBytes = reader.nextLong()
                     "hash" -> hash = reader.nextString()
                     "hashType" -> hashType = reader.nextString()
-                    "whatsNew" -> changelog = reader.nextString()
+                    "whatsNew" -> if (reader.peek() == JsonToken.STRING) {
+                        changelog = reader.nextString()
+                    } else {
+                        reader.skipValue()
+                    }
                     else -> reader.skipValue()
                 }
             }
@@ -390,7 +452,7 @@ object UpdateCenterManager {
             val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
                 ?.takeIf(String::isNotBlank)
                 ?: throw IllegalStateException("Google AAS token is missing.")
-            AuthHelper.build(accountEmail, aasToken, loadDeviceProperties(context))
+            buildGoogleAuthData(context, accountEmail, aasToken)
         } else {
             buildAnonymousAuthData(context)
         }

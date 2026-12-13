@@ -21,6 +21,7 @@ import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
 import android.view.KeyEvent as AndroidKeyEvent
+import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -108,7 +110,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.muntashirakon.adb.LocalServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -116,6 +120,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private val ManulBlue = Color(0xFF38BDF8)
 private val ManulGreen = Color(0xFF10B981)
@@ -125,6 +131,20 @@ private val DarkPrimaryText = Color(0xFFF8FAFC)
 private val DarkSecondaryText = Color(0xFFCBD5E1)
 private val LightBackground = Color(0xFFF1F5F9)
 private val LightSurface = Color(0xFFFFFFFF)
+
+private fun redactRepository(text: String, owner: String, repo: String): String {
+    if (owner.isBlank() || repo.isBlank()) return text
+    val url = Regex(
+        "https?://(?:api\\.|www\\.)?github\\.com/[^\\s)]*${Regex.escape(owner)}/${Regex.escape(repo)}[^\\s)]*",
+        RegexOption.IGNORE_CASE,
+    )
+    return text.replace(url, "[repository]")
+        .replace("$owner/$repo", "[repository]", ignoreCase = true)
+        .replace(owner, "[developer]", ignoreCase = true)
+}
+
+private fun GitHubRelease.visibleReleaseNotes(): String =
+    redactRepository(releaseNotes, repositoryOwner, repositoryName)
 
 private data class Category(
     val title: String,
@@ -395,12 +415,6 @@ private fun ManulApp(
     var updateBusy by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
     var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
-    var githubOwner by remember {
-        mutableStateOf(preferences.getString("github_owner", GitHubUpdateManager.DEFAULT_OWNER) ?: GitHubUpdateManager.DEFAULT_OWNER)
-    }
-    var githubRepo by remember {
-        mutableStateOf(preferences.getString("github_repo", GitHubUpdateManager.DEFAULT_REPO) ?: GitHubUpdateManager.DEFAULT_REPO)
-    }
     var screen by remember {
         mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
     }
@@ -845,6 +859,14 @@ private fun ManulApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    fun visibleUpdateError(error: Throwable): String? {
+        val owner = preferences.getString("github_owner", GitHubUpdateManager.DEFAULT_OWNER)
+            ?: GitHubUpdateManager.DEFAULT_OWNER
+        val repo = preferences.getString("github_repo", GitHubUpdateManager.DEFAULT_REPO)
+            ?: GitHubUpdateManager.DEFAULT_REPO
+        return error.localizedMessage?.let { redactRepository(it, owner, repo) }
+    }
+
     val checkForUpdates = {
         if (!updatesDisabled && !updateBusy) {
             updateBusy = true
@@ -885,16 +907,16 @@ private fun ManulApp(
                     }
                     app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
                 } catch (error: IOException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: org.json.JSONException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: IllegalStateException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: SecurityException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } finally {
                     updateBusy = false
@@ -925,16 +947,16 @@ private fun ManulApp(
                     installUpdate(context, apk, silentWhenDeviceOwner = true)
                     updateStatus = strings.installingUpdate
                 } catch (error: IOException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: IllegalArgumentException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: IllegalStateException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: SecurityException) {
-                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } finally {
                     updateBusy = false
@@ -1298,28 +1320,20 @@ private fun ManulApp(
                     onCheckUpdates = checkForUpdates,
                     onInstallUpdate = installAvailableUpdate,
                     onSaveGoogleAccount = { email, aasToken, displayName ->
-                        preferences.edit()
+                        check(preferences.edit()
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_GOOGLE)
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, email)
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_NAME, displayName)
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_AAS_TOKEN, aasToken)
-                            .apply()
-                    },
-                    onUseAnonymousGoogleAccount = {
-                        preferences.edit()
-                            .remove(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL)
-                            .remove(UpdateCenterManager.GOOGLE_ACCOUNT_NAME)
-                            .remove(UpdateCenterManager.GOOGLE_ACCOUNT_AAS_TOKEN)
-                            .putString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS)
-                            .apply()
+                            .commit()) { "Could not save Google account." }
                     },
                     onRemoveGoogleAccount = {
-                        preferences.edit()
+                        check(preferences.edit()
                             .remove(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL)
                             .remove(UpdateCenterManager.GOOGLE_ACCOUNT_NAME)
                             .remove(UpdateCenterManager.GOOGLE_ACCOUNT_AAS_TOKEN)
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS)
-                            .apply()
+                            .commit()) { "Could not remove Google account." }
                     },
                     onManageApps = {
                         managementReturnScreen = "app_center"
@@ -1445,8 +1459,6 @@ private fun ManulApp(
                         updateBusy = updateBusy,
                         updateStatus = updateStatus,
                         release = availableRelease,
-                        githubOwner = githubOwner,
-                        githubRepo = githubRepo,
                         onLanguage = {
                             hebrew = it
                             preferences.edit().putBoolean("hebrew", it).apply()
@@ -1468,31 +1480,14 @@ private fun ManulApp(
                             updatesDisabled = it
                             preferences.edit().putBoolean("updates_disabled", it).apply()
                         },
-                        onSaveGitHubSettings = { owner, repo, personalAccessToken ->
-                            val cleanOwner = owner.trim()
-                            val cleanRepo = repo.trim()
-                            val validPart = Regex("[A-Za-z0-9_.-]{1,100}")
-                            if (!validPart.matches(cleanOwner) || !validPart.matches(cleanRepo)) {
-                                updateStatus = strings.updateFailed(
-                                    if (hebrew) "שם משתמש או מאגר ב-GitHub אינם תקינים." else "Invalid GitHub owner or repository name.",
-                                )
-                            } else {
-                                preferences.edit()
-                                    .putString("github_owner", cleanOwner)
-                                    .putString("github_repo", cleanRepo)
-                                    .apply()
-                                if (personalAccessToken.isNotBlank()) {
-                                    preferences.edit().putString("github_pat", personalAccessToken.trim()).apply()
-                                }
-                                githubOwner = cleanOwner
-                                githubRepo = cleanRepo
-                                availableRelease = null
-                                updateStatus = if (hebrew) "הגדרות GitHub נשמרו באחסון מוצפן." else "GitHub settings saved to encrypted storage."
-                            }
+                        onSaveGitHubToken = { token ->
+                            preferences.edit().putString("github_pat", token.trim()).apply()
+                            availableRelease = null
+                            updateStatus = if (hebrew) "אסימון הגישה נשמר באחסון מוצפן." else "Access token saved in encrypted storage."
                         },
                         onClearGitHubToken = {
                             preferences.edit().remove("github_pat").apply()
-                            updateStatus = if (hebrew) "אסימון הגישה האישי הוסר." else "Personal access token removed."
+                            updateStatus = if (hebrew) "אסימון הגישה הוסר." else "Access token removed."
                         },
                         onCheckUpdates = checkForUpdates,
                         onInstallUpdate = installAvailableUpdate,
@@ -2352,7 +2347,6 @@ private fun AppCenterScreen(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onSaveGoogleAccount: (email: String, aasToken: String, displayName: String) -> Unit,
-    onUseAnonymousGoogleAccount: () -> Unit,
     onRemoveGoogleAccount: () -> Unit,
     onManageApps: () -> Unit,
     onAppRestrictions: () -> Unit,
@@ -2380,8 +2374,6 @@ private fun AppCenterScreen(
     var githubNotesExpanded by remember { mutableStateOf(false) }
     var selfUpdateSelected by remember(release?.tagName) { mutableStateOf(release?.hasUpdate == true) }
     var googleDialogOpen by remember { mutableStateOf(false) }
-    var googleEmail by remember { mutableStateOf("") }
-    var googleAasToken by remember { mutableStateOf("") }
     var googleBusy by remember { mutableStateOf(false) }
     var googleStatus by remember { mutableStateOf("") }
     var removeAccountConfirmStep by remember { mutableStateOf(false) }
@@ -2394,13 +2386,6 @@ private fun AppCenterScreen(
                 ?: preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
                 ?: "",
         )
-    }
-
-    fun setAnonymousMode() {
-        onUseAnonymousGoogleAccount()
-        googleAccountConnected = false
-        googleAccountLabel = ""
-        googleStatus = if (hebrew) "מצב אנונימי נבחר." else "Anonymous mode selected."
     }
 
     fun runAppScan() {
@@ -2421,8 +2406,13 @@ private fun AppCenterScreen(
                     .toSet()
                 scanStatus = buildString {
                     append(
-                        if (hebrew) "הסריקה הסתיימה: ${result.updates.size} עדכונים זמינים."
-                        else "Scan complete: ${result.updates.size} updates available.",
+                        if (result.successfulSources == 0) {
+                            if (hebrew) "הסריקה נכשלה בשני מקורות העדכונים."
+                            else "Both update sources failed."
+                        } else {
+                            if (hebrew) "הסריקה הסתיימה: ${result.updates.size} עדכונים זמינים."
+                            else "Scan complete: ${result.updates.size} updates available."
+                        },
                     )
                     if (result.sourceErrors.isNotEmpty()) {
                         append("\n")
@@ -2535,19 +2525,18 @@ private fun AppCenterScreen(
         }
     }
 
-    fun connectGoogleAccount() {
-        if (googleBusy || !googleEmail.contains("@") || googleAasToken.isBlank()) return
+    fun connectGoogleAccount(email: String, oauthToken: String) {
+        if (googleBusy) return
         googleBusy = true
         googleStatus = ""
         scope.launch {
             try {
-                val displayName = withContext(Dispatchers.IO) {
-                    UpdateCenterManager.validateGoogleAccount(context, googleEmail, googleAasToken)
+                val (accountEmail, aasToken) = withContext(Dispatchers.IO) {
+                    exchangeGoogleLoginToken(email, oauthToken)
                 }
-                onSaveGoogleAccount(googleEmail.trim(), googleAasToken.trim(), displayName)
+                onSaveGoogleAccount(accountEmail, aasToken, accountEmail)
                 googleAccountConnected = true
-                googleAccountLabel = displayName
-                googleAasToken = ""
+                googleAccountLabel = accountEmail
                 googleDialogOpen = false
                 googleStatus = if (hebrew) {
                     "חשבון Google חובר ונשמר באופן מוצפן."
@@ -2556,9 +2545,9 @@ private fun AppCenterScreen(
                 }
             } catch (error: Exception) {
                 googleStatus = if (hebrew) {
-                    "לא ניתן לאמת את האסימון (${error.javaClass.simpleName})."
+                    "חיבור חשבון Google נכשל (${error.javaClass.simpleName})."
                 } else {
-                    "Could not validate the AAS token (${error.javaClass.simpleName})."
+                    "Google account connection failed (${error.javaClass.simpleName})."
                 }
             } finally {
                 googleBusy = false
@@ -2567,15 +2556,50 @@ private fun AppCenterScreen(
     }
 
     fun confirmRemoveGoogleAccount() {
-        onRemoveGoogleAccount()
-        googleAccountConnected = false
-        googleAccountLabel = ""
         removeAccountConfirmStep = false
-        googleStatus = if (hebrew) {
-            "פרטי חשבון Google והאסימונים הוסרו."
-        } else {
-            "Google account credentials and tokens were removed."
+        googleBusy = true
+        scope.launch {
+            try {
+                withContext(NonCancellable) {
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        val cookies = CookieManager.getInstance()
+                        cookies.removeAllCookies {
+                            try {
+                                cookies.flush()
+                                if (continuation.isActive) continuation.resume(Unit)
+                            } catch (error: Exception) {
+                                if (continuation.isActive) continuation.resumeWithException(error)
+                            }
+                        }
+                    }
+                    onRemoveGoogleAccount()
+                }
+                googleAccountConnected = false
+                googleAccountLabel = ""
+                googleStatus = if (hebrew) {
+                    "פרטי חשבון Google והאסימונים הוסרו."
+                } else {
+                    "Google account credentials and tokens were removed."
+                }
+            } catch (error: Exception) {
+                app.recordLog("ERROR", "Could not remove Google account data (${error.javaClass.simpleName}).")
+                googleStatus = if (hebrew) "הסרת החשבון נכשלה." else "Could not remove the account."
+            } finally {
+                googleBusy = false
+            }
         }
+    }
+
+    if (googleDialogOpen) {
+        GoogleLoginScreen(
+            hebrew = hebrew,
+            busy = googleBusy,
+            error = googleStatus,
+            onToken = ::connectGoogleAccount,
+            onError = { googleStatus = it },
+            onCancel = { googleDialogOpen = false },
+        )
+        return
     }
 
     val visibleUpdates = updateItems.filter { update ->
@@ -2595,7 +2619,7 @@ private fun AppCenterScreen(
     val selfUpdateAvailable = release?.hasUpdate == true
     val pendingUpdateCount = updateItems.size + if (selfUpdateAvailable) 1 else 0
 
-    PageShell(strings.appCenter, strings.back, onBack) {
+    PageShell(strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2741,21 +2765,24 @@ private fun AppCenterScreen(
                             Text(pendingUpdateCount.toString(), fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(if (hebrew) "עדכונים ממתינים" else "Pending updates", fontWeight = FontWeight.Bold)
-                            Text(
-                                if (scanBusy) {
-                                    if (hebrew) "הסריקה פועלת" else "Scan in progress"
-                                } else if (scanStatus.isNotBlank()) {
-                                    scanStatus
-                                } else {
-                                    if (hebrew) "טרם בוצעה סריקה" else "No scan has run yet"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            if (hebrew) "עדכונים ממתינים" else "Pending updates",
+                            modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
+                    Text(
+                        if (scanBusy) {
+                            if (hebrew) "הסריקה פועלת" else "Scan in progress"
+                        } else if (scanStatus.isNotBlank()) {
+                            scanStatus
+                        } else {
+                            if (hebrew) "טרם בוצעה סריקה" else "No scan has run yet"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     HorizontalDivider()
                     Text(
                         when {
@@ -2767,7 +2794,7 @@ private fun AppCenterScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ManulButton(
                             if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
                                 if (hebrew) "החלף חשבון" else "Change account"
@@ -2775,18 +2802,17 @@ private fun AppCenterScreen(
                                 if (hebrew) "חיבור חשבון Google" else "Connect Google account"
                             },
                             onClick = {
-                                googleEmail = accountEmail
-                                googleAasToken = ""
                                 googleStatus = ""
                                 googleDialogOpen = true
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !googleBusy,
                         )
                         ManulButton(
                             if (hebrew) "חיבור אנונימי" else "Anonymous mode",
-                            onClick = { setAnonymousMode() },
-                            modifier = Modifier.weight(1f),
-                            enabled = accountMode != UpdateCenterManager.MODE_ANONYMOUS,
+                            onClick = { removeAccountConfirmStep = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy,
                         )
                     }
                     if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
@@ -2794,6 +2820,7 @@ private fun AppCenterScreen(
                             if (hebrew) "הסר חשבון Google" else "Remove Google account",
                             onClick = { removeAccountConfirmStep = true },
                             modifier = Modifier.fillMaxWidth(),
+                            enabled = !googleBusy,
                         )
                     }
                     if (googleStatus.isNotBlank()) Text(googleStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2864,7 +2891,7 @@ private fun AppCenterScreen(
                             }
                             Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
                             Text(
-                                available.releaseNotes,
+                                available.visibleReleaseNotes(),
                                 maxLines = if (githubNotesExpanded) Int.MAX_VALUE else 3,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -2898,7 +2925,9 @@ private fun AppCenterScreen(
             } else if (scanStatus.isNotBlank()) {
                 Text(scanStatus, color = if ("נכשל" in scanStatus || "failed" in scanStatus) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (updateItems.isEmpty() && !scanBusy && scanStatus.isNotBlank()) {
+            if (updateItems.isEmpty() && !scanBusy && scanStatus.isNotBlank() &&
+                "failed" !in scanStatus && "נכשל" !in scanStatus
+            ) {
                 Text(if (hebrew) "לא נמצאו עדכוני אפליקציות." else "No app updates were found.")
             }
             visibleUpdates.forEach { update ->
@@ -3014,74 +3043,13 @@ private fun AppCenterScreen(
         }
     }
 
-    if (googleDialogOpen) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!googleBusy) {
-                    googleDialogOpen = false
-                    googleAasToken = ""
-                }
-            },
-            title = { Text(if (hebrew) "חיבור חשבון Google" else "Connect Google account") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (hebrew) {
-                            "הזינו כתובת אימייל ואסימון AAS שהפקתם באמצעות כלי אימות מהימן. מנעול אינו מבקש או שומר סיסמת Google."
-                        } else {
-                            "Enter your email and an AAS token obtained with a trusted authenticator. Manul never requests or stores your Google password."
-                        },
-                    )
-                    OutlinedTextField(
-                        value = googleEmail,
-                        onValueChange = { googleEmail = it },
-                        label = { Text(if (hebrew) "כתובת אימייל" else "Email address") },
-                        modifier = Modifier.fillMaxWidth().focusRing().focusable(),
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = googleAasToken,
-                        onValueChange = { googleAasToken = it },
-                        label = { Text("AAS token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth().focusRing().focusable(),
-                        singleLine = true,
-                    )
-                    if (googleBusy) Text(if (hebrew) "בודק את פרטי החשבון מול Google Play..." else "Validating credentials with Google Play...")
-                    if (googleStatus.isNotBlank()) Text(googleStatus, color = MaterialTheme.colorScheme.error)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { connectGoogleAccount() },
-                    enabled = !googleBusy && googleEmail.contains("@") && googleAasToken.isNotBlank(),
-                    modifier = Modifier.focusRing().focusable().controllerActivation { connectGoogleAccount() },
-                ) {
-                    Text(if (hebrew) "התחבר" else "Connect")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        if (!googleBusy) {
-                            googleDialogOpen = false
-                            googleAasToken = ""
-                        }
-                    },
-                    modifier = Modifier.focusRing().focusable(),
-                ) {
-                    Text(if (hebrew) "ביטול" else "Cancel")
-                }
-            },
-        )
-    }
-
     if (removeAccountConfirmStep) {
         AlertDialog(
             onDismissRequest = { removeAccountConfirmStep = false },
             title = { Text(if (hebrew) "הסרת חשבון Google" else "Remove Google account") },
             text = {
-                Text("האם אתה בטוח שברצונך להסיר את חשבון Google ממרכז האפליקציות?")
+                Text(if (hebrew) "להסיר את החשבון ואת העוגיות של הדפדפן הפנימי? פעולה זו תנתק גם מאתרים אחרים."
+                else "Remove the account and all internal browser cookies? This also signs you out of other websites.")
             },
             confirmButton = {
                 TextButton(
@@ -3101,9 +3069,15 @@ private fun AppCenterScreen(
 }
 
 @Composable
-private fun PageShell(title: String, backDescription: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun PageShell(
+    title: String,
+    backDescription: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3491,14 +3465,12 @@ private fun InfoSheet(
     updateBusy: Boolean,
     updateStatus: String,
     release: GitHubRelease?,
-    githubOwner: String,
-    githubRepo: String,
     onLanguage: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onUpdateChannel: (UpdateChannel) -> Unit,
     onUpdatesDisabled: (Boolean) -> Unit,
-    onSaveGitHubSettings: (owner: String, repo: String, personalAccessToken: String) -> Unit,
+    onSaveGitHubToken: (String) -> Unit,
     onClearGitHubToken: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -3506,8 +3478,6 @@ private fun InfoSheet(
     onLogs: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var ownerText by remember(githubOwner) { mutableStateOf(githubOwner) }
-    var repoText by remember(githubRepo) { mutableStateOf(githubRepo) }
     var personalAccessToken by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(
@@ -3559,27 +3529,7 @@ private fun InfoSheet(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (hebrew) "מאגר עדכוני GitHub" else "GitHub update repository", fontWeight = FontWeight.SemiBold)
-        Text(
-            if (hebrew) "ערכי ברירת המחדל: a0556750456-eng/CLAUDE.md. אסימון PAT אופציונלי נשמר באחסון מוצפן; השאירו את השדה ריק כדי לשמור את האסימון הקיים."
-            else "Default: a0556750456-eng/CLAUDE.md. The optional PAT is stored encrypted; leave the token field empty to keep the current token.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = ownerText,
-            onValueChange = { ownerText = it },
-            label = { Text(if (hebrew) "בעלים / שם משתמש" else "Owner / username") },
-            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
-            singleLine = true,
-        )
-        OutlinedTextField(
-            value = repoText,
-            onValueChange = { repoText = it },
-            label = { Text(if (hebrew) "שם המאגר" else "Repository name") },
-            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
-            singleLine = true,
-        )
+        Text(if (hebrew) "אסימון גישה לעדכונים" else "Update access token", fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
             value = personalAccessToken,
             onValueChange = { personalAccessToken = it },
@@ -3591,10 +3541,11 @@ private fun InfoSheet(
         ManulButton(
             if (hebrew) "שמירת הגדרות GitHub" else "Save GitHub settings",
             onClick = {
-                onSaveGitHubSettings(ownerText, repoText, personalAccessToken)
+                onSaveGitHubToken(personalAccessToken)
                 personalAccessToken = ""
             },
             modifier = Modifier.fillMaxWidth(),
+            enabled = personalAccessToken.isNotBlank(),
         )
         ManulButton(
             if (hebrew) "הסרת אסימון PAT שמור" else "Remove saved PAT",
@@ -3628,7 +3579,7 @@ private fun InfoSheet(
     release?.let { available ->
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
-            Text(available.releaseNotes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(available.visibleReleaseNotes(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (available.hasUpdate) {
             ManulButton(

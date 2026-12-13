@@ -162,18 +162,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.8.0
+      - name: Publish v0.8.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.8.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.8.0 already exists; refusing to replace it."
+          if gh release view v0.8.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.8.1 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.8.0 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.8.1 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.8.0" \
-            --notes "Manul v0.8.0 (versionCode 18), Stage 8 App Center and updates. Adds GitHub repository/channel settings, encrypted optional PAT storage, Google Play account mode using an email and user-supplied AAS token, Aurora anonymous access, F-Droid update scanning and checksum verification, Room-backed ignored apps, and PackageInstaller app updates including split APKs. Google credentials are not entered into an embedded WebView; Android/PackageInstaller may still require user confirmation unless Device Owner privileges permit silent installation. API 30/33 emulator checks verify startup, not update-source or Device Owner behavior. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."
+            --title "Manul v0.8.1" \
+            --notes "Manul v0.8.1 (versionCode 19) updates the App Center account flow, update scanning, layout and NetFree certificate download. Embedded Google sign-in and Google Play access use unofficial interfaces and may be blocked or changed by Google. HTTP certificate downloads require fingerprint verification before installation. Android/PackageInstaller may require user confirmation. API 30/33 emulator checks verify startup, not sign-in, update sources or Device Owner behavior. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."

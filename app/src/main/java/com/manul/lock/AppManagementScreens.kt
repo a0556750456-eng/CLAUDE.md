@@ -859,12 +859,7 @@ fun NetFreeCertificateScreen(
                 val certificate = withContext(Dispatchers.IO) {
                     NetFreeCertificateManager.downloadCertificate(useHttp)
                 }
-                if (isDeviceOwner) {
-                    pendingCertificate = certificate
-                } else {
-                    keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(certificate))
-                    status = strings.installIntentOpened
-                }
+                pendingCertificate = certificate
             } catch (error: Exception) {
                 status = error.localizedMessage ?: strings.downloadFailed
             } finally {
@@ -939,6 +934,7 @@ fun NetFreeCertificateScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(strings.confirmBody)
+                    if (certificate.downloadedOverHttp) Text(strings.httpWarning)
                     Text(certificate.subject, style = MaterialTheme.typography.bodySmall)
                     Text("SHA-256: ${certificate.sha256}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -947,6 +943,11 @@ fun NetFreeCertificateScreen(
                 TextButton(
                     onClick = {
                         pendingCertificate = null
+                        if (!isDeviceOwner) {
+                            keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(certificate))
+                            status = strings.installIntentOpened
+                            return@TextButton
+                        }
                         busy = true
                         scope.launch {
                             try {
@@ -992,6 +993,7 @@ private data class CertificateLanguage(
     val installIntentOpened: String,
     val confirmTitle: String,
     val confirmBody: String,
+    val httpWarning: String,
     val confirmInstall: String,
     val cancel: String,
     val dpmRejected: String,
@@ -1013,15 +1015,16 @@ private object CertificateStrings {
         certificateTitle = "Android CA store",
         installed = "A NetFree CA certificate is installed",
         notInstalled = "No NetFree CA certificate was detected",
-        certificateInfo = "Choose HTTPS or direct HTTP explicitly. Redirects are limited to netfree.link subdomains; HTTP is not encrypted, so use it only if you trust the network and verify the certificate details.",
+        certificateInfo = "HTTPS is tried first, then HTTP if needed. HTTP is not authenticated; verify the fingerprint against a trusted source before installing.",
         downloadInstall = "Download certificate and continue",
         downloadHttp = "Download directly over HTTP",
         working = "Working…",
         downloading = "Downloading and validating the NetFree certificate…",
         refresh = "Refresh status",
         installIntentOpened = "Android's certificate installer was opened. Complete or cancel it there.",
-        confirmTitle = "Install NetFree CA as Device Owner?",
+        confirmTitle = "Install NetFree CA?",
         confirmBody = "This adds a trusted certificate to Android. Continue only if you intend to trust NetFree HTTPS inspection on this managed device.",
+        httpWarning = "Downloaded over HTTP: an attacker could replace this certificate. Verify its SHA-256 fingerprint with a trusted source before continuing.",
         confirmInstall = "Install certificate",
         cancel = "Cancel",
         dpmRejected = "Android did not accept the CA certificate.",
@@ -1041,15 +1044,16 @@ private object CertificateStrings {
         certificateTitle = "מאגר תעודות CA של Android",
         installed = "זוהתה תעודת NetFree מותקנת",
         notInstalled = "לא זוהתה תעודת NetFree",
-        certificateInfo = "בחרו במפורש HTTPS או HTTP ישיר. הפניות מוגבלות לתת-מתחמים של netfree.link; HTTP אינו מוצפן, לכן השתמשו בו רק ברשת מהימנה ובדקו את פרטי התעודה.",
+        certificateInfo = "תחילה יבוצע ניסיון דרך HTTPS ולאחר כישלון דרך HTTP. הורדת HTTP אינה מאומתת; יש לבדוק את טביעת האצבע מול מקור מהימן לפני ההתקנה.",
         downloadInstall = "הורדת תעודה והמשך",
         downloadHttp = "הורדה ישירה באמצעות HTTP",
         working = "פועל…",
         downloading = "מוריד ומאמת את תעודת NetFree…",
         refresh = "רענון מצב",
         installIntentOpened = "מתקין התעודות של Android נפתח. יש להשלים או לבטל בו.",
-        confirmTitle = "להתקין תעודת NetFree כבעל מכשיר?",
+        confirmTitle = "להתקין תעודת NetFree?",
         confirmBody = "הפעולה מוסיפה תעודה מהימנה ל-Android. המשיכו רק אם בכוונתכם לאפשר בדיקת HTTPS של NetFree במכשיר מנוהל זה.",
+        httpWarning = "התעודה הורדה דרך HTTP ועלולה להיות מוחלפת בידי תוקף. יש לאמת את טביעת האצבע SHA-256 מול מקור מהימן לפני ההמשך.",
         confirmInstall = "התקנת תעודה",
         cancel = "ביטול",
         dpmRejected = "Android לא קיבל את תעודת ה-CA.",
