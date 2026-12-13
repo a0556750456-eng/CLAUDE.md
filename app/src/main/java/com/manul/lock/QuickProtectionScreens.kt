@@ -1,0 +1,360 @@
+package com.manul.lock
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.provider.Settings
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.Base64 as JavaBase64
+
+private const val QUICK_SETUP_PROVISIONER =
+    "com.manul.lock/.ManulDeviceAdminReceiver"
+
+@Composable
+fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var status by remember { mutableStateOf("") }
+    var accessibilityGranted by remember { mutableStateOf(isParentalControlServiceEnabled(context)) }
+    var vpnGranted by remember { mutableStateOf(VpnService.prepare(context) == null) }
+    var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var adminGranted by remember {
+        mutableStateOf(
+            (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+                .isAdminActive(ComponentName(context, ManulDeviceAdminReceiver::class.java)),
+        )
+    }
+    val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        status = when {
+            result.resultCode == Activity.RESULT_OK && hebrew ->
+                "אישור VPN מקומי התקבל. השירות אינו מופעל עד לבחירת תכונה המשתמשת בו."
+            result.resultCode == Activity.RESULT_OK ->
+                "Local VPN approval granted. The service is not started until a feature uses it."
+            hebrew -> "הרשאת VPN מקומי לא אושרה."
+            else -> "Local VPN permission was not approved."
+        }
+    }
+
+    fun requestVpnPermission() {
+        val intent = VpnService.prepare(context)
+        if (intent == null) {
+            status = if (hebrew) "הרשאת VPN מקומי כבר אושרה." else "Local VPN permission is already granted."
+        } else {
+            vpnLauncher.launch(intent)
+        }
+    }
+
+    fun refreshPermissions() {
+        accessibilityGranted = isParentalControlServiceEnabled(context)
+        vpnGranted = VpnService.prepare(context) == null
+        overlayGranted = Settings.canDrawOverlays(context)
+        adminGranted = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+            .isAdminActive(ComponentName(context, ManulDeviceAdminReceiver::class.java))
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Text(
+                if (hebrew) "הפעלה מהירה ללא ADB" else "Quick protection without ADB",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        Text(
+            if (hebrew) {
+                "הפעילו הרשאות רגילות דרך מסכי Android. כל בקשה דורשת אישור מפורש; הרשאות אלה אינן מעניקות Device Owner."
+            } else {
+                "Grant standard permissions through Android system screens. Every request needs your confirmation; these permissions do not grant Device Owner."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        QuickSetupButton(
+            title = if (hebrew) "שירות נגישות" else "Accessibility service",
+            description = if (hebrew) "פתיחת הגדרות הנגישות להפעלת בקרת ההורים." else "Open Accessibility settings to enable Parental Controls.",
+            actionLabel = if (hebrew) "פתיחה" else "Open",
+            authorized = accessibilityGranted,
+            hebrew = hebrew,
+            action = {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            },
+        )
+        QuickSetupButton(
+            title = if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission",
+            description = if (hebrew) "בקשת אישור Android ל-VPN מקומי. הבקשה אינה מפעילה VPN או מעבירה תעבורה." else "Request Android approval for a local VPN. This request does not start a VPN or route traffic.",
+            actionLabel = if (hebrew) "אישור" else "Request approval",
+            authorized = vpnGranted,
+            hebrew = hebrew,
+            action = ::requestVpnPermission,
+        )
+        QuickSetupButton(
+            title = if (hebrew) "הצגה מעל אפליקציות אחרות" else "Display over other apps",
+            description = if (hebrew) "פתיחת מסך ההרשאה להצגת שכבות מעל אפליקציות." else "Open the permission screen for displaying overlays.",
+            actionLabel = if (hebrew) "פתיחה" else "Open",
+            authorized = overlayGranted,
+            hebrew = hebrew,
+            action = {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        .setData(android.net.Uri.parse("package:${context.packageName}")),
+                )
+            },
+        )
+        QuickSetupButton(
+            title = if (hebrew) "הרשאת מנהל מכשיר רגילה" else "Standard device administrator",
+            description = if (hebrew) "הצגת בקשת Android להפעלת מנהל רגיל. זו אינה הרשאת Device Owner." else "Show Android's standard administrator approval. This is not Device Owner.",
+            actionLabel = if (hebrew) "בקשת הרשאה" else "Request approval",
+            authorized = adminGranted,
+            hebrew = hebrew,
+            action = {
+                context.startActivity(
+                    Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                        .putExtra(
+                            DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                            ComponentName(context, ManulDeviceAdminReceiver::class.java),
+                        )
+                        .putExtra(
+                            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                            if (hebrew) "אשרו רק אם אתם רוצים להפעיל את תכונות מנהל המכשיר של מנעול." else "Approve only if you want to enable Manul's device administrator features.",
+                        ),
+                )
+            },
+        )
+        if (status.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Text(status, modifier = Modifier.fillMaxWidth().padding(14.dp))
+            }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+}
+
+@Composable
+private fun QuickSetupButton(
+    title: String,
+    description: String,
+    actionLabel: String,
+    authorized: Boolean,
+    hebrew: Boolean,
+    action: () -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (authorized) {
+                    if (hebrew) "מאושר" else "Authorized"
+                } else {
+                    if (hebrew) "לא אושר" else "Not authorized"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = action, modifier = Modifier.fillMaxWidth()) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+fun FactoryResetQrScreen(hebrew: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var provisioningText by remember { mutableStateOf<String?>(null) }
+
+    fun generateQr() {
+        if (busy) return
+        busy = true
+        status = if (hebrew) "מוריד APK ומכין קוד QR מאומת…" else "Downloading APK and preparing a verified QR code…"
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    createProvisioningQr(context)
+                }
+                provisioningText = result.first
+                qrBitmap = result.second
+                status = if (hebrew) {
+                    "קוד ההגדרה מוכן עבור מנעול ${result.third}. הציגו אותו במסך ההגדרה הראשוני במכשיר המאופס."
+                } else {
+                    "Provisioning QR ready for Manul ${result.third}. Scan it from the reset device's initial setup screen."
+                }
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: if (hebrew) "יצירת קוד QR נכשלה." else "Could not create the provisioning QR code."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Text(
+                if (hebrew) "קוד QR למכשיר מאופס" else "QR for a factory-reset device",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        Text(
+            if (hebrew) {
+                "הקוד מתקין את גרסת מנעול העדכנית דרך Android Enterprise ומגדיר אותה כבעלת המכשיר. נדרשים חיבור Wi-Fi, מכשיר חדש/מאופס והרשאה מתאימה; הסריקה אינה עוקפת את תהליך ההגדרה של Android."
+            } else {
+                "The code installs the latest Manul release through Android Enterprise and provisions it as Device Owner. Wi-Fi, an eligible new/reset device, and authorization are required; scanning does not bypass Android setup."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(onClick = ::generateQr, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (busy) {
+                if (hebrew) "מכין…" else "Preparing…"
+            } else {
+                if (hebrew) "יצירת קוד QR" else "Generate QR code"
+            })
+        }
+        qrBitmap?.let { bitmap ->
+            Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White)) {
+                Image(
+                    bitmap.asImageBitmap(),
+                    contentDescription = if (hebrew) "קוד QR להגדרת מכשיר" else "Device provisioning QR code",
+                    modifier = Modifier.padding(12.dp).size(280.dp),
+                )
+            }
+        }
+        if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (provisioningText != null) {
+            OutlinedButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(
+                        ClipData.newPlainText(
+                            if (hebrew) "נתוני הגדרה" else "Provisioning data",
+                            provisioningText,
+                        ),
+                    )
+                    status = if (hebrew) "נתוני ההגדרה הועתקו." else "Provisioning data copied."
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (hebrew) "העתקת נתוני ההגדרה" else "Copy provisioning data")
+            }
+        }
+    }
+}
+
+private fun createProvisioningQr(context: Context): Triple<String, Bitmap, String> {
+    val release = GitHubUpdateManager.checkForUpdate(UpdateChannel.STABLE)
+    val apkFile = File(context.cacheDir, "manul-provisioning.apk")
+    try {
+        GitHubUpdateManager.downloadApk(release, apkFile)
+        val digest = MessageDigest.getInstance("SHA-256")
+        apkFile.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val sha256 = digest.digest()
+        val checksum = JavaBase64.getUrlEncoder().withoutPadding().encodeToString(sha256)
+        val json = JSONObject()
+            .put("android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED", true)
+            .put(
+                "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME",
+                QUICK_SETUP_PROVISIONER,
+            )
+            .put(
+                "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION",
+                release.apkUrl,
+            )
+            .put(
+                "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM",
+                checksum,
+            )
+        val payload = json.toString()
+        val bitMatrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 900, 900)
+        val pixels = IntArray(900 * 900)
+        for (y in 0 until 900) {
+            for (x in 0 until 900) {
+                pixels[y * 900 + x] = if (bitMatrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
+        }
+        val bitmap = Bitmap.createBitmap(900, 900, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, 900, 0, 0, 900, 900)
+        }
+        return Triple(payload, bitmap, release.versionName)
+    } finally {
+        if (apkFile.exists() && !apkFile.delete()) {
+            apkFile.deleteOnExit()
+        }
+    }
+}
+
+class LocalVpnPermissionService : VpnService()
