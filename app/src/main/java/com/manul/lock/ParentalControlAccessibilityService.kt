@@ -18,7 +18,6 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import android.widget.TextView
-import android.widget.Toast
 
 object ParentalControlPreferences {
     const val WHATSAPP_FILTER = "parental_whatsapp_filter"
