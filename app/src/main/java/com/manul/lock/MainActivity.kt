@@ -2000,11 +2000,24 @@ private fun PreferencesScreen(
     onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val preferences = (context.applicationContext as ManulApplication).securePreferences
+    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     PageShell(strings.preferences, strings.back, onBack) {
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
         ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
         ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
+        ToggleRow(
+            if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
+            if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
+            bootMessage,
+            checkboxMode,
+            controlsOnRight,
+        ) {
+            bootMessage = it
+            preferences.edit().putBoolean("boot_message", it).apply()
+        }
         ToggleRow(
             strings.selfProtectionConsent,
             strings.selfProtectionDescription,

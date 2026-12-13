@@ -200,20 +200,14 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
                 resourceIdsForAction[id].orEmpty().any { eventSourceId.endsWith(":id/$it") }
         }?.first
 
-        val matchingPackages = settingsRulesByPackage.filterKeys { packageName ->
-            packageName.normalizeControlText() in screenText ||
-                applicationLabel(packageName)
-                    ?.normalizeControlText()
-                    ?.let(screenText::contains) == true
-        }
-        if (matchingPackages.isEmpty()) return
-
         val appInfoScreen = isAppInfoScreen(screenText, viewIds + eventSourceId)
         if (!appInfoScreen) return
         val globalActionBlocked =
-            (globalDisableArchive && actionFromClick in setOf("disable", "archive")) ||
-                (globalForceStopClear && actionFromClick in setOf("force_stop", "clear_data", "clear_cache")) ||
-                (globalOpenApp && actionFromClick == "open")
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && (
+                (globalDisableArchive && actionFromClick in setOf("disable", "archive")) ||
+                    (globalForceStopClear && actionFromClick in setOf("force_stop", "clear_data", "clear_cache")) ||
+                    (globalOpenApp && actionFromClick == "open")
+                )
         if (globalActionBlocked) {
             val key = "settings:global:${actionFromClick ?: "app_info"}"
             if (!isRecentBlock(key)) {
@@ -222,6 +216,13 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             }
             return
         }
+        val matchingPackages = settingsRulesByPackage.filterKeys { packageName ->
+            packageName.normalizeControlText() in screenText ||
+                applicationLabel(packageName)
+                    ?.normalizeControlText()
+                    ?.let(screenText::contains) == true
+        }
+        if (matchingPackages.isEmpty()) return
         val blockedPackage = matchingPackages.entries.firstOrNull { (_, actions) ->
             if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
                 actionFromClick != null && actionFromClick in actions

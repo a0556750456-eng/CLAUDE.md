@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Process
+import android.os.UserManager
 import android.util.Log
 import androidx.room.Dao
 import androidx.room.Database
@@ -115,6 +116,7 @@ class ManulApplication : Application() {
             Process.killProcess(Process.myPid())
             kotlin.system.exitProcess(10)
         }
+        if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
         loggingScope.launch {
             val traceFile = getFileStreamPath(CRASH_FILE)
             val modifiedAt = traceFile.lastModified()

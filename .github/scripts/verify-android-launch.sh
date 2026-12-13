@@ -7,7 +7,7 @@ failed=0
 adb shell am start -W com.manul.lock/.MainActivity || failed=1
 sleep 8
 adb shell pidof com.manul.lock || failed=1
-adb logcat -d -s AndroidRuntime:E | tee "$RUNNER_TEMP/android-runtime.log" || failed=1
+adb logcat -d | tee "$RUNNER_TEMP/android-runtime.log" >/dev/null || failed=1
 if grep -q 'FATAL EXCEPTION' "$RUNNER_TEMP/android-runtime.log"; then
   failed=1
 fi
@@ -35,7 +35,12 @@ if (( ! fallback )); then
   exit 1
 fi
 adb shell uiautomator dump /sdcard/crash-window.xml || exit 1
-if ! adb shell cat /sdcard/crash-window.xml | grep -E 'RemoteServiceException|דווח ל-GitHub|קריסה|stack trace' >/dev/null; then
+adb shell cat /sdcard/crash-window.xml > "$RUNNER_TEMP/crash-window.xml" || exit 1
+if ! grep -q 'RemoteServiceException' "$RUNNER_TEMP/crash-window.xml"; then
   echo "Crash fallback did not display the injected stack trace." >&2
+  exit 1
+fi
+if ! grep -q 'דווח ל-GitHub' "$RUNNER_TEMP/crash-window.xml"; then
+  echo "Crash fallback did not display the GitHub report button." >&2
   exit 1
 fi

@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.view.inputmethod.InputMethodManager
 import android.provider.Settings
+import android.util.Log
 
 class PackageAddedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -25,12 +26,19 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        runCatching {
-            dpm.setPackagesSuspended(
+        try {
+            val rejected = dpm.setPackagesSuspended(
                 admin,
                 arrayOf(packageName),
                 true,
             )
+            if (rejected.isNotEmpty()) {
+                Log.e("ManulPackages", "Android refused to suspend newly installed package $packageName")
+                (context.applicationContext as ManulApplication).recordLog("ERROR", "Android סירב להשעות אפליקציה חדשה: $packageName")
+            }
+        } catch (error: SecurityException) {
+            Log.e("ManulPackages", "Could not suspend newly installed package $packageName", error)
+            (context.applicationContext as ManulApplication).recordLog("ERROR", "השבתת אפליקציה חדשה נכשלה: $packageName: ${error.message}")
         }
     }
 
