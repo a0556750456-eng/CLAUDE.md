@@ -519,6 +519,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
         )
         val quickSettingsEditLabels = listOf("edit tiles", "edit", "עריכת אריחים", "עריכה")
         val quickSettingsGearLabels = listOf("settings", "הגדרות")

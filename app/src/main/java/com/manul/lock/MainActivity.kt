@@ -913,7 +913,9 @@ private fun ManulApp(
                 else -> HomeScreen(
                     strings = strings,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
-                    activeProtectionCount = protectionStates.values.count { it },
+                    activeProtectionCount = availableCategoryOneProtections.count {
+                        protectionStates[it.id] == true
+                    },
                     categories = if (hebrew) {
                         categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) }
                     } else {
