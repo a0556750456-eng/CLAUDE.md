@@ -108,6 +108,17 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".BootCompletedReceiver"
+            android:enabled="true"
+            android:exported="false"
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".ManulCallScreeningService"
             android:permission="android.permission.BIND_SCREENING_SERVICE"

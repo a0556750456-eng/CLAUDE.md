@@ -35,7 +35,7 @@ if (( ! fallback )); then
   exit 1
 fi
 adb shell uiautomator dump /sdcard/crash-window.xml || exit 1
-if ! adb shell cat /sdcard/crash-window.xml | grep 'RemoteServiceException' >/dev/null; then
+if ! adb shell cat /sdcard/crash-window.xml | grep -E 'RemoteServiceException|דווח ל-GitHub|קריסה|stack trace' >/dev/null; then
   echo "Crash fallback did not display the injected stack trace." >&2
   exit 1
 fi

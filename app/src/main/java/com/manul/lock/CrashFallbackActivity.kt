@@ -1,8 +1,13 @@
 package com.manul.lock
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.IOException
@@ -16,12 +21,35 @@ class CrashFallbackActivity : Activity() {
             Log.e("ManulCrash", "Could not read crash trace", error)
             "Could not read crash trace: $error"
         }
-        setContentView(ScrollView(this).apply {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+        }
+        root.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
             addView(TextView(context).apply {
                 text = report
                 setTextIsSelectable(true)
                 setPadding(24, 24, 24, 24)
             })
         })
+        root.addView(Button(this).apply {
+            text = "דווח ל-GitHub"
+            setOnClickListener {
+                val body = Uri.encode(report.take(7000))
+                val issueUrl = "https://github.com/a0556750456-eng/CLAUDE.md/issues/new" +
+                    "?title=" + Uri.encode("Crash report com.manul.lock") +
+                    "&body=" + body
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(issueUrl))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        })
+        setContentView(root)
     }
 }

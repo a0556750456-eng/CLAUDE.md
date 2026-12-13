@@ -178,3 +178,45 @@ The `v0.6.1` source update targets `versionName = "0.6.1"` and `versionCode = 13
 `versionName = "0.6.3"`, `versionCode = 15`. On Android 13 and later, only query the Wi-Fi SSID policy when Manul is an owner; ordinary installs otherwise throw a `SecurityException` during Compose's first composition. Camera and screen-capture policy checks query the effective policy without requiring an active admin. The application uncaught-exception handler writes `files/crash_trace.txt` and attempts to open a non-exported, native View fallback in a separate process before delegating to Android's crash handler. Android may restrict background activity launches; the trace stays in private app storage if the fallback cannot open. This does not cover process termination without an uncaught exception.
 
 Release builds keep `isMinifyEnabled = false` and `isShrinkResources = false`. Room uses `fallbackToDestructiveMigration()`; `EncryptedSharedPreferences` creation recovers from Keystore failures by deleting the corrupted prefs and retrying, then falling back to plain prefs. The release workflow installs the signed APK on an API 33 emulator, checks that MainActivity remains alive without fatal exceptions for eight seconds, and tests the native fallback with an injected crash. Publishing `v0.6.3` requires successful verification and all four persistent `MANUL_STORE_BASE64`, `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD` repository secrets. CI may use a temporary key for testing only. The v0.6.2 release used a temporary key, so v0.6.3 cannot upgrade it in place; reinstalling can erase data, and Device Owner installations may need a factory reset.
+
+## Complete Submitted Specification — Parts 1–4
+
+### Core mission
+
+This repository is the canonical implementation specification and verification record for Manul (`com.manul.lock`). The app must retain a Hebrew-first RTL interface, full English toggle, AMOLED Dark default (`#090D12`) and Light Mode (`#F1F5F9`, accessible text), zero animations, independent favorites and OFF-by-default restrictions, Device Owner/Accessibility/VPN support, event-driven behavior, and universal gamepad/keyboard/mouse navigation. The first supported release series continues from `0.X.Y`; stage work stops after each release for real-device validation.
+
+### Category 1 — Network, NetFree, firewall and content
+
+Wi-Fi lock and allowlist; mobile-data-only block while preserving voice/SMS/Wi-Fi; NetFree-only VPN verification; NetFree CA install and weekly update; Local VPN master/always-on controls; seven blocklists (NSFW, gambling, social/video, anti-bypass, phishing/malware, ads/trackers, WhatsApp media); custom domain/IP rules, keyword/DNS rules, SafeSearch, metadata-only destination log, per-app firewall, external SD/USB media block, charge-only USB, ADB restrictions, and safe-mode block. All controls default OFF.
+
+### Category 2 — System, screen and display
+
+Location, NFC, Bluetooth, camera/microphone, rotation, Quick Share, airplane mode, tethering, mobile/APN, cell broadcasts, printing, auto time/timezone, capture controls, assist/autofill, keyguard/wallpaper/icon/volume, lockscreen notifications/error dialogs/VPN/Private DNS, password change, users/accounts/work profile, credential and reset controls, custom FRP, watermark, status bar/SystemUI, hardware-key guards, keyword guard, granular Settings submenu blocking, and backup-service control. All restrictions default OFF.
+
+### Category 3 — Communications
+
+Incoming-call, outgoing-call, and SMS/MMS restrictions default OFF.
+
+### Category 4 — App management and content
+
+App hide/disable/uninstall catalog, new-app auto-disable with essential-app exemptions, update notifications, uninstall protection, APK/APKS/XAPK/APKM PackageInstaller, Play Store control, WhatsApp Updates/Channels/Status guards, app/action locks, Open/Disable/Force-Stop/Clear-Data guards, WebView/video/external-video blockers, Shorts/Reels blockers, and whitelist-only browser.
+
+### Category 5 — Console and kiosk
+
+Horizontal console with external-display detection, TV mode, notch spacer, prompt style, gamepad/keyboard/mouse controls, drawer/pinning/app termination, bottom bar and controls; single-app/single-website and multi-app/web kiosk grids, folders, clock/Hebrew/Gregorian/Parashat, wallpapers, LockTask, power control and customized quick drawer.
+
+### Category 6 — Self-protection and maintenance
+
+Firebase two-way admin/managed modes, watchdog, tiered passwords/PIN/QR/NFC, anti-tamper, 15-minute maintenance, health checks, reset/removal/permanent-lock choices, stealth launch, and JSON backup/restore. Only explicitly documented basic anti-tamper may be ON by default.
+
+### Category 7 — App Center and updates
+
+GitHub Releases Stable/Prebuild channels, updates-disable control, silent-authorized PackageInstaller updates, Google account/WebView integration, F-Droid/Aurora updates, Update All, ignored apps, split APK support, and update/changelog UI.
+
+### Category 8 — Scheduler and automation
+
+Profiles/presets, usage-based daily app limits, weekly schedules with cross-midnight ranges, app/kiosk/preset scheduling with restrictive/shortest-window resolution, offline Shabbat/Jewish holidays, and battery-efficient geofence entry/exit automation.
+
+### Release verification contract
+
+Before any release: save and maintain this file, audit every source file and TODO/stub/crash, build `assembleRelease`, run API 30/33 emulator launch verification, install `app-release.apk`, launch `MainActivity`, wait 8 seconds, verify `pidof com.manul.lock`, reject any `FATAL EXCEPTION`, verify `CrashFallbackActivity` for post-onCreate crashes and the GitHub report button, bump stage versions exactly, push `main`, publish the matching GitHub Release, and stop after each stage for real-device testing. Do not silently claim Android/OEM capabilities that are unavailable.
