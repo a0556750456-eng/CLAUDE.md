@@ -21,6 +21,29 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Download v0.6.2 for diagnosis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.6.2 --repo "$GITHUB_REPOSITORY" --pattern app-release.apk --dir "$RUNNER_TEMP"
+      - name: Diagnose v0.6.2 launch
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -r "$RUNNER_TEMP/app-release.apk"
+            adb logcat -c
+            adb shell am start -W com.manul.lock/.MainActivity
+            sleep 8
+            adb shell pidof com.manul.lock || true
+            adb logcat -d -s AndroidRuntime:E
       - name: Configure release signing
         shell: bash
         env:
