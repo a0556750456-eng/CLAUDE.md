@@ -556,6 +556,7 @@ private fun ManulApp(
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
+            screen == "provisioner" -> screen = "app_center"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
@@ -593,6 +594,7 @@ private fun ManulApp(
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
+                            screen == "provisioner" -> screen = "app_center"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -799,7 +801,13 @@ private fun ManulApp(
                         managementReturnScreen = "app_center"
                         screen = "netfree"
                     },
+                    onOpenProvisioner = { screen = "provisioner" },
                     onBack = { screen = "home" },
+                )
+
+                "provisioner" -> PhoneProvisionerScreen(
+                    hebrew = hebrew,
+                    onBack = { screen = "app_center" },
                 )
 
                 "app_catalog" -> AppCatalogScreen(
@@ -1524,6 +1532,7 @@ private fun AppCenterScreen(
     onInstallUpdate: () -> Unit,
     onManageApps: () -> Unit,
     onManageNetFree: () -> Unit,
+    onOpenProvisioner: () -> Unit,
     onBack: () -> Unit,
 ) {
     PageShell(strings.appCenter, strings.back, onBack) {
@@ -1566,6 +1575,7 @@ private fun AppCenterScreen(
                 HorizontalDivider()
                 ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
                 ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
+                ManulButton(strings.provisionerButton, onClick = onOpenProvisioner, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -2259,6 +2269,7 @@ private interface UiStrings {
     val netFreeTitle: String
     val netFreeDescription: String
     val netFreeButton: String
+    val provisionerButton: String
     val logsButton: String
     val logsTitle: String
     val logsDescription: String
@@ -2414,6 +2425,7 @@ private object EnglishStrings : UiStrings {
     override val netFreeTitle = "NetFree CA certificate setup"
     override val netFreeDescription = "Check NetFree connectivity and Android CA status. Certificate installation always requires your confirmation."
     override val netFreeButton = "Open NetFree certificate manager"
+    override val provisionerButton = "Provision another Android device"
     override val manageApps = "Open app catalog and management"
     override val logsButton = "Error log (Logs)"
     override val logsTitle = "Error and event log"
@@ -2570,6 +2582,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val netFreeTitle = "הגדרת תעודת NetFree CA"
     override val netFreeDescription = "בדיקת חיבור NetFree ומצב תעודות CA. התקנת תעודה תמיד דורשת אישור שלכם."
     override val netFreeButton = "פתיחת מנהל תעודת NetFree"
+    override val provisionerButton = "הפעלת מכשיר Android אחר"
     override val manageApps = "פתיחת קטלוג וניהול אפליקציות"
     override val logsButton = "יומן תקלות (Logs)"
     override val logsTitle = "יומן תקלות ואירועים"

@@ -424,7 +424,6 @@ fun NetFreeCertificateScreen(
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
     val strings = if (hebrew) CertificateStrings.hebrew else CertificateStrings.english
-
     fun refreshStatus() {
         scope.launch {
             busy = true
@@ -445,6 +444,27 @@ fun NetFreeCertificateScreen(
     val keyChainLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         status = strings.installIntentOpened
         refreshStatus()
+    }
+    fun downloadAndContinue(useHttp: Boolean) {
+        busy = true
+        status = strings.downloading
+        scope.launch {
+            try {
+                val certificate = withContext(Dispatchers.IO) {
+                    NetFreeCertificateManager.downloadCertificate(useHttp)
+                }
+                if (isDeviceOwner) {
+                    pendingCertificate = certificate
+                } else {
+                    keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(certificate))
+                    status = strings.installIntentOpened
+                }
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: strings.downloadFailed
+            } finally {
+                busy = false
+            }
+        }
     }
     LaunchedEffect(Unit) { refreshStatus() }
     DisposableEffect(lifecycleOwner) {
@@ -491,30 +511,15 @@ fun NetFreeCertificateScreen(
             }
         }
         Button(
-            onClick = {
-                busy = true
-                status = strings.downloading
-                scope.launch {
-                    try {
-                        val certificate = withContext(Dispatchers.IO) {
-                            NetFreeCertificateManager.downloadCertificate()
-                        }
-                        if (isDeviceOwner) {
-                            pendingCertificate = certificate
-                        } else {
-                            keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(certificate))
-                            status = strings.installIntentOpened
-                        }
-                    } catch (error: Exception) {
-                        status = error.localizedMessage ?: strings.downloadFailed
-                    } finally {
-                        busy = false
-                    }
-                }
-            },
+            onClick = { downloadAndContinue(useHttp = false) },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) strings.working else strings.downloadInstall) }
+        OutlinedButton(
+            onClick = { downloadAndContinue(useHttp = true) },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(strings.downloadHttp) }
         Button(onClick = ::refreshStatus, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(strings.refresh)
         }
@@ -574,6 +579,7 @@ private data class CertificateLanguage(
     val notInstalled: String,
     val certificateInfo: String,
     val downloadInstall: String,
+    val downloadHttp: String,
     val working: String,
     val downloading: String,
     val refresh: String,
@@ -601,8 +607,9 @@ private object CertificateStrings {
         certificateTitle = "Android CA store",
         installed = "A NetFree CA certificate is installed",
         notInstalled = "No NetFree CA certificate was detected",
-        certificateInfo = "The certificate is downloaded from the official NetFree host over HTTPS first, with same-host HTTP fallback. Review Android's certificate confirmation before completing installation.",
+        certificateInfo = "Choose HTTPS or direct HTTP explicitly. Redirects are limited to netfree.link subdomains; HTTP is not encrypted, so use it only if you trust the network and verify the certificate details.",
         downloadInstall = "Download certificate and continue",
+        downloadHttp = "Download directly over HTTP",
         working = "Working…",
         downloading = "Downloading and validating the NetFree certificate…",
         refresh = "Refresh status",
@@ -628,8 +635,9 @@ private object CertificateStrings {
         certificateTitle = "מאגר תעודות CA של Android",
         installed = "זוהתה תעודת NetFree מותקנת",
         notInstalled = "לא זוהתה תעודת NetFree",
-        certificateInfo = "התעודה מורדת תחילה מהמארח הרשמי של NetFree באמצעות HTTPS, עם חלופת HTTP לאותו מארח בלבד. יש לבדוק את אישור Android לפני השלמת ההתקנה.",
+        certificateInfo = "בחרו במפורש HTTPS או HTTP ישיר. הפניות מוגבלות לתת-מתחמים של netfree.link; HTTP אינו מוצפן, לכן השתמשו בו רק ברשת מהימנה ובדקו את פרטי התעודה.",
         downloadInstall = "הורדת תעודה והמשך",
+        downloadHttp = "הורדה ישירה באמצעות HTTP",
         working = "פועל…",
         downloading = "מוריד ומאמת את תעודת NetFree…",
         refresh = "רענון מצב",

@@ -2,7 +2,7 @@
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">netfree.link</domain>
+        <domain includeSubdomains="true">netfree.link</domain>
         <domain includeSubdomains="false">api.internal.netfree.link</domain>
     </domain-config>
 </network-security-config>

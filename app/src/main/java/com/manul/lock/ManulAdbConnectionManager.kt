@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Base64
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.LocalServices
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import android.sun.security.x509.AlgorithmId
 import android.sun.security.x509.CertificateAlgorithmId
@@ -33,6 +34,8 @@ class ManulAdbConnectionManager private constructor(
     private val privateKey: PrivateKey,
     private val certificate: Certificate,
 ) : AbsAdbConnectionManager() {
+    private val targetOperationLock = Any()
+
     init {
         setApi(Build.VERSION.SDK_INT)
         HiddenApiBypass.addHiddenApiExemptions("L")
@@ -43,6 +46,64 @@ class ManulAdbConnectionManager private constructor(
     override fun getCertificate(): Certificate = certificate
 
     override fun getDeviceName(): String = "Manul"
+
+    fun connectToTarget(host: String, port: Int): Boolean = synchronized(targetOperationLock) {
+        require(host.isNotBlank()) { "Enter the target device IP address." }
+        require(port in 1..65535) { "Enter a valid ADB port." }
+        if (isConnected()) disconnect()
+        connect(host.trim(), port)
+    }
+
+    fun pairWithTarget(host: String, port: Int, pairingCode: String): Boolean =
+        synchronized(targetOperationLock) {
+            require(host.isNotBlank()) { "Enter the target device IP address." }
+            require(port in 1..65535) { "Enter a valid pairing port." }
+            require(pairingCode.matches(Regex("\\d{6}"))) { "The pairing code must contain six digits." }
+            pair(host.trim(), port, pairingCode)
+        }
+
+    fun runTargetCommand(command: String): String = synchronized(targetOperationLock) {
+        require(isConnected()) { "Connect to the target device first." }
+        require(isReadOnlyDiagnosticCommand(command)) { "Only the listed read-only diagnostic commands are allowed." }
+        runTargetShellCommand(command)
+    }
+
+    fun setTargetDeviceOwner(): String = synchronized(targetOperationLock) {
+        require(isConnected()) { "Connect to the target device first." }
+        runTargetShellCommand("dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver")
+    }
+
+    private fun runTargetShellCommand(command: String): String {
+        val stream = openStream(LocalServices.SHELL)
+        try {
+            stream.openOutputStream().use { output ->
+                output.write("$command\nexit\n".toByteArray(Charsets.UTF_8))
+                output.flush()
+            }
+            stream.openInputStream().use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (output.size() < 64 * 1024) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, 64 * 1024 - output.size()))
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                output.toString(Charsets.UTF_8.name()).ifBlank { "No output was returned." }
+            }
+        } finally {
+            stream.close()
+        }
+    }
+
+    fun disconnectTarget() = synchronized(targetOperationLock) {
+        if (isConnected()) disconnect()
+    }
+
+    private fun isReadOnlyDiagnosticCommand(command: String): Boolean =
+        command.matches(Regex("getprop(?:\\s+[A-Za-z0-9._-]+)?")) ||
+            command.matches(Regex("pm list packages(?:\\s+-3)?")) ||
+            command.matches(Regex("cmd package list packages(?:\\s+-3)?")) ||
+            command == "dumpsys device_policy"
 
     companion object {
         @Volatile

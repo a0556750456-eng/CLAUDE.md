@@ -22,27 +22,28 @@ data class NetFreeCertificate(
 
 object NetFreeCertificateManager {
     private const val CERTIFICATE_URL = "https://netfree.link/netfree-ca.crt"
-    private const val STATUS_URL = "https://api.internal.netfree.link/user/0"
+    private const val HTTP_CERTIFICATE_URL = "http://netfree.link/netfree-ca.crt"
+    private const val STATUS_URL = "http://netfree.link/"
     private const val MAX_CERTIFICATE_BYTES = 1024L * 1024L
 
     fun checkNetworkStatus(): NetFreeNetworkStatus {
         return try {
             val responseCode = requestStatus(STATUS_URL)
             NetFreeNetworkStatus(
-                connected = responseCode in 200..299,
-                detail = "HTTP $responseCode",
+                connected = responseCode in 200..499,
+                detail = "HTTP $responseCode from netfree.link",
             )
-        } catch (httpsError: IOException) {
+        } catch (httpError: IOException) {
             try {
-                val responseCode = requestStatus(STATUS_URL.replaceFirst("https://", "http://"))
+                val responseCode = requestStatus(STATUS_URL.replaceFirst("http://", "https://"))
                 NetFreeNetworkStatus(
-                    connected = responseCode in 200..299,
-                    detail = "HTTP $responseCode",
+                    connected = responseCode in 200..499,
+                    detail = "HTTPS HTTP $responseCode from netfree.link",
                 )
-            } catch (httpError: IOException) {
+            } catch (httpsError: IOException) {
                 NetFreeNetworkStatus(
                     connected = null,
-                    detail = httpError.localizedMessage ?: httpsError.localizedMessage,
+                    detail = httpsError.localizedMessage ?: httpError.localizedMessage,
                 )
             }
         }
@@ -65,29 +66,11 @@ object NetFreeCertificateManager {
         return false
     }
 
-    fun downloadCertificate(): NetFreeCertificate {
-        return try {
-            downloadCertificateFrom(CERTIFICATE_URL)
-        } catch (httpsError: IOException) {
-            if (checkNetworkStatus().connected != true) {
-                throw IOException(
-                    "HTTPS download failed (${httpsError.localizedMessage}); HTTP fallback is limited to a verified NetFree network",
-                    httpsError,
-                )
-            }
-            try {
-                downloadCertificateFrom(CERTIFICATE_URL.replaceFirst("https://", "http://"))
-            } catch (httpError: IOException) {
-                throw IOException(
-                    "HTTPS download failed (${httpsError.localizedMessage}); HTTP fallback failed (${httpError.localizedMessage})",
-                    httpError,
-                )
-            }
-        }
-    }
+    fun downloadCertificate(useHttp: Boolean = false): NetFreeCertificate =
+        downloadCertificateFrom(if (useHttp) HTTP_CERTIFICATE_URL else CERTIFICATE_URL)
 
     private fun requestStatus(initialUrl: String): Int {
-        val connection = openConnection(initialUrl, allowHttpFallback = true)
+        val connection = openConnection(initialUrl, allowHttp = true)
         return try {
             connection.responseCode
         } finally {
@@ -96,7 +79,7 @@ object NetFreeCertificateManager {
     }
 
     private fun downloadCertificateFrom(initialUrl: String): NetFreeCertificate {
-        val connection = openConnection(initialUrl, allowHttpFallback = initialUrl.startsWith("http://"))
+        val connection = openConnection(initialUrl, allowHttp = initialUrl.startsWith("http://"))
         try {
             val status = connection.responseCode
             if (status !in 200..299) {
@@ -138,13 +121,12 @@ object NetFreeCertificateManager {
         }
     }
 
-    private fun openConnection(initialUrl: String, allowHttpFallback: Boolean): HttpURLConnection {
+    private fun openConnection(initialUrl: String, allowHttp: Boolean): HttpURLConnection {
         var url = URL(initialUrl)
-        val trustedHost = url.host
         repeat(5) {
             if (
-                url.host != trustedHost ||
-                (url.protocol != "https" && !(allowHttpFallback && url.protocol == "http"))
+                !isNetFreeHost(url.host) ||
+                (url.protocol != "https" && !(allowHttp && url.protocol == "http"))
             ) {
                 throw IOException("NetFree request redirected to an untrusted destination")
             }
@@ -170,6 +152,11 @@ object NetFreeCertificateManager {
             }
         }
         throw IOException("NetFree request exceeded the redirect limit")
+    }
+
+    private fun isNetFreeHost(host: String): Boolean {
+        val normalized = host.lowercase().removeSuffix(".")
+        return normalized == "netfree.link" || normalized.endsWith(".netfree.link")
     }
 
     fun createInstallIntent(certificate: NetFreeCertificate) =
