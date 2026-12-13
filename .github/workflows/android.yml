@@ -23,24 +23,41 @@ jobs:
           java-version: "17"
       - name: Configure release signing
         shell: bash
+        env:
+          SIGNING_STORE_BASE64: ${{ secrets.MANUL_STORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.MANUL_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.MANUL_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.MANUL_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           keystore="$RUNNER_TEMP/manul-release.jks"
-          store_password="$(openssl rand -hex 32)"
-          key_password="$(openssl rand -hex 32)"
-          key_alias="manul"
-          keytool -genkeypair \
-            -alias "$key_alias" \
-            -keyalg RSA \
-            -keysize 3072 \
-            -validity 10000 \
-            -startdate "2026/12/13 00:00:00" \
-            -storetype JKS \
-            -keystore "$keystore" \
-            -storepass "$store_password" \
-            -keypass "$key_password" \
-            -dname "CN=Manul Development Release, OU=Android, O=Manul, C=US" \
-            -noprompt
+          umask 077
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if [[ -z "$SIGNING_STORE_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_KEY_ALIAS" || -z "$SIGNING_KEY_PASSWORD" ]]; then
+              echo "Persistent release signing secrets are required on main." >&2
+              exit 1
+            fi
+            printf '%s' "$SIGNING_STORE_BASE64" | base64 --decode > "$keystore"
+            store_password="$SIGNING_STORE_PASSWORD"
+            key_password="$SIGNING_KEY_PASSWORD"
+            key_alias="$SIGNING_KEY_ALIAS"
+          else
+            store_password="$(openssl rand -hex 32)"
+            key_password="$(openssl rand -hex 32)"
+            key_alias="manul"
+            keytool -genkeypair \
+              -alias "$key_alias" \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 10000 \
+              -startdate "2026/12/13 00:00:00" \
+              -storetype JKS \
+              -keystore "$keystore" \
+              -storepass "$store_password" \
+              -keypass "$key_password" \
+              -dname "CN=Manul Development Build, OU=Android, O=Manul, C=US" \
+              -noprompt
+          fi
           keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" >/dev/null
 
           for value in "$store_password" "$key_alias" "$key_password"; do

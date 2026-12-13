@@ -146,12 +146,24 @@ This file is the canonical, permanent specification for all 12 development stage
 6. Geofencing automation with clear location permission and battery implications.
 7. Use event-driven platform scheduling and exact alarms where authorized; no polling loops.
 
-## Stage 5 Delivery Record
+## Stage 5 Delivery Record (historical)
 
 - Target release: `v0.5.0`, `versionCode = 11`.
-- Implement only Stage 5; do not begin Stage 6 until the user confirms real-device testing.
+- Stage 5 was released before the user requested Stage 6.
 - Keep GitHub Actions automatic release signing and verify the APK/signature before publishing. Never commit signing credentials. Explain signing-key continuity limitations when the workflow uses an ephemeral key.
 - Release notes and user-facing controls must accurately disclose Android/OEM limitations and keep all new policy toggles OFF by default, except transparent basic Anti-Tamper self-protection.
+
+## Stages 1–6 Audit: Work in Progress
+
+The requested `v0.6.1` release is **not complete**. The user selected `versionCode = 13`, because the published `v0.5.0` uses code 11. Do not mark Stage 6 complete or publish until the missing functionality and validation below are addressed.
+
+- **Signing:** Existing releases use a newly generated, discarded key for each build. A new persistent key cannot update `v0.5.0`; migration may require uninstalling it, and removal of a Device Owner can require a factory reset. Main-branch CI now requires a securely retained private key via protected secrets; non-main builds use temporary keys. Never commit a signing keystore or its passwords.
+- **Stage 1–2:** Hebrew/RTL, dark colors, updater, Room crash logging and Wireless ADB discovery exist, but screen-by-screen focus, translation, contrast, zero-motion and device behavior still need a complete audit. CI signing continuity is missing.
+- **Stage 3:** Device Owner restrictions and an Android 13+ SSID policy exist. Wi-Fi and policy enforcement require device testing, including OEM refusal paths; mobile-data-only blocking is explicitly unavailable.
+- **Stage 4:** Device Owner controls now include camera, screen capture, selected user restrictions, outgoing calls and SMS. The remaining system and communications policies, FRP account editor, watermark designer and backup controls are not implemented. Incoming-call blocking is not provided by a standard Device Owner restriction. Platform enforcement and OEM behavior still require device verification.
+- **Stage 5:** Scoped, event-driven Accessibility guards and settings controls exist but are best effort and depend on Android/OEM UI. Hardware shortcut interception is not guaranteed. The current watchdog warns when a service is unavailable; it does not automatically suspend selected apps.
+- **Stage 6:** Per-app hide, suspension and uninstall-protection controls exist, with safeguards for identified essential packages. The two Device Owner restrictions for unknown-source installation and uninstallation are available in app settings. The complete app-management tab, auto-suspension, update notifications, split-archive installer, Play Store controls and global App Info action guards remain incomplete. Suspension must be labeled as suspension, not as true package disabling.
+- **Validation:** A full source audit, focused automated tests, API 26–36 and physical-device tests, keyboard/gamepad navigation checks, and signed release verification are still required.
 
 ## Carried-Forward Features to Preserve
 
