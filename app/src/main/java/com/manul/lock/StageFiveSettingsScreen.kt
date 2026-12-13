@@ -97,6 +97,7 @@ fun StageFiveSettingsScreen(
         mutableStateOf(preferences.getStringSet("guard_keywords", emptySet()).orEmpty().joinToString("\n"))
     }
     var message by remember { mutableStateOf("") }
+    var serviceStatus by remember { mutableStateOf(readServiceStatus(context)) }
     val settingsServiceRequired = stageFiveGuardRules.any { rule ->
         rule.id != "status_bar" && enabledStates[rule.id] == true
     }
@@ -108,7 +109,6 @@ fun StageFiveSettingsScreen(
         (settingsServiceRequired && !serviceStatus.settings) ||
             (whatsappServiceRequired && !serviceStatus.whatsapp) ||
             (mediaServiceRequired && !serviceStatus.media)
-    var serviceStatus by remember { mutableStateOf(readServiceStatus(context)) }
 
     DisposableEffect(context, lifecycleOwner, enabledStates) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
