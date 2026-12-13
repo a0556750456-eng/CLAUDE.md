@@ -22,39 +22,26 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Configure release signing
-        env:
-          MANUL_KEYSTORE_BASE64: ${{ secrets.MANUL_KEYSTORE_BASE64 }}
-          MANUL_STORE_PASSWORD: ${{ secrets.MANUL_STORE_PASSWORD }}
-          MANUL_KEY_ALIAS: ${{ secrets.MANUL_KEY_ALIAS }}
-          MANUL_KEY_PASSWORD: ${{ secrets.MANUL_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
           keystore="$RUNNER_TEMP/manul-release.jks"
-
-          if [[ -n "${MANUL_KEYSTORE_BASE64:-}" && -n "${MANUL_STORE_PASSWORD:-}" && -n "${MANUL_KEY_ALIAS:-}" && -n "${MANUL_KEY_PASSWORD:-}" ]]; then
-            printf '%s' "$MANUL_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-            store_password="$MANUL_STORE_PASSWORD"
-            key_alias="$MANUL_KEY_ALIAS"
-            key_password="$MANUL_KEY_PASSWORD"
-            keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" >/dev/null
-          else
-            store_password="$(openssl rand -hex 32)"
-            key_password="$(openssl rand -hex 32)"
-            key_alias="manul-release"
-            keytool -genkeypair \
-              -alias "$key_alias" \
-              -keyalg RSA \
-              -keysize 3072 \
-              -validity 10000 \
-              -storetype JKS \
-              -keystore "$keystore" \
-              -storepass "$store_password" \
-              -keypass "$key_password" \
-              -dname "CN=Manul Release, OU=Android, O=Manul, C=US" \
-              -noprompt
-            echo "::warning::Release signing secrets are incomplete; this run generated an ephemeral key. Configure signing secrets before publishing future updates."
-          fi
+          store_password="$(openssl rand -hex 32)"
+          key_password="$(openssl rand -hex 32)"
+          key_alias="manul"
+          keytool -genkeypair \
+            -alias "$key_alias" \
+            -keyalg RSA \
+            -keysize 3072 \
+            -validity 10000 \
+            -startdate "2026/12/13 00:00:00" \
+            -storetype JKS \
+            -keystore "$keystore" \
+            -storepass "$store_password" \
+            -keypass "$key_password" \
+            -dname "CN=Manul Development Release, OU=Android, O=Manul, C=US" \
+            -noprompt
+          keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" >/dev/null
 
           for value in "$store_password" "$key_alias" "$key_password"; do
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
@@ -113,18 +100,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.3.0
+      - name: Publish v0.3.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v0.3.0 release/app-release.apk --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create v0.3.0 release/app-release.apk \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "Manul v0.3.0" \
-              --notes "Stage 3 release: six supported Device Owner network and hardware locks, Wi-Fi SSID allowlist, live protection counters, and favorites. The mobile-data-only control is marked unavailable because Android exposes no supported standard Device Owner API for it."
+          if gh release view v0.3.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.3.1 already exists; refusing to replace its APK with a different temporary signing key."
+            exit 0
           fi
+          gh release create v0.3.1 release/app-release.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Manul v0.3.1" \
+            --notes "Manul v0.3.1: GitHub updates are available in App Center, and Wireless ADB setup now includes service discovery and notification pairing guidance. This testing APK uses a temporary signing key; uninstall it before installing any future release."

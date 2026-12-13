@@ -4,6 +4,8 @@ import android.accounts.AccountManager
 import android.app.AlarmManager
 import android.app.admin.DevicePolicyManager
 import android.app.admin.WifiSsidPolicy
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -412,6 +414,15 @@ private fun ManulApp(
     ) { granted ->
         if (granted) refreshAccounts() else accountCount = null
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+        } else {
+            app.recordLog("INFO", "הרשאת התראות נדחתה; צימוד ADB אלחוטי לא יכול להציג הודעת קוד.")
+        }
+    }
     LaunchedEffect(Unit) {
         refreshAccounts()
         applySelfProtection()
@@ -432,6 +443,81 @@ private fun ManulApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val checkForUpdates = {
+        if (!updatesDisabled && !updateBusy) {
+            updateBusy = true
+            updateStatus = strings.checkingUpdates
+            availableRelease = null
+            scope.launch {
+                try {
+                    val release = withContext(Dispatchers.IO) {
+                        GitHubUpdateManager.checkForUpdate(updateChannel)
+                    }
+                    availableRelease = release
+                    updateStatus = if (release.hasUpdate) {
+                        strings.updateAvailable(release.versionName)
+                    } else {
+                        strings.upToDate(release.versionName)
+                    }
+                    app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
+                } catch (error: IOException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: org.json.JSONException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: IllegalStateException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: SecurityException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } finally {
+                    updateBusy = false
+                }
+            }
+        }
+    }
+    val installAvailableUpdate = {
+        val release = availableRelease
+        if (release != null && release.hasUpdate && !updatesDisabled && !updateBusy) {
+            updateBusy = true
+            updateStatus = strings.downloadingUpdate
+            scope.launch {
+                try {
+                    val apk = withContext(Dispatchers.IO) {
+                        GitHubUpdateManager.downloadApk(
+                            release,
+                            java.io.File(context.cacheDir, "manul-update.apk"),
+                        )
+                    }
+                    if (updatesDisabled) {
+                        updateStatus = strings.updateCancelled
+                        app.recordLog("INFO", "ההתקנה בוטלה כי העדכונים הושבתו בזמן ההורדה.")
+                        return@launch
+                    }
+                    app.recordLog("INFO", "הורדת גרסה ${release.versionName} הסתיימה; התקנת העדכון החלה.")
+                    installUpdate(context, apk, silentWhenDeviceOwner = true)
+                    updateStatus = strings.installingUpdate
+                } catch (error: IOException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: IllegalArgumentException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: IllegalStateException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: SecurityException) {
+                    updateStatus = strings.updateFailed(error.localizedMessage)
+                    app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } finally {
+                    updateBusy = false
+                }
+            }
+        }
     }
 
     val background = if (darkMode) DarkBackground else LightBackground
@@ -539,48 +625,18 @@ private fun ManulApp(
                         accountsPermissionLauncher.launch(android.Manifest.permission.GET_ACCOUNTS)
                     },
                     onRefreshAccounts = { refreshAccounts() },
-                    onOpenSettings = { intent -> context.startActivity(intent) },
-                    onPair = { host, port, code ->
-                        adbBusy = true
-                        adbStatus = strings.pairing
-                        app.recordLog("INFO", "התחיל צימוד ADB אלחוטי.")
-                        scope.launch {
-                            adbStatus = runAdbOperation(strings) {
-                                withContext(Dispatchers.IO) {
-                                    if (ManulAdbConnectionManager.get(context).pair(host, port, code)) {
-                                        strings.paired
-                                    } else {
-                                        strings.pairingFailed
-                                    }
-                                }
-                            }
-                            app.recordLog(
-                                if (adbStatus == strings.paired) "INFO" else "ERROR",
-                                "אירוע צימוד ADB: $adbStatus",
-                            )
-                            adbBusy = false
+                    onOpenSettings = { intent ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                android.Manifest.permission.POST_NOTIFICATIONS,
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            WirelessAdbGuide.start(context, strings.pairingCodePrompt)
                         }
-                    },
-                    onConnect = { host, port ->
-                        adbBusy = true
-                        adbStatus = strings.connecting
-                        app.recordLog("INFO", "התחיל חיבור ADB אלחוטי.")
-                        scope.launch {
-                            adbStatus = runAdbOperation(strings) {
-                                withContext(Dispatchers.IO) {
-                                    if (ManulAdbConnectionManager.get(context).connect(host, port)) {
-                                        strings.connected
-                                    } else {
-                                        strings.connectionFailed
-                                    }
-                                }
-                            }
-                            app.recordLog(
-                                if (adbStatus == strings.connected) "INFO" else "ERROR",
-                                "אירוע חיבור ADB: $adbStatus",
-                            )
-                            adbBusy = false
-                        }
+                        context.startActivity(intent)
                     },
                     onSetDeviceOwner = {
                         adbBusy = true
@@ -724,7 +780,16 @@ private fun ManulApp(
                     }
                 }
 
-                "app_center" -> AppCenterScreen(strings, onBack = { screen = "home" })
+                "app_center" -> AppCenterScreen(
+                    strings = strings,
+                    updateBusy = updateBusy,
+                    updateStatus = updateStatus,
+                    release = availableRelease,
+                    updatesDisabled = updatesDisabled,
+                    onCheckUpdates = checkForUpdates,
+                    onInstallUpdate = installAvailableUpdate,
+                    onBack = { screen = "home" },
+                )
 
                 else -> HomeScreen(
                     strings = strings,
@@ -782,80 +847,8 @@ private fun ManulApp(
                             updatesDisabled = it
                             preferences.edit().putBoolean("updates_disabled", it).apply()
                         },
-                        onCheckUpdates = {
-                            if (!updatesDisabled && !updateBusy) {
-                                updateBusy = true
-                                updateStatus = strings.checkingUpdates
-                                availableRelease = null
-                                scope.launch {
-                                    try {
-                                        val release = withContext(Dispatchers.IO) {
-                                            GitHubUpdateManager.checkForUpdate(updateChannel)
-                                        }
-                                        availableRelease = release
-                                        updateStatus = if (release.hasUpdate) {
-                                            strings.updateAvailable(release.versionName)
-                                        } else {
-                                            strings.upToDate(release.versionName)
-                                        }
-                                        app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
-                                    } catch (error: IOException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: org.json.JSONException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: IllegalStateException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: SecurityException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } finally {
-                                        updateBusy = false
-                                    }
-                                }
-                            }
-                        },
-                        onInstallUpdate = {
-                            val release = availableRelease
-                            if (release != null && release.hasUpdate && !updatesDisabled && !updateBusy) {
-                                updateBusy = true
-                                updateStatus = strings.downloadingUpdate
-                                scope.launch {
-                                    try {
-                                        val apk = withContext(Dispatchers.IO) {
-                                            GitHubUpdateManager.downloadApk(
-                                                release,
-                                                java.io.File(context.cacheDir, "manul-update.apk"),
-                                            )
-                                        }
-                                        if (updatesDisabled) {
-                                            updateStatus = strings.updateCancelled
-                                            app.recordLog("INFO", "ההתקנה בוטלה כי העדכונים הושבתו בזמן ההורדה.")
-                                            return@launch
-                                        }
-                                        app.recordLog("INFO", "הורדת גרסה ${release.versionName} הסתיימה; התקנת העדכון החלה.")
-                                        installUpdate(context, apk, silentWhenDeviceOwner = true)
-                                        updateStatus = strings.installingUpdate
-                                    } catch (error: IOException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: IllegalArgumentException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: IllegalStateException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } catch (error: SecurityException) {
-                                        updateStatus = strings.updateFailed(error.localizedMessage)
-                                        app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
-                                    } finally {
-                                        updateBusy = false
-                                    }
-                                }
-                            }
-                        },
+                        onCheckUpdates = checkForUpdates,
+                        onInstallUpdate = installAvailableUpdate,
                         onNetFree = {
                             app.recordLog("INFO", "נפתחה הנחיית NetFree להגדרת תעודת CA.")
                             context.startActivity(
@@ -1480,12 +1473,53 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
 }
 
 @Composable
-private fun AppCenterScreen(strings: UiStrings, onBack: () -> Unit) {
+private fun AppCenterScreen(
+    strings: UiStrings,
+    updateBusy: Boolean,
+    updateStatus: String,
+    release: GitHubRelease?,
+    updatesDisabled: Boolean,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onBack: () -> Unit,
+) {
     PageShell(strings.appCenter, strings.back, onBack) {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = if (release?.hasUpdate == true) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            ),
+        ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.appCenterSubtitle, style = MaterialTheme.typography.titleMedium)
-                Text(strings.appCenterEmpty)
+                Text(
+                    if (release?.hasUpdate == true) strings.appCenterUpdateAvailable else strings.appCenterUpdatesTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(strings.appCenterUpdatesDescription)
+                if (updateStatus.isNotBlank()) Text(updateStatus)
+                release?.let { available ->
+                    if (available.hasUpdate) {
+                        Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
+                        Text(available.releaseNotes, style = MaterialTheme.typography.bodySmall)
+                        ManulButton(
+                            if (updateBusy) strings.downloadingUpdate else strings.downloadInstallUpdate,
+                            onClick = onInstallUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !updatesDisabled && !updateBusy,
+                        )
+                    }
+                }
+                ManulButton(
+                    if (updateBusy) strings.checkingUpdates else strings.checkUpdates,
+                    onClick = onCheckUpdates,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !updatesDisabled && !updateBusy,
+                )
             }
         }
     }
@@ -1531,15 +1565,10 @@ private fun OnboardingScreen(
     onRequestAccounts: () -> Unit,
     onRefreshAccounts: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
-    onPair: (String, Int, String) -> Unit,
-    onConnect: (String, Int) -> Unit,
     onSetDeviceOwner: () -> Unit,
     onFinish: () -> Unit,
 ) {
-    var host by remember { mutableStateOf("") }
-    var pairingPort by remember { mutableStateOf("") }
-    var pairingCode by remember { mutableStateOf("") }
-    var connectPort by remember { mutableStateOf("") }
+    var adbCommandCopied by remember { mutableStateOf(false) }
     var accountsVerified by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val owner = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
@@ -1689,42 +1718,20 @@ private fun OnboardingScreen(
                 },
             )
         })
-        OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth().focusRing(), label = { Text(strings.deviceIp) }, singleLine = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                pairingPort,
-                { pairingPort = it },
-                Modifier.weight(1f).focusRing(),
-                label = { Text(strings.pairingPort) },
-                singleLine = true,
+        Text(strings.legacyAdbTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(strings.legacyAdbGuide, style = MaterialTheme.typography.bodySmall)
+        ManulButton(strings.copyUsbAdbCommand, onClick = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText(
+                    strings.copyUsbAdbCommand,
+                    "adb shell dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver",
+                ),
             )
-            OutlinedTextField(
-                pairingCode,
-                { pairingCode = it },
-                Modifier.weight(1f).focusRing(),
-                label = { Text(strings.pairingCode) },
-                singleLine = true,
-            )
-        }
-        ManulButton(
-            strings.pair,
-            enabled = !adbBusy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                host.isNotBlank() && pairingPort.toIntOrNull() != null && pairingCode.isNotBlank(),
-            onClick = { onPair(host.trim(), pairingPort.toInt(), pairingCode.trim()) },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                connectPort,
-                { connectPort = it },
-                Modifier.weight(1f).focusRing(),
-                label = { Text(strings.connectPort) },
-                singleLine = true,
-            )
-            ManulButton(
-                strings.connect,
-                enabled = !adbBusy && host.isNotBlank() && connectPort.toIntOrNull() != null,
-                onClick = { onConnect(host.trim(), connectPort.toInt()) },
-            )
+            adbCommandCopied = true
+        })
+        if (adbCommandCopied) {
+            Text(strings.adbCommandCopied, color = MaterialTheme.colorScheme.primary)
         }
         if (adbStatus.isNotBlank()) Text(adbStatus)
         ManulButton(
@@ -2165,6 +2172,9 @@ private interface UiStrings {
     val settings: String
     val appCenter: String
     val appCenterSubtitle: String
+    val appCenterUpdatesTitle: String
+    val appCenterUpdatesDescription: String
+    val appCenterUpdateAvailable: String
     val emergency: String
     val stageOneNote: String
     val darkTheme: String
@@ -2242,6 +2252,11 @@ private interface UiStrings {
     val wirelessAdb: String
     val wirelessAdbSteps: String
     val openWirelessSettings: String
+    val pairingCodePrompt: String
+    val legacyAdbTitle: String
+    val legacyAdbGuide: String
+    val copyUsbAdbCommand: String
+    val adbCommandCopied: String
     val deviceIp: String
     val pairingPort: String
     val pairingCode: String
@@ -2310,6 +2325,9 @@ private object EnglishStrings : UiStrings {
     override val settings = "Settings"
     override val appCenter = "App Center"
     override val appCenterSubtitle = "Updates and app sources"
+    override val appCenterUpdatesTitle = "Manul updates"
+    override val appCenterUpdatesDescription = "Check GitHub Releases and install a verified update without leaving App Center."
+    override val appCenterUpdateAvailable = "An update for Manul is available"
     override val emergency = "Emergency"
     override val stageOneNote = "Stage 3 network and hardware controls start OFF and require Device Owner."
     override val darkTheme = "AMOLED dark theme"
@@ -2359,7 +2377,7 @@ private object EnglishStrings : UiStrings {
     override val categoryPreview = "This category is included in the settings map. Its restriction controls will be introduced in the corresponding stage."
     override val defaultOff = "All restrictions are OFF by default."
     override val openWizard = "Continue setup"
-    override val appCenterEmpty = "Check and install releases from the Info and quick tools sheet."
+    override val appCenterEmpty = "Check and install releases from App Center."
     override val welcome = "Welcome to Manul"
     override val wizardIntro = "Review the setup checks below. Optional permissions are never enabled without your action."
     override val permissions = "Permission and setup checks"
@@ -2385,8 +2403,13 @@ private object EnglishStrings : UiStrings {
     override val accountVerification = "I checked Android Settings and confirmed no Google accounts remain."
     override val selfProtectionConsent = "I understand and allow Manul to block its uninstall while it is Device Owner."
     override val wirelessAdb = "Wireless ADB setup"
-    override val wirelessAdbSteps = "On the same Wi-Fi network, enable Wireless debugging in Developer options. Pair using the pairing port and code shown on the device, then connect using its separate connection port."
+    override val wirelessAdbSteps = "On Android 11+, open Wireless debugging. Manul discovers the pairing and connection services automatically; use the high-priority notification to enter the six-digit pairing code."
     override val openWirelessSettings = "Open Wireless debugging settings"
+    override val pairingCodePrompt = "Enter the 6-digit pairing code"
+    override val legacyAdbTitle = "Set up using a computer / USB cable (Android 8–10)"
+    override val legacyAdbGuide = "Enable USB debugging, connect this device to a computer with Android Platform Tools, then run the copied command. Remove all Google accounts first; setting Device Owner is a factory-reset-level change."
+    override val copyUsbAdbCommand = "Copy USB ADB command"
+    override val adbCommandCopied = "ADB command copied."
     override val deviceIp = "Device IP address"
     override val pairingPort = "Pairing port"
     override val pairingCode = "Pairing code"
@@ -2455,6 +2478,9 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val settings = "הגדרות"
     override val appCenter = "מרכז אפליקציות"
     override val appCenterSubtitle = "עדכונים ומקורות אפליקציות"
+    override val appCenterUpdatesTitle = "עדכוני מנעול מ-GitHub"
+    override val appCenterUpdatesDescription = "בדיקת GitHub Releases והתקנת עדכון מאומת ישירות ממרכז האפליקציות."
+    override val appCenterUpdateAvailable = "עדכון זמין עבור מנעול"
     override val emergency = "חירום"
     override val stageOneNote = "בקרות הרשת והחומרה של שלב 3 כבויות כברירת מחדל ודורשות בעל מכשיר."
     override val darkTheme = "ערכת נושא AMOLED כהה"
@@ -2530,8 +2556,13 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val accountVerification = "בדקתי בהגדרות Android והסרתי את כל חשבונות Google."
     override val selfProtectionConsent = "אני מבין/ה ומאשר/ת חסימת הסרת מנעול כל עוד הוא בעל המכשיר."
     override val wirelessAdb = "הגדרת ADB אלחוטי"
-    override val wirelessAdbSteps = "באותה רשת Wi-Fi, הפעילו ניפוי אלחוטי באפשרויות למפתחים. בצעו צימוד עם היציאה והקוד שמופיעים במכשיר, ואז התחברו עם יציאת החיבור הנפרדת."
+    override val wirelessAdbSteps = "ב-Android 11 ומעלה פתחו ניפוי אלחוטי. מנעול יאתר אוטומטית את שירותי הצימוד והחיבור; הזינו את קוד הצימוד בן שש הספרות בהתראה בעדיפות גבוהה."
     override val openWirelessSettings = "פתיחת הגדרות ניפוי אלחוטי"
+    override val pairingCodePrompt = "הזן קוד צימוד בן 6 ספרות"
+    override val legacyAdbTitle = "הפעלה דרך מחשב / כבל USB (אנדרואיד 8–10)"
+    override val legacyAdbGuide = "הפעילו ניפוי USB, חברו את המכשיר למחשב עם Android Platform Tools והפעילו את הפקודה שהועתקה. הסירו תחילה את כל חשבונות Google; הגדרת בעל מכשיר היא שינוי שמחייב איפוס להגדרות היצרן כדי לבטל."
+    override val copyUsbAdbCommand = "העתקת פקודת ADB דרך USB"
+    override val adbCommandCopied = "פקודת ADB הועתקה."
     override val deviceIp = "כתובת IP של המכשיר"
     override val pairingPort = "יציאת צימוד"
     override val pairingCode = "קוד צימוד"

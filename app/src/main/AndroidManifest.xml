@@ -45,5 +45,9 @@
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".WirelessAdbPairReceiver"
+            android:exported="false" />
     </application>
 </manifest>
