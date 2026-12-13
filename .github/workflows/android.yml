@@ -21,16 +21,99 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Configure release signing
+        env:
+          MANUL_KEYSTORE_BASE64: ${{ secrets.MANUL_KEYSTORE_BASE64 }}
+          MANUL_STORE_PASSWORD: ${{ secrets.MANUL_STORE_PASSWORD }}
+          MANUL_KEY_ALIAS: ${{ secrets.MANUL_KEY_ALIAS }}
+          MANUL_KEY_PASSWORD: ${{ secrets.MANUL_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/manul-release.jks"
+
+          if [[ -n "${MANUL_KEYSTORE_BASE64:-}" && -n "${MANUL_STORE_PASSWORD:-}" && -n "${MANUL_KEY_ALIAS:-}" && -n "${MANUL_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$MANUL_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            store_password="$MANUL_STORE_PASSWORD"
+            key_alias="$MANUL_KEY_ALIAS"
+            key_password="$MANUL_KEY_PASSWORD"
+            keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" >/dev/null
+          else
+            store_password="$(openssl rand -hex 32)"
+            key_password="$(openssl rand -hex 32)"
+            key_alias="manul-release"
+            keytool -genkeypair \
+              -alias "$key_alias" \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 10000 \
+              -storetype JKS \
+              -keystore "$keystore" \
+              -storepass "$store_password" \
+              -keypass "$key_password" \
+              -dname "CN=Manul Release, OU=Android, O=Manul, C=US" \
+              -noprompt
+            echo "::warning::Release signing secrets are incomplete; this run generated an ephemeral key. Configure signing secrets before publishing future updates."
+          fi
+
+          for value in "$store_password" "$key_alias" "$key_password"; do
+            if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              echo "Signing values must be single-line." >&2
+              exit 1
+            fi
+          done
+          echo "::add-mask::$store_password"
+          echo "::add-mask::$key_password"
+          {
+            printf 'MANUL_STORE_FILE=%s\n' "$keystore"
+            printf 'MANUL_STORE_PASSWORD=%s\n' "$store_password"
+            printf 'MANUL_KEY_ALIAS=%s\n' "$key_alias"
+            printf 'MANUL_KEY_PASSWORD=%s\n' "$key_password"
+          } >> "$GITHUB_ENV"
       - name: Accept Android SDK licenses
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
       - name: Install Android SDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "build-tools;35.0.0"
-      - name: Assemble release
+      - name: Assemble signed release
         run: ./gradlew --no-daemon assembleRelease
+      - name: Verify and stage signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -s "$apk" ]]; then
+            echo "Signed release APK was not produced." >&2
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          apk_size="$(stat -c '%s' "$apk")"
+          if (( apk_size < 3000000 )); then
+            echo "Release APK is unexpectedly small (${apk_size} bytes; expected at least 3 MB)." >&2
+            exit 1
+          fi
+          mkdir -p builds
+          cp "$apk" builds/app-release.apk
+          printf 'Verified signed APK: %s bytes\n' "$apk_size"
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release-unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          name: app-release-signed
+          path: builds/app-release.apk
           if-no-files-found: error
+
+  publish-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: assemble-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-signed
+          path: release
+      - name: Publish v0.1.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create v0.1.1 release/app-release.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Manul v0.1.1" --notes "Stage 1 release for Manul."

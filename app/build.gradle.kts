@@ -21,11 +21,16 @@ val releaseStoreFile = signingValue("MANUL_STORE_FILE")
 val releaseStorePassword = signingValue("MANUL_STORE_PASSWORD")
 val releaseKeyAlias = signingValue("MANUL_KEY_ALIAS")
 val releaseKeyPassword = signingValue("MANUL_KEY_PASSWORD")
-val hasReleaseSigning = listOf(
+val signingValues = listOf(
+    releaseStoreFile,
     releaseStorePassword,
     releaseKeyAlias,
     releaseKeyPassword,
-).all { !it.isNullOrBlank() }
+)
+val hasReleaseSigning = signingValues.all { !it.isNullOrBlank() }
+check(signingValues.none { !it.isNullOrBlank() } || hasReleaseSigning) {
+    "Set MANUL_STORE_FILE, MANUL_STORE_PASSWORD, MANUL_KEY_ALIAS, and MANUL_KEY_PASSWORD together."
+}
 
 android {
     namespace = "com.manul.lock"
@@ -41,8 +46,8 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(releaseStoreFile ?: "../release-key.jks")
             if (hasReleaseSigning) {
+                storeFile = file(requireNotNull(releaseStoreFile))
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
