@@ -44,8 +44,16 @@ class WatchdogRulesTest {
 
     @Test
     fun stageSevenRulesRequireTheirCorrespondingService() {
-        assertTrue(watchdogRequirements(mapOf("stage7_whatsapp_status" to true), 33).whatsapp)
-        assertTrue(watchdogRequirements(mapOf("stage7_shorts" to true), 33).media)
+        for (key in listOf("parental_whatsapp_filter", "stage7_whatsapp_channels", "stage7_whatsapp_status")) {
+            val required = watchdogRequirements(mapOf(key to true), 33)
+            assertTrue(watchdogNeedsSuspension(required, WatchdogRequirements(true, true, false)))
+            assertFalse(watchdogNeedsSuspension(required, WatchdogRequirements(true, true, true)))
+        }
+        for (key in listOf("stage7_webview", "stage7_video", "stage7_external_video", "stage7_shorts", "stage7_reels")) {
+            val required = watchdogRequirements(mapOf(key to true), 33)
+            assertTrue(watchdogNeedsSuspension(required, WatchdogRequirements(true, false, true)))
+            assertFalse(watchdogNeedsSuspension(required, WatchdogRequirements(true, true, true)))
+        }
         assertFalse(watchdogRequirements(emptyMap<String, Boolean>(), 33).media)
     }
 }
