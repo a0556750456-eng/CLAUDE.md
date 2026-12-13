@@ -95,6 +95,18 @@ fun AppCatalogScreen(
     var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var autoDisableNewApps by remember {
+        mutableStateOf(preferences.getBoolean("auto_disable_new_apps", false))
+    }
+    var updateNotifications by remember {
+        mutableStateOf(preferences.getBoolean("app_update_notifications", false))
+    }
+    var playStoreDisabled by remember {
+        mutableStateOf(preferences.getBoolean("play_store_disabled", false))
+    }
+    var playStoreHidden by remember {
+        mutableStateOf(preferences.getBoolean("play_store_hidden", false))
+    }
     val owner = remember(devicePolicyManager) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -110,18 +122,6 @@ fun AppCatalogScreen(
                     status = error.localizedMessage ?: if (hebrew) "התקנת APK נכשלה." else "APK installation failed."
                 } finally {
                     busy = false
-                }
-                var autoDisableNewApps by remember {
-                    mutableStateOf(preferences.getBoolean("auto_disable_new_apps", false))
-                }
-                var updateNotifications by remember {
-                    mutableStateOf(preferences.getBoolean("app_update_notifications", false))
-                }
-                var playStoreDisabled by remember {
-                    mutableStateOf(preferences.getBoolean("play_store_disabled", false))
-                }
-                var playStoreHidden by remember {
-                    mutableStateOf(preferences.getBoolean("play_store_hidden", false))
                 }
             }
         }

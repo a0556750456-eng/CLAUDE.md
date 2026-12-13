@@ -211,7 +211,7 @@ private val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
     systemRestriction("nfc", "Block NFC", "חסימת NFC", "Block NFC through Settings and the built-in guard. Hardware APIs do not expose a reliable global NFC switch.", "חוסמת NFC דרך הגדרות והגנה מובנית. Android אינו מספק API גלובלי אמין לכל סוגי החומרה.", "no_nfc"),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
-    Protection("microphone", "Block microphone", "חסימת מיקרופון", "Deny microphone permission for installed apps through Device Owner policy."),
+    Protection("microphone", "Block microphone", "Deny microphone permission for installed apps through Device Owner policy.", "חסימת מיקרופון", "שלילת הרשאת המיקרופון לאפליקציות מותקנות באמצעות מדיניות בעל מכשיר."),
     systemRestriction("auto_rotate", "Lock auto-rotate", "נעילת סיבוב אוטומטי", "Disable automatic screen rotation through system settings.", "משבית סיבוב מסך אוטומטי דרך הגדרות המערכת.", "no_rotate"),
     systemRestriction("airplane", "Lock airplane mode", "נעילת מצב טיסה", "Prevent enabling or changing airplane mode.", "מונעת הפעלה ושינוי של מצב טיסה.", "no_airplane_mode"),
     systemRestriction("bluetooth_sharing", "Block Bluetooth sharing", "חסימת שיתוף Bluetooth", "Prevent sharing files over Bluetooth; other sharing methods may remain available.", "מונעת שיתוף קבצים באמצעות Bluetooth; שיטות שיתוף אחרות עשויות להישאר זמינות.", UserManager.DISALLOW_BLUETOOTH_SHARING),
@@ -219,12 +219,12 @@ private val systemProtections = listOf(
     systemRestriction("mobile_networks", "Lock mobile network settings", "נעילת הגדרות רשת סלולרית", "Prevent configuring mobile networks and APNs.", "מונעת שינוי הגדרות רשת סלולרית ונקודות גישה.", UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS),
     systemRestriction("cell_broadcasts", "Lock emergency alert settings", "נעילת הגדרות התראות חירום", "Prevent changing cell broadcast settings; this does not disable emergency alerts.", "מונעת שינוי הגדרות שידורי חירום; אינה מכבה התראות חירום.", UserManager.DISALLOW_CONFIG_CELL_BROADCASTS),
     systemRestriction("printing", "Block printing", "חסימת הדפסה", "Prevent printing from apps.", "מונעת הדפסה מאפליקציות.", UserManager.DISALLOW_PRINTING),
-    Protection("auto_time", "Lock automatic date and time", "נעילת תאריך ושעה אוטומטיים", "Disable automatic system date/time and timezone updates."),
-    Protection("auto_timezone", "Lock automatic timezone", "נעילת אזור זמן אוטומטי", "Disable automatic timezone updates."),
+    Protection("auto_time", "Lock automatic date and time", "Disable automatic system date/time and timezone updates.", "נעילת תאריך ושעה אוטומטיים", "השבתת עדכונים אוטומטיים של תאריך, שעה ואזור זמן."),
+    Protection("auto_timezone", "Lock automatic timezone", "Disable automatic timezone updates.", "נעילת אזור זמן אוטומטי", "השבתת עדכונים אוטומטיים של אזור הזמן."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
-    Protection("third_party_capture", "Block third-party screen capture", "חסימת לכידה מצד אפליקציות צד שלישי", "Disable screen capture through the same Android capture policy and the Media guard."),
+    Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
     systemRestriction("assist", "Block AI Assist", "חסימת AI Assist", "Prevent assistants and assist actions.", "מונעת הפעלה ושימוש בפעולות סיוע של AI.", "no_assist"),
-    Protection("keyguard", "Disable keyguard", "השבתת מסך נעילה", "Disable the keyguard through Device Owner policy."),
+    Protection("keyguard", "Disable keyguard", "Disable the keyguard through Device Owner policy.", "השבתת מסך נעילה", "השבתת מסך הנעילה באמצעות מדיניות בעל מכשיר."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
     systemRestriction("volume", "Lock volume", "נעילת עוצמת קול", "Mute global volume and prevent adjusting it.", "משתיקה את עוצמת הקול הכללית ומונעת את שינויה.", UserManager.DISALLOW_ADJUST_VOLUME),
@@ -594,8 +594,7 @@ private fun ManulApp(
                         val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
                         if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
                             context.startActivity(
-                                Intent(android.app.role.RoleManager.ACTION_REQUEST_ROLE)
-                                    .putExtra(android.app.role.RoleManager.EXTRA_ROLE_NAME, android.app.role.RoleManager.ROLE_CALL_SCREENING)
+                                roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }

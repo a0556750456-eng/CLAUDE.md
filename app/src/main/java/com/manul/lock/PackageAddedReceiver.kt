@@ -16,7 +16,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val packageName = intent.data?.schemeSpecificPart ?: return
         val preferences = (context.applicationContext as ManulApplication).securePreferences
         if (!preferences.getBoolean("auto_disable_new_apps", false) ||
-            intent.getBooleanExtra(Intent.EXTRA_REPLACEMENT, false) ||
+            intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) ||
             packageName == context.packageName
         ) return
 
