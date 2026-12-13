@@ -67,7 +67,7 @@ fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit) {
     var adminGranted by remember {
         mutableStateOf(
             (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-                .isAdminActive(ComponentName(context, ManulDeviceAdminReceiver::class.java)),
+                .isAdminActive(manulAdminComponent(context)),
         )
     }
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -95,7 +95,7 @@ fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit) {
         vpnGranted = VpnService.prepare(context) == null
         overlayGranted = Settings.canDrawOverlays(context)
         adminGranted = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-            .isAdminActive(ComponentName(context, ManulDeviceAdminReceiver::class.java))
+            .isAdminActive(manulAdminComponent(context))
     }
 
     Column(

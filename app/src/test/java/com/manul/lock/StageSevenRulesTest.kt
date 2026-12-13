@@ -27,10 +27,12 @@ class StageSevenRulesTest {
     }
 
     @Test
-    fun externalVideoEvidenceRequiresRemovableVolumeAndVideoExtension() {
+    fun externalVideoEvidenceRecognizesVisiblePathsAndExtensions() {
         assertTrue(isExternalVideoEvidence("/storage/ABCD-1234/Movies/test.MP4"))
         assertTrue(isExternalVideoEvidence("content://com.android.externalstorage.documents/document/ABCD-1234%3AMovies%2Ffilm.mkv"))
-        assertFalse(isExternalVideoEvidence("/storage/emulated/0/Movies/test.mp4"))
-        assertFalse(isExternalVideoEvidence("/storage/ABCD-1234/picture.jpg"))
+        assertTrue(isExternalVideoEvidence("/storage/emulated/0/Movies/test.mp4"))
+        assertTrue(isExternalVideoEvidence("film.webm"))
+        assertTrue(isExternalVideoEvidence("USB OTG"))
+        assertFalse(isExternalVideoEvidence("Holiday photographs"))
     }
 }

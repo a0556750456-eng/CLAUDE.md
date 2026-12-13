@@ -101,8 +101,17 @@ fun ParentalControlScreen(
     }
     val accessibilityWatchdogWarning =
         (enabledSettings.isNotEmpty() && !settingsServiceEnabled) ||
-            (whatsappFilter && !whatsappServiceEnabled) ||
-            (mediaPackages.isNotEmpty() && !mediaServiceEnabled)
+            ((whatsappFilter ||
+                preferences.getBoolean(ParentalControlPreferences.WHATSAPP_CHANNELS, false) ||
+                preferences.getBoolean(ParentalControlPreferences.WHATSAPP_STATUS, false)) &&
+                !whatsappServiceEnabled) ||
+            ((mediaPackages.isNotEmpty() || listOf(
+                ParentalControlPreferences.WEBVIEW,
+                ParentalControlPreferences.VIDEO,
+                ParentalControlPreferences.EXTERNAL_VIDEO,
+                ParentalControlPreferences.SHORTS,
+                ParentalControlPreferences.REELS,
+            ).any { preferences.getBoolean(it, false) }) && !mediaServiceEnabled)
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { loadParentalApps(context) }

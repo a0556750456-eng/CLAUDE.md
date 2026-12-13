@@ -283,22 +283,35 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private fun guardWhatsApp(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         val channels = whatsappFilterEnabled || channelsEnabled
         val status = whatsappFilterEnabled || statusEnabled
-        val restrictedTabs = if (channels) restrictedWhatsAppTabs else emptyList()
+        val restrictedTabs = buildList {
+            if (channels) addAll(listOf("Updates", "Channels", "עדכונים", "ערוצים"))
+            if (status) addAll(listOf("Status", "סטטוס"))
+        }
 
         val clickedRestrictedTab = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-            eventText(event).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } }
+            (eventText(event).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } } ||
+                event.source?.let { source ->
+                    val id = source.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase()
+                    source.recycle()
+                    (channels && id in setOf("updates_tab", "channels_tab")) ||
+                        (status && id == "status_tab")
+                } == true)
         var selectedRestrictedTab = false
-        var statusViewer = status && event.className?.toString()?.contains("StatusPlayback", true) == true
+        var statusViewer = status && isWhatsAppStatusViewerId(event.className?.toString().orEmpty())
         visitNodes(root) { node ->
             if (
                 !selectedRestrictedTab && (node.isSelected || node.isChecked) &&
-                nodeText(node).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } }
+                (nodeText(node).any { text -> restrictedTabs.any { text.matchesControlLabel(it) } } ||
+                    node.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase().let { id ->
+                        (channels && id in setOf("updates_tab", "channels_tab")) ||
+                            (status && id == "status_tab")
+                    })
             ) {
                 selectedRestrictedTab = true
             }
             val id = node.viewIdResourceName.orEmpty().lowercase()
             if (status && node.isVisibleToUser &&
-                (id.contains("status_playback") || id.contains("status_viewer"))) statusViewer = true
+                (isWhatsAppStatusViewerId(id) || isWhatsAppStatusViewerId(node.className?.toString().orEmpty()))) statusViewer = true
         }
         if (!clickedRestrictedTab && !selectedRestrictedTab && !statusViewer) return
         if (isRecentBlock("whatsapp")) return
@@ -313,18 +326,35 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     private fun guardStageSeven(pkg: String, event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         if (event.eventType !in contentEventTypes || root.packageName?.toString() != pkg) return
-        var web = event.className?.toString()?.contains("CustomTab", true) == true
-        var video = false
+        val eventClass = event.className?.toString().orEmpty()
+        var web = eventClass.contains("CustomTab", true) || eventClass.contains(".cct.", true)
+        var video = eventClass.contains("VideoPlayer", true) || eventClass.contains("VideoPlayback", true)
         var videoSurface = false
         var playbackControl = false
-        var shortForm = false
-        val evidence = mutableListOf<String>()
+        var shortForm = if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            event.source?.let { source ->
+                val id = source.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase()
+                val labels = nodeText(source)
+                source.recycle()
+                (pkg == "com.google.android.youtube" && shortsEnabled &&
+                    (id in setOf("shorts_tab", "shorts_button") ||
+                        labels.any { it.matchesControlLabel("Shorts") })) ||
+                    (pkg == "com.instagram.android" && reelsEnabled &&
+                        (id in setOf("reels_tab", "clips_tab") ||
+                            labels.any { it.matchesControlLabel("Reels") || it.matchesControlLabel("רילס") }))
+            } == true
+        } else {
+            false
+        }
+        val evidence = eventText(event).toMutableList()
+        evidence.add(eventClass)
         visitNodes(root) { node ->
             if (!node.isVisibleToUser) return@visitNodes
             val cls = node.className?.toString().orEmpty()
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val labels = nodeText(node)
-            if (cls == "android.webkit.WebView" || cls.contains("CustomTabs", true)) web = true
+            if (cls == "android.webkit.WebView" || cls.contains("CustomTab", true) ||
+                cls.contains(".cct.", true) || id.contains(":id/cct_")) web = true
             if (cls.contains("VideoView", true) || cls.contains("PlayerView", true) ||
                 cls.contains("VideoPlayer", true) || id.endsWith(":id/exo_player_view")) video = true
             if (cls.contains("SurfaceView", true) || cls.contains("TextureView", true)) {
@@ -747,9 +777,6 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             "force_stop" to listOf("Force stop", "אילוץ עצירה", "כפה עצירה", "כפיית עצירה", "עצירה כפויה"),
             "clear_data" to listOf("Clear data", "Clear storage", "נקה נתונים", "נקה אחסון", "ניקוי נתונים", "מחיקת נתונים"),
             "clear_cache" to listOf("Clear cache", "נקה מטמון", "ניקוי מטמון", "מחיקת מטמון"),
-        )
-        val restrictedWhatsAppTabs = listOf(
-            "Updates", "Status", "Channels", "עדכונים", "סטטוס", "ערוצים",
         )
         val chatsTabLabels = listOf("Chats", "צ'אטים", "שיחות")
     }

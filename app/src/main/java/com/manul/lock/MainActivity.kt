@@ -254,11 +254,11 @@ private val communicationProtections = listOf(
 )
 
 private val stageSevenProtections = listOf(
-    Protection(ParentalControlPreferences.WHATSAPP_CHANNELS, "Block WhatsApp Channels", "Returns from Updates or Channels; requires the WhatsApp accessibility service. Detection is best effort.", "חסימת ערוצים בוואטסאפ", "חזרה מעדכונים או ערוצים; דורש שירות נגישות WhatsApp. הזיהוי אינו מובטח."),
+    Protection(ParentalControlPreferences.WHATSAPP_CHANNELS, "Block WhatsApp Channels", "Returns from Updates or Channels, also preventing access to Status through Updates. The older combined rule remains independent.", "חסימת ערוצים בוואטסאפ", "חזרה מעדכונים או ערוצים; מונעת גם גישה לסטטוסים דרך עדכונים. כלל WhatsApp המשולב הישן פועל בנפרד."),
     Protection(ParentalControlPreferences.WHATSAPP_STATUS, "Block WhatsApp Statuses", "Returns from recognized status viewers; requires the WhatsApp accessibility service. Detection is best effort.", "חסימת סטטוסים בוואטסאפ", "חזרה מצפייה בסטטוס מזוהה; דורש שירות נגישות WhatsApp. הזיהוי אינו מובטח."),
     Protection(ParentalControlPreferences.WEBVIEW, "Block in-app browsers (WebView)", "Closes recognized WebViews and custom tabs outside Manul; requires media accessibility. Detection is best effort.", "חסימת דפדפנים פנימיים (WebView)", "סוגר דפדפנים פנימיים מזוהים מחוץ למנעול; דורש שירות נגישות מדיה. הזיהוי אינו מובטח."),
     Protection(ParentalControlPreferences.VIDEO, "Block general video playback", "Closes recognized video players; requires media accessibility. Some players do not expose playback.", "חסימת ניגון וידאו כללית", "סוגר נגני וידאו מזוהים; דורש שירות נגישות מדיה. לא כל הנגנים חושפים את הניגון."),
-    Protection(ParentalControlPreferences.EXTERNAL_VIDEO, "Block external storage video playback", "Closes recognized players only when the exposed file path identifies removable storage; many apps hide the source.", "חסימת הפעלת וידאו מאחסון חיצוני", "סוגר נגן מזוהה רק כשנתיב הגלוי מזהה אחסון נשלף; אפליקציות רבות מסתירות את המקור."),
+    Protection(ParentalControlPreferences.EXTERNAL_VIDEO, "Block external storage video playback", "Closes recognized players when visible text suggests storage or a video file; this can include internal files.", "חסימת הפעלת וידאו מאחסון חיצוני", "סוגר נגן מזוהה כשהטקסט מצביע על אחסון או קובץ וידאו; עשוי לכלול קבצים פנימיים."),
     Protection(ParentalControlPreferences.SHORTS, "Block YouTube Shorts", "Closes recognized Shorts screens; app updates may affect detection.", "חסימת YouTube Shorts", "סוגר מסכי Shorts מזוהים; עדכוני האפליקציה עלולים להשפיע על הזיהוי."),
     Protection(ParentalControlPreferences.REELS, "Block Instagram Reels", "Closes recognized Reels screens; app updates may affect detection.", "חסימת Instagram Reels", "סוגר מסכי Reels מזוהים; עדכוני האפליקציה עלולים להשפיע על הזיהוי."),
 )
@@ -336,7 +336,7 @@ class MainActivity : ComponentActivity() {
                 app = app,
                 preferences = preferences,
                 devicePolicyManager = dpm,
-                adminComponent = ComponentName(this, ManulDeviceAdminReceiver::class.java),
+                initialAdminComponent = manulAdminComponent(this),
             )
         }
     }
@@ -366,9 +366,10 @@ private fun ManulApp(
     app: ManulApplication,
     preferences: android.content.SharedPreferences,
     devicePolicyManager: DevicePolicyManager,
-    adminComponent: ComponentName,
+    initialAdminComponent: ComponentName,
 ) {
     val context = LocalContext.current
+    var adminComponent by remember { mutableStateOf(initialAdminComponent) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
@@ -476,6 +477,18 @@ private fun ManulApp(
 
     fun applyProtection(protection: Protection, enabled: Boolean) {
         if (protection in stageSevenProtections) {
+            val whatsappRule = protection.id == ParentalControlPreferences.WHATSAPP_CHANNELS ||
+                protection.id == ParentalControlPreferences.WHATSAPP_STATUS
+            val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
+                else MediaAndKeywordAccessibilityService::class.java
+            if (enabled && !isAccessibilityServiceEnabled(context, requiredService)) {
+                categoryProtectionError = if (hebrew) {
+                    "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
+                } else {
+                    "Enable the corresponding Accessibility service before using this guard."
+                }
+                return
+            }
             preferences.edit().putBoolean(protection.id, enabled).apply()
             protectionStates = protectionStates + (protection.id to enabled)
             categoryProtectionError = null
@@ -810,6 +823,7 @@ private fun ManulApp(
     DisposableEffect(lifecycleOwner, protectionConsent, accountCount, hebrew) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                adminComponent = manulAdminComponent(context)
                 refreshAccounts()
                 applySelfProtection()
                 refreshProtections()
@@ -1527,7 +1541,7 @@ private fun protectionIsActive(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 devicePolicyManager.isDeviceOwnerApp(context.packageName)
             ) {
-                val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
+                val admin = manulAdminComponent(context)
                 try {
                     val policy = devicePolicyManager.getFactoryResetProtectionPolicy(admin)
                     policy?.isFactoryResetProtectionEnabled == true
@@ -1569,7 +1583,7 @@ private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: 
     val preferences = (context.applicationContext as ManulApplication).securePreferences
     if (preferences.contains("mobile_networks")) return preferences.getBoolean("mobile_networks", false)
     if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return false
-    val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
+    val admin = manulAdminComponent(context)
     return devicePolicyManager.getUserRestrictions(admin).getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false)
 }
 
@@ -2523,7 +2537,7 @@ private fun OnboardingScreen(
             clipboard.setPrimaryClip(
                 ClipData.newPlainText(
                     strings.copyUsbAdbCommand,
-                    "adb shell dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver",
+                    "adb shell dpm set-device-owner com.manul.lock/.admin.ManulDeviceAdminReceiver",
                 ),
             )
             adbCommandCopied = true
@@ -3215,7 +3229,7 @@ private object EnglishStrings : UiStrings {
     override val openWirelessSettings = "Open Wireless debugging settings"
     override val pairingCodePrompt = "Enter the 6-digit pairing code"
     override val legacyAdbTitle = "Set up using a computer / USB cable (Android 8–10)"
-    override val legacyAdbGuide = "Enable USB debugging, connect this device to a computer with Android Platform Tools, then run the copied command. Remove all Google accounts first; setting Device Owner is a factory-reset-level change."
+    override val legacyAdbGuide = "With Manul already installed, enable USB debugging and connect the device. On the computer, open cmd inside the Android Platform Tools (ADB) folder, then run the copied command. Remove all Google accounts first; setting Device Owner is a factory-reset-level change."
     override val copyUsbAdbCommand = "Copy USB ADB command"
     override val adbCommandCopied = "ADB command copied."
     override val deviceIp = "Device IP address"
@@ -3373,7 +3387,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val openWirelessSettings = "פתיחת הגדרות ניפוי אלחוטי"
     override val pairingCodePrompt = "הזן קוד צימוד בן 6 ספרות"
     override val legacyAdbTitle = "הפעלה דרך מחשב / כבל USB (אנדרואיד 8–10)"
-    override val legacyAdbGuide = "הפעילו ניפוי USB, חברו את המכשיר למחשב עם Android Platform Tools והפעילו את הפקודה שהועתקה. הסירו תחילה את כל חשבונות Google; הגדרת בעל מכשיר היא שינוי שמחייב איפוס להגדרות היצרן כדי לבטל."
+    override val legacyAdbGuide = "כאשר מנעול כבר מותקן, הפעילו ניפוי USB וחברו את המכשיר למחשב. פתחו cmd בתוך תיקיית ADB (Android Platform Tools) במחשב והפעילו את הפקודה שהועתקה. הסירו תחילה את כל חשבונות Google; הגדרת בעל מכשיר היא שינוי שמחייב איפוס להגדרות היצרן כדי לבטל."
     override val copyUsbAdbCommand = "העתקת פקודת ADB דרך USB"
     override val adbCommandCopied = "פקודת ADB הועתקה."
     override val deviceIp = "כתובת IP של המכשיר"

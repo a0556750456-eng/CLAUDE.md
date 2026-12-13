@@ -4,11 +4,16 @@ import java.net.IDN
 import java.net.URI
 import java.util.Locale
 
-internal fun isExternalVideoEvidence(text: String): Boolean {
-    val video = Regex("""(?i)\.(mp4|mkv|avi|mov|webm|3gp)(?:[?#\s]|$)""").containsMatchIn(text)
-    val removable = Regex("""(?i)(/storage/[0-9a-f]{4}-[0-9a-f]{4}/|/mnt/media_rw/|content://com\.android\.externalstorage\.documents/[^ ]*?(?:[0-9a-f]{4}-[0-9a-f]{4})(?:%3a|:))""")
-        .containsMatchIn(text)
-    return video && removable
+private val externalVideoEvidence = Regex(
+    """(?i)(/storage/|/mnt/media_rw/|sdcard|usb|otg|external|\.(mp4|mkv|avi|mov|webm|3gp)(?:[?#\s]|$))""",
+)
+
+internal fun isExternalVideoEvidence(text: String): Boolean = externalVideoEvidence.containsMatchIn(text)
+
+internal fun isWhatsAppStatusViewerId(identifier: String): Boolean {
+    val normalized = identifier.lowercase(Locale.ROOT)
+    return "status" in normalized &&
+        ("playback" in normalized || "viewer" in normalized || "playactivity" in normalized)
 }
 
 internal fun normalizeBrowserSite(input: String): String? {

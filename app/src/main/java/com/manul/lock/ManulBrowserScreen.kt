@@ -11,10 +11,13 @@ import android.widget.Toast
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
@@ -75,70 +80,109 @@ fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
     val sites = remember { preferences.getStringSet(BROWSER_SITES, emptySet()).orEmpty().toSet() }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var blocked by remember { mutableStateOf(false) }
+    var blockedPage by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         onDispose { webView?.stopLoading(); webView?.destroy(); webView = null }
     }
-    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Button(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) { Text(if (hebrew) "חזרה להגדרות" else "Back to settings") }
-        Text(if (hebrew) "HTTPS בלבד; JavaScript כבוי ולכן אתרים מסוימים לא יעבדו. הסינון כמיטב יכולת WebView ואינו חומת אש מובטחת." else "HTTPS only; JavaScript is disabled so some sites will not work. Filtering is best effort and not a guaranteed firewall.", style = MaterialTheme.typography.bodySmall)
-        if (blocked) Text(if (hebrew) "הכתובת או משאב באתר חסומים" else "The address or a site resource was blocked", color = MaterialTheme.colorScheme.error)
-        if (sites.isEmpty()) Text(if (hebrew) "אין אתרים מאושרים. הוסיפו אתר בהגדרות." else "No approved sites. Add one in settings.")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            sites.sorted().forEach { site ->
-                val openSite = { blocked = false; webView?.loadUrl(site); Unit }
-                OutlinedButton(onClick = openSite, modifier = Modifier.controllerActivation(openSite).focusRing().focusable()) { Text(site) }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.5f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) { Text(if (hebrew) "חזרה להגדרות" else "Back to settings") }
+                Text(if (hebrew) "HTTPS בלבד; JavaScript כבוי ולכן אתרים מסוימים לא יעבדו. הסינון כמיטב יכולת WebView ואינו חומת אש מובטחת." else "HTTPS only; JavaScript is disabled so some sites will not work. Filtering is best effort and not a guaranteed firewall.", style = MaterialTheme.typography.bodySmall)
+                if (blocked) Text(if (hebrew) "הכתובת או משאב באתר חסומים" else "The address or a site resource was blocked", color = MaterialTheme.colorScheme.error)
+                if (sites.isEmpty()) Text(if (hebrew) "אין אתרים מאושרים. הוסיפו אתר בהגדרות." else "No approved sites. Add one in settings.")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    sites.sorted().forEach { site ->
+                        val openSite = {
+                            if (isBrowserUrlAllowed(site, sites)) {
+                                blocked = false
+                                blockedPage = false
+                                webView?.loadUrl(site)
+                            } else {
+                                blocked = true
+                                blockedPage = true
+                            }
+                            Unit
+                        }
+                        OutlinedButton(onClick = openSite, modifier = Modifier.controllerActivation(openSite).focusRing().focusable()) { Text(site) }
+                    }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val back = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoBack() }?.goBack(); Unit }
+                    val forward = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoForward() }?.goForward(); Unit }
+                    val refresh = { blocked = false; blockedPage = false; webView?.reload(); Unit }
+                    OutlinedButton(onClick = back, modifier = Modifier.controllerActivation(back).focusRing().focusable()) { Text(if (hebrew) "אחורה" else "Back") }
+                    OutlinedButton(onClick = forward, modifier = Modifier.controllerActivation(forward).focusRing().focusable()) { Text(if (hebrew) "קדימה" else "Forward") }
+                    OutlinedButton(onClick = refresh, modifier = Modifier.controllerActivation(refresh).focusRing().focusable()) { Text(if (hebrew) "רענון" else "Refresh") }
+                }
+            }
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize().focusRing().focusable(),
+                    factory = { context ->
+                        WebView(context).apply {
+                            settings.javaScriptEnabled = false
+                            settings.domStorageEnabled = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.setGeolocationEnabled(false)
+                            settings.setSupportMultipleWindows(false)
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            setDownloadListener { _, _, _, _, _ ->
+                                Toast.makeText(context, if (hebrew) "הורדות חסומות" else "Downloads are blocked", Toast.LENGTH_SHORT).show()
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    val denied = !isBrowserUrlAllowed(request.url.toString(), sites)
+                                    if (denied) {
+                                        blocked = true
+                                        if (request.isForMainFrame) blockedPage = true
+                                    }
+                                    return denied
+                                }
+                                @Suppress("DEPRECATION")
+                                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                                    val denied = !isBrowserUrlAllowed(url, sites)
+                                    if (denied) { blocked = true; blockedPage = true }
+                                    return denied
+                                }
+                                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                    if (!isBrowserUrlAllowed(url, sites)) {
+                                        view.stopLoading()
+                                        blocked = true
+                                        blockedPage = true
+                                    }
+                                }
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                    if (isBrowserUrlAllowed(request.url.toString(), sites)) return null
+                                    view.post {
+                                        blocked = true
+                                        if (request.isForMainFrame) blockedPage = true
+                                    }
+                                    return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                }
+                            }
+                            webView = this
+                        }
+                    },
+                )
+                if (blockedPage) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(24.dp)) {
+                            Text(
+                                if (hebrew) "הכתובת חסומה — האתר אינו ברשימת האתרים המותרים" else
+                                    "Address blocked — the site is not on the allowlist",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                        }
+                    }
+                }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val back = { webView?.takeIf { it.canGoBack() }?.goBack(); Unit }
-            val forward = { webView?.takeIf { it.canGoForward() }?.goForward(); Unit }
-            val refresh = { webView?.reload(); Unit }
-            OutlinedButton(onClick = back, modifier = Modifier.controllerActivation(back).focusRing().focusable()) { Text(if (hebrew) "אחורה" else "Back") }
-            OutlinedButton(onClick = forward, modifier = Modifier.controllerActivation(forward).focusRing().focusable()) { Text(if (hebrew) "קדימה" else "Forward") }
-            OutlinedButton(onClick = refresh, modifier = Modifier.controllerActivation(refresh).focusRing().focusable()) { Text(if (hebrew) "רענון" else "Refresh") }
-        }
-        AndroidView(
-            modifier = Modifier.fillMaxWidth().weight(1f).focusable(),
-            factory = { context ->
-                WebView(context).apply {
-                    settings.javaScriptEnabled = false
-                    settings.domStorageEnabled = false
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.setGeolocationEnabled(false)
-                    settings.setSupportMultipleWindows(false)
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setDownloadListener { _, _, _, _, _ ->
-                        Toast.makeText(context, if (hebrew) "הורדות חסומות" else "Downloads are blocked", Toast.LENGTH_SHORT).show()
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            val denied = !isBrowserUrlAllowed(request.url.toString(), sites)
-                            if (denied) blocked = true
-                            return denied
-                        }
-                        @Suppress("DEPRECATION")
-                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                            val denied = !isBrowserUrlAllowed(url, sites)
-                            if (denied) blocked = true
-                            return denied
-                        }
-                        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                            if (!isBrowserUrlAllowed(url, sites)) {
-                                view.stopLoading()
-                                blocked = true
-                            }
-                        }
-                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                            if (isBrowserUrlAllowed(request.url.toString(), sites)) return null
-                            view.post { blocked = true }
-                            return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        }
-                    }
-                    webView = this
-                }
-            },
-        )
     }
 }

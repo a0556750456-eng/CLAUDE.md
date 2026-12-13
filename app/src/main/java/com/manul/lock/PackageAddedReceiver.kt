@@ -2,7 +2,6 @@ package com.manul.lock
 
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -25,7 +24,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
 
         if (isEssentialPackage(context, packageName)) return
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = ComponentName(context, ManulDeviceAdminReceiver::class.java)
+        val admin = manulAdminComponent(context)
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
         try {
             val rejected = dpm.setPackagesSuspended(

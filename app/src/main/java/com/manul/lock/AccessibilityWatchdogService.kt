@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -106,7 +105,7 @@ class AccessibilityWatchdogService : Service() {
                     updateNotification("שירותי הנגישות הנדרשים זמינים")
                     return@withLock
                 }
-                val admin = ComponentName(this@AccessibilityWatchdogService, ManulDeviceAdminReceiver::class.java)
+                val admin = manulAdminComponent(this@AccessibilityWatchdogService)
                 val targets = preferences.getStringSet(TARGETS, emptySet()).orEmpty().toSet()
                 var suspended = 0
                 var failed = 0
