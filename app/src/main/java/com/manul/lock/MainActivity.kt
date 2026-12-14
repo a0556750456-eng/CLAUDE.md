@@ -402,6 +402,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         visibleActivities.remove(this)
         super.onStop()
+        if (!isChangingConfigurations &&
+            (application as ManulApplication).securePreferences.getBoolean("auto_close_ui", false)
+        ) {
+            finishAndRemoveTask()
+        }
     }
 
     override fun onDestroy() {
@@ -1133,6 +1138,7 @@ private fun ManulApp(
             screen == "manul_browser" -> screen = "category"
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
+            screen == "device_health" -> screen = "preferences"
             screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
@@ -1182,6 +1188,7 @@ private fun ManulApp(
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
+                            screen == "device_health" -> screen = "preferences"
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
                             screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
                             screen == "category" -> {
@@ -1271,6 +1278,7 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
+                    onDeviceHealth = { screen = "device_health" },
                     onControlsOnRight = {
                         controlsOnRight = it
                         preferences.edit().putBoolean("controls_on_right", it).apply()
@@ -1293,6 +1301,13 @@ private fun ManulApp(
                         applySelfProtection()
                     },
                     onBack = { screen = "home" },
+                )
+
+                "device_health" -> DeviceHealthScreen(
+                    app = app,
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    onBack = { screen = "preferences" },
                 )
 
                 "logs" -> {
@@ -2472,6 +2487,7 @@ private fun PreferencesScreen(
     controlsOnRight: Boolean,
     protectionConsent: Boolean,
     protectionError: String?,
+    onDeviceHealth: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
@@ -2482,11 +2498,23 @@ private fun PreferencesScreen(
     val context = LocalContext.current
     val preferences = (context.applicationContext as ManulApplication).securePreferences
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
+    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
     PageShell(strings.preferences, strings.back, onBack) {
+        ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
         ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
         ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
+        ToggleRow(
+            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה — חיסכון מקסימלי בסוללה" else "Automatically close the Manul interface on exit — maximum battery savings",
+            if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
+            autoCloseUi,
+            checkboxMode,
+            controlsOnRight,
+        ) {
+            autoCloseUi = it
+            preferences.edit().putBoolean("auto_close_ui", it).apply()
+        }
         ToggleRow(
             if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
             if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
@@ -2510,6 +2538,75 @@ private fun PreferencesScreen(
             Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
         Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun DeviceHealthScreen(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var revision by remember { mutableStateOf(0) }
+    val dnsLogFlow = remember(app) { app.database.dnsTrafficLogDao().observeRecent() }
+    val recentDns by dnsLogFlow.collectAsState(initial = emptyList())
+    val checks = remember(revision, hebrew) {
+        fun state(enabled: Boolean): String =
+            if (enabled) (if (hebrew) "כן" else "Yes") else (if (hebrew) "לא" else "No")
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        listOf(
+            (if (hebrew) "בעל מכשיר" else "Device Owner") to state(dpm.isDeviceOwnerApp(context.packageName)),
+            (if (hebrew) "נגישות הגדרות ומסך" else "Settings and screen accessibility enabled") to
+                state(isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)),
+            (if (hebrew) "נגישות WhatsApp" else "WhatsApp accessibility enabled") to
+                state(isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)),
+            (if (hebrew) "נגישות מדיה ומילות מפתח" else "Media and keyword accessibility enabled") to
+                state(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
+            (if (hebrew) "אישור VPN" else "VPN permission granted") to state(android.net.VpnService.prepare(context) == null),
+            (if (hebrew) "סינון DNS מוגדר כפועל" else "DNS filtering configured on") to
+                state(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)),
+            (if (hebrew) "פטור ממיטוב סוללה" else "Battery optimization exemption") to
+                state(power.isIgnoringBatteryOptimizations(context.packageName)),
+            (if (hebrew) "הודעה לאחר אתחול" else "Boot message") to state(preferences.getBoolean("boot_message", false)),
+            (if (hebrew) "צד הפקדים" else "Control side") to
+                if (preferences.getBoolean("controls_on_right", true)) {
+                    if (hebrew) "ימין" else "Right"
+                } else {
+                    if (hebrew) "שמאל" else "Left"
+                },
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) revision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    PageShell(if (hebrew) "תקינות המכשיר" else "Device health", if (hebrew) "חזרה" else "Back", onBack) {
+        checks.forEach { (name, value) ->
+            Text("$name: $value")
+        }
+        Text(
+            if (hebrew) "אישור VPN והגדרות אינם מעידים שהשירות פועל. נגישות מציגה הגדרות מופעלות, לא תקינות בפועל." else
+                "VPN permission and settings do not prove the service is running. Accessibility indicates enabled settings, not service health.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            if (hebrew) "יומן DNS: עד 100 הרשומות האחרונות" else "DNS log: up to the 100 most recent entries",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text("${if (hebrew) "רשומות" else "Entries"}: ${recentDns.size}")
+        Text("${if (hebrew) "חסומות" else "Blocked"}: ${recentDns.count { it.action == "חסום" }}")
+        Text("${if (hebrew) "מותרות" else "Allowed"}: ${recentDns.count { it.action == "מותר" }}")
+        Text("${if (hebrew) "נוטרו" else "Monitored"}: ${recentDns.count { it.action == "נוטר" }}")
+        ManulButton(if (hebrew) "רענון" else "Refresh", onClick = { revision++ })
     }
 }
 

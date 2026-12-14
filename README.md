@@ -1,6 +1,6 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Version `1.1.2` (version code 31) provides a Hebrew-first RTL Compose interface, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed event and DNS logs, a NetFree certificate manager, DNS-only content filtering, and a phone-to-phone ADB provisioner.
+Manul is an Android device-management app. Version `1.1.3` (version code 32) provides a Hebrew-first RTL Compose interface, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed event and DNS logs, a NetFree certificate manager, DNS-only content filtering, and a phone-to-phone ADB provisioner.
 
 Parental Controls require explicitly enabling the relevant Manul Accessibility service(s) in Android Settings. Settings/System UI, WhatsApp, and Media/Keyword rules use separate services; the media service narrows its package scope to selected apps unless the offline keyword rule is enabled. All restriction rules start OFF. Parents can choose App Info actions to block per app, redirect WhatsApp and WhatsApp Business Updates/Status/Channels to Chats, and block WebViews or full-screen video in selected apps. App Info blocking recognizes Hebrew/English labels and resource IDs across Settings/package-installer screens. Accessibility events are evaluated on-device only; content is not logged or transmitted.
 
@@ -13,6 +13,10 @@ The app catalog and parental controls provide launcher, installed-user, system, 
 The factory-reset QR screen creates an Android Enterprise managed-device provisioning QR using the published APK and its SHA-256 package checksum. Scan it from Android Setup Wizard on an eligible new or reset device with internet access. This Device Owner provisioning is separate from quick permissions and is subject to Android's setup requirements and user consent.
 
 Switches and Hebrew/RTL are the defaults. The Info sheet provides language, update-channel, checkbox, and physical control-alignment settings. Dark mode uses explicit light text colors across the app.
+
+The optional automatic UI close setting is OFF by default. When enabled, stopping the main activity removes its task from Recents, including when opening another app or an Android settings screen; it does not stop Manul's background services or guarantee zero memory or battery usage.
+
+Device health in Preferences displays Device Owner and enabled Accessibility settings, VPN permission and DNS filter configuration, battery optimization exemption, boot message, and control alignment. Its DNS figures cover only the most recent 100 retained log entries. These indicators do not verify that Accessibility or VPN services are running or enforcing rules.
 
 ## Build
 
@@ -34,6 +38,8 @@ Run (with the signing properties configured above):
 The signed APK is written to `app/build/outputs/apk/release/app-release.apk`. Download published builds from this repository's GitHub Releases; CI stages its artifact separately as `builds/app-release.apk`. An old APK formerly checked into that path was v0.1.1, not the current release.
 
 GitHub Actions verifies v1/v2 signatures, APK alignment and uncompressed aligned resources, checks that the APK is at least 3 MB, and installs the staged artifact on API 30 and 33 emulators before publication. It uploads the APK with a URL-safe SHA-256 checksum. GitHub Actions uses repository secrets `MANUL_STORE_BASE64` (base64-encoded keystore), `MANUL_STORE_PASSWORD`, `MANUL_KEY_ALIAS`, and `MANUL_KEY_PASSWORD` when all four are available. If any are missing, CI generates a temporary JKS automatically so the build and testing artifact are still produced; never commit a keystore or passwords. Non-secret builds use an ephemeral key and cannot be used for in-place updates.
+
+The release workflow derives the `v`-prefixed tag and title from the single literal numeric `x.y.z` versionName in `app/build.gradle.kts`. It will not replace an existing release.
 
 The in-app updater reads stable and prerelease releases from this repository's GitHub Releases API, including the App Center screen. Android verifies that an installed update is signed with the same signing identity; Device Owner can request installation without user confirmation on supported Android versions. Without Device Owner, the Android installer requires user interaction. The global update-disable option also blocks manual checks.
 

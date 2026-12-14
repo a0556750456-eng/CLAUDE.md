@@ -164,22 +164,34 @@ jobs:
             echo "Release publishing requires the persistent MANUL signing secrets." >&2
             exit 1
           fi
+      - uses: actions/checkout@v5
+      - name: Read app version
+        id: app-version
+        shell: bash
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+          python3 .github/scripts/read_app_version.py app/build.gradle.kts >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: app-release-signed
           path: release
-      - name: Publish v1.1.0
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.app-version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.app-version.outputs.version_code }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v1.1.0 already exists; refusing to replace it."
+          tag="v$APP_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v1.1.0 release/app-release.apk release/app-release.apk.sha256 \
+          # A pre-existing tag must not silently redirect this release to another commit.
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Manul v1.1.0" \
-            --notes "Manul v1.1.0 (versionCode 30) adds DNS-only content filtering, per-app DNS modes, SafeSearch rewriting, Room DNS traffic history, list refresh, and optional Always-on/NetFree/hotspot policies. The VPN does not block raw TCP, direct-IP access, DoH/DoT, or QUIC outside its UDP/53 route. NetFree status uses unauthenticated HTTP and is not cryptographic network verification. API 30/33 emulator checks verify installation and startup, not DNS interception or Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+            --verify-tag \
+            --title "Manul $tag" \
+            --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
