@@ -22,10 +22,11 @@ internal object ManulHomeLauncher {
     const val SINGLE_KIOSK_TARGET = "stage9_single_kiosk_target"
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
     const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
-    private const val STRICT_KIOSK = "stage9_strict_kiosk"
+    const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
 
+    @Synchronized
     fun setMode(
         context: Context,
         preferences: SharedPreferences,
@@ -40,6 +41,7 @@ internal object ManulHomeLauncher {
         }
         val editor = preferences.edit()
         if (enabled) {
+            editor.putBoolean(HOME_EXIT_OVERRIDE, false)
             listOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)
                 .forEach { editor.putBoolean(it, it == key) }
         } else {
@@ -58,6 +60,31 @@ internal object ManulHomeLauncher {
             }
             context.startActivity(stockHomeIntent())
         }
+    }
+
+    @Synchronized
+    fun exitAll(context: Context, preferences: SharedPreferences) {
+        check(preferences.edit()
+            .putBoolean(SINGLE_KIOSK_ACTIVE, false)
+            .putBoolean(MULTI_KIOSK_ACTIVE, false)
+            .putBoolean(CONSOLE_ENABLED, false)
+            .putBoolean("stage9_auto_relaunch_kiosk", false)
+            .putBoolean("stage9_strict_kiosk", false)
+            .putBoolean(HOME_EXIT_OVERRIDE, true)
+            .remove(SCHEDULED_HOME_MODE)
+            .commit()) { "Could not disable Manul Home modes." }
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        if (context is Activity && manager.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) {
+            try {
+                context.stopLockTask()
+            } catch (failure: SecurityException) {
+                android.util.Log.e("ManulHome", "Could not stop legacy lock task", failure)
+            } catch (failure: IllegalStateException) {
+                android.util.Log.w("ManulHome", "Legacy lock task was already stopped", failure)
+            }
+        }
+        reconcile(context, preferences)
+        context.startActivity(stockHomeIntent())
     }
 
     private fun homeFilter() = IntentFilter(Intent.ACTION_MAIN).apply {
@@ -107,9 +134,7 @@ internal object ManulHomeLauncher {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
             val admin = manulAdminComponent(context)
-            if (active && preferences.getBoolean(STRICT_KIOSK, false)) {
-                dpm.setLockTaskPackages(admin, allowedLockTaskPackages(context, preferences))
-            } else if (!active) {
+            if (dpm.getLockTaskPackages(admin).isNotEmpty()) {
                 dpm.setLockTaskPackages(admin, emptyArray())
             }
         }
@@ -167,19 +192,9 @@ internal object ManulHomeLauncher {
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    private fun allowedLockTaskPackages(
-        context: Context,
-        preferences: SharedPreferences,
-    ): Array<String> {
-        val allowed = mutableSetOf(context.packageName)
-        preferences.getString(SINGLE_KIOSK_TARGET, null)
-            ?.takeIf(String::isNotBlank)
-            ?.let(allowed::add)
-        preferences.getStringSet("stage9_multi_apps", emptySet())
-            ?.let(allowed::addAll)
-        return allowed.toTypedArray()
-    }
-
     internal fun homeModeActive(single: Boolean, multi: Boolean, console: Boolean, scheduled: String?): Boolean =
         single || multi || console || scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
+
+    internal fun scheduledHomeAfterExit(scheduled: String?, exitOverride: Boolean): String? =
+        if (exitOverride && scheduled != null && scheduled != "NORMAL") null else scheduled
 }

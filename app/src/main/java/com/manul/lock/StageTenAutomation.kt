@@ -157,14 +157,25 @@ internal object StageTenAutomation {
             ?: activeZones.asSequence().mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }.firstOrNull()
             ?: activeZones.asSequence().mapNotNull { it.presetId?.let { id -> presetById[id]?.homeMode } }.firstOrNull()
             ?: manualPresetHome
-        val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
-        val newHome = chosenHome?.name
-        if (oldHome != newHome) {
-            check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {
-                "Could not save scheduled Home mode."
+        synchronized(ManulHomeLauncher) {
+            val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+            val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
+            val scheduledMode = chosenHome?.name
+            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(scheduledMode, exitingHome)
+            if (exitingHome && (scheduledMode == null || scheduledMode == "NORMAL")) {
+                check(preferences.edit().putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false).commit()) {
+                    "Could not clear the Home exit override."
+                }
             }
-            val active = ManulHomeLauncher.reconcile(app, preferences)
-            app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent())
+            if (oldHome != newHome) {
+                check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {
+                    "Could not save scheduled Home mode."
+                }
+                val active = ManulHomeLauncher.reconcile(app, preferences)
+                if (!MainActivity.settingsVisible) {
+                    app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent())
+                }
+            }
         }
         return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, holidayNext).minOrNull()
     }

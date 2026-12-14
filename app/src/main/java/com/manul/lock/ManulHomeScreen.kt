@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -112,7 +114,7 @@ internal fun ManulHomeScreen(
 
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black)
+        Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
             .onPreviewKeyEvent { event ->
                 if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE
@@ -399,12 +401,24 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
                     Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
                 }
-                IconButton(onClick = { onRadio("wifi") }, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("Wi-Fi", style = MaterialTheme.typography.labelSmall) }
-                IconButton(onClick = { onRadio("bluetooth") }, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("BT") }
-                IconButton(onClick = onShade, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("⚙") }
+                HomeHudButton("Wi-Fi") { onRadio("wifi") }
+                HomeHudButton("BT") { onRadio("bluetooth") }
+                HomeHudButton("⚙", onShade)
             }
             Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+@Composable
+private fun HomeHudButton(label: String, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.padding(start = 4.dp).size(40.dp)
+            .background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
+            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp)).stageNineFocusRing(),
+    ) {
+        Text(label, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelSmall)
     }
 }
 

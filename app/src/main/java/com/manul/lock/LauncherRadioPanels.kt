@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -20,6 +21,7 @@ import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +63,26 @@ private val PanelColor = Color(0xFF0E141F)
 private fun Context.hasPermission(permission: String) =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
+private fun openNetworkPanel(context: Context, onError: (String) -> Unit) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        onError("Android's floating network panel is unavailable on this version.")
+        return
+    }
+    try {
+        context.startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (failure: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (fallback: ActivityNotFoundException) {
+            onError(fallback.localizedMessage ?: "The floating network panel is unavailable.")
+        } catch (fallback: SecurityException) {
+            onError(fallback.localizedMessage ?: "The network panel was denied.")
+        }
+    } catch (failure: SecurityException) {
+        onError(failure.localizedMessage ?: "The network panel was denied.")
+    }
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolean, onClose: () -> Unit) {
@@ -74,6 +96,11 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         revision++
         if (!granted) message = if (hebrew) "נדרשת הרשאת מיקום לסריקת רשתות." else "Location permission is required for Wi-Fi scans."
+    }
+    LaunchedEffect(Unit) {
+        if (!context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            requestPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
     }
     fun scan() {
         if (!context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
@@ -119,6 +146,9 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
         title = { Text(if (hebrew) "רשתות Wi-Fi" else "Wi-Fi networks") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { openNetworkPanel(context) { message = it } }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (hebrew) "פתח חלונית רשת צפה" else "Open floating network panel")
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
                     Switch(checked = enabled, onCheckedChange = { desired ->
@@ -306,6 +336,11 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
         revision++
         if (result.values.any { !it }) message = if (hebrew) "נדרשות הרשאות Bluetooth ומיקום." else "Bluetooth and location permissions are required."
     }
+    LaunchedEffect(Unit) {
+        val requested = (permissions.toList() + Manifest.permission.ACCESS_FINE_LOCATION)
+            .distinct().filterNot(context::hasPermission).toTypedArray()
+        if (requested.isNotEmpty()) requestPermissions.launch(requested)
+    }
     DisposableEffect(context, hasPermission) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -382,6 +417,9 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
         title = { Text(if (hebrew) "מכשירי Bluetooth" else "Bluetooth devices") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { openNetworkPanel(context) { message = it } }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (hebrew) "פתח חלונית רשת צפה" else "Open floating network panel")
+                }
                 if (adapter == null) {
                     Text(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
                 } else {

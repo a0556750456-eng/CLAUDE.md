@@ -53,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -106,7 +107,6 @@ private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
 private const val GLOBAL_LANDSCAPE = "stage9_global_landscape"
 private const val TV_TILES = "stage9_tv_tiles"
 private const val NOTCH_SPACER = "stage9_notch_spacer"
-private const val STRICT_KIOSK = "stage9_strict_kiosk"
 private const val ALLOW_POWER_OFF = "stage9_allow_power_off"
 private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
 private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
@@ -244,7 +244,7 @@ internal fun StageNineScreen(
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (externalAppWasOpened && preferences.getBoolean(AUTO_RELAUNCH_KIOSK, false)) {
+                    if (homeLauncher && externalAppWasOpened && preferences.getBoolean(AUTO_RELAUNCH_KIOSK, false)) {
                         externalAppWasOpened = false
                         val isApprovedKioskTarget = page != "multi_home" || selectedPackage in multiApps
                         if (selectedPackage.isNotBlank() && isApprovedKioskTarget) {
@@ -681,12 +681,7 @@ internal fun StageNineScreen(
                         },
                         onOpenKiosk = {
                             try {
-                                val owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
-                                if (preferences.getBoolean(STRICT_KIOSK, false) && !owner) {
-                                    error = strings.ownerRequired
-                                } else {
-                                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
-                                }
+                                ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
                             } catch (security: SecurityException) {
                                 error = strings.policyFailed(security.localizedMessage.orEmpty())
                             } catch (failure: IllegalStateException) {
@@ -830,6 +825,7 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        ExitKioskButton(context, preferences, hebrew)
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
@@ -1152,10 +1148,14 @@ internal fun ConsoleHud(
         ) { Text(strings.linkedAccount) }
         TextButton(
             onClick = onBluetooth,
-            modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable(),
-        ) { Text(strings.bluetooth) }
-        TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
-            Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
+            modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+                .controllerActivation(onBluetooth).stageNineFocusRing().focusable(),
+        ) { Text(strings.bluetooth, color = Color(0xFFF8FAFC)) }
+        TextButton(onClick = onWifi, modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
+            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+            .controllerActivation(onWifi).stageNineFocusRing().focusable()) {
+            Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi", color = Color(0xFFF8FAFC))
         }
         TextButton(
             onClick = {
@@ -1179,8 +1179,10 @@ internal fun ConsoleHud(
         }
         TextButton(
             onClick = onQuickSettings,
-            modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
-        ) { Text("⚙") }
+            modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+                .controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
+        ) { Text("⚙", color = Color(0xFFF8FAFC)) }
         if (page != "overview") {
             TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
                 Text(strings.back)
@@ -1725,7 +1727,6 @@ private fun KioskSettingsPanel(
     onFeatureChanged: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    val activity = context as? Activity
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -1740,7 +1741,6 @@ private fun KioskSettingsPanel(
         }
     }
     var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
-    var strict by remember { mutableStateOf(preferences.getBoolean(STRICT_KIOSK, false)) }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -1752,6 +1752,7 @@ private fun KioskSettingsPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        ExitKioskButton(context, preferences, hebrew)
         KioskToggle(
             preferences,
             checkboxMode,
@@ -1883,30 +1884,6 @@ private fun KioskSettingsPanel(
             StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(strings.strictLock, Modifier.weight(1f))
-            StageNineToggleControl(strict, checkboxMode, { enabled ->
-                if (enabled && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                    onError(strings.ownerRequired)
-                } else if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                    try {
-                        devicePolicyManager.setLockTaskPackages(
-                            adminComponent,
-                            arrayOf(context.packageName),
-                        )
-                        strict = enabled
-                        preferences.edit().putBoolean(STRICT_KIOSK, enabled).apply()
-                    } catch (security: SecurityException) {
-                        onError(strings.policyFailed(security.localizedMessage.orEmpty()))
-                    } catch (failure: IllegalStateException) {
-                        onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
-                    }
-                } else {
-                    strict = false
-                    preferences.edit().putBoolean(STRICT_KIOSK, false).apply()
-                }
-            })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(strings.allowPowerOff, Modifier.weight(1f))
             StageNineToggleControl(allowPower, checkboxMode, {
                 allowPower = it
@@ -2017,22 +1994,6 @@ private fun KioskSettingsPanel(
             modifier = Modifier.controllerActivation { imagePicker.launch(arrayOf("image/*")) }.stageNineFocusRing().focusable(),
         ) { Text(strings.chooseWallpaper) }
         customWallpaperUri?.let { Text(strings.customWallpaperSelected, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        Button(
-            onClick = {
-                try {
-                    activity?.startLockTask()
-                } catch (failure: IllegalStateException) {
-                    onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
-                }
-            },
-            modifier = Modifier.controllerActivation {
-                try {
-                    activity?.startLockTask()
-                } catch (failure: IllegalStateException) {
-                    onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
-                }
-            }.stageNineFocusRing().focusable(),
-        ) { Text(strings.startLockTask) }
     }
 }
 
@@ -2105,6 +2066,28 @@ private fun KioskToggle(
 }
 
 @Composable
+private fun ExitKioskButton(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
+    val exit = {
+        try {
+            ManulHomeLauncher.exitAll(context, preferences)
+        } catch (failure: SecurityException) {
+            android.widget.Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", android.widget.Toast.LENGTH_LONG).show()
+        } catch (failure: IllegalStateException) {
+            android.widget.Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", android.widget.Toast.LENGTH_LONG).show()
+        } catch (failure: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, failure.localizedMessage ?: "No Home app is available.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    Button(
+        onClick = exit,
+        modifier = Modifier.fillMaxWidth().controllerActivation(exit).stageNineFocusRing().focusable(),
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C), contentColor = Color.White),
+    ) {
+        Text(if (hebrew) "צא מקיוסק וחזור למסך הבית הרגיל" else "Exit kiosk and return to normal Home")
+    }
+}
+
+@Composable
 internal fun ControlShade(
     strings: StageNineStrings,
     context: Context,
@@ -2144,6 +2127,7 @@ internal fun ControlShade(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                ExitKioskButton(context, preferences, strings.hebrew)
                 Button(
                     onClick = onOpenSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),

@@ -1,6 +1,8 @@
 package com.manul.lock
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +21,16 @@ class HomeModeActiveTest {
         assertTrue(ManulHomeLauncher.homeModeActive(false, false, true, null))
         listOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE").forEach {
             assertTrue(ManulHomeLauncher.homeModeActive(false, false, false, it))
+        }
+
+        @Test
+        fun manualExitSuppressesActiveScheduledHome() {
+            listOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE").forEach {
+                assertNull(ManulHomeLauncher.scheduledHomeAfterExit(it, true))
+                assertEquals(it, ManulHomeLauncher.scheduledHomeAfterExit(it, false))
+            }
+            assertNull(ManulHomeLauncher.scheduledHomeAfterExit(null, true))
+            assertEquals("NORMAL", ManulHomeLauncher.scheduledHomeAfterExit("NORMAL", true))
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.manul.lock.launcher
 
-import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,7 +18,6 @@ import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
 import com.manul.lock.SettingsAndShadeAccessibilityService
 import com.manul.lock.isAccessibilityServiceEnabled
-import com.manul.lock.manulAdminComponent
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
@@ -38,7 +36,7 @@ class ManulHomeActivity : ComponentActivity() {
                 } catch (error: SecurityException) {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
-                startActivity(ManulHomeLauncher.stockHomeIntent())
+                if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
                 finish()
             }
         }
@@ -61,7 +59,7 @@ class ManulHomeActivity : ComponentActivity() {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         if (!ManulHomeLauncher.reconcile(this, preferences)) {
-            startActivity(ManulHomeLauncher.stockHomeIntent())
+            if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
             finish()
             return
         }
@@ -93,22 +91,6 @@ class ManulHomeActivity : ComponentActivity() {
             registerReceiver(stopLockTaskReceiver, stopFilter)
         }
         stopReceiverRegistered = true
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = manulAdminComponent(this)
-        if (preferences.getBoolean("stage9_strict_kiosk", false) && dpm.isDeviceOwnerApp(packageName)) {
-            dpm.setLockTaskPackages(
-                admin,
-                arrayOf(packageName) +
-                    preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
-                        .orEmpty().takeIf(String::isNotBlank).orEmpty() +
-                    preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
-            )
-        }
-        if (mode == "single" || mode == "multi_home" ||
-            (preferences.getBoolean("stage9_strict_kiosk", false) && dpm.isDeviceOwnerApp(packageName))
-        ) {
-            startLockTask()
-        }
         val hebrew = preferences.getBoolean("hebrew", true)
         setContent {
             manulHomeTheme(

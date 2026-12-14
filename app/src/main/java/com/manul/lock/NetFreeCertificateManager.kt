@@ -6,12 +6,25 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.util.Date
+import org.json.JSONException
+import org.json.JSONObject
 
 data class NetFreeNetworkStatus(
     val connected: Boolean?,
     val detail: String? = null,
+    val provider: String? = null,
+    val sector: String? = null,
+)
+
+data class InstalledNetFreeCertificate(
+    val sha256: String,
+    val expiresAt: Date,
+    val currentlyValid: Boolean,
 )
 
 data class NetFreeCertificate(
@@ -25,35 +38,74 @@ object NetFreeCertificateManager {
     private const val CERTIFICATE_URL = "https://netfree.link/netfree-ca.crt"
     private const val HTTP_CERTIFICATE_URL = "http://netfree.link/netfree-ca.crt"
     private const val INTERNAL_CERTIFICATE_URL = "http://api.internal.netfree.link/ca/netfree-ca.crt"
-    private const val STATUS_URL = "http://netfree.link/"
+    private const val STATUS_URL = "http://api.internal.netfree.link/user/0"
     private const val MAX_CERTIFICATE_BYTES = 1024L * 1024L
+    private const val MAX_STATUS_BYTES = 32 * 1024
 
     fun checkNetworkStatus(): NetFreeNetworkStatus {
         return try {
-            val responseCode = requestStatus(STATUS_URL)
-            NetFreeNetworkStatus(
-                connected = responseCode in 200..499,
-                detail = "HTTP $responseCode from netfree.link",
-            )
-        } catch (httpError: IOException) {
-            try {
-                val responseCode = requestStatus(STATUS_URL.replaceFirst("http://", "https://"))
-                NetFreeNetworkStatus(
-                    connected = responseCode in 200..499,
-                    detail = "HTTPS HTTP $responseCode from netfree.link",
-                )
-            } catch (httpsError: IOException) {
-                NetFreeNetworkStatus(
-                    connected = null,
-                    detail = httpsError.localizedMessage ?: httpError.localizedMessage,
-                )
+            val connection = (URL(STATUS_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
             }
+            try {
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    NetFreeNetworkStatus(false, "HTTP ${connection.responseCode}")
+                } else {
+                    val bytes = connection.inputStream.use { input ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (output.size() + count > MAX_STATUS_BYTES) {
+                                throw IOException("NetFree status response is too large")
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                    parseNetworkStatus(bytes.toString(Charsets.UTF_8))
+                }
+            } finally {
+                connection.disconnect()
+            }
+        } catch (error: IOException) {
+            NetFreeNetworkStatus(false, error.localizedMessage ?: "NetFree status endpoint is unavailable")
         }
     }
 
-    fun isCertificateInstalled(): Boolean {
+    internal fun parseNetworkStatus(body: String): NetFreeNetworkStatus {
+        val response = try {
+            JSONObject(body)
+        } catch (error: JSONException) {
+            return NetFreeNetworkStatus(false, "NetFree status response is not valid JSON")
+        }
+        val provider = (response.opt("provider") as? String)?.trim()?.take(128)?.ifBlank { null }
+        val sector = (response.opt("sector") as? String)?.trim()?.take(128)?.ifBlank { null }
+        val userId = response.opt("userId")
+        val hasUser = (userId is Number || (userId is String && userId.isNotBlank())) ||
+            response.optJSONObject("user")?.length()?.let { it > 0 } == true
+        val connected = if (response.has("isNetFree")) {
+            response.optBoolean("isNetFree", false)
+        } else {
+            provider != null || hasUser
+        }
+        return NetFreeNetworkStatus(
+            connected = connected,
+            detail = if (connected) null else "Response did not identify a NetFree network",
+            provider = provider,
+            sector = sector,
+        )
+    }
+
+    fun installedCertificate(): InstalledNetFreeCertificate? {
         val trustStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val aliases = trustStore.aliases()
+        var invalidCertificate: InstalledNetFreeCertificate? = null
         while (aliases.hasMoreElements()) {
             val alias = aliases.nextElement()
             val certificate = trustStore.getCertificate(alias) as? X509Certificate ?: continue
@@ -62,10 +114,22 @@ object NetFreeCertificateManager {
                 certificate.subjectX500Principal.name.contains("netfree", ignoreCase = true) ||
                 certificate.issuerX500Principal.name.contains("netfree", ignoreCase = true)
             ) {
-                return true
+                val valid = try {
+                    certificate.checkValidity()
+                    true
+                } catch (_: CertificateException) {
+                    false
+                }
+                val found = InstalledNetFreeCertificate(
+                    sha256 = fingerprint(certificate),
+                    expiresAt = certificate.notAfter,
+                    currentlyValid = valid,
+                )
+                if (valid) return found
+                if (invalidCertificate == null) invalidCertificate = found
             }
         }
-        return false
+        return invalidCertificate
     }
 
     fun downloadCertificate(): NetFreeCertificate {
@@ -81,15 +145,6 @@ object NetFreeCertificateManager {
         val error = IOException("Could not download a valid NetFree certificate from any endpoint")
         failures.forEach(error::addSuppressed)
         throw error
-    }
-
-    private fun requestStatus(initialUrl: String): Int {
-        val connection = openConnection(initialUrl, allowHttp = true)
-        return try {
-            connection.responseCode
-        } finally {
-            connection.disconnect()
-        }
     }
 
     private fun downloadCertificateFrom(initialUrl: String): NetFreeCertificate {
@@ -137,11 +192,12 @@ object NetFreeCertificateManager {
         if (!subject.contains("netfree", ignoreCase = true)) {
             throw IOException("The downloaded certificate subject is not a NetFree CA")
         }
-        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(certificate.encoded)
-            .joinToString(":") { "%02X".format(it) }
-        return NetFreeCertificate(certificate.encoded, subject, fingerprint, downloadedOverHttp)
+        return NetFreeCertificate(certificate.encoded, subject, fingerprint(certificate), downloadedOverHttp)
     }
+
+    private fun fingerprint(certificate: X509Certificate): String =
+        MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+            .joinToString(":") { "%02X".format(it) }
 
     private fun openConnection(initialUrl: String, allowHttp: Boolean): HttpURLConnection {
         var url = URL(initialUrl)

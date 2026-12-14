@@ -376,10 +376,13 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_STAGE_NINE = "com.manul.lock.extra.OPEN_STAGE_NINE"
+        private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
+        internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        visibleActivities.add(this)
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -391,6 +394,21 @@ class MainActivity : ComponentActivity() {
                 initialAdminComponent = manulAdminComponent(this),
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visibleActivities.add(this)
+    }
+
+    override fun onStop() {
+        visibleActivities.remove(this)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        visibleActivities.remove(this)
+        super.onDestroy()
     }
 }
 

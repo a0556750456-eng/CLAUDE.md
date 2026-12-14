@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -29,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import android.content.pm.PackageManager as AndroidPackageManager
@@ -58,6 +62,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -952,8 +957,11 @@ fun NetFreeCertificateScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var network by remember { mutableStateOf<NetFreeNetworkStatus?>(null) }
-    var certificateInstalled by remember { mutableStateOf<Boolean?>(null) }
+    var certificate by remember { mutableStateOf<InstalledNetFreeCertificate?>(null) }
+    var certificateChecked by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf("") }
     var pendingCertificate by remember { mutableStateOf<NetFreeCertificate?>(null) }
     val isDeviceOwner = remember(devicePolicyManager) {
@@ -961,19 +969,22 @@ fun NetFreeCertificateScreen(
     }
     val strings = if (hebrew) CertificateStrings.hebrew else CertificateStrings.english
     fun refreshStatus() {
-        scope.launch {
-            busy = true
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            refreshing = true
+            network = null
+            certificateChecked = false
             try {
-                val result = withContext(Dispatchers.IO) {
-                    NetFreeCertificateManager.checkNetworkStatus() to
-                        NetFreeCertificateManager.isCertificateInstalled()
-                }
-                network = result.first
-                certificateInstalled = result.second
+                network = withContext(Dispatchers.IO) { NetFreeCertificateManager.checkNetworkStatus() }
+                certificate = withContext(Dispatchers.IO) { NetFreeCertificateManager.installedCertificate() }
+                certificateChecked = true
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 status = error.localizedMessage ?: strings.checkFailed
+                if (network == null) network = NetFreeNetworkStatus(false, status)
             } finally {
-                busy = false
+                if (isActive) refreshing = false
             }
         }
     }
@@ -1005,6 +1016,29 @@ fun NetFreeCertificateScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    DisposableEffect(context) {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { refreshStatus() }
+            }
+
+            override fun onLost(network: Network) {
+                scope.launch { refreshStatus() }
+            }
+        }
+        val registered = try {
+            manager.registerDefaultNetworkCallback(callback)
+            true
+        } catch (error: SecurityException) {
+            status = error.localizedMessage ?: "Network monitoring permission denied."
+            false
+        } catch (error: RuntimeException) {
+            status = error.localizedMessage ?: "Could not monitor network changes."
+            false
+        }
+        onDispose { if (registered) manager.unregisterNetworkCallback(callback) }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -1024,20 +1058,45 @@ fun NetFreeCertificateScreen(
                         false -> strings.notConnected
                         null -> if (network == null) strings.checking else strings.unknown
                     },
+                    color = when (network?.connected) {
+                        true -> Color(0xFF4ADE80)
+                        false -> Color(0xFFFBBF24)
+                        null -> MaterialTheme.colorScheme.onSurface
+                    },
                 )
                 network?.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                network?.provider?.let { Text("${if (hebrew) "ספק" else "Provider"}: $it") }
+                network?.sector?.let { Text("${if (hebrew) "מגזר" else "Sector"}: $it") }
+                Text(
+                    if (hebrew) "בדיקת HTTP אינה מאומתת וניתנת לזיוף." else "This HTTP status check is unauthenticated and can be forged.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Text(if (hebrew) "מגן VPN: אינו זמין" else "VPN shield: unavailable")
             }
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.certificateTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(
-                    when (certificateInstalled) {
-                        true -> strings.installed
-                        false -> strings.notInstalled
-                        null -> strings.checking
+                    when {
+                        !certificateChecked -> strings.checking
+                        certificate == null -> strings.notInstalled
+                        certificate?.currentlyValid == true -> strings.installed
+                        else -> if (hebrew) "זוהתה תעודה שפג תוקפה או שטרם נכנסה לתוקף" else "A matching certificate is expired or not yet valid"
                     },
                 )
+                certificate?.let {
+                    Text("SHA-256: ${it.sha256}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "${if (hebrew) "תוקף עד" else "Expires"}: ${java.text.DateFormat.getDateInstance().format(it.expiresAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        if (hebrew) "יש לאמת את טביעת האצבע מול מקור מהימן." else "Verify the fingerprint against a trusted source.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Text(strings.certificateInfo, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -1046,8 +1105,9 @@ fun NetFreeCertificateScreen(
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) strings.working else strings.downloadInstall) }
-        Button(onClick = ::refreshStatus, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Text(strings.refresh)
+        Button(onClick = ::refreshStatus, enabled = !refreshing, modifier = Modifier.fillMaxWidth()) {
+            if (refreshing) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Text(strings.refresh)
         }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1132,15 +1192,15 @@ private object CertificateStrings {
         title = "NetFree certificate",
         subtitle = "Check network and Android trust status. No certificate is installed until you choose the install action.",
         networkTitle = "NetFree network",
-        connected = "NetFree service is reachable",
-        notConnected = "NetFree service is not reachable",
+        connected = "NetFree network detected",
+        notConnected = "NetFree network not detected",
         checking = "Checking…",
         unknown = "Status unavailable",
         certificateTitle = "Android CA store",
         installed = "A NetFree CA certificate is installed",
         notInstalled = "No NetFree CA certificate was detected",
         certificateInfo = "HTTP endpoints are tried first, then HTTPS. HTTP is not authenticated; verify the fingerprint against a trusted source before installing.",
-        downloadInstall = "Download certificate and continue",
+        downloadInstall = "Install certificate now",
         working = "Working…",
         downloading = "Downloading and validating the NetFree certificate…",
         refresh = "Refresh status",
@@ -1160,18 +1220,18 @@ private object CertificateStrings {
         title = "תעודת NetFree",
         subtitle = "בדיקת הרשת ומצב האמון ב-Android. התעודה לא תותקן ללא בחירת פעולת התקנה.",
         networkTitle = "רשת NetFree",
-        connected = "שירות NetFree זמין",
-        notConnected = "שירות NetFree אינו זמין",
+        connected = "זוהה חיבור לרשת NetFree",
+        notConnected = "לא זוהה חיבור לרשת NetFree",
         checking = "בודק…",
         unknown = "המצב אינו זמין",
         certificateTitle = "מאגר תעודות CA של Android",
         installed = "זוהתה תעודת NetFree מותקנת",
         notInstalled = "לא זוהתה תעודת NetFree",
         certificateInfo = "תחילה יבוצע ניסיון דרך HTTP ולאחר מכן דרך HTTPS. הורדת HTTP אינה מאומתת; יש לבדוק את טביעת האצבע מול מקור מהימן לפני ההתקנה.",
-        downloadInstall = "הורדת תעודה והמשך",
+        downloadInstall = "התקן תעודה עכשיו",
         working = "פועל…",
         downloading = "מוריד ומאמת את תעודת NetFree…",
-        refresh = "רענון מצב",
+        refresh = "רענן בדיקה",
         installIntentOpened = "מתקין התעודות של Android נפתח. יש להשלים או לבטל בו.",
         confirmTitle = "להתקין תעודת NetFree?",
         confirmBody = "הפעולה מוסיפה תעודה מהימנה ל-Android. המשיכו רק אם בכוונתכם לאפשר בדיקת HTTPS של NetFree במכשיר מנוהל זה.",
