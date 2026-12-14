@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -36,6 +38,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +54,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +70,8 @@ import java.text.DateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val CONSOLE_PINNED = "stage9_pinned_apps"
 
@@ -73,6 +85,7 @@ internal fun ManulHomeScreen(
     val context = LocalContext.current
     val strings = StageNineStrings(hebrew)
     var shadeOpen by remember { mutableStateOf(false) }
+    var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
     val androidTv = preferences.getBoolean("stage9_android_tv_mode", false)
     val flashlightPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -111,6 +124,7 @@ internal fun ManulHomeScreen(
                 }
             },
     ) {
+        HomeWallpaper(preferences)
         val url = openUrl
         when {
             url != null -> LockedWebTile(
@@ -119,9 +133,9 @@ internal fun ManulHomeScreen(
                 showHeader = false,
                 onBack = { if (mode != "single") openUrl = null },
             )
-            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings)
-            mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings) { openUrl = it }
-            else -> ConsoleHome(preferences, hebrew, androidTv, strings)
+            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings, hebrew, preferences, { radioPanel = it }, { shadeOpen = true })
+            mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true }) { openUrl = it }
+            else -> ConsoleHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true })
         }
         if (url != null && mode != "single") {
             Text(
@@ -181,23 +195,30 @@ internal fun ManulHomeScreen(
                 onOpenSettings = { shadeOpen = false; onOpenSettings() },
                 onKioskSettings = { shadeOpen = false; onOpenSettings() },
                 onClose = { shadeOpen = false },
+                onWifi = { shadeOpen = false; radioPanel = "wifi" },
+                onBluetooth = { shadeOpen = false; radioPanel = "bluetooth" },
             )
         }
+        when (radioPanel) {
+            "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
+            "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
+        }
+        LauncherPairingPrompt(hebrew)
     }
 }
 
 @Composable
-private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNineStrings) {
+private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNineStrings, hebrew: Boolean, preferences: SharedPreferences, onRadio: (String) -> Unit, onShade: () -> Unit) {
     val context = LocalContext.current
     LaunchedEffect(target) {
         if (target.isNotBlank()) launchApp(context, target, androidTv, strings)
     }
     if (target.isNotBlank()) {
-        Box(
-            Modifier.fillMaxSize().clickable { launchApp(context, target, androidTv, strings) },
-            contentAlignment = Alignment.Center,
-        ) {
-            LauncherAppIcon(LauncherApp("", target, 0), Modifier.size(96.dp))
+        Column(Modifier.fillMaxSize().padding(12.dp)) {
+            HomeHeader(hebrew, preferences, onRadio, onShade)
+            Box(Modifier.weight(1f).fillMaxWidth().clickable { launchApp(context, target, androidTv, strings) }.stageNineFocusRing().focusable(), contentAlignment = Alignment.Center) {
+                LauncherAppIcon(LauncherApp("", target, 0), Modifier.size(72.dp))
+            }
         }
     }
 }
@@ -231,42 +252,30 @@ private fun MultiHome(
     hebrew: Boolean,
     androidTv: Boolean,
     strings: StageNineStrings,
+    onRadio: (String) -> Unit,
+    onShade: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val approved = remember(preferences) {
         preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
-    val apps = remember(context, approved) { launcherApps(context).filter { it.packageName in approved } }
+    val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
+        value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
+    }
     val tiles = remember(preferences) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
     }
     val grid = preferences.getBoolean("stage9_multi_grid", true)
     val columns = preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)
-    val parsha = remember(hebrew) {
-        weeklyTorahPortion(
-            LocalDate.now(),
-            preferences.getBoolean("stage9_israel_calendar", Locale.getDefault().country.equals("IL", true)),
-            hebrew,
-        )
-    }
+    val folders = remember(preferences) { loadKioskFolders(preferences) }
     val entries = apps.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map { HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it) }
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) onOpenUrl(entry.url) else launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 28.dp)) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(clockText(), style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Light, color = Color.White)
-            Text(hebrewDate(hebrew), color = Color(0xFFB0BEC5))
-            parsha?.let {
-                Text(
-                    "${if (hebrew) "פרשת השבוע" else "Parashat HaShavua"}: $it",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
+        HomeHeader(hebrew, preferences, onRadio, onShade)
         if (entries.isEmpty()) {
             Text(strings.noKioskTiles, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center, color = Color.White)
         } else if (grid) {
@@ -277,13 +286,20 @@ private fun MultiHome(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
-                    Column(
-                        Modifier.clickable { open(entry) }.padding(6.dp).stageNineFocusRing().focusable(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Card(
+                        Modifier.fillMaxWidth().stageNineFocusRing().clickable { open(entry) }.focusable(),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
                     ) {
-                        HomeEntryIcon(entry, Modifier.size(56.dp))
-                        Text(entry.label, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                        Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            HomeEntryIcon(entry, Modifier.size(60.dp))
+                            Text(entry.label, color = Color(0xFFF8FAFC), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                            folders.entries.firstOrNull { entry.packageName != null && entry.packageName in it.value }?.let {
+                                Text("▣ ${it.key}", color = Color(0xFF94A3B8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
@@ -304,6 +320,88 @@ private fun MultiHome(
     }
 }
 
+@Composable
+private fun HomeWallpaper(preferences: SharedPreferences) {
+    val context = LocalContext.current
+    val uri = remember(preferences) { preferences.getString("stage9_custom_wallpaper_uri", null) }
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
+        value = if (uri == null) null else withContext(Dispatchers.IO) {
+            try {
+                val parsed = Uri.parse(uri)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(parsed)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1920) sample *= 2
+                val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(parsed)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+            } catch (error: java.io.IOException) {
+                android.util.Log.w("ManulHome", "Could not read wallpaper", error)
+                null
+            } catch (error: SecurityException) {
+                android.util.Log.w("ManulHome", "Wallpaper access denied", error)
+                null
+            }
+        }
+    }
+    val wallpaper = preferences.getInt("stage9_wallpaper", 0)
+    Box(Modifier.fillMaxSize().background(wallpaperBrush(wallpaper))) {
+        bitmap?.let {
+            Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99070A0F), Color(0xCC070A0F)))))
+    }
+}
+
+@Composable
+private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio: (String) -> Unit, onShade: () -> Unit) {
+    val context = LocalContext.current
+    var status by remember { mutableStateOf("") }
+    DisposableEffect(context) {
+        fun update() {
+            val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val connectivity = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val transports = connectivity.allNetworks.mapNotNull(connectivity::getNetworkCapabilities)
+            val wifi = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) }
+            val mobile = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) }
+            status = "${if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—"} · Wi-Fi ${if (wifi) "✓" else "—"} · ${if (hebrew) "סלולרי" else "Mobile"} ${if (mobile) "✓" else "—"}"
+        }
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: Intent) = update()
+        }
+        ContextCompat.registerReceiver(context, receiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
+            addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)
+        }, ContextCompat.RECEIVER_EXPORTED)
+        update()
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    val time = clockText()
+    val parsha = remember(time, hebrew) {
+        weeklyTorahPortion(LocalDate.now(), preferences.getBoolean("stage9_israel_calendar", Locale.getDefault().country.equals("IL", true)), hebrew)
+    }
+    Card(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xE60E141F)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(time, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+                    if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
+                }
+                IconButton(onClick = { onRadio("wifi") }, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("Wi-Fi", style = MaterialTheme.typography.labelSmall) }
+                IconButton(onClick = { onRadio("bluetooth") }, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("BT") }
+                IconButton(onClick = onShade, modifier = Modifier.size(40.dp).stageNineFocusRing()) { Text("⚙") }
+            }
+            Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
 private data class HomeEntry(val label: String, val packageName: String?, val url: String?) {
     val key get() = packageName ?: url.orEmpty()
 }
@@ -314,7 +412,7 @@ private fun HomeEntryIcon(entry: HomeEntry, modifier: Modifier) {
         LauncherAppIcon(LauncherApp(entry.label, entry.packageName, 0), modifier)
     } else {
         Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-            Text("🌐")
+            Icon(Icons.Default.Public, contentDescription = entry.label, tint = Color(0xFF22D3EE), modifier = Modifier.size(38.dp))
         }
     }
 }
@@ -325,13 +423,18 @@ private fun ConsoleHome(
     hebrew: Boolean,
     androidTv: Boolean,
     strings: StageNineStrings,
+    onRadio: (String) -> Unit,
+    onShade: () -> Unit,
 ) {
     val context = LocalContext.current
     var filter by remember { mutableIntStateOf(0) }
+    var drawer by remember { mutableStateOf(false) }
     val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
-    val allApps = remember(context) { launcherApps(context) }
+    val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
+        value = withContext(Dispatchers.IO) { launcherApps(context) }
+    }
     val apps = allApps.filter { app ->
-        (pinned.isEmpty() || app.packageName in pinned) && when (filter) {
+        (drawer || pinned.isEmpty() || app.packageName in pinned) && when (filter) {
             1 -> app.category == ApplicationInfo.CATEGORY_GAME
             2 -> app.category != ApplicationInfo.CATEGORY_GAME
             3 -> app.category in setOf(
@@ -343,14 +446,17 @@ private fun ConsoleHome(
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        HomeHeader(hebrew, preferences, onRadio, onShade)
         ConsoleHud(
             strings = strings,
-            page = "overview",
+            page = if (drawer) "drawer" else "overview",
             filter = filter,
             onFilter = { filter = it },
-            onBack = {},
-            onQuickSettings = {},
-            onSearch = {},
+            onBack = { drawer = false },
+            onQuickSettings = onShade,
+            onSearch = { drawer = true },
+            onWifi = { onRadio("wifi") },
+            onBluetooth = { onRadio("bluetooth") },
         )
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (apps.isEmpty()) {
@@ -363,7 +469,8 @@ private fun ConsoleHome(
                                 .clickable { launchApp(context, app.packageName, androidTv, strings) }
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
                         ) {
                             Column(
                                 Modifier.fillMaxSize().padding(14.dp),
@@ -371,7 +478,7 @@ private fun ConsoleHome(
                                 verticalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    LauncherAppIcon(app, Modifier.size(if (large) 120.dp else 88.dp))
+                                    LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
                                 }
                                 Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)

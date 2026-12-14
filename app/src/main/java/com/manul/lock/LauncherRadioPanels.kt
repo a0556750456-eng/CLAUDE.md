@@ -1,0 +1,390 @@
+package com.manul.lock
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.admin.DevicePolicyManager
+import android.app.admin.WifiSsidPolicy
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.wifi.ScanResult
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import android.net.wifi.WifiSsid
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import java.util.Locale
+
+private val PanelColor = Color(0xFF0E141F)
+
+private fun Context.hasPermission(permission: String) =
+    ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+@SuppressLint("MissingPermission")
+@Composable
+internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolean, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val wifi = remember(context) { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager }
+    var revision by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<ScanResult?>(null) }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        revision++
+        if (!granted) message = if (hebrew) "נדרשת הרשאת מיקום לסריקת רשתות." else "Location permission is required for Wi-Fi scans."
+    }
+    fun scan() {
+        if (!context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            requestPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            try {
+                if (!wifi.startScan()) message = if (hebrew) "הסריקה נדחתה; יוצגו תוצאות קודמות." else "Scan rejected; showing cached results."
+            } catch (error: SecurityException) {
+                message = error.localizedMessage ?: "Wi-Fi scan denied"
+            }
+        }
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { revision++ }
+        }
+        val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION).apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    val enabled = remember(revision) { wifi.isWifiEnabled }
+    val locationGranted = context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+    LaunchedEffect(enabled, locationGranted) {
+        if (enabled && locationGranted) scan()
+    }
+    val info = remember(revision) { wifi.connectionInfo }
+    val networks = remember(revision, enabled) {
+        if (!enabled || !context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) emptyList()
+        else try {
+            wifi.scanResults.filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }.distinctBy { it.SSID }
+        } catch (error: SecurityException) {
+            android.util.Log.w("ManulWifi", "Cannot read scan results", error)
+            emptyList()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = PanelColor,
+        title = { Text(if (hebrew) "רשתות Wi-Fi" else "Wi-Fi networks") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
+                    Switch(checked = enabled, onCheckedChange = { desired ->
+                        try {
+                            if (!wifi.setWifiEnabled(desired)) message = if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change."
+                        } catch (error: SecurityException) {
+                            message = error.localizedMessage ?: "Wi-Fi change denied"
+                        }
+                    })
+                }
+                OutlinedButton(onClick = ::scan, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "סרוק שוב" else "Scan again") }
+                if (enabled && info.networkId >= 0) {
+                    val ip = info.ipAddress
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF182333))) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.removeSurrounding("\"")}")
+                            Text("${WifiManager.calculateSignalLevel(info.rssi, 5)}/4 · ${info.linkSpeed} Mbps · ${ip and 255}.${ip shr 8 and 255}.${ip shr 16 and 255}.${ip shr 24 and 255}")
+                            TextButton(onClick = {
+                                try {
+                                    if (!wifi.disconnect()) message = if (hebrew) "Android לא אפשר להתנתק מרשת זו." else "Android did not allow disconnecting this network."
+                                    else message = if (hebrew) "בקשת ניתוק נשלחה; שכחת רשתות מוגבלת על ידי Android." else "Disconnect requested; forgetting networks is restricted by Android."
+                                } catch (error: SecurityException) { message = error.localizedMessage ?: "Disconnect denied" }
+                            }) { Text(if (hebrew) "התנתק / שכח" else "Disconnect / forget") }
+                        }
+                    }
+                }
+                networks.filter { wifiNetworkAllowed(context, preferences, it.SSID) }.forEach { network ->
+                    OutlinedButton(onClick = { selected = network; password = ""; showPassword = false }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
+                        Text("${network.SSID} · ${WifiManager.calculateSignalLevel(network.level, 5)}/4 ${if (isSecured(network)) "🔒" else ""}")
+                    }
+                }
+                if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(if (hebrew) "סגור" else "Close") } },
+    )
+    selected?.let { network ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            containerColor = PanelColor,
+            title = { Text(network.SSID) },
+            text = {
+                Column {
+                    if (isSecured(network)) {
+                        OutlinedTextField(
+                            value = password, onValueChange = { password = it },
+                            label = { Text(if (hebrew) "סיסמה" else "Password") },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        )
+                        TextButton(onClick = { showPassword = !showPassword }) {
+                            Text(if (showPassword) (if (hebrew) "הסתר" else "Hide") else (if (hebrew) "הצג" else "Show"))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        check(wifiNetworkAllowed(context, preferences, network.SSID)) { "This network is blocked by the Wi-Fi policy." }
+                        val detail = connectWifi(wifi, network, password)
+                        message = if (hebrew) "בקשת החיבור נשלחה. $detail" else "Connection request submitted. $detail"
+                        selected = null
+                    } catch (error: IllegalArgumentException) {
+                        message = error.localizedMessage ?: "Invalid Wi-Fi credentials"
+                        selected = null
+                    } catch (error: IllegalStateException) {
+                        message = error.localizedMessage ?: "Wi-Fi connection unavailable"
+                        selected = null
+                    } catch (error: SecurityException) {
+                        message = error.localizedMessage ?: "Wi-Fi connection denied"
+                        selected = null
+                    }
+                }) { Text(if (hebrew) "התחבר" else "Connect") }
+            },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text(if (hebrew) "ביטול" else "Cancel") } },
+        )
+    }
+}
+
+private fun wifiNetworkAllowed(context: Context, preferences: SharedPreferences, ssid: String): Boolean {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        (dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName))
+    ) {
+        return try {
+            val policy = dpm.wifiSsidPolicy ?: return true
+            val listed = WifiSsid.fromBytes(ssid.toByteArray(Charsets.UTF_8)) in policy.ssids
+            if (policy.policyType == WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST) listed else !listed
+        } catch (error: SecurityException) {
+            android.util.Log.e("ManulWifi", "Cannot read Wi-Fi policy", error)
+            false
+        }
+    }
+    return !preferences.getBoolean("wifi_allowlist", false) ||
+        ssid in preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty()
+}
+
+private fun isSecured(network: ScanResult): Boolean =
+    listOf("WEP", "PSK", "SAE", "EAP", "OWE").any { network.capabilities.contains(it, ignoreCase = true) }
+
+@Suppress("DEPRECATION")
+private fun connectWifi(wifi: WifiManager, network: ScanResult, password: String): String {
+    val capabilities = network.capabilities.uppercase(Locale.ROOT)
+    require("EAP" !in capabilities && "WEP" !in capabilities && "OWE" !in capabilities) {
+        "Enterprise, WEP and enhanced-open networks are not supported here."
+    }
+    val secured = isSecured(network)
+    if (secured) require(password.length in 8..63) { "A WPA passphrase must contain 8–63 characters." }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val builder = WifiNetworkSuggestion.Builder().setSsid(network.SSID)
+        if ("SAE" in capabilities && "PSK" !in capabilities) builder.setWpa3Passphrase(password)
+        else if (secured) builder.setWpa2Passphrase(password)
+        val result = wifi.addNetworkSuggestions(listOf(builder.build()))
+        check(result == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) { "Wi-Fi suggestion rejected ($result)." }
+        return "Android chooses when to connect and may request approval."
+    }
+    val config = WifiConfiguration().apply {
+        SSID = "\"${network.SSID.replace("\"", "\\\"")}\""
+        if (secured) preSharedKey = "\"${password.replace("\"", "\\\"")}\""
+        else allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
+    }
+    val id = wifi.addNetwork(config)
+    check(id >= 0 && wifi.enableNetwork(id, true)) { "Android rejected the Wi-Fi configuration." }
+    return "Android controls the final connection."
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val adapter = remember(context) { (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter }
+    var revision by remember { mutableIntStateOf(0) }
+    var profileRevision by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf("") }
+    var nearby by remember { mutableStateOf<Map<String, Pair<BluetoothDevice, Int>>>(emptyMap()) }
+    var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    val hasPermission = permissions.all(context::hasPermission)
+    val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        revision++
+        if (result.values.any { !it }) message = if (hebrew) "נדרשות הרשאות Bluetooth ומיקום." else "Bluetooth and location permissions are required."
+    }
+    DisposableEffect(context, hasPermission) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == BluetoothDevice.ACTION_FOUND && hasPermission) {
+                    @Suppress("DEPRECATION")
+                    val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    if (device != null) {
+                        val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
+                        try { nearby = nearby + (device.address to (device to rssi)) }
+                        catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
+                    }
+                }
+                if (intent.action != BluetoothDevice.ACTION_FOUND) profileRevision++
+                revision++
+            }
+        }
+        val filter = IntentFilter(BluetoothDevice.ACTION_FOUND).apply {
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onDispose {
+            context.unregisterReceiver(receiver)
+            if (adapter != null && hasPermission) {
+                try { adapter.cancelDiscovery() } catch (error: SecurityException) { android.util.Log.w("ManulBluetooth", "Cannot stop discovery", error) }
+            }
+        }
+    }
+    DisposableEffect(adapter, hasPermission, profileRevision) {
+        val proxies = mutableMapOf<Int, BluetoothProfile>()
+        var disposed = false
+        val listener = object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                if (disposed) {
+                    adapter?.closeProfileProxy(profile, proxy)
+                    return
+                }
+                proxies[profile] = proxy
+                try { connected = proxies.values.flatMap { it.connectedDevices }.map { it.address }.toSet() }
+                catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
+            }
+            override fun onServiceDisconnected(profile: Int) { proxies.remove(profile) }
+        }
+        if (adapter != null && hasPermission && adapter.isEnabled) {
+            listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET).forEach {
+                try { adapter.getProfileProxy(context, listener, it) }
+                catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth profile access denied" }
+            }
+        }
+        onDispose {
+            disposed = true
+            proxies.forEach { (profile, proxy) -> adapter?.closeProfileProxy(profile, proxy) }
+        }
+
+    }
+    val enabled = remember(adapter, revision, hasPermission) { adapter != null && hasPermission && adapter.isEnabled }
+    val bonded = remember(adapter, revision, hasPermission) {
+        if (adapter == null || !hasPermission || !enabled) emptyList() else try {
+            adapter.bondedDevices.sortedBy { it.name.orEmpty() }
+        } catch (error: SecurityException) {
+            android.util.Log.w("ManulBluetooth", "Cannot read bonded devices", error)
+            emptyList()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = PanelColor,
+        title = { Text(if (hebrew) "מכשירי Bluetooth" else "Bluetooth devices") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (adapter == null) {
+                    Text(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Bluetooth")
+                        Switch(checked = enabled, onCheckedChange = { desired ->
+                            if (!hasPermission) requestPermissions.launch(permissions) else try {
+                                @Suppress("DEPRECATION")
+                                val changed = if (desired) adapter.enable() else adapter.disable()
+                                if (!changed) message = if (hebrew) "Android לא אפשר לשנות Bluetooth." else "Android denied the Bluetooth change."
+                            } catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth change denied" }
+                        })
+                    }
+                    OutlinedButton(onClick = {
+                        if (!hasPermission) requestPermissions.launch(permissions) else try {
+                            nearby = emptyMap()
+                            if (!adapter.startDiscovery()) message = if (hebrew) "חיפוש Bluetooth נכשל." else "Bluetooth discovery failed."
+                        } catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth scan denied" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חפש מכשירים" else "Find devices") }
+                    Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
+                    bonded.forEach { device ->
+                        val name = device.name ?: device.address
+                        Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
+                    }
+                    Text(if (hebrew) "חיבור, ניתוק וביטול צימוד דורשים הרשאות מערכת במכשיר זה." else "Profile connection, disconnection and unpairing require system privileges.")
+                    Text(if (hebrew) "מכשירים בסביבה" else "Nearby devices", style = MaterialTheme.typography.titleSmall)
+                    nearby.values.filter { (device, _) -> bonded.none { it.address == device.address } }.forEach { (device, rssi) ->
+                        OutlinedButton(onClick = {
+                            try {
+                                adapter.cancelDiscovery()
+                                if (device.createBond()) message = if (hebrew) "בקשת צימוד נשלחה; ייתכן שיידרש אישור Android." else "Pairing requested; Android may require confirmation."
+                                else message = if (hebrew) "הצימוד נדחה." else "Pairing request rejected."
+                            } catch (error: SecurityException) { message = error.localizedMessage ?: "Pairing denied" }
+                        }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
+                            Text("${bluetoothIcon(device)} ${device.name ?: device.address} · $rssi dBm")
+                        }
+
+                    }
+                }
+                if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(if (hebrew) "סגור" else "Close") } },
+    )
+}
+
+@SuppressLint("MissingPermission")
+private fun bluetoothIcon(device: BluetoothDevice): String = when (device.bluetoothClass?.majorDeviceClass) {
+    BluetoothClass.Device.Major.PERIPHERAL -> "🎮"
+    BluetoothClass.Device.Major.AUDIO_VIDEO -> "🎧"
+    BluetoothClass.Device.Major.PHONE -> "📱"
+    else -> "◆"
+}

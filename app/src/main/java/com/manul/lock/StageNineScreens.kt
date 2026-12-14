@@ -79,6 +79,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -602,9 +603,6 @@ internal fun StageNineScreen(
                                 try {
                                     (context as? Activity)?.stopLockTask()
                                 } catch (_: IllegalStateException) {}
-                                if (!ManulHomeLauncher.isActive(preferences)) {
-                                    context.startActivity(ManulHomeLauncher.stockHomeIntent())
-                                }
                                 notice = strings.lockTaskEnded
                             } catch (security: SecurityException) {
                                 error = strings.policyFailed(security.localizedMessage.orEmpty())
@@ -689,13 +687,6 @@ internal fun StageNineScreen(
                                 preferences,
                                 ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
                                 false,
-                            )
-                            context.startActivity(
-                                if (ManulHomeLauncher.isActive(preferences)) {
-                                    ManulHomeLauncher.launcherIntent(context)
-                                } else {
-                                    ManulHomeLauncher.stockHomeIntent()
-                                },
                             )
                         } catch (failure: SecurityException) {
                             error = strings.policyFailed(failure.localizedMessage.orEmpty())
@@ -791,9 +782,6 @@ internal fun StageNineScreen(
                         onConsoleEnabled = {
                             consoleEnabled = it
                             ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
-                            if (!it && !ManulHomeLauncher.isActive(preferences)) {
-                                context.startActivity(ManulHomeLauncher.stockHomeIntent())
-                            }
                         },
                         selectedWallpaper = selectedWallpaper,
                         onWallpaper = {
@@ -980,6 +968,8 @@ internal fun ConsoleHud(
     onBack: () -> Unit,
     onQuickSettings: () -> Unit,
     onSearch: () -> Unit,
+    onWifi: (() -> Unit)? = null,
+    onBluetooth: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var statusLabel by remember {
@@ -1165,11 +1155,16 @@ internal fun ConsoleHud(
             }.stageNineFocusRing().focusable(),
         ) { Text(strings.linkedAccount) }
         TextButton(
-            onClick = { openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
+            onClick = { if (onBluetooth != null) onBluetooth() else openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
             modifier = Modifier.controllerActivation {
-                openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings)
+                if (onBluetooth != null) onBluetooth() else openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings)
             }.stageNineFocusRing().focusable(),
         ) { Text(strings.bluetooth) }
+        if (onWifi != null) {
+            TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
+                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
+            }
+        }
         TextButton(
             onClick = {
                 if (!hasPhoneStatePermission) {
@@ -1420,11 +1415,9 @@ private fun ConsoleLauncherLayout(
 @Composable
 internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val icon = remember(context, app.packageName) {
-        try {
-            context.packageManager.getApplicationIcon(app.packageName)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
+    val icon by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, context, app.packageName) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LauncherIconCache.load(context, app.packageName)
         }
     }
     if (icon == null) {
@@ -1436,14 +1429,10 @@ internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
             )
         }
     } else {
-        AndroidView(
+        androidx.compose.foundation.Image(
+            bitmap = icon!!.asImageBitmap(),
+            contentDescription = app.label,
             modifier = modifier,
-            factory = { viewContext ->
-                android.widget.ImageView(viewContext).apply {
-                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                }
-            },
-            update = { it.setImageDrawable(icon) },
         )
     }
 }
@@ -2105,6 +2094,8 @@ internal fun ControlShade(
     onOpenSettings: () -> Unit,
     onKioskSettings: () -> Unit,
     onClose: () -> Unit,
+    onWifi: (() -> Unit)? = null,
+    onBluetooth: (() -> Unit)? = null,
 ) {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -2163,18 +2154,18 @@ internal fun ControlShade(
                     Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
                     Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
                 ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
-                    .forEach { (_, label, action) ->
+                    .forEach { (tile, label, action) ->
+                    val open = {
+                        when {
+                            tile == "wifi" && onWifi != null -> onWifi()
+                            tile == "bluetooth" && onBluetooth != null -> onBluetooth()
+                            else -> openSystemSettings(context, Intent(action), strings)
+                        }
+                    }
                     OutlinedButton(
-                        onClick = {
-                            val intent = if (action.startsWith("android.settings.panel.")) {
-                                Intent(action)
-                            } else Intent(action)
-                            openSystemSettings(context, intent, strings)
-                        },
+                        onClick = open,
                         modifier = Modifier.fillMaxWidth()
-                            .controllerActivation {
-                                openSystemSettings(context, Intent(action), strings)
-                            }.stageNineFocusRing().focusable(),
+                            .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
                 if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
@@ -2334,7 +2325,7 @@ private fun kioskFolderPreferenceKey(name: String): String =
         android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
     )
 
-private fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<String>> {
+internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<String>> {
     val names = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
     return names.associateWith { name ->
         preferences.getStringSet(kioskFolderPreferenceKey(name), emptySet())?.toSet().orEmpty()
@@ -2488,7 +2479,7 @@ private val builtInWallpaperColors = listOf(
 private fun wallpaperColor(index: Int): Color =
     builtInWallpaperColors.getOrElse(index) { builtInWallpaperColors.first() }
 
-private fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
+internal fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
     colors = listOf(
         wallpaperColor(index),
         wallpaperColor((index + 5) % builtInWallpaperColors.size),

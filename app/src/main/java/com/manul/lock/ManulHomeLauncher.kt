@@ -21,6 +21,8 @@ internal object ManulHomeLauncher {
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
     const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
     private const val STRICT_KIOSK = "stage9_strict_kiosk"
+    private const val BOOT_PREFS = "home_boot_state"
+    private const val BOOT_ACTIVE = "active"
 
     fun setMode(
         context: Context,
@@ -37,21 +39,14 @@ internal object ManulHomeLauncher {
         check(preferences.edit().putBoolean(key, enabled).commit()) {
             "Could not save Manul home mode."
         }
-        reconcile(context, preferences)
-        if (enabled) activate(context)
+        val active = reconcile(context, preferences)
+        if (active) activate(context) else context.startActivity(stockHomeIntent())
     }
 
     private fun homeFilter() = IntentFilter(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME)
         addCategory(Intent.CATEGORY_DEFAULT)
     }
-
-    private fun stockHomePackages(context: Context): List<String> =
-        context.packageManager
-            .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-            .mapNotNull { it.activityInfo?.packageName }
-            .filter { it != context.packageName }
-            .distinct()
 
     fun isDefaultHome(context: Context): Boolean {
         val resolved = context.packageManager.resolveActivity(
@@ -67,7 +62,6 @@ internal object ManulHomeLauncher {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
             val admin = manulAdminComponent(context)
-            stockHomePackages(context).forEach { dpm.clearPackagePersistentPreferredActivities(admin, it) }
             dpm.addPersistentPreferredActivity(admin, homeFilter(), home)
             context.startActivity(launcherIntent(context))
             return
@@ -90,39 +84,56 @@ internal object ManulHomeLauncher {
 
     fun reconcile(context: Context, preferences: SharedPreferences): Boolean {
         val active = isActive(preferences)
+        check(context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(BOOT_ACTIVE, active).commit()) { "Could not save boot Home state." }
+        applyHomeState(context, active)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (dpm.isDeviceOwnerApp(context.packageName)) {
+            val admin = manulAdminComponent(context)
+            if (active && preferences.getBoolean(STRICT_KIOSK, false)) {
+                dpm.setLockTaskPackages(admin, allowedLockTaskPackages(context, preferences))
+            } else if (!active) {
+                dpm.setLockTaskPackages(admin, emptyArray())
+            }
+        }
+        if (!active) {
+            context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
+        }
+        return active
+    }
+
+    fun reconcileLockedBoot(context: Context) {
+        val state = context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
         val home = ComponentName(context, ManulHomeActivity::class.java)
+        val active = if (state.contains(BOOT_ACTIVE)) state.getBoolean(BOOT_ACTIVE, false) else
+            context.packageManager.getComponentEnabledSetting(home) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        applyHomeState(context, active)
+    }
+
+    private fun applyHomeState(context: Context, active: Boolean) {
+        val home = ComponentName(context, ManulHomeActivity::class.java)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val owner = dpm.isDeviceOwnerApp(context.packageName)
+        if (!active && owner) {
+            dpm.clearPackagePersistentPreferredActivities(manulAdminComponent(context), context.packageName)
+        }
         context.packageManager.setComponentEnabledSetting(
             home,
             if (active) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
             else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             PackageManager.DONT_KILL_APP,
         )
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (dpm.isDeviceOwnerApp(context.packageName)) {
-            val admin = manulAdminComponent(context)
-            if (active) {
-                dpm.addPersistentPreferredActivity(admin, homeFilter(), home)
-                if (preferences.getBoolean(STRICT_KIOSK, false)) {
-                    dpm.setLockTaskPackages(admin, allowedLockTaskPackages(context, preferences))
-                }
-            } else {
-                dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
-                dpm.setLockTaskPackages(admin, emptyArray())
-            }
+        if (active && owner) {
+            dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), home)
         }
-        if (!active) {
-            context.sendBroadcast(
-                Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName),
-            )
-        }
-        return active
     }
 
-    fun isActive(preferences: SharedPreferences): Boolean =
-        preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false) ||
-            preferences.getBoolean(MULTI_KIOSK_ACTIVE, false) ||
-            preferences.getBoolean(CONSOLE_ENABLED, false) ||
-            preferences.getString(SCHEDULED_HOME_MODE, null)?.let { it != "NORMAL" } == true
+    fun isActive(preferences: SharedPreferences): Boolean = homeModeActive(
+        preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false),
+        preferences.getBoolean(MULTI_KIOSK_ACTIVE, false),
+        preferences.getBoolean(CONSOLE_ENABLED, false),
+        preferences.getString(SCHEDULED_HOME_MODE, null),
+    )
 
     fun launcherIntent(context: Context): Intent =
         Intent(context, ManulHomeActivity::class.java)
@@ -144,4 +155,7 @@ internal object ManulHomeLauncher {
             ?.let(allowed::addAll)
         return allowed.toTypedArray()
     }
+
+    internal fun homeModeActive(single: Boolean, multi: Boolean, console: Boolean, scheduled: String?): Boolean =
+        single || multi || console || scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
 }

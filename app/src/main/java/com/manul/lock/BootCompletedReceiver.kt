@@ -9,7 +9,13 @@ import android.widget.Toast
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
-            Log.i("ManulBoot", "Locked boot completed; waiting for user unlock.")
+            try {
+                ManulHomeLauncher.reconcileLockedBoot(context)
+            } catch (error: SecurityException) {
+                Log.e("ManulBoot", "Could not restore Home during locked boot", error)
+            } catch (error: IllegalStateException) {
+                Log.e("ManulBoot", "Could not restore Home during locked boot", error)
+            }
             return
         }
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return

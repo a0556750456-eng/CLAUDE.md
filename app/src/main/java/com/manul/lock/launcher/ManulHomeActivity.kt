@@ -89,7 +89,7 @@ class ManulHomeActivity : ComponentActivity() {
         val hebrew = preferences.getBoolean("hebrew", true)
         setContent {
             manulHomeTheme(
-                darkMode = preferences.getBoolean("dark_mode", true),
+                darkMode = true,
                 hebrew = hebrew,
             ) {
                 CompositionLocalProvider(

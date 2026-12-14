@@ -163,9 +163,8 @@ internal object StageTenAutomation {
             check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {
                 "Could not save scheduled Home mode."
             }
-            if (ManulHomeLauncher.reconcile(app, preferences) && newHome != null) {
-                app.startActivity(ManulHomeLauncher.launcherIntent(app))
-            }
+            val active = ManulHomeLauncher.reconcile(app, preferences)
+            app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent())
         }
         return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, holidayNext).minOrNull()
     }
