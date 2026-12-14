@@ -1,9 +1,23 @@
 package com.manul.lock
 
 import android.content.pm.ApplicationInfo
+import android.content.Context
+import android.content.pm.PackageManager
+import android.util.Log
 
 internal fun isUserAppFlags(flags: Int?): Boolean =
     flags != null && flags and ApplicationInfo.FLAG_SYSTEM == 0
+
+internal fun isUserAppPackage(context: Context, packageName: String): Boolean =
+    try {
+        isUserAppFlags(context.packageManager.getApplicationInfo(packageName, 0).flags)
+    } catch (error: PackageManager.NameNotFoundException) {
+        Log.w("ManulPolicy", "Cannot classify package: $packageName", error)
+        false
+    } catch (error: SecurityException) {
+        Log.e("ManulPolicy", "Cannot classify package: $packageName", error)
+        false
+    }
 
 internal data class PolicyOwnershipPlan(
     val desired: Set<String>,

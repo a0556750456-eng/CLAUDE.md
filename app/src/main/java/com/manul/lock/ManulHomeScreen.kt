@@ -63,10 +63,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import com.kosherjava.zmanim.hebrewcalendar.HebrewDateFormatter
 import com.kosherjava.zmanim.hebrewcalendar.JewishCalendar
@@ -87,6 +89,7 @@ internal fun ManulHomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val layoutDirection = LocalLayoutDirection.current
     val strings = StageNineStrings(hebrew)
     var shadeOpen by remember { mutableStateOf(false) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
@@ -159,7 +162,8 @@ internal fun ManulHomeScreen(
             )
         }
         Box(
-                Modifier.align(Alignment.Absolute.CenterLeft).width(18.dp).fillMaxHeight()
+                Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
+                    .width(18.dp).fillMaxHeight()
                     .pointerInput(Unit) {
                         var drag = 0f
                         detectHorizontalDragGestures(
@@ -222,9 +226,6 @@ private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNi
     val context = LocalContext.current
     LaunchedEffect(target) {
         if (target.isNotBlank()) launchApp(context, target, androidTv, strings)
-    }
-    if (target.isNotBlank()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center)
     }
 }
 

@@ -13,12 +13,10 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,11 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import android.content.pm.PackageManager as AndroidPackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -130,7 +124,8 @@ internal fun UninstallProtectionScreen(
             apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) },
             key = { it.packageName },
         ) { app ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LauncherAppIcon(LauncherApp(app.label, app.packageName, 0), Modifier.size(40.dp))
                 Column(Modifier.weight(1f)) {
                     Text(app.label)
                     Text(
@@ -460,13 +455,6 @@ fun AppCatalogScreen(
             }
         }
         items(filteredApps, key = { it.packageName }) { app ->
-            val icon = remember(app.packageName) {
-                try {
-                    context.packageManager.getApplicationIcon(app.packageName).toBitmap().asImageBitmap()
-                } catch (_: PackageManager.NameNotFoundException) {
-                    null
-                }
-            }
             val active = app.suspended == true || app.uninstallBlocked == true || app.hidden ||
                 app.packageName in parentalProtectedPackages
             Card(
@@ -479,19 +467,7 @@ fun AppCatalogScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (icon != null) {
-                            Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
-                        } else {
-                            Surface(
-                                modifier = Modifier.size(40.dp),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
-                                }
-                            }
-                        }
+                        LauncherAppIcon(LauncherApp(app.label, app.packageName, 0), Modifier.size(40.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                             Text(
@@ -510,12 +486,10 @@ fun AppCatalogScreen(
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
-                                if (app.system && !app.disabled) protectedSystemPackage = app.packageName
-                                else if (!owner) showOwnerWarning = true
+                                if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
                                         requireNonessentialApp(context, app.packageName)
-                                        if (!app.disabled) requireUserAppForRestriction(context, app.packageName)
                                         check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, !app.hidden)) {
                                             strings.actionFailed
                                         }
@@ -526,10 +500,12 @@ fun AppCatalogScreen(
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
-                                if (!owner) showOwnerWarning = true
+                                if (app.system && !app.disabled) protectedSystemPackage = app.packageName
+                                else if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
                                         requireNonessentialApp(context, app.packageName)
+                                        if (!app.disabled) requireUserAppForRestriction(context, app.packageName)
                                         val state = if (app.disabled) {
                                             AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT
                                         } else {
@@ -713,25 +689,14 @@ fun AppCatalogScreen(
     }
 
     protectedSystemPackage?.let { packageName ->
-        AlertDialog(
-            onDismissRequest = { protectedSystemPackage = null },
-            title = { Text("אפליקציית מערכת מוגנת") },
-            text = { Text("לא ניתן לחסום, להשבית או להסיר אפליקציית מערכת כדי לשמור על תקינות המכשיר. ניתן להסתיר את האפליקציה בלבד.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    protectedSystemPackage = null
-                    if (!owner) showOwnerWarning = true
-                    else performAppAction(packageName) {
-                        withContext(Dispatchers.IO) {
-                            check(devicePolicyManager.setApplicationHidden(adminComponent, packageName, true)) {
-                                strings.actionFailed
-                            }
-                        }
-                    }
-                }) { Text("הסתר אפליקציה") }
-            },
-            dismissButton = {
-                TextButton(onClick = { protectedSystemPackage = null }) { Text("סגור") }
+        SystemAppWarningDialog(
+            onDismiss = { protectedSystemPackage = null },
+            onHide = {
+                protectedSystemPackage = null
+                if (!owner) showOwnerWarning = true
+                else performAppAction(packageName) {
+                    withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
+                }
             },
         )
     }

@@ -115,28 +115,32 @@ object NetFreeCertificateManager {
                 }
             }
             val bytes = output.toByteArray()
-            val certificate = try {
-                CertificateFactory.getInstance("X.509")
-                    .generateCertificate(bytes.inputStream()) as X509Certificate
-            } catch (error: Exception) {
-                throw IOException("NetFree did not return a valid X.509 certificate", error)
-            }
-            try {
-                certificate.checkValidity()
-            } catch (error: java.security.cert.CertificateException) {
-                throw IOException("NetFree certificate is not valid", error)
-            }
-            val subject = certificate.subjectX500Principal.name
-            if (!subject.contains("netfree", ignoreCase = true)) {
-                throw IOException("The downloaded certificate subject is not a NetFree CA")
-            }
-            val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(certificate.encoded)
-                .joinToString(":") { "%02X".format(it) }
-            return NetFreeCertificate(bytes, subject, fingerprint, initialUrl.startsWith("http://"))
+            return parseCertificate(bytes, initialUrl.startsWith("http://"))
         } finally {
             connection.disconnect()
         }
+    }
+
+    internal fun parseCertificate(bytes: ByteArray, downloadedOverHttp: Boolean): NetFreeCertificate {
+        val certificate = try {
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(bytes.inputStream()) as X509Certificate
+        } catch (error: java.security.cert.CertificateException) {
+            throw IOException("NetFree did not return a valid X.509 certificate", error)
+        }
+        try {
+            certificate.checkValidity()
+        } catch (error: java.security.cert.CertificateException) {
+            throw IOException("NetFree certificate is not valid", error)
+        }
+        val subject = certificate.subjectX500Principal.name
+        if (!subject.contains("netfree", ignoreCase = true)) {
+            throw IOException("The downloaded certificate subject is not a NetFree CA")
+        }
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(certificate.encoded)
+            .joinToString(":") { "%02X".format(it) }
+        return NetFreeCertificate(certificate.encoded, subject, fingerprint, downloadedOverHttp)
     }
 
     private fun openConnection(initialUrl: String, allowHttp: Boolean): HttpURLConnection {

@@ -3,6 +3,7 @@ package com.manul.lock
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.Log
 
@@ -52,7 +53,7 @@ internal object PolicyEnforcementManager {
         val sourceSets = RestrictionSource.values().map { sourcePackages(preferences, it) }
         val allDesired = sourceSets.flatten().toSet()
         val desired = allDesired.filterTo(mutableSetOf()) {
-            isSuspendablePackage(context, it) && !isEssentialPackage(context, it) && it != context.packageName
+            isUserAppPackage(context, it) && !isEssentialPackage(context, it) && it != context.packageName
         }
         val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
         val currentlySuspended = (desired + owned).filterTo(mutableSetOf()) { isSuspended(dpm, admin, it) }
@@ -81,6 +82,52 @@ internal object PolicyEnforcementManager {
         }
     }
 
+    @Synchronized
+    fun releaseOwnedSystemSuspensions(context: Context) {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        val admin = manulAdminComponent(context)
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
+        val systemPackages = owned.filter { packageName ->
+            try {
+                context.packageManager.getApplicationInfo(packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
+            } catch (error: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "Cannot classify previously suspended package: $packageName", error)
+                false
+            }
+        }
+        systemPackages.forEach { packageName ->
+            if (isSuspended(dpm, admin, packageName)) {
+                check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) {
+                    "Android refused to release system-app suspension: $packageName"
+                }
+            }
+            owned.remove(packageName)
+        }
+        check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
+            "Could not persist coordinator-owned suspensions."
+        }
+    }
+
+    @Synchronized
+    fun releaseSystemUninstallBlocks(context: Context) {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        val admin = manulAdminComponent(context)
+        @Suppress("DEPRECATION")
+        val systemApps = context.packageManager.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
+        systemApps.forEach { app ->
+            if (dpm.isUninstallBlocked(admin, app.packageName)) {
+                dpm.setUninstallBlocked(admin, app.packageName, false)
+                check(!dpm.isUninstallBlocked(admin, app.packageName)) {
+                    "Android did not release uninstall protection for ${app.packageName}."
+                }
+            }
+        }
+    }
+
     private fun isSuspended(dpm: DevicePolicyManager, admin: android.content.ComponentName, packageName: String): Boolean =
         try {
             dpm.isPackageSuspended(admin, packageName)
@@ -89,14 +136,4 @@ internal object PolicyEnforcementManager {
             false
         }
 
-    private fun isSuspendablePackage(context: Context, packageName: String): Boolean =
-        try {
-            isUserAppFlags(context.packageManager.getApplicationInfo(packageName, 0).flags)
-        } catch (error: PackageManager.NameNotFoundException) {
-            Log.w(TAG, "Cannot classify package for suspension: $packageName", error)
-            false
-        } catch (error: SecurityException) {
-            Log.e(TAG, "Cannot classify package for suspension: $packageName", error)
-            false
-        }
 }

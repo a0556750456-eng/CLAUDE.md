@@ -122,7 +122,12 @@ private const val ISRAEL_CALENDAR = "stage9_israel_calendar"
 private const val CONSOLE_LAUNCH_BUTTON = "stage9_console_launch_button"
 private const val SYMBOL_STYLE = "stage9_button_symbols"
 
-internal data class LauncherApp(val label: String, val packageName: String, val category: Int)
+internal data class LauncherApp(
+    val label: String,
+    val packageName: String,
+    val category: Int,
+    val system: Boolean = false,
+)
 
 @Composable
 internal fun StageNineScreen(
@@ -743,7 +748,11 @@ internal fun StageNineScreen(
                                                 preferences.edit().putString(SELECTED_APP, app.packageName).apply()
                                                 launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                             }.stageNineFocusRing().focusable(),
-                                    ) { Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                                    ) {
+                                        LauncherAppIcon(app, Modifier.size(32.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                                 repeat((if (multiGrid) multiColumns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
                             }
@@ -764,7 +773,11 @@ internal fun StageNineScreen(
                                             selectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         }.stageNineFocusRing().focusable(),
-                                ) { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                ) {
+                                    LauncherAppIcon(app, Modifier.size(32.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                         webTiles.sorted().forEach { url ->
@@ -1428,6 +1441,7 @@ private fun SingleKioskPanel(
     onEndLockTask: () -> Unit,
     strings: StageNineStrings,
 ) {
+    var appSearch by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1435,12 +1449,23 @@ private fun SingleKioskPanel(
         Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
+        OutlinedTextField(
+            value = appSearch,
+            onValueChange = { appSearch = it },
+            label = { Text(strings.searchApps) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(apps.take(30), key = { it.packageName }) { app ->
+            items(apps.filter {
+                it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true)
+            }, key = { it.packageName }) { app ->
                 OutlinedButton(
                     onClick = { onSelectApp(app.packageName) },
                     modifier = Modifier.controllerActivation { onSelectApp(app.packageName) }.stageNineFocusRing().focusable(),
                 ) {
+                    LauncherAppIcon(app, Modifier.size(28.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         if (app.packageName == selectedPackage) "✓ ${app.label}" else app.label,
                         maxLines = 1,
@@ -1495,6 +1520,7 @@ private fun MultiKioskPanel(
     hebrew: Boolean,
     strings: StageNineStrings,
 ) {
+    var appSearch by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1528,7 +1554,17 @@ private fun MultiKioskPanel(
             }
         }
         Text(strings.approvedApps)
-        val appRows = if (grid) apps.take(60).chunked(columns) else apps.take(60).map { listOf(it) }
+        OutlinedTextField(
+            value = appSearch,
+            onValueChange = { appSearch = it },
+            label = { Text(strings.searchApps) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        val matchingApps = apps.filter {
+            it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true)
+        }
+        val appRows = if (grid) matchingApps.chunked(columns) else matchingApps.map { listOf(it) }
         appRows.forEach { rowApps ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowApps.forEach { app ->
@@ -1645,25 +1681,26 @@ private fun MultiAppChoice(
     modifier: Modifier,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
+    Column(
         modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }
             .controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable().padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (checkboxMode) {
-            Checkbox(
-                checked,
-                onCheckedChange,
-                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
-            )
-        } else {
-            Switch(
-                checked,
-                onCheckedChange,
-                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
-                colors = manulSwitchColors(),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LauncherAppIcon(app, Modifier.size(32.dp))
+            if (checkboxMode) {
+                Checkbox(
+                    checked,
+                    onCheckedChange,
+                    modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
+                )
+            } else {
+                Switch(
+                    checked,
+                    onCheckedChange,
+                    modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
+                    colors = manulSwitchColors(),
+                )
+            }
         }
         Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
     }
@@ -2340,6 +2377,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.loadLabel(context.packageManager).toString(),
             packageName,
             info.activityInfo.applicationInfo.category,
+            info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
         )
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
 }

@@ -149,6 +149,18 @@ class ManulApplication : Application() {
         }
         if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
         loggingScope.launch {
+            try {
+                PolicyEnforcementManager.releaseOwnedSystemSuspensions(this@ManulApplication)
+                PolicyEnforcementManager.releaseSystemUninstallBlocks(this@ManulApplication)
+            } catch (error: SecurityException) {
+                Log.e("ManulPolicy", "Could not release system-app restrictions", error)
+                recordLog("ERROR", "שחרור הגבלות מאפליקציות מערכת נכשל: ${error.message}")
+            } catch (error: IllegalStateException) {
+                Log.e("ManulPolicy", "Could not release system-app restrictions", error)
+                recordLog("ERROR", "שחרור הגבלות מאפליקציות מערכת נכשל: ${error.message}")
+            }
+        }
+        loggingScope.launch {
             val traceFile = getFileStreamPath(CRASH_FILE)
             val modifiedAt = traceFile.lastModified()
             val crashPreferences = getSharedPreferences("manul_crash", MODE_PRIVATE)

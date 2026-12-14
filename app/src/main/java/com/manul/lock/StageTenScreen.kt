@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.manul.lock
 
 import android.Manifest
@@ -9,21 +11,30 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextField as MaterialOutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,10 +47,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -50,6 +66,30 @@ import java.util.UUID
 
 @Composable
 internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
+    val colors = darkColorScheme(
+        primary = Color(0xFF38BDF8),
+        onPrimary = Color(0xFF070A0F),
+        primaryContainer = Color(0xFF075985),
+        onPrimaryContainer = Color(0xFFF8FAFC),
+        secondaryContainer = Color(0xFF38BDF8),
+        onSecondaryContainer = Color(0xFF070A0F),
+        background = Color(0xFF070A0F),
+        onBackground = Color(0xFFF8FAFC),
+        surface = Color(0xFF0E141F),
+        surfaceContainerHighest = Color(0xFF0E141F),
+        surfaceVariant = Color(0xFF141C2B),
+        onSurface = Color(0xFFF8FAFC),
+        onSurfaceVariant = Color(0xFF94A3B8),
+        outline = Color(0xFF1E293B),
+        outlineVariant = Color(0xFF1E293B),
+    )
+    MaterialTheme(colorScheme = colors) {
+        StageTenContent(app, hebrew, onBack)
+    }
+}
+
+@Composable
+private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
     val scope = rememberCoroutineScope()
@@ -57,9 +97,12 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
     val presets by app.database.automationPresetDao().observeAll().collectAsState(initial = emptyList())
     val quotas by app.database.dailyQuotaDao().observeAll().collectAsState(initial = emptyList())
     val zones by app.database.geofenceZoneDao().observeAll().collectAsState(initial = emptyList())
-    val apps = remember(context) { launcherApps(context).sortedBy { it.label.lowercase() } }
+    val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
+        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase() } }
+    }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
     var status by remember { mutableStateOf("") }
+    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -186,7 +229,7 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
@@ -196,13 +239,27 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (hebrew) "לוח שבועי חדש" else "New weekly schedule", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(name, { name = it }, label = { Text(if (hebrew) "שם (אופציונלי)" else "Name (optional)") }, modifier = Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     hebrewDayOrder.forEach { day ->
-                        FilterChip(
-                            selected = day in days,
-                            onClick = { days = if (day in days) days - day else days + day },
-                            label = { Text(if (hebrew) hebrewDay(day) else day.name.take(3)) },
-                        )
+                        val selected = day in days
+                        Box(
+                            Modifier.weight(1f).aspectRatio(1f)
+                                .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                .toggleable(value = selected, role = Role.Checkbox) {
+                                    days = if (it) days + day else days - day
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (hebrew) hebrewDay(day) else day.name.take(3),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -238,13 +295,18 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Checkbox(
                         checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onCheckedChange = {
-                            appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
+                            val protected = if (!it) apps.firstOrNull { app -> app.system && app.packageName in selectedPackages } else null
+                            if (protected != null) {
+                                protectedSystemPackage = protected.packageName
+                            } else {
+                                appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
+                            }
                         },
                     )
                     Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
                 }
                 Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
                         null to if (hebrew) "ללא שינוי" else "No change",
                         ScheduledHomeMode.NORMAL to if (hebrew) "רגיל" else "Normal",
@@ -276,25 +338,44 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
                 val overlapping = schedules
                     .filter { it.schedule.enabled && it.schedule.id != editingScheduleId }
                     .flatMapTo(mutableSetOf()) { it.apps.map { app -> app.packageName } }
-                apps.filter { it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true) }
-                    .take(80)
+                val matchingApps = apps.filter { it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true) }
+                var visibleAppCount by remember(appSearch) { mutableStateOf(80) }
+                matchingApps
+                    .take(visibleAppCount)
                     .forEach { item ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            LauncherAppIcon(item, Modifier.size(40.dp))
                             Checkbox(
                                 selectedPackages.contains(item.packageName),
                                 onCheckedChange = {
-                                    selectedPackages = if (it) selectedPackages + item.packageName else selectedPackages - item.packageName
+                                    if (it && item.system && appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
+                                        protectedSystemPackage = item.packageName
+                                    } else {
+                                        selectedPackages = if (it) selectedPackages + item.packageName else selectedPackages - item.packageName
+                                    }
                                 },
                             )
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text(item.label)
                                 Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }
                             if (item.packageName in overlapping) Text(if (hebrew) "חפיפה" else "Overlap", color = MaterialTheme.colorScheme.primary)
                         }
                     }
+                if (matchingApps.size > visibleAppCount) {
+                    TextButton(onClick = { visibleAppCount += 80 }) {
+                        Text(if (hebrew) "הצג עוד אפליקציות" else "Show more apps")
+                    }
+                }
                 Button(onClick = {
                     try {
+                        val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
+                            apps.firstOrNull { it.system && it.packageName in selectedPackages }
+                        } else null
+                        if (protected != null) {
+                            protectedSystemPackage = protected.packageName
+                            return@Button
+                        }
                         require(days.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
                         val parsed = ranges.mapIndexed { i, range ->
                             WeeklyTimeRange(LocalTime.parse(range.first), LocalTime.parse(range.second))
@@ -470,7 +551,7 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
                 )
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 null to if (hebrew) "ללא שינוי" else "No change",
                 ScheduledHomeMode.NORMAL to if (hebrew) "רגיל" else "Normal",
@@ -573,7 +654,7 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
                 onCheckedChange = { saveHolidaySettings(it) },
             )
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             israeliHolidayCities.forEachIndexed { index, city ->
                 FilterChip(
                     selected = holidayCity == index,
@@ -622,7 +703,7 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
             label = { Text(if (hebrew) "מזהה מסלול שבת (אופציונלי)" else "Shabbat preset ID (optional)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 null to if (hebrew) "ללא שינוי" else "No change",
                 ScheduledHomeMode.NORMAL.name to if (hebrew) "רגיל" else "Normal",
@@ -713,7 +794,7 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
             { zonePresetId = it.filter { char -> char == '-' || char.isDigit() } },
             label = { Text(if (hebrew) "מזהה מסלול (אופציונלי)" else "Preset ID (optional)") },
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 null to if (hebrew) "ללא שינוי" else "No change",
                 ScheduledHomeMode.NORMAL.name to if (hebrew) "רגיל" else "Normal",
@@ -763,6 +844,54 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
             usagePermission = hasUsageAccess(context)
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
     }
+    protectedSystemPackage?.let { packageName ->
+        SystemAppWarningDialog(
+            onDismiss = { protectedSystemPackage = null },
+            onHide = {
+                protectedSystemPackage = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
+                        status = if (hebrew) "האפליקציה הוסתרה." else "App hidden."
+                    } catch (failure: SecurityException) {
+                        status = failure.localizedMessage ?: "Android denied hiding the app."
+                    } catch (failure: IllegalStateException) {
+                        status = failure.localizedMessage ?: "Android did not hide the app."
+                    } catch (failure: IllegalArgumentException) {
+                        status = failure.localizedMessage ?: "Invalid app."
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun OutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
+) {
+    MaterialOutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        modifier = modifier,
+        singleLine = singleLine,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color(0xFFF8FAFC),
+            unfocusedTextColor = Color(0xFFF8FAFC),
+            focusedContainerColor = Color(0xFF141C2B),
+            unfocusedContainerColor = Color(0xFF141C2B),
+            focusedBorderColor = Color(0xFF38BDF8),
+            unfocusedBorderColor = Color(0xFF1E293B),
+            focusedLabelColor = Color(0xFF38BDF8),
+            unfocusedLabelColor = Color(0xFF94A3B8),
+            cursorColor = Color(0xFF38BDF8),
+        ),
+    )
 }
 
 private fun hasUsageAccess(context: Context): Boolean {

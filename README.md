@@ -1,6 +1,6 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Version `1.0.3` (version code 27) provides a Hebrew-first RTL Compose interface, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed error/event logs, a NetFree certificate manager, and a phone-to-phone ADB provisioner.
+Manul is an Android device-management app. Version `1.0.4` (version code 28) provides a Hebrew-first RTL Compose interface, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed error/event logs, a NetFree certificate manager, and a phone-to-phone ADB provisioner.
 
 Parental Controls require explicitly enabling the relevant Manul Accessibility service(s) in Android Settings. Settings/System UI, WhatsApp, and Media/Keyword rules use separate services; the media service narrows its package scope to selected apps unless the offline keyword rule is enabled. All restriction rules start OFF. Parents can choose App Info actions to block per app, redirect WhatsApp and WhatsApp Business Updates/Status/Channels to Chats, and block WebViews or full-screen video in selected apps. App Info blocking recognizes Hebrew/English labels and resource IDs across Settings/package-installer screens. Accessibility events are evaluated on-device only; content is not logged or transmitted.
 

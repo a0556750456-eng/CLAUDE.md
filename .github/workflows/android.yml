@@ -168,18 +168,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v1.0.3
+      - name: Publish v1.0.4
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v1.0.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v1.0.3 already exists; refusing to replace it."
+          if gh release view v1.0.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.0.4 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v1.0.3 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v1.0.4 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v1.0.3" \
-            --notes "Manul v1.0.3 (versionCode 27) updates kiosk modes, the quick drawer, system-app protections and App Center. Foreground kiosk edge gestures require the Settings accessibility service; Android permissions, system pairing prompts and Device Owner/platform limitations still apply. API 30/33 emulator checks verify installation and startup, not kiosk, Wi-Fi, Bluetooth, or Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+            --title "Manul v1.0.4" \
+            --notes "Manul v1.0.4 (versionCode 28) polishes schedules and app pickers, strengthens system-app protections, and fixes NetFree certificate installation. Foreground kiosk edge gestures require the Settings accessibility service; Android permissions and Device Owner/platform limitations still apply. API 30/33 emulator checks verify installation and startup, not kiosk or Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."

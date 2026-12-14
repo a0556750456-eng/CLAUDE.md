@@ -5,12 +5,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.provider.Settings
-import android.widget.ImageView
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -33,21 +29,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class ParentalApp(
@@ -78,11 +72,14 @@ fun ParentalControlScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var apps by remember { mutableStateOf<List<ParentalApp>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ParentalAppFilter.LAUNCHER) }
     var selectedApp by remember { mutableStateOf<ParentalApp?>(null) }
+    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf("") }
     var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
     var mediaPackages by remember {
         mutableStateOf(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet())
@@ -149,6 +146,7 @@ fun ParentalControlScreen(
             }
         }
         item {
+            if (actionError.isNotBlank()) Text(actionError, color = MaterialTheme.colorScheme.error)
             Text(
                 if (hebrew) {
                     "שירותים — הגדרות: ${if (settingsServiceEnabled) "פעיל" else "כבוי"} · WhatsApp: ${if (whatsappServiceEnabled) "פעיל" else "כבוי"} · מדיה: ${if (mediaServiceEnabled) "פעיל" else "כבוי"}"
@@ -255,13 +253,6 @@ fun ParentalControlScreen(
         items(visibleApps, key = { it.packageName }) { app ->
             val activeSettings = enabledSettings[app.packageName].orEmpty()
             val mediaBlocked = app.packageName in mediaPackages
-            val icon = remember(app.packageName) {
-                try {
-                    context.packageManager.getApplicationIcon(app.packageName).toBitmap().asImageBitmap()
-                } catch (_: PackageManager.NameNotFoundException) {
-                    null
-                }
-            }
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -271,19 +262,7 @@ fun ParentalControlScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (icon != null) {
-                        Image(icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape))
-                    } else {
-                        Surface(
-                            modifier = Modifier.size(40.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(app.label.take(1), style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
-                    }
+                    LauncherAppIcon(LauncherApp(app.label, app.packageName, 0), Modifier.size(40.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                         Text(
@@ -333,9 +312,13 @@ fun ParentalControlScreen(
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
                         onCheckedChange = { enabled ->
-                            val next = if (enabled) activeSettings.ifEmpty { setOf("uninstall") } else emptySet()
-                            enabledSettings = enabledSettings + (app.packageName to next)
-                            saveSettingsRules(preferences, enabledSettings)
+                            if (enabled && app.system) {
+                                protectedSystemPackage = app.packageName
+                            } else {
+                                val next = if (enabled) activeSettings.ifEmpty { setOf("uninstall") } else emptySet()
+                                enabledSettings = enabledSettings + (app.packageName to next)
+                                saveSettingsRules(preferences, enabledSettings)
+                            }
                         },
                     )
                     parentalSettingsRules.forEach { rule ->
@@ -346,9 +329,13 @@ fun ParentalControlScreen(
                             checkboxMode = checkboxMode,
                             controlAtStart = controlAtStart,
                             onCheckedChange = { enabled ->
-                                val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
-                                enabledSettings = enabledSettings + (app.packageName to next)
-                                saveSettingsRules(preferences, enabledSettings)
+                                if (enabled && app.system) {
+                                    protectedSystemPackage = app.packageName
+                                } else {
+                                    val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
+                                    enabledSettings = enabledSettings + (app.packageName to next)
+                                    saveSettingsRules(preferences, enabledSettings)
+                                }
                             },
                         )
                     }
@@ -359,11 +346,15 @@ fun ParentalControlScreen(
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
                         onCheckedChange = { enabled ->
-                            mediaPackages = if (enabled) mediaPackages + app.packageName else mediaPackages - app.packageName
-                            preferences.edit().putStringSet(
-                                ParentalControlPreferences.MEDIA_PACKAGES,
-                                mediaPackages.toSet(),
-                            ).apply()
+                            if (enabled && app.system) {
+                                protectedSystemPackage = app.packageName
+                            } else {
+                                mediaPackages = if (enabled) mediaPackages + app.packageName else mediaPackages - app.packageName
+                                preferences.edit().putStringSet(
+                                    ParentalControlPreferences.MEDIA_PACKAGES,
+                                    mediaPackages.toSet(),
+                                ).apply()
+                            }
                         },
                     )
                 }
@@ -371,6 +362,27 @@ fun ParentalControlScreen(
             confirmButton = {
                 TextButton(onClick = { selectedApp = null }) {
                     Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
+    }
+
+    protectedSystemPackage?.let { packageName ->
+        SystemAppWarningDialog(
+            onDismiss = { protectedSystemPackage = null },
+            onHide = {
+                protectedSystemPackage = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
+                        actionError = ""
+                    } catch (failure: SecurityException) {
+                        actionError = failure.localizedMessage ?: "Android denied hiding the app."
+                    } catch (failure: IllegalStateException) {
+                        actionError = failure.localizedMessage ?: "Android did not hide the app."
+                    } catch (failure: IllegalArgumentException) {
+                        actionError = failure.localizedMessage ?: "Invalid app."
+                    }
                 }
             },
         )
@@ -447,13 +459,7 @@ private fun CompactParentalAppRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AndroidView(
-                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
-                update = { image -> image.setImageDrawable(runCatching {
-                    context.packageManager.getApplicationIcon(app.packageName)
-                }.getOrNull()) },
-                modifier = Modifier.size(38.dp),
-            )
+            LauncherAppIcon(LauncherApp(app.label, app.packageName, 0), Modifier.size(38.dp))
             Column(Modifier.weight(1f)) {
                 Text(app.label, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
                 Text(

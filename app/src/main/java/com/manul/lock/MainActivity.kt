@@ -3006,6 +3006,8 @@ private fun AppCenterScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            LauncherAppIcon(LauncherApp(update.appName, update.packageName, 0), Modifier.size(40.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(update.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(update.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

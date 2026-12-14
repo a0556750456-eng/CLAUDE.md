@@ -95,6 +95,9 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val sourcePackage = event.packageName?.toString() ?: return
+        if ((scope == GuardScope.MEDIA || scope == GuardScope.WHATSAPP) &&
+            !isUserAppPackage(this, sourcePackage)
+        ) return
         when (scope) {
             GuardScope.SETTINGS -> if (
                 !settingsGuardEnabled ||
@@ -151,12 +154,15 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         }
         settingsRulesByPackage = ParentalControlPreferences.settingsActions
             .flatMap { action ->
-                rulesByPackage[action].orEmpty().map { packageName -> packageName to action }
+                rulesByPackage[action].orEmpty()
+                    .filter { isUserAppPackage(this, it) }
+                    .map { packageName -> packageName to action }
             }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, actions) -> actions.toSet() }
         restrictedMediaPackages =
-            preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet()
+            preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty()
+                .filterTo(mutableSetOf()) { isUserAppPackage(this, it) }
         whatsappFilterEnabled =
             preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
         channelsEnabled = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_CHANNELS, false)
@@ -414,10 +420,12 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             return
         }
         val matchingPackages = settingsRulesByPackage.filterKeys { packageName ->
-            packageName.normalizeControlText() in screenText ||
-                applicationLabel(packageName)
-                    ?.normalizeControlText()
-                    ?.let(screenText::contains) == true
+            isUserAppPackage(this, packageName) && (
+                packageName.normalizeControlText() in screenText ||
+                    applicationLabel(packageName)
+                        ?.normalizeControlText()
+                        ?.let(screenText::contains) == true
+                )
         }
         if (matchingPackages.isEmpty()) return
         val blockedPackage = matchingPackages.entries.firstOrNull { (_, actions) ->
