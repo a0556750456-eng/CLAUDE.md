@@ -121,7 +121,7 @@ private const val ISRAEL_CALENDAR = "stage9_israel_calendar"
 private const val CONSOLE_LAUNCH_BUTTON = "stage9_console_launch_button"
 private const val SYMBOL_STYLE = "stage9_button_symbols"
 
-private data class LauncherApp(val label: String, val packageName: String, val category: Int)
+internal data class LauncherApp(val label: String, val packageName: String, val category: Int)
 
 @Composable
 internal fun StageNineScreen(
@@ -572,7 +572,6 @@ internal fun StageNineScreen(
                                         .putString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, websiteUrl)
                                         .commit()) { "Could not save the selected kiosk website." }
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
-                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
                                 } catch (security: SecurityException) {
                                     error = strings.policyFailed(security.localizedMessage.orEmpty())
                                 } catch (failure: IllegalStateException) {
@@ -588,7 +587,6 @@ internal fun StageNineScreen(
                                         .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
                                         .commit()) { "Could not save the selected kiosk app." }
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
-                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
                                 } else {
                                     error = strings.chooseApp
                                 }
@@ -671,7 +669,6 @@ internal fun StageNineScreen(
                                     error = strings.ownerRequired
                                 } else {
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
-                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
                                 }
                             } catch (security: SecurityException) {
                                 error = strings.policyFailed(security.localizedMessage.orEmpty())
@@ -794,9 +791,7 @@ internal fun StageNineScreen(
                         onConsoleEnabled = {
                             consoleEnabled = it
                             ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
-                            if (it) {
-                                context.startActivity(ManulHomeLauncher.launcherIntent(context))
-                            } else if (!ManulHomeLauncher.isActive(preferences)) {
+                            if (!it && !ManulHomeLauncher.isActive(preferences)) {
                                 context.startActivity(ManulHomeLauncher.stockHomeIntent())
                             }
                         },
@@ -977,7 +972,7 @@ internal fun StageNineScreen(
 }
 
 @Composable
-private fun ConsoleHud(
+internal fun ConsoleHud(
     strings: StageNineStrings,
     page: String,
     filter: Int,
@@ -1423,7 +1418,7 @@ private fun ConsoleLauncherLayout(
 }
 
 @Composable
-private fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
+internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val icon = remember(context, app.packageName) {
         try {
@@ -2101,7 +2096,7 @@ private fun KioskToggle(
 }
 
 @Composable
-private fun ControlShade(
+internal fun ControlShade(
     strings: StageNineStrings,
     context: Context,
     preferences: SharedPreferences,
@@ -2256,7 +2251,7 @@ private fun ControlShade(
 }
 
 @Composable
-private fun LockedWebTile(url: String, hebrew: Boolean, onBack: () -> Unit) {
+internal fun LockedWebTile(url: String, hebrew: Boolean, showHeader: Boolean = true, onBack: () -> Unit) {
     val context = LocalContext.current
     val strings = StageNineStrings(hebrew)
     val batteryStatus = remember {
@@ -2266,7 +2261,7 @@ private fun LockedWebTile(url: String, hebrew: Boolean, onBack: () -> Unit) {
     val batteryScale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
     val batteryLabel = if (batteryLevel >= 0 && batteryScale > 0) "${batteryLevel * 100 / batteryScale}%" else "—"
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(
+        if (showHeader) Row(
             Modifier.fillMaxWidth().padding(10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -2330,7 +2325,7 @@ private fun LockedWebTile(url: String, hebrew: Boolean, onBack: () -> Unit) {
     }
 }
 
-private fun validLockedUrl(value: String): Boolean =
+internal fun validLockedUrl(value: String): Boolean =
     isWithinLockedWebDomain(value.trim(), value.trim())
 
 private fun kioskFolderPreferenceKey(name: String): String =
@@ -2356,7 +2351,7 @@ private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String
     editor.apply()
 }
 
-private fun launcherApps(context: Context): List<LauncherApp> {
+internal fun launcherApps(context: Context): List<LauncherApp> {
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         context.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
@@ -2389,7 +2384,7 @@ private fun stopKioskLock(
     }
 }
 
-private fun launchApp(
+internal fun launchApp(
     context: Context,
     packageName: String,
     androidTvMode: Boolean,
@@ -2431,7 +2426,7 @@ private fun openSystemSettings(context: Context, intent: Intent, strings: StageN
     }
 }
 
-private fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
+internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
     val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
     return try {
         val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
@@ -2501,7 +2496,7 @@ private fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
 )
 
 @Composable
-private fun Modifier.stageNineFocusRing(): Modifier = composed {
+internal fun Modifier.stageNineFocusRing(): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val bringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
@@ -2525,7 +2520,7 @@ private fun Modifier.stageNineFocusRing(): Modifier = composed {
         )
 }
 
-private data class StageNineStrings(val hebrew: Boolean) {
+internal data class StageNineStrings(val hebrew: Boolean) {
     val all get() = if (hebrew) "הכל" else "All"
     val games get() = if (hebrew) "משחקים" else "Games"
     val apps get() = if (hebrew) "אפליקציות" else "Apps"

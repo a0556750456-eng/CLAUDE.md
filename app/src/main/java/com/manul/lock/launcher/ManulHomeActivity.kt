@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -15,7 +16,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
-import com.manul.lock.StageNineScreen
+import com.manul.lock.ManulHomeScreen
 import com.manul.lock.manulAdminComponent
 import com.manul.lock.manulHomeTheme
 
@@ -58,6 +59,9 @@ class ManulHomeActivity : ComponentActivity() {
         val mode = currentMode(preferences)
         activeMode = mode
         activeLaunchConfig = launchConfig(mode, preferences)
+        if (mode == "console") {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stopLockTaskReceiver, stopFilter, Context.RECEIVER_NOT_EXPORTED)
@@ -91,15 +95,10 @@ class ManulHomeActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
-                    StageNineScreen(
+                    ManulHomeScreen(
                         preferences = preferences,
                         hebrew = hebrew,
-                        checkboxMode = preferences.getBoolean("checkbox_mode", false),
-                        controlsOnRight = preferences.getBoolean("controls_on_right", true),
-                        devicePolicyManager = dpm,
-                        adminComponent = admin,
-                        initialPage = mode,
-                        homeLauncher = true,
+                        mode = mode,
                         onOpenSettings = {
                             startActivity(
                                 Intent(this, MainActivity::class.java)
