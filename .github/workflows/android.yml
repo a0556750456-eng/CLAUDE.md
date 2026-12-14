@@ -162,18 +162,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.8.1
+      - name: Publish v0.8.2
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.8.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.8.1 already exists; refusing to replace it."
+          if gh release view v0.8.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.8.2 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.8.1 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.8.2 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.8.1" \
-            --notes "Manul v0.8.1 (versionCode 19) updates the App Center account flow, update scanning, layout and NetFree certificate download. Embedded Google sign-in and Google Play access use unofficial interfaces and may be blocked or changed by Google. HTTP certificate downloads require fingerprint verification before installation. Android/PackageInstaller may require user confirmation. API 30/33 emulator checks verify startup, not sign-in, update sources or Device Owner behavior. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."
+            --title "Manul v0.8.2" \
+            --notes "Manul v0.8.2 (versionCode 20) combines GitHub self-updates with app updates and compacts the App Center and Home layouts. Embedded Google sign-in and Google Play access use unofficial interfaces and may be blocked or changed by Google. Android/PackageInstaller may require user confirmation. API 30/33 emulator checks verify startup, not sign-in, update sources or Device Owner behavior. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."

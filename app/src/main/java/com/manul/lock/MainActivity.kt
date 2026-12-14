@@ -52,12 +52,14 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +71,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -99,8 +102,11 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -111,6 +117,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.muntashirakon.adb.LocalServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -145,6 +152,18 @@ private fun redactRepository(text: String, owner: String, repo: String): String 
 
 private fun GitHubRelease.visibleReleaseNotes(): String =
     redactRepository(releaseNotes, repositoryOwner, repositoryName)
+
+internal fun GitHubRelease.toAppCenterUpdate(packageName: String, appName: String): AppUpdate? =
+    if (!hasUpdate) null else AppUpdate(
+        packageName = packageName,
+        appName = appName,
+        installedVersion = BuildConfig.VERSION_NAME,
+        availableVersion = versionName,
+        availableVersionCode = 0,
+        source = AppUpdateSource.GITHUB,
+        sizeBytes = assetSizeBytes,
+        changelog = visibleReleaseNotes(),
+    )
 
 private data class Category(
     val title: String,
@@ -890,7 +909,9 @@ private fun ManulApp(
                     } else {
                         strings.upToDate(release.versionName)
                     }
-                    if (release.hasUpdate && preferences.getBoolean("app_update_notifications", false)) {
+                    if (release.hasUpdate && preferences.getBoolean("app_update_notifications", false) &&
+                        app.database.ignoredUpdateDao().observeAll().first().none { it.packageName == context.packageName }
+                    ) {
                         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             manager.createNotificationChannel(
@@ -910,6 +931,9 @@ private fun ManulApp(
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: org.json.JSONException) {
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: IllegalArgumentException) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: IllegalStateException) {
@@ -1820,36 +1844,37 @@ private fun HomeScreen(
                     maxWidth >= 320.dp -> 2
                     else -> 1
                 }
-                categories.chunked(columns).forEach { rowCategories ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowCategories.forEach { category ->
-                            Box(Modifier.weight(1f)) {
-                                CategoryCard(
-                                    category,
-                                    strings,
-                                    protectionCount = if (category.stage.startsWith("3")) {
-                                        strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
-                                    } else if (category.stage == "6, 7") {
-                                        strings.protectionCount(activeAppProtectionCount, appInstallProtections.size)
-                                    } else if (category.stage == "4, 5") {
-                                        strings.protectionCount(activeSystemProtectionCount, systemProtections.size)
-                                    } else if (category.stage == "4") {
-                                        strings.protectionCount(activeCommunicationProtectionCount, communicationProtections.size)
-                                    } else {
-                                        null
-                                    },
-                                    onClick = { onCategory(category) },
-                                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    categories.chunked(columns).forEach { rowCategories ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowCategories.forEach { category ->
+                                Box(Modifier.weight(1f)) {
+                                    CategoryCard(
+                                        category,
+                                        strings,
+                                        protectionCount = if (category.stage.startsWith("3")) {
+                                            strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
+                                        } else if (category.stage == "6, 7") {
+                                            strings.protectionCount(activeAppProtectionCount, appInstallProtections.size)
+                                        } else if (category.stage == "4, 5") {
+                                            strings.protectionCount(activeSystemProtectionCount, systemProtections.size)
+                                        } else if (category.stage == "4") {
+                                            strings.protectionCount(activeCommunicationProtectionCount, communicationProtections.size)
+                                        } else {
+                                            null
+                                        },
+                                        onClick = { onCategory(category) },
+                                    )
+                                }
+                            }
+                            repeat(columns - rowCategories.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
-                        repeat(columns - rowCategories.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
             }
 
@@ -2366,12 +2391,10 @@ private fun AppCenterScreen(
     var scanBusy by remember { mutableStateOf(false) }
     var appUpdateBusy by remember { mutableStateOf(false) }
     var scanStatus by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(0) }
     var showIgnoredApps by remember { mutableStateOf(false) }
     var expandedChangelogs by remember { mutableStateOf(emptySet<String>()) }
-    var githubNotesExpanded by remember { mutableStateOf(false) }
     var selfUpdateSelected by remember(release?.tagName) { mutableStateOf(release?.hasUpdate == true) }
     var googleDialogOpen by remember { mutableStateOf(false) }
     var googleBusy by remember { mutableStateOf(false) }
@@ -2380,16 +2403,8 @@ private fun AppCenterScreen(
     var googleAccountConnected by remember {
         mutableStateOf(preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS) == UpdateCenterManager.MODE_GOOGLE)
     }
-    var googleAccountLabel by remember {
-        mutableStateOf(
-            preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_NAME, null)
-                ?: preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
-                ?: "",
-        )
-    }
-
     fun runAppScan() {
-        if (updatesDisabled || scanBusy || appUpdateBusy) return
+        if (updatesDisabled || scanBusy || appUpdateBusy || updateBusy) return
         scanBusy = true
         scanStatus = if (hebrew) "סורק אפליקציות ועדכונים..." else "Scanning installed apps for updates..."
         onCheckUpdates()
@@ -2407,11 +2422,11 @@ private fun AppCenterScreen(
                 scanStatus = buildString {
                     append(
                         if (result.successfulSources == 0) {
-                            if (hebrew) "הסריקה נכשלה בשני מקורות העדכונים."
-                            else "Both update sources failed."
+                            if (hebrew) "סריקת מקורות האפליקציות נכשלה."
+                            else "App source scans failed."
                         } else {
-                            if (hebrew) "הסריקה הסתיימה: ${result.updates.size} עדכונים זמינים."
-                            else "Scan complete: ${result.updates.size} updates available."
+                            if (hebrew) "סריקת האפליקציות הסתיימה: ${result.updates.size} עדכונים."
+                            else "App source scan complete: ${result.updates.size} updates."
                         },
                     )
                     if (result.sourceErrors.isNotEmpty()) {
@@ -2463,7 +2478,7 @@ private fun AppCenterScreen(
     }
 
     fun installOne(update: AppUpdate) {
-        if (updatesDisabled || appUpdateBusy) return
+        if (updatesDisabled || appUpdateBusy || scanBusy || updateBusy) return
         appUpdateBusy = true
         scanStatus = if (hebrew) "מוריד ומתקין ${update.appName}..." else "Downloading and installing ${update.appName}..."
         scope.launch {
@@ -2487,12 +2502,12 @@ private fun AppCenterScreen(
     }
 
     fun installSelected() {
-        if (updatesDisabled || appUpdateBusy) return
+        if (updatesDisabled || appUpdateBusy || scanBusy || updateBusy) return
         val selected = updateItems.filter {
             it.packageName in selectedPackages && it.packageName !in ignoredPackages
         }
         if (selected.isEmpty()) {
-            if (release?.hasUpdate == true && selfUpdateSelected) {
+            if (release?.hasUpdate == true && selfUpdateSelected && context.packageName !in ignoredPackages) {
                 onInstallUpdate()
             } else {
                 scanStatus = if (hebrew) "לא נבחרו עדכונים." else "No updates are selected."
@@ -2521,7 +2536,7 @@ private fun AppCenterScreen(
                 else "${selected.size - failures.size} updates submitted; failed: ${failures.joinToString()}."
             }
             appUpdateBusy = false
-            if (release?.hasUpdate == true && selfUpdateSelected) onInstallUpdate()
+            if (release?.hasUpdate == true && selfUpdateSelected && context.packageName !in ignoredPackages) onInstallUpdate()
         }
     }
 
@@ -2536,7 +2551,6 @@ private fun AppCenterScreen(
                 }
                 onSaveGoogleAccount(accountEmail, aasToken, accountEmail)
                 googleAccountConnected = true
-                googleAccountLabel = accountEmail
                 googleDialogOpen = false
                 googleStatus = if (hebrew) {
                     "חשבון Google חובר ונשמר באופן מוצפן."
@@ -2575,7 +2589,6 @@ private fun AppCenterScreen(
                     onRemoveGoogleAccount()
                 }
                 googleAccountConnected = false
-                googleAccountLabel = ""
                 googleStatus = if (hebrew) {
                     "פרטי חשבון Google והאסימונים הוסרו."
                 } else {
@@ -2602,7 +2615,9 @@ private fun AppCenterScreen(
         return
     }
 
-    val visibleUpdates = updateItems.filter { update ->
+    val selfUpdate = release?.toAppCenterUpdate(context.packageName, strings.appName)
+    val allUpdates = updateItems + listOfNotNull(selfUpdate)
+    val visibleUpdates = allUpdates.filter { update ->
         val query = searchText.trim()
         query.isEmpty() || update.appName.contains(query, ignoreCase = true) ||
             update.packageName.contains(query, ignoreCase = true)
@@ -2612,61 +2627,44 @@ private fun AppCenterScreen(
     } else {
         UpdateCenterManager.MODE_ANONYMOUS
     }
-    val accountName = googleAccountLabel.ifBlank {
-        preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_NAME, null).orEmpty()
-    }
     val accountEmail = preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null).orEmpty()
-    val selfUpdateAvailable = release?.hasUpdate == true
-    val pendingUpdateCount = updateItems.size + if (selfUpdateAvailable) 1 else 0
+    val selfUpdateAvailable = selfUpdate != null
+    val pendingUpdateCount = allUpdates.size
 
     PageShell(strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().focusGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
-        ) {
-            IconButton(
-                onClick = { runAppScan() },
-                modifier = Modifier.focusRing().focusable().controllerActivation { runAppScan() },
-                enabled = !updatesDisabled && !scanBusy && !appUpdateBusy,
-            ) {
-                Text(if (scanBusy) "…" else "↻", style = MaterialTheme.typography.titleLarge)
-            }
-            IconButton(
-                onClick = { showIgnoredApps = true },
-                modifier = Modifier.focusRing().focusable().controllerActivation { showIgnoredApps = true },
-            ) {
-                Text("🚫", style = MaterialTheme.typography.titleMedium)
-            }
-            IconButton(
-                onClick = { searchOpen = !searchOpen },
-                modifier = Modifier.focusRing().focusable().controllerActivation { searchOpen = !searchOpen },
-            ) {
-                Text("⌕", style = MaterialTheme.typography.titleLarge)
-            }
-        }
-        if (searchOpen && !showIgnoredApps) {
+        if (selectedTab == 0 && !showIgnoredApps) {
             OutlinedTextField(
                 value = searchText,
                 onValueChange = { searchText = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
                 modifier = Modifier.fillMaxWidth().focusRing().focusable(),
                 singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { runAppScan() },
+                        modifier = Modifier.focusRing().focusable().controllerActivation { runAppScan() },
+                        enabled = !updatesDisabled && !scanBusy && !appUpdateBusy && !updateBusy,
+                    ) {
+                        Text(if (scanBusy || updateBusy) "…" else "↻", style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.semantics { contentDescription = strings.checkUpdates })
+                    }
+                },
             )
         }
         Row(Modifier.fillMaxWidth().focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ManulButton(
-                if (hebrew) "עדכונים" else "Updates",
+            TextButton(
                 onClick = { selectedTab = 0; showIgnoredApps = false },
-                modifier = Modifier.weight(1f),
-                enabled = selectedTab != 0 || showIgnoredApps,
-            )
-            ManulButton(
-                if (hebrew) "חסימה והסרה" else "Block & Uninstall",
+                modifier = Modifier.weight(1f).focusRing().focusable().controllerActivation { selectedTab = 0; showIgnoredApps = false },
+            ) {
+                Text(if (hebrew) "עדכונים" else "Updates", fontWeight = if (selectedTab == 0 && !showIgnoredApps) FontWeight.Bold else FontWeight.Normal)
+            }
+            TextButton(
                 onClick = { selectedTab = 1; showIgnoredApps = false },
-                modifier = Modifier.weight(1f),
-                enabled = selectedTab != 1 || showIgnoredApps,
-            )
+                modifier = Modifier.weight(1f).focusRing().focusable().controllerActivation { selectedTab = 1; showIgnoredApps = false },
+            ) {
+                Text(if (hebrew) "חסימה והסרה" else "Block & Uninstall", fontWeight = if (selectedTab == 1 && !showIgnoredApps) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+            }
         }
 
         if (showIgnoredApps) {
@@ -2770,6 +2768,13 @@ private fun AppCenterScreen(
                             modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.Bold,
                         )
+                        ManulButton(
+                            if (hebrew) "עדכן הכל" else "Update All",
+                            onClick = { installSelected() },
+                            enabled = !updatesDisabled && !appUpdateBusy && !scanBusy && !updateBusy &&
+                                (selectedPackages.any { it !in ignoredPackages } ||
+                                    selfUpdateAvailable && selfUpdateSelected && context.packageName !in ignoredPackages),
+                        )
                     }
                     Text(
                         if (scanBusy) {
@@ -2787,55 +2792,56 @@ private fun AppCenterScreen(
                     Text(
                         when {
                             accountMode == UpdateCenterManager.MODE_GOOGLE && accountEmail.isNotBlank() ->
-                                if (hebrew) "חשבון Google: ${accountName.ifBlank { accountEmail }} · $accountEmail"
-                                else "Google account: ${accountName.ifBlank { accountEmail }} · $accountEmail"
+                                if (hebrew) "חשבון Google: $accountEmail" else "Google account: $accountEmail"
                             hebrew -> "חיבור אנונימי"
                             else -> "Anonymous connection"
                         },
                         style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ManulButton(
-                            if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
-                                if (hebrew) "החלף חשבון" else "Change account"
-                            } else {
-                                if (hebrew) "חיבור חשבון Google" else "Connect Google account"
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { googleStatus = ""; googleDialogOpen = true },
+                            modifier = Modifier.focusRing().focusable().controllerActivation {
+                                if (!googleBusy) { googleStatus = ""; googleDialogOpen = true }
                             },
-                            onClick = {
-                                googleStatus = ""
-                                googleDialogOpen = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
                             enabled = !googleBusy,
-                        )
-                        ManulButton(
-                            if (hebrew) "חיבור אנונימי" else "Anonymous mode",
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                        ) {
+                            Text(
+                                if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
+                                    if (hebrew) "החלף" else "Change"
+                                } else {
+                                    if (hebrew) "חבר" else "Connect"
+                                },
+                            )
+                        }
+                        OutlinedButton(
                             onClick = { removeAccountConfirmStep = true },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.focusRing().focusable().controllerActivation {
+                                if (accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy) removeAccountConfirmStep = true
+                            },
                             enabled = accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy,
-                        )
-                    }
-                    if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
-                        ManulButton(
-                            if (hebrew) "הסר חשבון Google" else "Remove Google account",
-                            onClick = { removeAccountConfirmStep = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !googleBusy,
-                        )
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                        ) { Text(if (hebrew) "אנונימי" else "Anonymous") }
+                        if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
+                            OutlinedButton(
+                                onClick = { removeAccountConfirmStep = true },
+                                modifier = Modifier.focusRing().focusable().controllerActivation { if (!googleBusy) removeAccountConfirmStep = true },
+                                enabled = !googleBusy,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                            ) { Text(if (hebrew) "הסר" else "Remove") }
+                        }
                     }
                     if (googleStatus.isNotBlank()) Text(googleStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ManulButton(
-                        if (appUpdateBusy) {
-                            if (hebrew) "מתקין עדכונים..." else "Installing updates..."
-                        } else {
-                            if (hebrew) "עדכן הכל" else "Update All"
-                        },
-                        onClick = { installSelected() },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !updatesDisabled && !appUpdateBusy &&
-                            (selectedPackages.any { it !in ignoredPackages } ||
-                                selfUpdateAvailable && selfUpdateSelected),
-                    )
+                    TextButton(
+                        onClick = { showIgnoredApps = true },
+                        modifier = Modifier.focusRing().focusable().controllerActivation { showIgnoredApps = true },
+                    ) { Text(if (hebrew) "אפליקציות מוחרגות" else "Ignored apps") }
                     if (updatesDisabled) {
                         Text(
                             if (hebrew) "כל העדכונים, כולל עדכונים ידניים, מושבתים בהגדרות." else "All updates, including manual updates, are disabled in settings.",
@@ -2846,89 +2852,8 @@ private fun AppCenterScreen(
                 }
             }
 
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (release?.hasUpdate == true) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                ),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(strings.appCenterSubtitle, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (release?.hasUpdate == true) strings.appCenterUpdateAvailable else strings.appCenterUpdatesTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(strings.appCenterUpdatesDescription)
-                    Text(
-                        if (hebrew) "מקור: GitHub · com.manul.lock" else "Source: GitHub · com.manul.lock",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    if (updateStatus.isNotBlank()) Text(updateStatus)
-                    release?.let { available ->
-                        if (available.hasUpdate) {
-                            Text(
-                                "${BuildConfig.VERSION_NAME} → ${available.versionName} · ${"%.1f".format(Locale.ROOT, available.assetSizeBytes / 1024f / 1024f)} MB",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = selfUpdateSelected,
-                                    onCheckedChange = { selfUpdateSelected = it },
-                                    enabled = !updatesDisabled && !updateBusy,
-                                    modifier = Modifier.focusRing().focusable().controllerActivation {
-                                        selfUpdateSelected = !selfUpdateSelected
-                                    },
-                                )
-                                Text(
-                                    if (hebrew) "כלול בעדכן הכל" else "Include in Update All",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
-                            Text(
-                                available.visibleReleaseNotes(),
-                                maxLines = if (githubNotesExpanded) Int.MAX_VALUE else 3,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            TextButton(
-                                onClick = { githubNotesExpanded = !githubNotesExpanded },
-                                modifier = Modifier.focusRing().focusable().controllerActivation {
-                                    githubNotesExpanded = !githubNotesExpanded
-                                },
-                            ) {
-                                Text(if (hebrew) "עוד" else "More")
-                            }
-                            ManulButton(
-                                if (updateBusy) strings.downloadingUpdate else strings.downloadInstallUpdate,
-                                onClick = onInstallUpdate,
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !updatesDisabled && !updateBusy,
-                            )
-                        }
-                    }
-                    ManulButton(
-                        if (updateBusy) strings.checkingUpdates else strings.checkUpdates,
-                        onClick = onCheckUpdates,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !updatesDisabled && !updateBusy,
-                    )
-                }
-            }
-
-            if (scanBusy || appUpdateBusy) {
-                Text(scanStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (scanStatus.isNotBlank()) {
-                Text(scanStatus, color = if ("נכשל" in scanStatus || "failed" in scanStatus) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (updateItems.isEmpty() && !scanBusy && scanStatus.isNotBlank() &&
-                "failed" !in scanStatus && "נכשל" !in scanStatus
-            ) {
-                Text(if (hebrew) "לא נמצאו עדכוני אפליקציות." else "No app updates were found.")
+            if (updateStatus.isNotBlank()) {
+                Text(updateStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             visibleUpdates.forEach { update ->
                 val ignored = update.packageName in ignoredPackages
@@ -2947,6 +2872,7 @@ private fun AppCenterScreen(
                                 when (update.source) {
                                     AppUpdateSource.GOOGLE_PLAY -> "Google Play"
                                     AppUpdateSource.FDROID -> "F-Droid"
+                                    AppUpdateSource.GITHUB -> "GitHub"
                                 },
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
@@ -2985,20 +2911,26 @@ private fun AppCenterScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
-                                checked = update.packageName in selectedPackages && !ignored,
+                                checked = (if (update.source == AppUpdateSource.GITHUB) selfUpdateSelected else update.packageName in selectedPackages) && !ignored,
                                 onCheckedChange = { checked ->
-                                    selectedPackages = if (checked && !ignored) {
+                                    if (update.source == AppUpdateSource.GITHUB) {
+                                        selfUpdateSelected = checked && !ignored
+                                    } else selectedPackages = if (checked && !ignored) {
                                         selectedPackages + update.packageName
                                     } else {
                                         selectedPackages - update.packageName
                                     }
                                 },
-                                enabled = !ignored && !updatesDisabled && !appUpdateBusy,
+                                enabled = !ignored && !updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy,
                                 modifier = Modifier.focusRing().focusable().controllerActivation {
-                                    selectedPackages = if (update.packageName in selectedPackages || ignored) {
-                                        selectedPackages - update.packageName
-                                    } else {
-                                        selectedPackages + update.packageName
+                                    if (!ignored && !updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy) {
+                                        if (update.source == AppUpdateSource.GITHUB) {
+                                            selfUpdateSelected = !selfUpdateSelected
+                                        } else selectedPackages = if (update.packageName in selectedPackages) {
+                                            selectedPackages - update.packageName
+                                        } else {
+                                            selectedPackages + update.packageName
+                                        }
                                     }
                                 },
                             )
@@ -3013,8 +2945,12 @@ private fun AppCenterScreen(
                             )
                             ManulButton(
                                 if (hebrew) "עדכן" else "Update",
-                                onClick = { installOne(update) },
-                                enabled = !updatesDisabled && !appUpdateBusy,
+                                onClick = {
+                                    if (!updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy) {
+                                        if (update.source == AppUpdateSource.GITHUB) onInstallUpdate() else installOne(update)
+                                    }
+                                },
+                                enabled = !updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy,
                             )
                         }
                         ManulButton(
@@ -3032,6 +2968,7 @@ private fun AppCenterScreen(
                                             IgnoredUpdate(update.packageName, System.currentTimeMillis()),
                                         )
                                         selectedPackages = selectedPackages - update.packageName
+                                        if (update.source == AppUpdateSource.GITHUB) selfUpdateSelected = false
                                     }
                                 }
                             },

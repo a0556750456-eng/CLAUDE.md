@@ -37,6 +37,7 @@ import java.util.jar.JarInputStream
 enum class AppUpdateSource {
     GOOGLE_PLAY,
     FDROID,
+    GITHUB,
 }
 
 data class AppUpdate(
@@ -142,6 +143,7 @@ object UpdateCenterManager {
             val apks = when (update.source) {
                 AppUpdateSource.FDROID -> listOf(downloadFdroidApk(update, sessionFolder))
                 AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(context, update, preferences, sessionFolder)
+                AppUpdateSource.GITHUB -> error("GitHub updates must use the Manul self-updater.")
             }
             require(apks.isNotEmpty()) { "The update source returned no APK files." }
             installApkFiles(context, update.packageName, apks)

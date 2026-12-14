@@ -488,6 +488,7 @@ Before any release: save and maintain this file, audit every source file and TOD
 
 ## Stage 8 implementation record — target `v0.8.0`
 
+- The `v0.8.2` maintenance update targets versionCode 20, combines the GitHub self-update with the App Center update list, and compacts App Center and Home layouts. Stage 9 remains unstarted. Publication requires the existing CI build, emulator checks, and persistent signing secrets; device validation remains necessary.
 - The Stage 8 source target is `versionName = "0.8.0"` and `versionCode = 18`; Stage 9 remains unstarted.
 - GitHub update owner/repository are editable, default to `a0556750456-eng/CLAUDE.md`, and the optional PAT is stored only in `EncryptedSharedPreferences`. Stable and prerelease channels are separate; disabling updates defaults to OFF and blocks manual and automatic update actions.
 - Personal Google account support uses an email and user-supplied AAS token stored in encrypted preferences. The user approved this instead of embedded WebView OAuth because the documented `com.aurora:gplayapi` interface does not provide an embedded OAuth/AAS flow. Google passwords are never requested or stored. Anonymous mode requests a token from Aurora's dispenser.
