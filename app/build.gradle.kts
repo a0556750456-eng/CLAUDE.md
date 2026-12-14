@@ -97,6 +97,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.auroraoss:gplayapi:3.3.1")
+    implementation("com.google.protobuf:protobuf-javalite:3.25.3")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
