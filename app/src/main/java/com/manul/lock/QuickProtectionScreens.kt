@@ -54,7 +54,7 @@ private const val QUICK_SETUP_PROVISIONER =
     "com.manul.lock/.ManulDeviceAdminReceiver"
 
 @Composable
-fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit) {
+fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit, onProvisioner: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf("") }
@@ -106,6 +106,17 @@ fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit) {
                 style = MaterialTheme.typography.titleLarge,
             )
         }
+        TextButton(onClick = onProvisioner) {
+            Text(if (hebrew) "העברה לטלפון אחר" else "Transfer to another phone")
+        }
+        TextButton(onClick = {
+            WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+            context.startActivity(
+                Intent(if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    "android.settings.WIRELESS_DEBUGGING_SETTINGS"
+                } else Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            )
+        }) { Text(if (hebrew) "צימוד ADB אלחוטי" else "Wireless ADB pairing") }
         Text(
             if (hebrew) {
                 "הפעילו הרשאות רגילות דרך מסכי Android. כל בקשה דורשת אישור מפורש; הרשאות אלה אינן מעניקות Device Owner."
@@ -310,12 +321,8 @@ private fun createProvisioningQr(context: Context): Triple<String, Bitmap, Strin
     check(!preferences.getBoolean("updates_disabled", false)) {
         "All updates are disabled in Manul settings."
     }
-    val owner = preferences.getString("github_owner", GitHubUpdateManager.DEFAULT_OWNER)
-        ?: GitHubUpdateManager.DEFAULT_OWNER
-    val repo = preferences.getString("github_repo", GitHubUpdateManager.DEFAULT_REPO)
-        ?: GitHubUpdateManager.DEFAULT_REPO
     val token = preferences.getString("github_pat", null)
-    val release = GitHubUpdateManager.checkForUpdate(UpdateChannel.STABLE, owner, repo, token)
+    val release = GitHubUpdateManager.checkForUpdate(UpdateChannel.STABLE, GitHubUpdateManager.DEFAULT_OWNER, GitHubUpdateManager.DEFAULT_REPO, token)
     val apkFile = File(context.cacheDir, "manul-provisioning.apk")
     try {
         GitHubUpdateManager.downloadApk(context, release, apkFile, token)

@@ -103,7 +103,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -996,11 +995,9 @@ private fun ManulApp(
     }
 
     fun visibleUpdateError(error: Throwable): String? {
-        val owner = preferences.getString("github_owner", GitHubUpdateManager.DEFAULT_OWNER)
-            ?: GitHubUpdateManager.DEFAULT_OWNER
-        val repo = preferences.getString("github_repo", GitHubUpdateManager.DEFAULT_REPO)
-            ?: GitHubUpdateManager.DEFAULT_REPO
-        return error.localizedMessage?.let { redactRepository(it, owner, repo) }
+        return error.localizedMessage?.let {
+            redactRepository(it, GitHubUpdateManager.DEFAULT_OWNER, GitHubUpdateManager.DEFAULT_REPO)
+        }
     }
 
     val checkForUpdates = {
@@ -1013,10 +1010,8 @@ private fun ManulApp(
                     val release = withContext(Dispatchers.IO) {
                         GitHubUpdateManager.checkForUpdate(
                             updateChannel,
-                            preferences.getString("github_owner", GitHubUpdateManager.DEFAULT_OWNER)
-                                ?: GitHubUpdateManager.DEFAULT_OWNER,
-                            preferences.getString("github_repo", GitHubUpdateManager.DEFAULT_REPO)
-                                ?: GitHubUpdateManager.DEFAULT_REPO,
+                            GitHubUpdateManager.DEFAULT_OWNER,
+                            GitHubUpdateManager.DEFAULT_REPO,
                             preferences.getString("github_pat", null),
                         )
                     }
@@ -1090,8 +1085,9 @@ private fun ManulApp(
                         return@launch
                     }
                     app.recordLog("INFO", "הורדת גרסה ${release.versionName} הסתיימה; התקנת העדכון החלה.")
-                    installUpdate(context, apk, silentWhenDeviceOwner = true)
                     updateStatus = strings.installingUpdate
+                    downloadProgress = null
+                    withContext(Dispatchers.IO) { installUpdate(context, apk, silentWhenDeviceOwner = true) }
                 } catch (error: IOException) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -1175,7 +1171,8 @@ private fun ManulApp(
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "device_health" -> screen = "preferences"
-            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
+            screen == "provisioner" -> screen = "quick_protection"
+            screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
@@ -1226,7 +1223,8 @@ private fun ManulApp(
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "device_health" -> screen = "preferences"
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
-                            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
+                            screen == "provisioner" -> screen = "quick_protection"
+                            screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
                             screen == "category" -> {
                                 screen = categoryReturnScreen
                                 selectedCategory = null
@@ -1414,6 +1412,23 @@ private fun ManulApp(
                     },
                 )
 
+                "app_management" -> PageShell(
+                    if (hebrew) "ניהול וחסימת אפליקציות ותוכן" else "App and content management",
+                    strings.back,
+                    onBack = { screen = "home" },
+                ) {
+                    ManulButton(strings.manageApps, onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" }, modifier = Modifier.fillMaxWidth())
+                    ManulButton(
+                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                        onClick = {
+                            selectedCategory = categories.first { it.id == "apps" }
+                            categoryReturnScreen = "app_management"
+                            screen = "category"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 "category" -> selectedCategory?.let { category ->
                     if (category.id == "network") {
                         CategoryOneScreen(
@@ -1551,26 +1566,18 @@ private fun ManulApp(
                             .putString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS)
                             .commit()) { "Could not remove Google account." }
                     },
-                    onManageApps = {
-                        managementReturnScreen = "app_center"
-                        screen = "app_catalog"
-                    },
-                    onAppRestrictions = { openSettings {
-                        categoryReturnScreen = "app_center"
-                        selectedCategory = categories.first { it.id == "apps" }
-                        screen = "category"
-                    } },
                     onBack = { screen = "home" },
                 )
 
                 "provisioner" -> PhoneProvisionerScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "home" },
+                    onBack = { screen = "quick_protection" },
                 )
 
                 "quick_protection" -> QuickProtectionScreen(
                     hebrew = hebrew,
                     onBack = { screen = "home" },
+                    onProvisioner = { screen = "provisioner" },
                 )
 
                 "dns_filtering" -> DnsFilteringScreen(
@@ -1669,6 +1676,7 @@ private fun ManulApp(
                             screen = when (it.id) {
                                 "kiosk" -> "stage_nine"
                                 "protection" -> "quick_protection"
+                                "apps" -> "app_management"
                                 else -> "category"
                             }
                         }
@@ -1732,15 +1740,6 @@ private fun ManulApp(
                             updatesDisabled = it
                             preferences.edit().putBoolean("updates_disabled", it).apply()
                         },
-                        onSaveGitHubToken = { token ->
-                            preferences.edit().putString("github_pat", token.trim()).apply()
-                            availableRelease = null
-                            updateStatus = if (hebrew) "אסימון הגישה נשמר באחסון מוצפן." else "Access token saved in encrypted storage."
-                        },
-                        onClearGitHubToken = {
-                            preferences.edit().remove("github_pat").apply()
-                            updateStatus = if (hebrew) "אסימון הגישה הוסר." else "Access token removed."
-                        },
                         onCheckUpdates = checkForUpdates,
                         onInstallUpdate = installAvailableUpdate,
                         onNetFree = {
@@ -1748,7 +1747,6 @@ private fun ManulApp(
                             showInfo = false
                             screen = "netfree"
                         },
-                        onOpenProvisioner = { showInfo = false; screen = "provisioner" },
                         onOpenQuickProtection = { showInfo = false; screen = "quick_protection" },
                         onOpenFactoryQr = { showInfo = false; screen = "factory_qr" },
                         onLogs = {
@@ -2707,8 +2705,6 @@ private fun AppCenterScreen(
     onInstallUpdate: () -> Unit,
     onSaveGoogleAccount: (email: String, aasToken: String, displayName: String) -> Unit,
     onRemoveGoogleAccount: () -> Unit,
-    onManageApps: () -> Unit,
-    onAppRestrictions: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2720,6 +2716,8 @@ private fun AppCenterScreen(
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var scanBusy by remember { mutableStateOf(false) }
     var appUpdateBusy by remember { mutableStateOf(false) }
+    var appUpdateProgress by remember { mutableStateOf<Map<String, Pair<Boolean, Int?>>>(emptyMap()) }
+    val progressHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     var scanStatus by remember { mutableStateOf("") }
     var searchText by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(0) }
@@ -2821,11 +2819,20 @@ private fun AppCenterScreen(
     fun installOne(update: AppUpdate) {
         if (updatesDisabled || appUpdateBusy || updateBusy) return
         appUpdateBusy = true
+        appUpdateProgress = appUpdateProgress + (update.packageName to (false to null))
         scanStatus = if (hebrew) "מוריד ומתקין ${update.appName}..." else "Downloading and installing ${update.appName}..."
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    UpdateCenterManager.installUpdate(context, update, preferences)
+                    var lastProgress: Int? = null
+                    UpdateCenterManager.installUpdate(context, update, preferences, onProgress = { progress ->
+                        if (progress != lastProgress) {
+                            lastProgress = progress
+                            progressHandler.post { appUpdateProgress = appUpdateProgress + (update.packageName to (false to progress)) }
+                        }
+                    }, onInstalling = {
+                        progressHandler.post { appUpdateProgress = appUpdateProgress + (update.packageName to (true to null)) }
+                    })
                 }
                 scanStatus = if (hebrew) "ההתקנה של ${update.appName} נשלחה ל-Android." else "Installation of ${update.appName} was submitted to Android."
                 app.recordLog("INFO", "התקנת עדכון נשלחה ל-Android: ${update.packageName}.")
@@ -2837,6 +2844,7 @@ private fun AppCenterScreen(
                 }
                 app.recordLog("ERROR", "התקנת עדכון נכשלה עבור ${update.packageName} (${error.javaClass.simpleName}).")
             } finally {
+                appUpdateProgress = appUpdateProgress - update.packageName
                 appUpdateBusy = false
             }
         }
@@ -2859,16 +2867,26 @@ private fun AppCenterScreen(
         scope.launch {
             val failures = mutableListOf<String>()
             selected.forEach { update ->
+                appUpdateProgress = appUpdateProgress + (update.packageName to (false to null))
                 scanStatus = if (hebrew) "מתקין ${update.appName}..." else "Installing ${update.appName}..."
                 try {
                     withContext(Dispatchers.IO) {
-                        UpdateCenterManager.installUpdate(context, update, preferences)
+                        var lastProgress: Int? = null
+                        UpdateCenterManager.installUpdate(context, update, preferences, onProgress = { progress ->
+                            if (progress != lastProgress) {
+                                lastProgress = progress
+                                progressHandler.post { appUpdateProgress = appUpdateProgress + (update.packageName to (false to progress)) }
+                            }
+                        }, onInstalling = {
+                            progressHandler.post { appUpdateProgress = appUpdateProgress + (update.packageName to (true to null)) }
+                        })
                     }
                     app.recordLog("INFO", "התקנת עדכון נשלחה ל-Android: ${update.packageName}.")
                 } catch (error: Exception) {
                     failures += "${update.appName} (${error.javaClass.simpleName})"
                     app.recordLog("ERROR", "התקנת עדכון נכשלה עבור ${update.packageName} (${error.javaClass.simpleName}).")
                 }
+                appUpdateProgress = appUpdateProgress - update.packageName
             }
             scanStatus = if (failures.isEmpty()) {
                 if (hebrew) "כל ${selected.size} בקשות העדכון נשלחו ל-Android." else "All ${selected.size} update requests were submitted to Android."
@@ -2958,7 +2976,8 @@ private fun AppCenterScreen(
 
     val selfUpdate = release?.toAppCenterUpdate(context.packageName, strings.appName)
     val allUpdates = updateItems + listOfNotNull(selfUpdate)
-    val visibleUpdates = allUpdates.filter { update ->
+    val availableUpdates = allUpdates.filterNot { it.packageName in ignoredPackages }
+    val visibleUpdates = availableUpdates.filter { update ->
         val query = searchText.trim()
         query.isEmpty() || update.appName.contains(query, ignoreCase = true) ||
             update.packageName.contains(query, ignoreCase = true)
@@ -2969,8 +2988,8 @@ private fun AppCenterScreen(
         UpdateCenterManager.MODE_ANONYMOUS
     }
     val accountEmail = preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null).orEmpty()
-    val selfUpdateAvailable = selfUpdate != null
-    val pendingUpdateCount = allUpdates.size
+    val selfUpdateAvailable = selfUpdate != null && selfUpdate.packageName !in ignoredPackages
+    val pendingUpdateCount = availableUpdates.size
 
     PageShell(
         strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding(),
@@ -3068,7 +3087,7 @@ private fun AppCenterScreen(
                 embedded = true,
             )
         } else {
-            if (release?.hasUpdate == true) {
+            if (release?.hasUpdate == true && context.packageName !in ignoredPackages) {
                 SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate)
             }
             Card(
@@ -3200,6 +3219,7 @@ private fun AppCenterScreen(
             visibleUpdates.forEach { update ->
                 val ignored = update.packageName in ignoredPackages
                 val expanded = update.packageName in expandedChangelogs
+                val progress = appUpdateProgress[update.packageName]
                 Card(
                     border = CardDefaults.outlinedCardBorder(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -3229,6 +3249,29 @@ private fun AppCenterScreen(
                             "${update.installedVersion} → ${update.availableVersion} · ${"%.1f".format(Locale.ROOT, update.sizeBytes / 1024f / 1024f)} MB",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        if (progress != null) {
+                            if (progress.first) {
+                                Text(if (hebrew) "מתקין..." else "Installing...")
+                            } else {
+                                Text(if (progress.second == null) {
+                                    if (hebrew) "מוריד..." else "Downloading..."
+                                } else {
+                                    if (hebrew) "מוריד... ${progress.second}%" else "Downloading... ${progress.second}%"
+                                })
+                                if (progress.second == null) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    LinearProgressIndicator(progress = { progress.second!! / 100f }, modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        } else if (update.source == AppUpdateSource.GITHUB && updateBusy) {
+                            Text(if (downloadProgress == null) {
+                                if (hebrew) "מתקין..." else "Installing..."
+                            } else if (hebrew) "מוריד... $downloadProgress%" else "Downloading... $downloadProgress%")
+                            if (downloadProgress != null) {
+                                LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
                         if (update.changelog.isNotBlank()) {
                             Text(
                                 if (hebrew) "מה חדש" else "What's new",
@@ -3323,19 +3366,6 @@ private fun AppCenterScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                }
-            }
-            if (!updatesOnly) Card(
-                border = CardDefaults.outlinedCardBorder(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
-                    ManulButton(
-                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
-                        onClick = onAppRestrictions,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
@@ -3769,18 +3799,14 @@ private fun InfoSheet(
     onControlsOnRight: (Boolean) -> Unit,
     onUpdateChannel: (UpdateChannel) -> Unit,
     onUpdatesDisabled: (Boolean) -> Unit,
-    onSaveGitHubToken: (String) -> Unit,
-    onClearGitHubToken: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
-    onOpenProvisioner: () -> Unit,
     onOpenQuickProtection: () -> Unit,
     onOpenFactoryQr: () -> Unit,
     onLogs: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var personalAccessToken by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(
             painter = painterResource(R.drawable.ic_manul),
@@ -3834,34 +3860,6 @@ private fun InfoSheet(
             )
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (hebrew) "אסימון גישה לעדכונים" else "Update access token", fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(
-            value = personalAccessToken,
-            onValueChange = { personalAccessToken = it },
-            label = { Text("Personal Access Token (optional)") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
-            singleLine = true,
-        )
-        ManulButton(
-            if (hebrew) "שמירת הגדרות GitHub" else "Save GitHub settings",
-            onClick = {
-                onSaveGitHubToken(personalAccessToken)
-                personalAccessToken = ""
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = personalAccessToken.isNotBlank(),
-        )
-        ManulButton(
-            if (hebrew) "הסרת אסימון PAT שמור" else "Remove saved PAT",
-            onClick = {
-                onClearGitHubToken()
-                personalAccessToken = ""
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.checkUpdates, fontWeight = FontWeight.SemiBold)
         Text(strings.checkUpdatesDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3893,7 +3891,6 @@ private fun InfoSheet(
         Text(strings.netFreeTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.netFreeDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ManulButton(strings.netFreeButton, onClick = onNetFree, modifier = Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "הגדרת מכשיר נוסף" else "Set up another device", onClick = onOpenProvisioner, modifier = Modifier.fillMaxWidth())
         ManulButton(if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB", onClick = onOpenQuickProtection, modifier = Modifier.fillMaxWidth())
         ManulButton(if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device", onClick = onOpenFactoryQr, modifier = Modifier.fillMaxWidth())
     }

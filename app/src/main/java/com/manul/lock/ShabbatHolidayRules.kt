@@ -6,6 +6,9 @@ import com.kosherjava.zmanim.util.GeoLocation
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.DayOfWeek
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.GregorianCalendar
 import java.util.TimeZone
 
@@ -42,6 +45,29 @@ internal data class HolidayWindow(
     val start: Instant,
     val end: Instant,
 )
+
+internal fun formatHolidayWindow(window: HolidayWindow, zone: ZoneId, hebrew: Boolean): String {
+    val start = window.start.atZone(zone)
+    val end = window.end.atZone(zone)
+    val formatter = DateTimeFormatter.ofPattern("dd/MM • HH:mm", Locale.ROOT)
+    fun day(day: DayOfWeek): String = when (day) {
+        DayOfWeek.SUNDAY -> "א׳"
+        DayOfWeek.MONDAY -> "ב׳"
+        DayOfWeek.TUESDAY -> "ג׳"
+        DayOfWeek.WEDNESDAY -> "ד׳"
+        DayOfWeek.THURSDAY -> "ה׳"
+        DayOfWeek.FRIDAY -> "ו׳"
+        DayOfWeek.SATURDAY -> "ש׳"
+    }
+    val startDate = "\u2066${formatter.format(start)}\u2069"
+    val endDate = "\u2066${formatter.format(end)}\u2069"
+    return if (hebrew) {
+        val endDay = if (end.dayOfWeek == DayOfWeek.SATURDAY) "מוצ״ש" else "יום ${day(end.dayOfWeek)}"
+        "כניסה: יום ${day(start.dayOfWeek)} $startDate  |  יציאה: $endDay $endDate"
+    } else {
+        "Starts: ${start.dayOfWeek} $startDate  |  Ends: ${end.dayOfWeek} $endDate"
+    }
+}
 
 internal fun shabbatHolidayWindows(
     from: LocalDate,

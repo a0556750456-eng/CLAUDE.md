@@ -13,21 +13,27 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +66,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 @Composable
@@ -100,13 +106,27 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     val quotas by app.database.dailyQuotaDao().observeAll().collectAsState(initial = emptyList())
     val zones by app.database.geofenceZoneDao().observeAll().collectAsState(initial = emptyList())
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
-        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase() } }
+        value = withContext(Dispatchers.IO) {
+            @Suppress("DEPRECATION")
+            context.packageManager.getInstalledApplications(0)
+                .filter { it.packageName != context.packageName }
+                .map {
+                    LauncherApp(
+                        context.packageManager.getApplicationLabel(it).toString(),
+                        it.packageName,
+                        it.category,
+                        it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                    )
+                }.sortedBy { it.label.lowercase() }
+        }
     }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
     var status by remember { mutableStateOf("") }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
+    var showScheduleEditor by remember { mutableStateOf(false) }
+    var expandedScheduleId by remember { mutableStateOf<Long?>(null) }
     var name by remember { mutableStateOf("") }
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
     var ranges by remember { mutableStateOf(listOf("09:00" to "17:00")) }
@@ -114,7 +134,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var presetId by remember { mutableStateOf("") }
-    var appSearch by remember { mutableStateOf("") }
+    var picker by remember { mutableStateOf<String?>(null) }
     var presetName by remember { mutableStateOf("") }
     var presetPackages by remember { mutableStateOf("") }
     var presetPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
@@ -151,6 +171,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         )
     }
     var holidayEnabled by remember { mutableStateOf(preferences.getBoolean(StageTenAutomation.PREF_SHABBAT_ENABLED, false)) }
+    var expandedSection by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -211,7 +232,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     }
 
     val customLocation = holidayCity == israeliHolidayCities.size
-    val holidayPreview = remember(holidayCity, holidayLatitude, holidayLongitude, candleMinutes, havdalah, now, hebrew) {
+    val holidayPreview = remember(holidayCity, holidayLatitude, holidayLongitude, holidayZone, candleMinutes, havdalah, now, hebrew) {
         runCatching {
             val location = if (customLocation) {
                 HolidayLocation(
@@ -237,9 +258,25 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
         Text(title, style = MaterialTheme.typography.headlineSmall)
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (hebrew) "לוח שבועי חדש" else "New weekly schedule", style = MaterialTheme.typography.titleMedium)
+        ScheduleSection(if (hebrew) "לוחות זמנים שבועיים" else "Weekly schedules", schedules.size, expandedSection == "weekly", { expandedSection = if (expandedSection == "weekly") null else "weekly" }) {
+        Button(onClick = {
+            editingScheduleId = null
+            editingScheduleEnabled = false
+            name = ""
+            days = emptySet()
+            ranges = listOf("09:00" to "17:00")
+            selectedPackages = emptySet()
+            appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+            homeMode = null
+            presetId = ""
+            status = ""
+            showScheduleEditor = true
+        }) { Text(if (hebrew) "+ הוסף לוח זמנים חדש" else "+ Add new schedule") }
+        if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
+            Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp).heightIn(max = 650.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי חדש" else "New weekly schedule" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
+                if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(name, { name = it }, label = { Text(if (hebrew) "שם (אופציונלי)" else "Name (optional)") }, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     hebrewDayOrder.forEach { day ->
@@ -326,49 +363,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                OutlinedTextField(
-                    appSearch,
-                    { appSearch = it },
-                    label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                Text(
-                    if (hebrew) "נבחרו ${selectedPackages.size} · בחירה בלוח אחר תסומן בחפיפה."
-                    else "${selectedPackages.size} selected · apps used in another schedule are marked.",
-                )
-                val overlapping = schedules
-                    .filter { it.schedule.enabled && it.schedule.id != editingScheduleId }
-                    .flatMapTo(mutableSetOf()) { it.apps.map { app -> app.packageName } }
-                val matchingApps = apps.filter { it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true) }
-                var visibleAppCount by remember(appSearch) { mutableStateOf(80) }
-                matchingApps
-                    .take(visibleAppCount)
-                    .forEach { item ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            LauncherAppIcon(item, Modifier.size(40.dp))
-                            Checkbox(
-                                selectedPackages.contains(item.packageName),
-                                onCheckedChange = {
-                                    if (it && item.system && appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
-                                        protectedSystemPackage = item.packageName
-                                    } else {
-                                        selectedPackages = if (it) selectedPackages + item.packageName else selectedPackages - item.packageName
-                                    }
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(item.label)
-                                Text(item.packageName, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (item.packageName in overlapping) Text(if (hebrew) "חפיפה" else "Overlap", color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                if (matchingApps.size > visibleAppCount) {
-                    TextButton(onClick = { visibleAppCount += 80 }) {
-                        Text(if (hebrew) "הצג עוד אפליקציות" else "Show more apps")
-                    }
-                }
+                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 Button(onClick = {
                     try {
                         val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
@@ -407,6 +402,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 editingScheduleEnabled = false
                                 ranges = listOf("09:00" to "17:00")
                                 presetId = ""
+                                showScheduleEditor = false
                                 status = if (hebrew) "לוח הזמנים נשמר." else "Schedule saved."
                                 refreshAutomation()
                             } catch (error: Exception) {
@@ -416,18 +412,18 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     } catch (error: Exception) {
                         status = error.localizedMessage ?: "Invalid schedule."
                     }
-                }) { Text(if (hebrew) if (editingScheduleId == null) "שמירת לוח כבוי" else "שמירת שינויים" else if (editingScheduleId == null) "Save disabled schedule" else "Save changes") }
-                if (editingScheduleId != null) {
-                    TextButton(onClick = {
-                        editingScheduleId = null
-                        editingScheduleEnabled = false
-                        name = ""
-                        days = emptySet()
-                        ranges = listOf("09:00" to "17:00")
-                        selectedPackages = emptySet()
-                        presetId = ""
-                    }) { Text(if (hebrew) "ביטול עריכה" else "Cancel editing") }
-                }
+                }) { Text(if (hebrew) "שמור לוח זמנים" else "Save schedule") }
+                TextButton(onClick = {
+                    showScheduleEditor = false
+                    editingScheduleId = null
+                    editingScheduleEnabled = false
+                    name = ""
+                    days = emptySet()
+                    ranges = listOf("09:00" to "17:00")
+                    selectedPackages = emptySet()
+                    presetId = ""
+                }) { Text(if (hebrew) "ביטול" else "Cancel") }
+            }
             }
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
@@ -435,27 +431,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
                             Text(stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" })
                             val rule = stored.toWeeklyScheduleRule()
                             val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
                                 .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
                             val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
-                            Text("$dayText · $rangeText · ${stored.apps.size} apps", style = MaterialTheme.typography.bodySmall)
+                            Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
                         }
-                        TextButton(onClick = {
-                            val rule = stored.toWeeklyScheduleRule()
-                            editingScheduleId = stored.schedule.id
-                            editingScheduleEnabled = stored.schedule.enabled
-                            name = stored.schedule.name
-                            days = rule.days
-                            ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
-                            selectedPackages = rule.packages
-                            appPolicy = rule.appPolicy
-                            homeMode = rule.homeMode
-                            presetId = stored.schedule.presetId?.toString().orEmpty()
-                            status = if (hebrew) "עריכת לוח ${stored.schedule.id}" else "Editing schedule ${stored.schedule.id}"
-                        }) { Text(if (hebrew) "עריכה" else "Edit") }
                         Switch(
                             checked = stored.schedule.enabled,
                             onCheckedChange = { enabled ->
@@ -469,6 +452,22 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 }
                             },
                         )
+                    }
+                    Row {
+                        TextButton(onClick = {
+                            val rule = stored.toWeeklyScheduleRule()
+                            editingScheduleId = stored.schedule.id
+                            editingScheduleEnabled = stored.schedule.enabled
+                            name = stored.schedule.name
+                            days = rule.days
+                            ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
+                            selectedPackages = rule.packages
+                            appPolicy = rule.appPolicy
+                            homeMode = rule.homeMode
+                            presetId = stored.schedule.presetId?.toString().orEmpty()
+                            showScheduleEditor = true
+                            status = if (hebrew) "עריכת לוח ${stored.schedule.id}" else "Editing schedule ${stored.schedule.id}"
+                        }) { Text(if (hebrew) "עריכה" else "Edit") }
                         TextButton(onClick = {
                             scope.launch {
                                 app.database.weeklyScheduleDao().delete(stored.schedule.id)
@@ -476,10 +475,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             }
                         }) { Text(if (hebrew) "מחיקה" else "Delete") }
                     }
+                    if (expandedScheduleId == stored.schedule.id) {
+                        Text(if (hebrew) "${stored.apps.size} אפליקציות נבחרו" else "${stored.apps.size} apps selected", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
-        Text(if (hebrew) "מסלולים מוכנים ומותאמים" else "Built-in and custom presets", style = MaterialTheme.typography.titleMedium)
+        }
+        ScheduleSection(if (hebrew) "מסלולים מוכנים ואישיים" else "Built-in and custom presets", builtInAutomationPresets.size + presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
         builtInAutomationPresets.forEach { preset ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -525,7 +528,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         OutlinedTextField(presetName, { presetName = it }, label = { Text(if (hebrew) "שם מסלול אישי" else "Custom preset name") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(presetPackages, { presetPackages = it }, label = { Text(if (hebrew) "חבילות מופרדות בפסיקים" else "Comma-separated package names") }, modifier = Modifier.fillMaxWidth())
+        AppPickerButton(presetPackages.parsePackageList().size, hebrew) { picker = "preset" }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = presetPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
@@ -594,9 +597,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Invalid preset."
             }
-        }) { Text(if (hebrew) "שמירת מסלול כבוי" else "Save preset disabled") }
+        }) { Text(if (hebrew) "שמור מסלול" else "Save preset") }
+        }
 
-        Text(if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas", style = MaterialTheme.typography.titleMedium)
+        ScheduleSection(if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas", quotas.size, expandedSection == "quotas", { expandedSection = if (expandedSection == "quotas") null else "quotas" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "Usage Access" else "Usage access", modifier = Modifier.weight(1f))
             TextButton(onClick = {
@@ -626,7 +630,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         OutlinedTextField(quotaName, { quotaName = it }, label = { Text(if (hebrew) "שם מכסה" else "Quota name") })
-        OutlinedTextField(quotaPackages, { quotaPackages = it }, label = { Text(if (hebrew) "חבילות (פסיקים)" else "Packages (comma separated)") })
+        AppPickerButton(quotaPackages.parsePackageList().size, hebrew) { picker = "quota" }
         OutlinedTextField(quotaMinutes, { quotaMinutes = it.filter(Char::isDigit) }, label = { Text(if (hebrew) "דקות ביום" else "Minutes per day") })
         Button(onClick = {
             try {
@@ -646,9 +650,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Invalid quota."
             }
-        }) { Text(if (hebrew) "הוספת מכסה כבויה" else "Add quota disabled") }
+        }) { Text(if (hebrew) "הוסף מכסת זמן" else "Add time quota") }
+        }
 
-        Text(if (hebrew) "שבת וחגים — חישוב מקומי" else "Shabbat and holidays — offline calculation", style = MaterialTheme.typography.titleMedium)
+        ScheduleSection(if (hebrew) "שבת וחגים באופליין" else "Shabbat and holidays offline", holidayPreview.getOrNull()?.second?.size ?: 0, expandedSection == "holiday", { expandedSection = if (expandedSection == "holiday") null else "holiday" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "הפעלה אוטומטית (כבויה כברירת מחדל)" else "Automation (off by default)", modifier = Modifier.weight(1f))
             Switch(
@@ -693,12 +698,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         TextButton(onClick = { now = Instant.now() }) { Text(if (hebrew) "רענון חישוב" else "Refresh calculation") }
-        OutlinedTextField(
-            holidayPackages,
-            { holidayPackages = it },
-            label = { Text(if (hebrew) "חבילות לחסימה בשבת (פסיקים)" else "Packages to block during Shabbat (comma separated)") },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        AppPickerButton(holidayPackages.parsePackageList().size, hebrew) { picker = "holiday" }
         OutlinedTextField(
             holidayPresetId,
             { holidayPresetId = it.filter { char -> char == '-' || char.isDigit() } },
@@ -722,14 +722,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
         holidayPreview.fold(
             onSuccess = { (location, windows) ->
-                val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(location.zone)
-                windows.take(6).forEach { Text("${formatter.format(it.start)} — ${formatter.format(it.end)}") }
+                windows.take(6).forEach { Text(formatHolidayWindow(it, location.zone, hebrew)) }
             },
             onFailure = { Text(it.localizedMessage ?: "Could not calculate holiday times.", color = MaterialTheme.colorScheme.error) },
         )
         Text(if (hebrew) "החישוב לפי לוח ישראל ואינו תחליף להנחיה הלכתית מקומית." else "Israeli calendar calculation; consult local rabbinic guidance.")
+        }
 
-        Text(if (hebrew) "אזורי מיקום (Geofencing)" else "Location zones (Geofencing)", style = MaterialTheme.typography.titleMedium)
+        ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zones.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "הרשאות מיקום ברקע נדרשות; עשויות להשפיע על הסוללה." else "Background location permission is required and may affect battery life.", modifier = Modifier.weight(1f))
             TextButton(onClick = {
@@ -790,7 +790,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         OutlinedTextField(zoneLatitude, { zoneLatitude = it }, label = { Text(if (hebrew) "קו רוחב" else "Latitude") })
         OutlinedTextField(zoneLongitude, { zoneLongitude = it }, label = { Text(if (hebrew) "קו אורך" else "Longitude") })
         OutlinedTextField(zoneRadius, { zoneRadius = it.filter { char -> char.isDigit() || char == '.' } }, label = { Text(if (hebrew) "רדיוס (מטרים)" else "Radius (meters)") })
-        OutlinedTextField(zonePackages, { zonePackages = it }, label = { Text(if (hebrew) "חבילות לחסימה (פסיקים)" else "Packages to block (comma separated)") })
+        AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
         OutlinedTextField(
             zonePresetId,
             { zonePresetId = it.filter { char -> char == '-' || char.isDigit() } },
@@ -834,12 +834,35 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Invalid geofence."
             }
-        }) { Text(if (hebrew) "הוספת אזור כבוי" else "Add disabled zone") }
+        }) { Text(if (hebrew) "הוסף אזור מיקום" else "Add location zone") }
+        }
         TextButton(onClick = {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 if (!alarm.canScheduleExactAlarms()) {
                     context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                picker?.let { target ->
+                    val selected = when (target) {
+                        "weekly" -> selectedPackages
+                        "preset" -> presetPackages.parsePackageList().toSet()
+                        "quota" -> quotaPackages.parsePackageList().toSet()
+                        "holiday" -> holidayPackages.parsePackageList().toSet()
+                        else -> zonePackages.parsePackageList().toSet()
+                    }
+                    AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+                        when (target) {
+                            "weekly" -> selectedPackages = updated
+                            "preset" -> presetPackages = updated.encodePackageList()
+                            "quota" -> quotaPackages = updated.encodePackageList()
+                            "holiday" -> {
+                                holidayPackages = updated.encodePackageList()
+                                saveHolidaySettings(holidayEnabled)
+                            }
+                            else -> zonePackages = updated.encodePackageList()
+                        }
+                        picker = null
+                    }
                 }
             }
             refreshAutomation()
@@ -866,6 +889,78 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             },
         )
     }
+}
+
+@Composable
+private fun ScheduleSection(
+    title: String,
+    count: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
+            }
+            if (expanded) content()
+        }
+    }
+}
+
+@Composable
+private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Text(if (hebrew) "בחר אפליקציות ($count נבחרו)" else "Choose apps ($count selected)")
+    }
+}
+
+@Composable
+private fun AppPickerDialog(
+    apps: List<LauncherApp>,
+    selected: Set<String>,
+    hebrew: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var checked by remember { mutableStateOf(selected) }
+    val matching = remember(apps, query) {
+        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (hebrew) "בחר אפליקציות" else "Choose apps") },
+        text = {
+            Column {
+                OutlinedTextField(query, { query = it }, label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                    items(matching, key = { it.packageName }) { item ->
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(item.packageName in checked, role = Role.Checkbox) {
+                                checked = if (it) checked + item.packageName else checked - item.packageName
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LauncherAppIcon(item, Modifier.size(40.dp))
+                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                Text(item.label)
+                                Text(item.packageName, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Checkbox(item.packageName in checked, onCheckedChange = null)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(checked) }) { Text(if (hebrew) "אישור" else "Confirm") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") } },
+    )
 }
 
 @Composable

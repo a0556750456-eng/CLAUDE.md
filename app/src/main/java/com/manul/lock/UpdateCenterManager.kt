@@ -189,16 +189,23 @@ object UpdateCenterManager {
         }
     }
 
-    fun installUpdate(context: Context, update: AppUpdate, preferences: SharedPreferences) {
+    fun installUpdate(
+        context: Context,
+        update: AppUpdate,
+        preferences: SharedPreferences,
+        onProgress: (Int?) -> Unit = {},
+        onInstalling: () -> Unit = {},
+    ) {
         val sessionFolder = File(context.cacheDir, "app-update-${UUID.randomUUID()}")
         check(sessionFolder.mkdirs()) { "Could not create an app update cache directory." }
         try {
             val apks = when (update.source) {
-                AppUpdateSource.FDROID -> listOf(downloadFdroidApk(update, sessionFolder))
-                AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(context, update, preferences, sessionFolder)
+                AppUpdateSource.FDROID -> listOf(downloadFdroidApk(update, sessionFolder, onProgress))
+                AppUpdateSource.GOOGLE_PLAY -> downloadGooglePlayApks(context, update, preferences, sessionFolder, onProgress)
                 AppUpdateSource.GITHUB -> error("GitHub updates must use the Manul self-updater.")
             }
             require(apks.isNotEmpty()) { "The update source returned no APK files." }
+            onInstalling()
             installApkFiles(context, update.packageName, apks)
         } finally {
             sessionFolder.listFiles()?.forEach { file ->
@@ -467,11 +474,11 @@ object UpdateCenterManager {
         val changelog: String,
     )
 
-    private fun downloadFdroidApk(update: AppUpdate, folder: File): File {
+    private fun downloadFdroidApk(update: AppUpdate, folder: File, onProgress: (Int?) -> Unit): File {
         val apkName = requireNotNull(update.fdroidApkName)
         val expectedHash = requireNotNull(update.fdroidSha256)
         val url = URL("https://f-droid.org/repo/$apkName")
-        val downloaded = downloadToFile(url, File(folder, "base.apk"), allowedHost = "f-droid.org")
+        val downloaded = downloadFiles(listOf(url to File(folder, "base.apk")), "f-droid.org", onProgress).single()
         val digest = MessageDigest.getInstance("SHA-256")
         downloaded.inputStream().use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -493,6 +500,7 @@ object UpdateCenterManager {
         update: AppUpdate,
         preferences: SharedPreferences,
         folder: File,
+        onProgress: (Int?) -> Unit,
     ): List<File> {
         val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
         val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
@@ -512,48 +520,62 @@ object UpdateCenterManager {
         require(files.any { it.type == com.aurora.gplayapi.data.models.File.FileType.BASE }) {
             "Google Play did not return a base APK."
         }
-        return files.mapIndexed { index, file ->
+        val downloads = files.mapIndexed { index, file ->
             val name = if (file.type == com.aurora.gplayapi.data.models.File.FileType.BASE) {
                 "base.apk"
             } else {
                 "split-$index.apk"
             }
-            downloadToFile(URL(file.url), File(folder, name), allowedHost = null)
+            URL(file.url) to File(folder, name)
         }
+        return downloadFiles(downloads, null, onProgress)
     }
 
-    private fun downloadToFile(initialUrl: URL, destination: File, allowedHost: String?): File {
-        val connection = openTrustedDownloadConnection(initialUrl, allowedHost)
+    private fun downloadFiles(downloads: List<Pair<URL, File>>, allowedHost: String?, onProgress: (Int?) -> Unit): List<File> {
+        val connections = mutableListOf<HttpURLConnection>()
         try {
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("APK download returned HTTP ${connection.responseCode}.")
-            }
-            val contentLength = connection.contentLengthLong
-            if (contentLength > MAX_APK_BYTES) {
-                throw IllegalStateException("APK exceeds the 250 MB download limit.")
-            }
-            var bytes = 0L
-            connection.inputStream.use { input ->
-                FileOutputStream(destination).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        bytes += read
-                        if (bytes > MAX_APK_BYTES) {
-                            throw IllegalStateException("APK exceeds the 250 MB download limit.")
-                        }
-                        output.write(buffer, 0, read)
-                    }
-                    output.fd.sync()
+            downloads.forEach { (url, _) ->
+                val connection = openTrustedDownloadConnection(url, allowedHost)
+                connections.add(connection)
+                if (connection.responseCode !in 200..299) {
+                    throw IllegalStateException("APK download returned HTTP ${connection.responseCode}.")
+                }
+                if (connection.contentLengthLong > MAX_APK_BYTES) {
+                    throw IllegalStateException("APK exceeds the 250 MB download limit.")
                 }
             }
-            if (bytes == 0L || contentLength >= 0 && bytes != contentLength) {
-                throw IllegalStateException("APK download was incomplete.")
+            val lengths = connections.map { it.contentLengthLong }
+            val total = if (lengths.all { it > 0 }) lengths.sum() else null
+            var completed = 0L
+            onProgress(downloadPercentage(0, total))
+            connections.forEachIndexed { index, connection ->
+                val destination = downloads[index].second
+                val contentLength = lengths[index]
+                var bytes = 0L
+                connection.inputStream.use { input ->
+                    FileOutputStream(destination).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            bytes += read
+                            if (bytes > MAX_APK_BYTES) {
+                                throw IllegalStateException("APK exceeds the 250 MB download limit.")
+                            }
+                            output.write(buffer, 0, read)
+                            onProgress(downloadPercentage(completed + bytes, total))
+                        }
+                        output.fd.sync()
+                    }
+                }
+                if (bytes == 0L || contentLength >= 0 && bytes != contentLength) {
+                    throw IllegalStateException("APK download was incomplete.")
+                }
+                completed += bytes
             }
-            return destination
+            return downloads.map { it.second }
         } finally {
-            connection.disconnect()
+            connections.forEach { it.disconnect() }
         }
     }
 

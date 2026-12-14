@@ -5,9 +5,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
 import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
 
 class ShabbatHolidayRulesTest {
     private val jerusalem = israeliHolidayCities.first()
+
+    @Test
+    fun hebrewWindowKeepsDatesAndTimesInLeftToRightOrder() {
+        val window = HolidayWindow(
+            LocalDate.of(2026, 12, 19), LocalDate.of(2026, 12, 19),
+            Instant.parse("2026-12-18T14:18:00Z"),
+            Instant.parse("2026-12-19T15:20:00Z"),
+        )
+        assertEquals(
+            "כניסה: יום ו׳ \u206618/12 • 16:18\u2069  |  יציאה: מוצ״ש \u206619/12 • 17:20\u2069",
+            formatHolidayWindow(window, ZoneId.of("Asia/Jerusalem"), true),
+        )
+    }
 
     @Test
     fun shabbatUsesFridaySunsetAndSelectedOffsets() {
