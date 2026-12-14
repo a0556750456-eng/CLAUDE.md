@@ -1064,11 +1064,6 @@ fun NetFreeCertificateScreen(
                 network?.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 network?.provider?.let { Text("${if (hebrew) "ספק" else "Provider"}: $it") }
                 network?.sector?.let { Text("${if (hebrew) "מגזר" else "Sector"}: $it") }
-                Text(
-                    if (hebrew) "בדיקת HTTP אינה מאומתת וניתנת לזיוף." else "This HTTP status check is unauthenticated and can be forged.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
                 Text(if (hebrew) "מגן VPN: אינו זמין" else "VPN shield: unavailable")
             }
         }
@@ -1116,7 +1111,6 @@ fun NetFreeCertificateScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(strings.confirmBody)
-                    if (certificate.downloadedOverHttp) Text(strings.httpWarning)
                     Text(certificate.subject, style = MaterialTheme.typography.bodySmall)
                     Text("SHA-256: ${certificate.sha256}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -1174,7 +1168,6 @@ private data class CertificateLanguage(
     val installIntentOpened: String,
     val confirmTitle: String,
     val confirmBody: String,
-    val httpWarning: String,
     val confirmInstall: String,
     val cancel: String,
     val dpmRejected: String,
@@ -1196,7 +1189,7 @@ private object CertificateStrings {
         certificateTitle = "Android CA store",
         installed = "A NetFree CA certificate is installed",
         notInstalled = "No NetFree CA certificate was detected",
-        certificateInfo = "HTTP endpoints are tried first, then HTTPS. HTTP is not authenticated; verify the fingerprint against a trusted source before installing.",
+        certificateInfo = "The certificate is fetched only over HTTPS. Review its subject and SHA-256 fingerprint before installation.",
         downloadInstall = "Install certificate now",
         working = "Working…",
         downloading = "Downloading and validating the NetFree certificate…",
@@ -1204,7 +1197,6 @@ private object CertificateStrings {
         installIntentOpened = "Android's certificate installer was opened. Complete or cancel it there.",
         confirmTitle = "Install NetFree CA?",
         confirmBody = "This adds a trusted certificate to Android. Continue only if you intend to trust NetFree HTTPS inspection on this managed device.",
-        httpWarning = "Downloaded over HTTP: an attacker could replace this certificate. Verify its SHA-256 fingerprint with a trusted source before continuing.",
         confirmInstall = "Install certificate",
         cancel = "Cancel",
         dpmRejected = "Android did not accept the CA certificate.",
@@ -1224,7 +1216,7 @@ private object CertificateStrings {
         certificateTitle = "מאגר תעודות CA של Android",
         installed = "זוהתה תעודת NetFree מותקנת",
         notInstalled = "לא זוהתה תעודת NetFree",
-        certificateInfo = "תחילה יבוצע ניסיון דרך HTTP ולאחר מכן דרך HTTPS. הורדת HTTP אינה מאומתת; יש לבדוק את טביעת האצבע מול מקור מהימן לפני ההתקנה.",
+        certificateInfo = "התעודה תורד באמצעות HTTPS בלבד. בדקו את השם ואת טביעת האצבע SHA-256 לפני ההתקנה.",
         downloadInstall = "התקן תעודה עכשיו",
         working = "פועל…",
         downloading = "מוריד ומאמת את תעודת NetFree…",
@@ -1232,7 +1224,6 @@ private object CertificateStrings {
         installIntentOpened = "מתקין התעודות של Android נפתח. יש להשלים או לבטל בו.",
         confirmTitle = "להתקין תעודת NetFree?",
         confirmBody = "הפעולה מוסיפה תעודה מהימנה ל-Android. המשיכו רק אם בכוונתכם לאפשר בדיקת HTTPS של NetFree במכשיר מנוהל זה.",
-        httpWarning = "התעודה הורדה דרך HTTP ועלולה להיות מוחלפת בידי תוקף. יש לאמת את טביעת האצבע SHA-256 מול מקור מהימן לפני ההמשך.",
         confirmInstall = "התקנת תעודה",
         cancel = "ביטול",
         dpmRejected = "Android לא קיבל את תעודת ה-CA.",

@@ -3,7 +3,6 @@ package com.manul.lock
 import java.security.cert.CertificateFactory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -32,18 +31,17 @@ class NetFreeCertificateManagerTest {
             -----END CERTIFICATE-----
         """.trimIndent().toByteArray()
         val der = CertificateFactory.getInstance("X.509").generateCertificate(pem.inputStream()).encoded
-        val fromPem = NetFreeCertificateManager.parseCertificate(pem, true)
-        val fromDer = NetFreeCertificateManager.parseCertificate(der, true)
+        val fromPem = NetFreeCertificateManager.parseCertificate(pem)
+        val fromDer = NetFreeCertificateManager.parseCertificate(der)
         assertArrayEquals(der, fromPem.bytes)
         assertArrayEquals(der, fromDer.bytes)
         assertEquals(fromDer.sha256, fromPem.sha256)
-        assertTrue(fromPem.downloadedOverHttp)
     }
 
     @Test
     fun invalidCertificateIsRejected() {
         try {
-            NetFreeCertificateManager.parseCertificate("not a certificate".toByteArray(), false)
+            NetFreeCertificateManager.parseCertificate("not a certificate".toByteArray())
             fail("Invalid certificate was accepted")
         } catch (_: java.io.IOException) {
         }

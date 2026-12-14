@@ -21,6 +21,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,9 +74,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -123,6 +127,13 @@ internal data class LauncherApp(
     val packageName: String,
     val category: Int,
     val system: Boolean = false,
+)
+private val wallpaperBaseColors = listOf(
+    Color(0xFF173B67),
+    Color(0xFF07152F),
+    Color(0xFF738E9C),
+    Color(0xFF4B3970),
+    Color(0xFF274A68),
 )
 
 @Composable
@@ -1156,12 +1167,12 @@ internal fun ConsoleHud(
         ) { Text(strings.linkedAccount) }
         TextButton(
             onClick = onBluetooth,
-            modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
-                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+            modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
+                .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
                 .controllerActivation(onBluetooth).stageNineFocusRing().focusable(),
         ) { Text(strings.bluetooth, color = Color(0xFFF8FAFC)) }
-        TextButton(onClick = onWifi, modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
-            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+        TextButton(onClick = onWifi, modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
+            .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
             .controllerActivation(onWifi).stageNineFocusRing().focusable()) {
             Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi", color = Color(0xFFF8FAFC))
         }
@@ -1187,8 +1198,8 @@ internal fun ConsoleHud(
         }
         TextButton(
             onClick = onQuickSettings,
-            modifier = Modifier.background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
-                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
+            modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
+                .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
                 .controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
         ) { Text("⚙", color = Color(0xFFF8FAFC)) }
         if (page != "overview") {
@@ -1318,9 +1329,10 @@ private fun ConsoleLauncherLayout(
                     Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary),
                 )
                 Box(
-                    Modifier.fillMaxWidth().weight(1f).background(wallpaperBrush(selectedWallpaper)),
+                    Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
+                    ScenicWallpaper(selectedWallpaper, Modifier.fillMaxSize())
                     Text(
                         featured?.label ?: strings.noApps,
                         Modifier.padding(20.dp),
@@ -1984,17 +1996,26 @@ private fun KioskSettingsPanel(
         )
         Text(strings.wallpaperLabel)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..14).toList()) { index ->
+            items((0..4).toList()) { index ->
                 Box(
-                    Modifier.size(72.dp).background(wallpaperBrush(index), RoundedCornerShape(14.dp))
+                    Modifier.size(112.dp, 72.dp).clip(RoundedCornerShape(14.dp))
                         .border(if (index == selectedWallpaper) 3.dp else 1.dp,
                             if (index == selectedWallpaper) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                         .clickable { onWallpaper(index) }
                         .controllerActivation { onWallpaper(index) }
                         .stageNineFocusRing().focusable(),
-                    contentAlignment = Alignment.Center,
-                ) { Text("${index + 1}", color = Color.White) }
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    ScenicWallpaper(index, Modifier.fillMaxSize())
+                    Text(
+                        wallpaperName(index, hebrew),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth().background(Color(0xAA080C16)).padding(4.dp),
+                    )
+                }
             }
         }
         OutlinedButton(
@@ -2480,23 +2501,119 @@ private fun restoreGlobalLandscape(
     }
 }
 
-private val builtInWallpaperColors = listOf(
-    Color(0xFF0F172A), Color(0xFF164E63), Color(0xFF1E3A8A),
-    Color(0xFF312E81), Color(0xFF581C87), Color(0xFF831843),
-    Color(0xFF7F1D1D), Color(0xFF78350F), Color(0xFF365314),
-    Color(0xFF134E4A), Color(0xFF1F2937), Color(0xFF0C4A6E),
-    Color(0xFF374151), Color(0xFF4C1D95), Color(0xFF334155),
+private val wallpaperNames = listOf(
+    "Jerusalem Hills Sunrise",
+    "Starry Lake Night",
+    "Misty Pine Forest",
+    "Mountain Peaks Sunset",
+    "Calm Desert Dunes",
 )
+private val hebrewWallpaperNames = listOf(
+    "זריחה בהרי ירושלים",
+    "ליל אגם זרוע כוכבים",
+    "יער אורנים בערפל",
+    "שקיעה בפסגות ההרים",
+    "דיונות מדבר שקטות",
+)
+
+internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
+    val names = if (hebrew) hebrewWallpaperNames else wallpaperNames
+    return names[Math.floorMod(index, names.size)]
+}
 
 private fun wallpaperColor(index: Int): Color =
-    builtInWallpaperColors.getOrElse(index) { builtInWallpaperColors.first() }
+    wallpaperBaseColors[Math.floorMod(index, wallpaperBaseColors.size)]
 
-internal fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
-    colors = listOf(
-        wallpaperColor(index),
-        wallpaperColor((index + 5) % builtInWallpaperColors.size),
-    ),
-)
+@Composable
+internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
+    val scene = Math.floorMod(index, wallpaperNames.size)
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val palettes = listOf(
+            listOf(Color(0xFF173B67), Color(0xFFF2A66A), Color(0xFF7B5B4B), Color(0xFF334A43)),
+            listOf(Color(0xFF07152F), Color(0xFF1A3D62), Color(0xFF132D49), Color(0xFF10253A)),
+            listOf(Color(0xFF738E9C), Color(0xFFBAC6C3), Color(0xFF536B70), Color(0xFF1B3B3B)),
+            listOf(Color(0xFF4B3970), Color(0xFFF28A63), Color(0xFF5C5067), Color(0xFF292F45)),
+            listOf(Color(0xFF274A68), Color(0xFFE6A66F), Color(0xFFB36F4E), Color(0xFF684535)),
+        )[scene]
+        drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
+
+        if (scene == 1) {
+            val stars = listOf(
+                .08f to .12f, .18f to .22f, .31f to .10f, .43f to .18f, .57f to .09f,
+                .68f to .25f, .81f to .13f, .91f to .19f, .26f to .34f, .74f to .39f,
+            )
+            stars.forEach { (x, y) -> drawCircle(Color(0xFFDCEBFA), size.minDimension * .006f, Offset(w * x, h * y)) }
+            drawCircle(Color(0xFFE6EDF2), size.minDimension * .055f, Offset(w * .77f, h * .22f))
+            drawCircle(palettes[0], size.minDimension * .05f, Offset(w * .79f, h * .20f))
+        } else {
+            drawCircle(
+                if (scene == 4) Color(0xFFE8B679) else Color(0xFFFFD29A),
+                size.minDimension * if (scene == 2) .07f else .09f,
+                Offset(w * if (scene == 3) .72f else .24f, h * if (scene == 0) .43f else .30f),
+            )
+        }
+
+        fun ridge(points: List<Pair<Float, Float>>, color: Color) {
+            val path = Path().apply {
+                moveTo(0f, h * points.first().second)
+                points.forEach { (x, y) -> lineTo(w * x, h * y) }
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(path, color)
+        }
+
+        when (scene) {
+            0 -> {
+                ridge(listOf(0f to .65f, .17f to .58f, .34f to .66f, .53f to .55f, .73f to .63f, 1f to .56f), Color(0xFF645448))
+                ridge(listOf(0f to .76f, .22f to .68f, .48f to .75f, .72f to .66f, 1f to .73f), palettes[2])
+                for (i in 0..8) {
+                    val x = w * (.12f + i * .095f)
+                    val top = h * (.70f + ((i * 13) % 7) * .006f)
+                    drawRect(Color(0xFFC9A67B), Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .13f))
+                    drawRect(Color(0xFF6D5140), Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .012f))
+                }
+            }
+            1 -> {
+                ridge(listOf(0f to .60f, .18f to .39f, .32f to .59f, .52f to .34f, .71f to .58f, .86f to .43f, 1f to .61f), Color(0xFF10243B))
+                ridge(listOf(0f to .68f, 1f to .67f), Color(0xFF123957))
+                for (i in 0..9) {
+                    val y = h * (.72f + i * .025f)
+                    drawLine(Color(0x5538BDF8), Offset(w * .38f, y), Offset(w * (.62f - i * .018f), y), size.minDimension * .003f)
+                }
+            }
+            2 -> {
+                ridge(listOf(0f to .60f, .25f to .34f, .49f to .61f, .70f to .39f, 1f to .62f), Color(0xFF647F86))
+                ridge(listOf(0f to .72f, .24f to .55f, .54f to .76f, .78f to .53f, 1f to .71f), Color(0xFF355A58))
+                for (i in 0..8) {
+                    val x = w * (i / 8f)
+                    val base = h * (.89f - (i % 3) * .035f)
+                    val top = base - h * (.23f + (i % 4) * .025f)
+                    val tree = Path().apply {
+                        moveTo(x, top)
+                        lineTo(x - w * .045f, base)
+                        lineTo(x + w * .045f, base)
+                        close()
+                    }
+                    drawPath(tree, if (i % 2 == 0) Color(0xFF163F3B) else Color(0xFF20504A))
+                }
+            }
+            3 -> {
+                ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), Color(0xFF4B4A61))
+                ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), Color(0xFF292F45))
+                ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), Color(0xFF192438))
+            }
+            else -> {
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+            }
+        }
+    }
+}
 
 @Composable
 internal fun Modifier.stageNineFocusRing(): Modifier = composed {

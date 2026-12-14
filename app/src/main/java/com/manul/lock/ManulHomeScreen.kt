@@ -295,8 +295,8 @@ private fun MultiHome(
                     Card(
                         Modifier.fillMaxWidth().stageNineFocusRing().clickable { open(entry) }.focusable(),
                         shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
+                        border = BorderStroke(1.dp, ManulPalette.border),
+                        colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             HomeEntryIcon(entry, Modifier.size(60.dp))
@@ -350,11 +350,12 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
         }
     }
     val wallpaper = preferences.getInt("stage9_wallpaper", 0)
-    Box(Modifier.fillMaxSize().background(wallpaperBrush(wallpaper))) {
+    Box(Modifier.fillMaxSize()) {
+        ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
         bitmap?.let {
             Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99070A0F), Color(0xCC070A0F)))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
     }
 }
 
@@ -413,8 +414,8 @@ private fun HomeHudButton(label: String, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier.padding(start = 4.dp).size(40.dp)
-            .background(Color(0xFF141C2B), RoundedCornerShape(14.dp))
-            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp)).stageNineFocusRing(),
+            .background(ManulPalette.secondary, RoundedCornerShape(14.dp))
+            .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp)).stageNineFocusRing(),
     ) {
         Text(label, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelSmall)
     }
@@ -499,7 +500,7 @@ private fun ConsoleHome(
                 Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
+                colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
             ) {
                 Row(Modifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 64.dp))
@@ -521,7 +522,7 @@ private fun ConsoleHome(
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
+                            colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
                         ) {
                             Column(
                                 Modifier.fillMaxSize().padding(8.dp),

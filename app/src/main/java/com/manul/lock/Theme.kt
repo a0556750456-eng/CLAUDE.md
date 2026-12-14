@@ -27,9 +27,20 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 
-private val ManulSecondaryContainer = Color(0xFF141C2B)
-private val ManulSecondaryText = Color(0xFFF8FAFC)
-private val ManulSecondaryBorder = Color(0xFF38BDF8)
+internal object ManulPalette {
+    val background = Color(0xFF080C16)
+    val surface = Color(0xFF111827)
+    val border = Color(0xFF1F2937)
+    val primary = Color(0xFF3B82F6)
+    val secondary = Color(0xFF1E293B)
+    val secondaryBorder = Color(0xFF38BDF8)
+    val text = Color(0xFFF8FAFC)
+    val secondaryText = Color(0xFFCBD5E1)
+}
+
+private val ManulSecondaryContainer = ManulPalette.secondary
+private val ManulSecondaryText = ManulPalette.text
+private val ManulSecondaryBorder = ManulPalette.secondaryBorder
 private val ManulDisabledText = Color(0xFFCBD5E1)
 
 @Composable
@@ -166,33 +177,33 @@ internal fun FilledTonalButton(
 internal fun manulSwitchColors() = SwitchDefaults.colors(
     checkedTrackColor = Color(0xFF10B981),
     checkedThumbColor = Color.White,
-    uncheckedTrackColor = Color(0xFF334155),
-    uncheckedBorderColor = Color(0xFF64748B),
-    uncheckedThumbColor = Color(0xFFCBD5E1),
+    uncheckedTrackColor = ManulPalette.secondary,
+    uncheckedBorderColor = ManulPalette.border,
+    uncheckedThumbColor = ManulPalette.secondaryText,
 )
 
 @Composable
 internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Composable () -> Unit) {
     val colors = if (darkMode) {
         darkColorScheme(
-            primary = Color(0xFF38BDF8),
-            onPrimary = Color(0xFF070A0F),
-            secondary = Color(0xFF10B981),
+            primary = ManulPalette.primary,
+            onPrimary = Color.White,
+            secondary = ManulPalette.secondaryBorder,
             secondaryContainer = ManulSecondaryContainer,
             onSecondaryContainer = ManulSecondaryText,
-            background = Color(0xFF070A0F),
-            surface = Color(0xFF0E141F),
-            surfaceVariant = Color(0xFF0E141F),
-            surfaceContainerLowest = Color(0xFF070A0F),
-            surfaceContainerLow = Color(0xFF0E141F),
-            surfaceContainer = Color(0xFF0E141F),
-            surfaceContainerHigh = Color(0xFF0E141F),
-            surfaceContainerHighest = Color(0xFF0E141F),
-            onBackground = Color(0xFFF8FAFC),
-            onSurface = Color(0xFFF8FAFC),
-            onSurfaceVariant = Color(0xFFCBD5E1),
-            outline = Color(0xFF64748B),
-            outlineVariant = Color(0xFF1E293B),
+            background = ManulPalette.background,
+            surface = ManulPalette.surface,
+            surfaceVariant = ManulPalette.surface,
+            surfaceContainerLowest = ManulPalette.background,
+            surfaceContainerLow = ManulPalette.surface,
+            surfaceContainer = ManulPalette.surface,
+            surfaceContainerHigh = ManulPalette.surface,
+            surfaceContainerHighest = ManulPalette.surface,
+            onBackground = ManulPalette.text,
+            onSurface = ManulPalette.text,
+            onSurfaceVariant = ManulPalette.secondaryText,
+            outline = ManulPalette.border,
+            outlineVariant = ManulPalette.border,
         )
     } else {
         lightColorScheme(

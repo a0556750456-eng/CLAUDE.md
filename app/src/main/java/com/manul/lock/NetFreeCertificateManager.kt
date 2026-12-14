@@ -31,14 +31,11 @@ data class NetFreeCertificate(
     val bytes: ByteArray,
     val subject: String,
     val sha256: String,
-    val downloadedOverHttp: Boolean,
 )
 
 object NetFreeCertificateManager {
     private const val CERTIFICATE_URL = "https://netfree.link/netfree-ca.crt"
-    private const val HTTP_CERTIFICATE_URL = "http://netfree.link/netfree-ca.crt"
-    private const val INTERNAL_CERTIFICATE_URL = "http://api.internal.netfree.link/ca/netfree-ca.crt"
-    private const val STATUS_URL = "http://api.internal.netfree.link/user/0"
+    private const val STATUS_URL = "https://api.internal.netfree.link/user/0"
     private const val MAX_CERTIFICATE_BYTES = 1024L * 1024L
     private const val MAX_STATUS_BYTES = 32 * 1024
 
@@ -133,22 +130,11 @@ object NetFreeCertificateManager {
     }
 
     fun downloadCertificate(): NetFreeCertificate {
-        val urls = listOf(HTTP_CERTIFICATE_URL, INTERNAL_CERTIFICATE_URL, CERTIFICATE_URL)
-        val failures = mutableListOf<IOException>()
-        for (url in urls) {
-            try {
-                return downloadCertificateFrom(url)
-            } catch (error: IOException) {
-                failures.add(error)
-            }
-        }
-        val error = IOException("Could not download a valid NetFree certificate from any endpoint")
-        failures.forEach(error::addSuppressed)
-        throw error
+        return downloadCertificateFrom(CERTIFICATE_URL)
     }
 
     private fun downloadCertificateFrom(initialUrl: String): NetFreeCertificate {
-        val connection = openConnection(initialUrl, allowHttp = initialUrl.startsWith("http://"))
+        val connection = openConnection(initialUrl)
         try {
             val status = connection.responseCode
             if (status !in 200..299) {
@@ -170,13 +156,13 @@ object NetFreeCertificateManager {
                 }
             }
             val bytes = output.toByteArray()
-            return parseCertificate(bytes, initialUrl.startsWith("http://"))
+            return parseCertificate(bytes)
         } finally {
             connection.disconnect()
         }
     }
 
-    internal fun parseCertificate(bytes: ByteArray, downloadedOverHttp: Boolean): NetFreeCertificate {
+    internal fun parseCertificate(bytes: ByteArray): NetFreeCertificate {
         val certificate = try {
             CertificateFactory.getInstance("X.509")
                 .generateCertificate(bytes.inputStream()) as X509Certificate
@@ -192,19 +178,19 @@ object NetFreeCertificateManager {
         if (!subject.contains("netfree", ignoreCase = true)) {
             throw IOException("The downloaded certificate subject is not a NetFree CA")
         }
-        return NetFreeCertificate(certificate.encoded, subject, fingerprint(certificate), downloadedOverHttp)
+        return NetFreeCertificate(certificate.encoded, subject, fingerprint(certificate))
     }
 
     private fun fingerprint(certificate: X509Certificate): String =
         MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
             .joinToString(":") { "%02X".format(it) }
 
-    private fun openConnection(initialUrl: String, allowHttp: Boolean): HttpURLConnection {
+    private fun openConnection(initialUrl: String): HttpURLConnection {
         var url = URL(initialUrl)
         repeat(5) {
             if (
                 !isNetFreeHost(url.host) ||
-                (url.protocol != "https" && !(allowHttp && url.protocol == "http"))
+                url.protocol != "https"
             ) {
                 throw IOException("NetFree request redirected to an untrusted destination")
             }
@@ -226,7 +212,7 @@ object NetFreeCertificateManager {
                 connection.disconnect()
                 if (location == null) throw IOException("NetFree redirect had no destination")
                 val redirectedUrl = URL(url, location)
-                if (url.protocol == "https" && redirectedUrl.protocol != "https") {
+                if (redirectedUrl.protocol != "https") {
                     throw IOException("NetFree attempted to downgrade an HTTPS connection")
                 }
                 url = redirectedUrl

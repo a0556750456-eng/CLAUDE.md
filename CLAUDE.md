@@ -55,8 +55,8 @@ This file is the canonical, permanent specification for all 12 development stage
 
 1. Wi-Fi Lock and Allowlist: disable/configuration lock (`DISALLOW_CONFIG_WIFI`) and a separate approved-SSID-only list.
 2. Mobile Data Lock: block cellular internet while preserving voice, SMS, and Wi-Fi when supported; disclose platform limitations.
-3. NetFree-only mode: Local VPN blocks general internet except verified NetFree networks (`http://netfree.link`).
-4. NetFree CA: user-controlled installation and weekly update from `http://netfree.link`, using `DevicePolicyManager.installCaCert()` only when authorized.
+3. NetFree-only mode: Local VPN blocks general internet except networks identified through the NetFree HTTPS status endpoint.
+4. NetFree CA: user-controlled installation from `https://netfree.link/netfree-ca.crt`, using `DevicePolicyManager.installCaCert()` only when authorized.
 5. Local VPN and per-app firewall: master filter, Always-on VPN, update timestamp, per-category active-domain counts, custom domain/subdomain/IP lists, forced Google/Bing/DuckDuckGo/YouTube SafeSearch, DNS/browser keyword rules, app rules and metadata-only destination decisions. The seven filter categories are:
    - NSFW; Gambling; Social & Video (sources from `jsdelivr.net`).
    - Anti-Bypass (VPN/proxy services, DoH/DoT port 853, QUIC UDP 443).
@@ -291,8 +291,8 @@ Before any release: save and maintain this file, audit every source file and TOD
 קטגוריה ראשונה: חסימות רשת, נטפרי, חומת אש וסינון תכנים (לכל סעיף מתג הדלקה/כיבוי עצמאי — ברירת מחדל: כולם כבויים)
 1. מתג חסימת Wi-Fi מלאה (כיבוי ומניעת הדלקה דרך Device Owner `DISALLOW_CONFIG_WIFI`) + מתג נפרד למצב "רשימת רשתות Wi-Fi מותרות" (Wi-Fi Allowlist): אפשרות להגדיר רשתות Wi-Fi ספציפיות (SSID) שאושרו מראש ולחסום התחברות לכל רשת אחרת.
 2. מתג חסימת אינטרנט סלולרי (SIM / Mobile Data): חוסם גלישה בנתונים סלולריים בלבד, בעוד שיחות טלפון, הודעות SMS וחיבור Wi-Fi ממשיכים לעבוד כרגיל.
-3. מתג מצב נטפרי בלבד: חסימת אינטרנט כללית שמשאירה גישה פתוחה רק לרשתות של נטפרי באמצעות בדיקה מול שרת החיבור של נטפרי (`http://api.internal.netfree.link/user/0`) דרך ה-VPN המקומי.
-4. התקנה ועדכון אוטומטי של אישורי נטפרי (כפתור התקנה מיידית + מתג לעדכון אוטומטי שבועי): מנגנון שמוריד את אישור האבטחה הרשמי של נטפרי ישירות מהכתובת `http://netfree.link/netfree-ca.crt` ומתקין אותו שקטות למערכת באמצעות `DevicePolicyManager.installCaCert()` ללא צורך באישור ידני של המשתמש.
+3. מתג מצב נטפרי בלבד: חסימת אינטרנט כללית שמשאירה גישה פתוחה לרשתות שזוהו באמצעות שרת החיבור של נטפרי (`https://api.internal.netfree.link/user/0`) דרך ה-VPN המקומי.
+4. התקנה ועדכון אוטומטי של אישורי נטפרי (כפתור התקנה מיידית + מתג לעדכון אוטומטי שבועי): מנגנון שמוריד את אישור האבטחה הרשמי של נטפרי דרך HTTPS מכתובת `https://netfree.link/netfree-ca.crt` ומתקין אותו במערכת באמצעות `DevicePolicyManager.installCaCert()` רק לאחר אישור מפורש.
 5. מנוע סינון תכנים וחומת אש מתקדמת (Local VPN + Always-on VPN + DNS & IP Firewall):
    - מתג ראשי לסינון אתרים בכל המכשיר + מתג לאכיפת **Always-on VPN** (`setAlwaysOnVpnPackage`) למניעת ניתוק ידני + הצגת חותמת זמן של עדכון הרשימות האחרון ומונה כמות דומיינים פעילים בכל קטגוריה.
    - 7 קטגוריות סינון מוכנות (לכל אחת מתג עצמאי ועדכון אוטומטי כל 24 שעות ב-WorkManager):
@@ -524,5 +524,5 @@ Before any release: save and maintain this file, audit every source file and TOD
 - The Hebrew RTL DNS screen includes a master switch, per-app excluded/filtered/blocked DNS modes, DNS lists and keyword settings, SafeSearch host rewrites, list status/update action, optional strict DNS mode, optional Device Owner tethering configuration restriction, Always-on VPN, and the latest Room DNS events. All new boolean controls and categories default OFF.
 - WorkManager refreshes bundled starter sets plus the remote StevenBlack NSFW and URLhaus malware hosts lists every 24 hours; update failures are reported while bundled rules remain available. The bundled phishing/malware entries are test/starter domains, not a threat-intelligence feed. The list categories are NSFW, gambling, social/video, anti-bypass DNS endpoints, phishing/malware, ads/trackers, and WhatsApp media (`mmg.whatsapp.net`).
 - DNS filtering cannot block direct-IP connections, UDP DNS sent directly to resolver IPs other than the configured tunnel address, DoH/DoT, QUIC or other traffic outside the single DNS route. Android UID attribution may be unavailable for some DNS flows; those cases are logged as `uid:unknown` and cannot receive package-specific rules.
-- Strict mode uses the existing `http://api.internal.netfree.link/user/0` response for NetFree detection. The endpoint is unauthenticated HTTP, so this check is not cryptographic verification and can be spoofed; do not rely on it as a secure network identity signal. Hotspot restrictions require Device Owner and are managed through Android's `DISALLOW_CONFIG_TETHERING`.
+- Strict mode uses the `https://api.internal.netfree.link/user/0` response for NetFree detection. The response is protected by HTTPS but is not certificate-pinned. Hotspot restrictions require Device Owner and are managed through Android's `DISALLOW_CONFIG_TETHERING`.
 - GitHub Actions remains responsible for release APK assembly and API 30/33 startup checks. Do not treat those checks as validation of DNS interception, package attribution, Device Owner enforcement, list quality, or NetFree detection; verify on real devices before relying on these controls.

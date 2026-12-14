@@ -130,14 +130,14 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private val ManulBlue = Color(0xFF38BDF8)
+private val ManulBlue = ManulPalette.primary
 private val ManulGreen = Color(0xFF10B981)
 private val ManulAmber = Color(0xFFF59E0B)
 private val ManulRose = Color(0xFFF43F5E)
-private val DarkBackground = Color(0xFF070A0F)
-private val DarkSurface = Color(0xFF0E141F)
-private val DarkPrimaryText = Color(0xFFF8FAFC)
-private val DarkSecondaryText = Color(0xFFCBD5E1)
+private val DarkBackground = ManulPalette.background
+private val DarkSurface = ManulPalette.surface
+private val DarkPrimaryText = ManulPalette.text
+private val DarkSecondaryText = ManulPalette.secondaryText
 private val LightBackground = Color(0xFFF4F7FB)
 private val LightSurface = Color(0xFFFFFFFF)
 
@@ -1120,9 +1120,9 @@ private fun ManulApp(
     val colorScheme = if (darkMode) {
         darkColorScheme(
             primary = ManulBlue,
-            onPrimary = Color(0xFF070A0F),
-            secondary = ManulGreen,
-            secondaryContainer = Color(0xFF141C2B),
+            onPrimary = Color.White,
+            secondary = ManulPalette.secondaryBorder,
+            secondaryContainer = ManulPalette.secondary,
             onSecondaryContainer = Color(0xFFF8FAFC),
             tertiary = ManulAmber,
             error = ManulRose,
@@ -1134,11 +1134,11 @@ private fun ManulApp(
             surfaceContainer = DarkSurface,
             surfaceContainerHigh = DarkSurface,
             surfaceContainerHighest = DarkSurface,
-            outline = Color(0xFF1E293B),
-            outlineVariant = Color(0xFF1E293B),
-            onBackground = Color(0xFFF8FAFC),
-            onSurface = Color(0xFFF8FAFC),
-            onSurfaceVariant = Color(0xFFCBD5E1),
+            outline = ManulPalette.border,
+            outlineVariant = ManulPalette.border,
+            onBackground = ManulPalette.text,
+            onSurface = ManulPalette.text,
+            onSurfaceVariant = ManulPalette.secondaryText,
         )
     } else {
         lightColorScheme(

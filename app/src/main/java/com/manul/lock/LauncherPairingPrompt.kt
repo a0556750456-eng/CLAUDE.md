@@ -55,7 +55,7 @@ internal fun LauncherPairingPrompt(hebrew: Boolean) {
         catch (error: SecurityException) { if (hebrew) "מכשיר Bluetooth" else "Bluetooth device" }
         AlertDialog(
             onDismissRequest = { request = null },
-            containerColor = Color(0xFF0E141F),
+            containerColor = ManulPalette.surface,
             title = { Text(if (hebrew) "בקשת צימוד בלוטוס" else "Bluetooth pairing request") },
             text = {
                 Column {
