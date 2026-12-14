@@ -306,16 +306,16 @@ class ManulApplication : Application() {
                     "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                 )
             }
+        }
 
-            private val MIGRATION_5_6 = object : Migration(5, 6) {
-                override fun migrate(database: SupportSQLiteDatabase) {
-                    database.execSQL(
-                        "CREATE TABLE IF NOT EXISTS `dns_traffic_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMillis` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `domain` TEXT NOT NULL, `action` TEXT NOT NULL)",
-                    )
-                    database.execSQL(
-                        "CREATE INDEX IF NOT EXISTS `index_dns_traffic_logs_timestampMillis` ON `dns_traffic_logs` (`timestampMillis`)",
-                    )
-                }
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dns_traffic_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMillis` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `domain` TEXT NOT NULL, `action` TEXT NOT NULL)",
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_dns_traffic_logs_timestampMillis` ON `dns_traffic_logs` (`timestampMillis`)",
+                )
             }
         }
     }

@@ -130,9 +130,7 @@ internal fun DnsFilteringScreen(
                         check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
                         }
-                        check(devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)) {
-                            "Android rejected the Always-on VPN policy."
-                        }
+                        devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true).apply()
                         alwaysOn = true
                     } catch (error: SecurityException) {
@@ -435,11 +433,11 @@ internal fun DnsFilteringScreen(
                         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             error(if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required.")
                         }
-                        check(devicePolicyManager.setAlwaysOnVpnPackage(
+                        devicePolicyManager.setAlwaysOnVpnPackage(
                             adminComponent,
                             if (enabled) context.packageName else null,
                             false,
-                        )) { "Android rejected the Always-on VPN policy." }
+                        )
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, enabled).apply()
                         alwaysOn = enabled
                         status = ""
