@@ -148,6 +148,14 @@
             android:exported="false" />
 
         <receiver
+            android:name=".RemoteMaintenanceReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.manul.lock.action.RESTORE_REMOTE_MAINTENANCE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".PackageAddedReceiver"
             android:enabled="true"
             android:exported="false">
@@ -249,6 +257,15 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/media_accessibility_service" />
+        </service>
+
+        <service
+            android:name=".RemoteManagementService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="encrypted remote device management polling" />
         </service>
 
         <service

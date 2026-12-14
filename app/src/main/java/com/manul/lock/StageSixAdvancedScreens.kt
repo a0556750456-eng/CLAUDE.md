@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 fun FrpAccountsScreen(
     dpm: DevicePolicyManager,
     admin: ComponentName,
+    verifiedGoogleEmail: String?,
     hebrew: Boolean,
     onBack: () -> Unit,
 ) {
@@ -76,6 +77,13 @@ fun FrpAccountsScreen(
             if (hebrew) "יש להזין מזהה Google מספרי (User ID), לא כתובת אימייל. מזהה שגוי עלול לנעול את המכשיר לאחר איפוס; ודאו אותו לפני החלת המדיניות." else "Enter a numeric Google User ID, not an email address. An incorrect ID can lock the device after reset; verify it before applying the policy.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (verifiedGoogleEmail.isNullOrBlank()) {
+            Text(
+                if (hebrew) "יש להתחבר לחשבון Google מאומת במרכז האפליקציות לפני הפעלת FRP." else
+                    "Connect a verified Google account in App Center before enabling FRP.",
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         OutlinedTextField(
             value = accountInput,
             onValueChange = { accountInput = it },
@@ -107,7 +115,8 @@ fun FrpAccountsScreen(
             }
         }
         Button(
-            enabled = policyLoaded && accounts.isNotEmpty() && accounts.all(::isValidFrpAccountId),
+            enabled = policyLoaded && !verifiedGoogleEmail.isNullOrBlank() &&
+                accounts.isNotEmpty() && accounts.all(::isValidFrpAccountId),
             onClick = { confirmApply = true },
         ) { Text(if (hebrew) "החלת מדיניות FRP" else "Apply FRP policy") }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
@@ -117,12 +126,20 @@ fun FrpAccountsScreen(
             onDismissRequest = { confirmApply = false },
             title = { Text(if (hebrew) "אישור מדיניות FRP" else "Confirm FRP policy") },
             text = {
-                Text(if (hebrew) "לאחר איפוס לא מהימן רק החשבונות שבחרתם עשויים לשחרר את המכשיר. מזהה שגוי עלול לגרום לנעילה. להמשיך?" else "After an untrusted reset only the selected accounts may unlock the device. Incorrect IDs may lock you out. Continue?")
+                Text(
+                    if (hebrew) {
+                        "חשבון Google מאומת: ${verifiedGoogleEmail.orEmpty()}\nלאחר איפוס לא מהימן רק החשבונות שבחרתם עשויים לשחרר את המכשיר. מזהה שגוי עלול לגרום לנעילה. להמשיך?"
+                    } else {
+                        "Verified Google account: ${verifiedGoogleEmail.orEmpty()}\nAfter an untrusted reset only the selected accounts may unlock the device. Incorrect IDs may lock you out. Continue?"
+                    },
+                )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmApply = false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (verifiedGoogleEmail.isNullOrBlank()) {
+                        status = if (hebrew) "נדרש חשבון Google מאומת." else "A verified Google account is required."
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         try {
                             val policy = FactoryResetProtectionPolicy.Builder()
                                 .setFactoryResetProtectionEnabled(true)

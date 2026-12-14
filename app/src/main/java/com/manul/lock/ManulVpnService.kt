@@ -107,6 +107,9 @@ internal object DnsFilterPolicy {
         netFreeDetected: Boolean,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
+        if (essentialConnectivityDomains.any { matchesDomain(normalized, it) }) {
+            return DnsDecision(false, normalized, "מותר")
+        }
         val appModes = packageNames.map { appMode(preferences, it) }
         if (appModes.any { it == DnsAppMode.BLOCKED }) return DnsDecision(true, normalized, "חסום")
 
@@ -275,11 +278,11 @@ class ManulVpnService : VpnService() {
             startForeground(NOTIFICATION_ID, notification())
             startFiltering()
         } catch (error: SecurityException) {
-            (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת סינון DNS: ${error.message}")
+            (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
             stopFiltering()
             stopSelf(startId)
         } catch (error: IllegalStateException) {
-            (application as ManulApplication).recordLog("ERROR", "הפעלת סינון DNS נכשלה: ${error.message}")
+            (application as ManulApplication).recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
             stopFiltering()
             stopSelf(startId)
         }
@@ -295,7 +298,7 @@ class ManulVpnService : VpnService() {
         stopFiltering(removeNotification = false)
         val preferences = (application as ManulApplication).securePreferences
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            (application as ManulApplication).recordLog("WARN", "שיוך DNS לאפליקציות דורש Android 10 ומעלה; סינון DNS כללי נשאר זמין.")
+            (application as ManulApplication).recordLog("WARN", "שיוך DNS לאפליקציות דורש Android 10 ומעלה; VPN מקומי נשאר זמין.")
         }
         val selectedUnderlyingNetworks = refreshUnderlyingNetworks()
         val builder = Builder()
@@ -319,7 +322,7 @@ class ManulVpnService : VpnService() {
                 }
         }
 
-        tunnel = builder.establish() ?: error("Android refused to establish the DNS filtering VPN.")
+        tunnel = builder.establish() ?: error("Android refused to establish the Local VPN.")
         if (!setUnderlyingNetworks(selectedUnderlyingNetworks.takeIf { it.isNotEmpty() })) {
             (application as ManulApplication).recordLog("WARN", "Android did not accept the selected VPN underlay.")
         }
@@ -525,11 +528,18 @@ class ManulVpnService : VpnService() {
             !capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
                 capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }.sortedByDescending { it == preferredNetwork }
-        upstreamDnsServers = candidates.firstOrNull()
+        val dnsNetwork = preferredNetwork?.takeIf { it in candidates } ?: candidates.firstOrNull()
+        upstreamDnsServers = dnsNetwork
             ?.let { connectivity.getLinkProperties(it)?.dnsServers.orEmpty() }
             .orEmpty()
             .filter { it.address.size == 4 }
             .distinctBy { it.hostAddress }
+            .ifEmpty {
+                listOf(
+                    InetAddress.getByName("8.8.8.8"),
+                    InetAddress.getByName("1.1.1.1"),
+                )
+            }
         return candidates.take(1).toTypedArray()
     }
 
@@ -555,18 +565,16 @@ class ManulVpnService : VpnService() {
     }
 
     private fun forwardDns(query: ByteArray, originalDomain: String): ByteArray? {
-        val resolvers = if (DnsFilterPolicy.isNetFreeEndpoint(originalDomain) && upstreamDnsServers.isNotEmpty()) {
-            upstreamDnsServers.map { it.hostAddress }
-        } else {
-            listOf("1.1.1.1", "8.8.8.8")
-        }
+        val resolvers = (upstreamDnsServers + listOf(
+            InetAddress.getByName("8.8.8.8"),
+            InetAddress.getByName("1.1.1.1"),
+        )).distinctBy { it.hostAddress }
         for (resolver in resolvers) {
             try {
                 DatagramSocket().use { socket ->
                     if (!protect(socket)) throw java.io.IOException("Could not protect the upstream DNS socket.")
                     socket.soTimeout = DNS_TIMEOUT_MILLIS
-                    val address = InetAddress.getByName(resolver)
-                    socket.send(DatagramPacket(query, query.size, address, DNS_PORT))
+                    socket.send(DatagramPacket(query, query.size, resolver, DNS_PORT))
                     val buffer = ByteArray(4096)
                     val response = DatagramPacket(buffer, buffer.size)
                     socket.receive(response)
@@ -578,7 +586,7 @@ class ManulVpnService : VpnService() {
                     }
                 }
             } catch (error: java.io.IOException) {
-                (application as ManulApplication).recordLog("WARN", "שרת DNS $resolver לא הגיב: ${error.message}")
+                (application as ManulApplication).recordLog("WARN", "שרת DNS ${resolver.hostAddress} לא הגיב: ${error.message}")
             }
         }
         return null
@@ -657,13 +665,13 @@ class ManulVpnService : VpnService() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Manul DNS filtering", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_ID, "Manul Local VPN", NotificationManager.IMPORTANCE_LOW),
             )
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle("Manul DNS")
-            .setContentText("DNS filtering is active")
+            .setContentTitle("Manul Local VPN")
+            .setContentText("Local VPN is active")
             .setOngoing(true)
             .build()
     }

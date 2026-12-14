@@ -54,7 +54,13 @@ private const val QUICK_SETUP_PROVISIONER =
     "com.manul.lock/.ManulDeviceAdminReceiver"
 
 @Composable
-fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit, onProvisioner: () -> Unit) {
+fun QuickProtectionScreen(
+    hebrew: Boolean,
+    onBack: () -> Unit,
+    onProvisioner: () -> Unit,
+    onFactoryQr: () -> Unit,
+    onOpenWizard: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf("") }
@@ -102,12 +108,18 @@ fun QuickProtectionScreen(hebrew: Boolean, onBack: () -> Unit, onProvisioner: ()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
             Text(
-                if (hebrew) "הפעלה מהירה ללא ADB" else "Quick protection without ADB",
+                if (hebrew) "הקמה, הרשאות והגדרות מערכת ראשוניות" else "Initial deployment, permissions & system setup",
                 style = MaterialTheme.typography.titleLarge,
             )
         }
         TextButton(onClick = onProvisioner) {
             Text(if (hebrew) "העברה לטלפון אחר" else "Transfer to another phone")
+        }
+        TextButton(onClick = onOpenWizard) {
+            Text(if (hebrew) "אשף הגדרה ראשונית והפעלת בעל מכשיר" else "Initial setup & Device Owner wizard")
+        }
+        TextButton(onClick = onFactoryQr) {
+            Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
         }
         TextButton(onClick = {
             WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")

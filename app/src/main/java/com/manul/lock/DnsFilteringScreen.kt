@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -101,11 +106,11 @@ internal fun DnsFilteringScreen(
                 Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_START),
             )
         } catch (error: SecurityException) {
-            status = error.localizedMessage ?: if (hebrew) "הפעלת סינון DNS נכשלה." else "Could not start DNS filtering."
-            app.recordLog("ERROR", "הפעלת סינון DNS נדחתה: ${error.message}")
+            status = error.localizedMessage ?: if (hebrew) "הפעלת VPN מקומי נכשלה." else "Could not start Local VPN."
+            app.recordLog("ERROR", "הפעלת VPN מקומי נדחתה: ${error.message}")
         } catch (error: IllegalStateException) {
-            status = error.localizedMessage ?: if (hebrew) "הפעלת סינון DNS נכשלה." else "Could not start DNS filtering."
-            app.recordLog("ERROR", "הפעלת סינון DNS נכשלה: ${error.message}")
+            status = error.localizedMessage ?: if (hebrew) "הפעלת VPN מקומי נכשלה." else "Could not start Local VPN."
+            app.recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
         }
     }
 
@@ -183,7 +188,7 @@ internal fun DnsFilteringScreen(
             } else if (pendingVpnAction == "hotspot") {
                 status = if (hebrew) "נדרשת הרשאת VPN לניטור שינויי רשת." else "VPN permission is required to monitor network changes."
             } else {
-                status = if (hebrew) "נדרשת הרשאת VPN להפעלת סינון DNS." else "VPN permission is required to enable DNS filtering."
+                status = if (hebrew) "נדרשת הרשאת VPN להפעלת VPN מקומי." else "VPN permission is required to enable Local VPN."
             }
         }
     }
@@ -228,17 +233,17 @@ internal fun DnsFilteringScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
-            Text(if (hebrew) "סינון DNS" else "DNS filtering", style = MaterialTheme.typography.headlineSmall)
+            Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
-                    "סינון DNS בלבד: תעבורת TCP, כתובות IP ישירות ו-DNS מוצפן מחוץ למנהרת DNS אינם נחסמים."
+                    "VPN מקומי (Local VPN) מסנן שאילתות DNS בלבד; תעבורת TCP, כתובות IP ישירות ו-DNS מוצפן מחוץ למנהרה אינם נחסמים."
                 } else {
                     "DNS-only filtering: raw TCP, direct-IP traffic, direct UDP DNS to other resolvers, and encrypted DNS outside this DNS tunnel are not blocked."
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
             DnsSwitchRow(
-                if (hebrew) "הפעלת סינון DNS" else "Enable DNS filtering",
+                if (hebrew) "הפעלת VPN מקומי (Local VPN)" else "Enable Local VPN",
                 masterEnabled,
                 ::toggleMaster,
             )
@@ -328,19 +333,64 @@ internal fun DnsFilteringScreen(
                     preferences.edit().putStringSet(DnsFilterPolicy.PREF_KEYWORDS, it.toDomainSet()).apply()
                     status = if (hebrew) "מילות המפתח נשמרו." else "Keywords saved."
                 }
-                Text(if (hebrew) "יעדים אחרונים" else "Recent destinations", style = MaterialTheme.typography.titleLarge)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        if (hebrew) "יעדים אחרונים" else "Recent destinations",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { app.database.dnsTrafficLogDao().clear() }
+                                    status = if (hebrew) "יעדים אחרונים נמחקו." else "Recent destinations cleared."
+                                } catch (error: Exception) {
+                                    status = error.localizedMessage ?: if (hebrew) "מחיקת היעדים נכשלה." else "Could not clear recent destinations."
+                                    app.recordLog("ERROR", "מחיקת היסטוריית DNS נכשלה: ${error.message}")
+                                }
+                            }
+                        },
+                        enabled = logs.isNotEmpty(),
+                    ) {
+                        Text(if (hebrew) "מחק יעדים אחרונים" else "Clear recent destinations")
+                    }
+                }
                 if (logs.isEmpty()) {
                     Text(if (hebrew) "עדיין אין פעילות DNS." else "No DNS activity yet.")
                 }
                 logs.forEach { entry ->
                     Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(entry.domain, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${entry.action} · ${entry.packageName} · " +
-                                    java.text.DateFormat.getTimeInstance().format(java.util.Date(entry.timestampMillis)),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(entry.domain, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${entry.action} · ${entry.packageName} · " +
+                                        java.text.DateFormat.getTimeInstance().format(java.util.Date(entry.timestampMillis)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            IconButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            app.database.dnsTrafficLogDao().deleteById(entry.id)
+                                        }
+                                    } catch (error: Exception) {
+                                        status = error.localizedMessage ?: if (hebrew) "מחיקת היעד נכשלה." else "Could not delete the destination."
+                                        app.recordLog("ERROR", "מחיקת יעד מהיסטוריית DNS נכשלה: ${error.message}")
+                                    }
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = if (hebrew) "מחק יעד" else "Delete destination",
+                                )
+                            }
                         }
                     }
                 }
@@ -372,8 +422,8 @@ internal fun DnsFilteringScreen(
                 )
                 if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
                     Text(
-                        if (hebrew) "שיוך כללי DNS לאפליקציות זמין מ-Android 10; סינון DNS כללי נתמך גם בגרסאות קודמות." else
-                            "Per-app DNS attribution requires Android 10; global DNS filtering remains available on older versions.",
+                        if (hebrew) "שיוך DNS לאפליקציות זמין מ-Android 10; VPN מקומי נתמך גם בגרסאות קודמות." else
+                            "Per-app DNS attribution requires Android 10; Local VPN is also available on older versions.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

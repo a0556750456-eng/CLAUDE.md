@@ -110,7 +110,6 @@ internal object ManulHomeLauncher {
             context.startActivity(launcherIntent(context))
             return
         }
-        context.startActivity(launcherIntent(context))
         if (isDefaultHome(context)) return
         val prompt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = context.getSystemService(Context.ROLE_SERVICE) as RoleManager
@@ -120,8 +119,13 @@ internal object ManulHomeLauncher {
         try {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            runCatching {
+            try {
                 context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (fallback: ActivityNotFoundException) {
+                throw IllegalStateException(
+                    "Android does not provide a Home app selection screen; Manul cannot become the default launcher.",
+                    fallback,
+                )
             }
         }
     }

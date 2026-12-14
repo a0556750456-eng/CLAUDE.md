@@ -74,13 +74,27 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     )
                 } catch (error: IllegalStateException) {
                     Log.e("ManulBoot", "Could not restart DNS filtering VPN", error)
-                    app.recordLog("ERROR", "הפעלת סינון DNS לאחר אתחול נכשלה: ${error.message}")
+                    app.recordLog("ERROR", "הפעלת VPN מקומי לאחר אתחול נכשלה: ${error.message}")
                 } catch (error: SecurityException) {
                     Log.e("ManulBoot", "Could not restart DNS filtering VPN", error)
-                    app.recordLog("ERROR", "הפעלת סינון DNS לאחר אתחול נכשלה: ${error.message}")
+                    app.recordLog("ERROR", "הפעלת VPN מקומי לאחר אתחול נכשלה: ${error.message}")
                 }
             } else {
-                app.recordLog("ERROR", "נדרשת הרשאת VPN להפעלה מחדש של סינון DNS.")
+                app.recordLog("ERROR", "נדרשת הרשאת VPN להפעלה מחדש של VPN מקומי.")
+            }
+        }
+        if (preferences.getString("remote_management_role", null) == "managed") {
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, RemoteManagementService::class.java),
+                )
+            } catch (error: IllegalStateException) {
+                Log.e("ManulBoot", "Could not restart remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול מרחוק לאחר אתחול נכשלה: ${error.message}")
+            } catch (error: SecurityException) {
+                Log.e("ManulBoot", "Could not restart remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול מרחוק לאחר אתחול נכשלה: ${error.message}")
             }
         }
         if (preferences.getBoolean("boot_message", false)) {

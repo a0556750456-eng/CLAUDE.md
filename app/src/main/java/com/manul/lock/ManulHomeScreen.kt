@@ -150,7 +150,15 @@ internal fun ManulHomeScreen(
             )
             mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings)
             mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true }) { openUrl = it }
-            else -> ConsoleHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true })
+            else -> ConsoleHome(
+                preferences,
+                hebrew,
+                androidTv,
+                strings,
+                { radioPanel = it },
+                { shadeOpen = true },
+                onOpenSettings,
+            )
         }
         if (url != null && mode != "single") {
             Text(
@@ -446,6 +454,7 @@ private fun ConsoleHome(
     strings: StageNineStrings,
     onRadio: (String) -> Unit,
     onShade: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var filter by remember { mutableIntStateOf(0) }
@@ -457,7 +466,7 @@ private fun ConsoleHome(
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
-        (drawer || pinned.isEmpty() || app.packageName in pinned) &&
+        app.packageName in pinned &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true)) && when (filter) {
             1 -> app.category == ApplicationInfo.CATEGORY_GAME
             2 -> app.category != ApplicationInfo.CATEGORY_GAME
@@ -481,6 +490,9 @@ private fun ConsoleHome(
             onSearch = { drawer = true; filter = 0 },
             onWifi = { onRadio("wifi") },
             onBluetooth = { onRadio("bluetooth") },
+            consoleMode = true,
+            onSettings = onSettings,
+            onExit = { ManulHomeLauncher.exitAll(context, preferences) },
         )
         if (drawer) {
             OutlinedTextField(

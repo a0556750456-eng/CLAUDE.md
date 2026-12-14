@@ -503,7 +503,7 @@ internal fun StageNineScreen(
                         )
                     }
                     val visibleApps = apps.filter {
-                            (page != "console" || pinnedApps.isEmpty() || it.packageName in pinnedApps) &&
+                            (page != "console" || it.packageName in pinnedApps) &&
                                 (tileQuery.isBlank() || it.label.contains(tileQuery, ignoreCase = true)) &&
                                 when (filter) {
                                     1 -> it.category == android.content.pm.ApplicationInfo.CATEGORY_GAME
@@ -820,6 +820,7 @@ internal fun StageNineScreen(
                         adminComponent = adminComponent,
                         context = context,
                         consoleEnabled = consoleEnabled,
+                        onEditHomeApps = { page = "console_editor" },
                         onConsoleEnabled = {
                             consoleEnabled = it
                             ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
@@ -838,6 +839,49 @@ internal fun StageNineScreen(
                         onFeatureChanged = { settingsRevision += 1 },
                         onError = { error = it },
                     )
+                }
+                "console_editor" -> {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(onClick = { page = "settings" }) { Text(strings.back) }
+                        Text(
+                            if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (hebrew) "רק אפליקציות שנבחרו כאן יוצגו במסך הקונסולה." else
+                                "Only apps selected here appear on the Console Home screen.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        apps.forEach { app ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    val updated = if (app.packageName in pinnedApps) {
+                                        pinnedApps - app.packageName
+                                    } else {
+                                        pinnedApps + app.packageName
+                                    }
+                                    pinnedApps = updated
+                                    preferences.edit().putStringSet(PINNED_APPS, updated).apply()
+                                }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(app.label, Modifier.weight(1f))
+                                Checkbox(
+                                    checked = app.packageName in pinnedApps,
+                                    onCheckedChange = { checked ->
+                                        val updated = if (checked) pinnedApps + app.packageName
+                                        else pinnedApps - app.packageName
+                                        pinnedApps = updated
+                                        preferences.edit().putStringSet(PINNED_APPS, updated).apply()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 else -> {
                     Column(
@@ -981,6 +1025,9 @@ internal fun ConsoleHud(
     onSearch: () -> Unit,
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
+    consoleMode: Boolean = false,
+    onSettings: (() -> Unit)? = null,
+    onExit: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var statusLabel by remember {
@@ -1135,76 +1182,77 @@ internal fun ConsoleHud(
             inputManager.unregisterInputDeviceListener(listener)
         }
     }
-    val tabs = listOf(strings.all, strings.games, strings.apps, strings.tools)
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        tabs.forEachIndexed { index, label ->
+        if (consoleMode) {
             TextButton(
-                onClick = { onFilter(index) },
-                modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
+                onClick = onWifi,
+                modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable(),
             ) {
-                Text(if (filter == index) "• $label" else label)
+                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
             }
-        }
-        TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-            Text(strings.searchApps)
-        }
-        TextButton(
-            onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
-            modifier = Modifier.controllerActivation {
-                openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
-            }.stageNineFocusRing().focusable(),
-        ) { Text(strings.deviceSettings) }
-        TextButton(
-            onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
-            modifier = Modifier.controllerActivation {
-                openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
-            }.stageNineFocusRing().focusable(),
-        ) { Text(strings.linkedAccount) }
-        TextButton(
-            onClick = onBluetooth,
-            modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
-                .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
-                .controllerActivation(onBluetooth).stageNineFocusRing().focusable(),
-        ) { Text(strings.bluetooth, color = Color(0xFFF8FAFC)) }
-        TextButton(onClick = onWifi, modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
-            .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
-            .controllerActivation(onWifi).stageNineFocusRing().focusable()) {
-            Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi", color = Color(0xFFF8FAFC))
-        }
-        TextButton(
-            onClick = {
-                if (!hasPhoneStatePermission) {
-                    phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
+            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
+                Text(strings.bluetooth)
+            }
+            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
+                Text(strings.searchApps)
+            }
+            onSettings?.let { action ->
+                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
+                    Text(strings.deviceSettings)
                 }
-            },
-            modifier = Modifier.stageNineFocusRing().focusable(),
-        ) {
-            Text(
-                "$clock · $statusLabel · " +
-                    (if (hasPhoneStatePermission && cellularSignalLevel >= 0) {
-                        "${strings.cellularLabel} ${cellularSignalLevel}/4"
-                    } else if (cellularConnected) {
-                        "${strings.cellularLabel} ✓"
-                    } else {
-                        "${strings.cellularLabel} —"
-                    }) +
-                    " · ${if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi —"} · ${if (gamepadConnected) "🎮" else "—"}",
-            )
-        }
-        TextButton(
-            onClick = onQuickSettings,
-            modifier = Modifier.background(ManulPalette.secondary, RoundedCornerShape(14.dp))
-                .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp))
-                .controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
-        ) { Text("⚙", color = Color(0xFFF8FAFC)) }
-        if (page != "overview") {
-            TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                Text(strings.back)
+            }
+            onExit?.let { action ->
+                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
+                    Text(strings.exitKiosk)
+                }
+            }
+            if (page != "overview") {
+                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
+                    Text(strings.back)
+                }
+            }
+        } else {
+            listOf(strings.all, strings.games, strings.apps, strings.tools).forEachIndexed { index, label ->
+                TextButton(
+                    onClick = { onFilter(index) },
+                    modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
+                ) {
+                    Text(if (filter == index) "• $label" else label)
+                }
+            }
+            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
+                Text(strings.searchApps)
+            }
+            TextButton(
+                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
+                modifier = Modifier.controllerActivation {
+                    openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
+                }.stageNineFocusRing().focusable(),
+            ) { Text(strings.deviceSettings) }
+            TextButton(
+                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
+                modifier = Modifier.controllerActivation {
+                    openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
+                }.stageNineFocusRing().focusable(),
+            ) { Text(strings.linkedAccount) }
+            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
+                Text(strings.bluetooth)
+            }
+            TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
+                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
+            }
+            TextButton(onClick = onQuickSettings, modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable()) {
+                Text("⚙")
+            }
+            if (page != "overview") {
+                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
+                    Text(strings.back)
+                }
             }
         }
     }
@@ -1738,6 +1786,7 @@ private fun KioskSettingsPanel(
     adminComponent: android.content.ComponentName,
     context: Context,
     consoleEnabled: Boolean,
+    onEditHomeApps: () -> Unit,
     onConsoleEnabled: (Boolean) -> Unit,
     selectedWallpaper: Int,
     onWallpaper: (Int) -> Unit,
@@ -1771,6 +1820,9 @@ private fun KioskSettingsPanel(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
+            Text(if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps")
+        }
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         ExitKioskButton(context, preferences, hebrew)
         KioskToggle(

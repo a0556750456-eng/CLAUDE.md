@@ -1171,8 +1171,8 @@ private fun ManulApp(
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "device_health" -> screen = "preferences"
-            screen == "provisioner" -> screen = "quick_protection"
-            screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
+            screen == "provisioner" -> screen = "initial_setup"
+            screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
@@ -1223,8 +1223,8 @@ private fun ManulApp(
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "device_health" -> screen = "preferences"
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
-                            screen == "provisioner" -> screen = "quick_protection"
-                            screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
+                            screen == "provisioner" -> screen = "initial_setup"
+                            screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
                             screen == "category" -> {
                                 screen = categoryReturnScreen
                                 selectedCategory = null
@@ -1501,6 +1501,20 @@ private fun ManulApp(
                             onAccessibility = if (category.id == "system") ({ screen = "stage_five" }) else null,
                             onFrpSettings = if (category.id == "system") ({ screen = "frp" }) else null,
                         )
+                    } else if (category.id == "protection") {
+                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen }) {
+                            ManulCard(
+                                title = if (hebrew) "שליטה וניהול מרחוק (Wi-Fi מכל מקום בעולם)"
+                                    else "Remote control & management (Wi-Fi, anywhere)",
+                                subtitle = if (hebrew) "צימוד מוצפן, פקודות מרחוק ויומן ביקורת."
+                                    else "Encrypted pairing, remote commands, and an audit log.",
+                                icon = "↔",
+                                onClick = {
+                                    categoryReturnScreen = "category"
+                                    screen = "remote_management"
+                                },
+                            )
+                        }
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
                     } else {
@@ -1571,13 +1585,15 @@ private fun ManulApp(
 
                 "provisioner" -> PhoneProvisionerScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "quick_protection" },
+                    onBack = { screen = "initial_setup" },
                 )
 
-                "quick_protection" -> QuickProtectionScreen(
+                "initial_setup" -> QuickProtectionScreen(
                     hebrew = hebrew,
                     onBack = { screen = "home" },
                     onProvisioner = { screen = "provisioner" },
+                    onFactoryQr = { screen = "factory_qr" },
+                    onOpenWizard = { screen = "wizard" },
                 )
 
                 "dns_filtering" -> DnsFilteringScreen(
@@ -1590,7 +1606,7 @@ private fun ManulApp(
 
                 "factory_qr" -> FactoryResetQrScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "home" },
+                    onBack = { screen = "initial_setup" },
                 )
 
                 "app_catalog" -> AppCatalogScreen(
@@ -1611,11 +1627,27 @@ private fun ManulApp(
                 "frp" -> FrpAccountsScreen(
                     dpm = devicePolicyManager,
                     admin = adminComponent,
+                    verifiedGoogleEmail = preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
+                        ?.takeIf {
+                            preferences.getString(
+                                UpdateCenterManager.GOOGLE_ACCOUNT_MODE,
+                                UpdateCenterManager.MODE_ANONYMOUS,
+                            ) == UpdateCenterManager.MODE_GOOGLE
+                        },
                     hebrew = hebrew,
                     onBack = {
                         refreshProtections()
                         screen = "category"
                     },
+                )
+
+                "remote_management" -> RemoteManagementScreen(
+                    app = app,
+                    preferences = preferences,
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = "category" },
                 )
 
                 "watermark" -> WatermarkDesignerScreen(
@@ -1648,6 +1680,7 @@ private fun ManulApp(
 
                 else -> HomeScreen(
                     strings = strings,
+                    hebrew = hebrew,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
                     activeProtectionCount = availableCategoryOneProtections.count {
                         protectionStates[it.id] == true
@@ -1675,13 +1708,13 @@ private fun ManulApp(
                             selectedCategory = it
                             screen = when (it.id) {
                                 "kiosk" -> "stage_nine"
-                                "protection" -> "quick_protection"
+                                "protection" -> "category"
                                 "apps" -> "app_management"
                                 else -> "category"
                             }
                         }
                     },
-                    onSetup = { openSettings { screen = "wizard" } },
+                    onSetup = { openSettings { screen = "initial_setup" } },
                     onFavorites = { openSettings { screen = "favorites" } },
                     onParentalControls = { openSettings { screen = "parental_controls" } },
                     onPreferences = { openSettings { screen = "preferences" } },
@@ -1747,8 +1780,6 @@ private fun ManulApp(
                             showInfo = false
                             screen = "netfree"
                         },
-                        onOpenQuickProtection = { showInfo = false; screen = "quick_protection" },
-                        onOpenFactoryQr = { showInfo = false; screen = "factory_qr" },
                         onLogs = {
                             showInfo = false
                             screen = "logs"
@@ -1953,6 +1984,7 @@ private suspend fun runAdbOperation(
 @Composable
 private fun HomeScreen(
     strings: UiStrings,
+    hebrew: Boolean,
     owner: Boolean,
     activeProtectionCount: Int,
     activeAppProtectionCount: Int,
@@ -2054,14 +2086,16 @@ private fun HomeScreen(
                         )
                     }
                 }
-                if (!owner) {
-                    ManulButton(
-                        strings.openWizard,
-                        onClick = onSetup,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
+
+            ManulCard(
+                title = if (hebrew) "הקמה, הרשאות והגדרות מערכת ראשוניות"
+                    else "Initial deployment, permissions & system setup",
+                subtitle = if (hebrew) "הגדרת מכשיר, הרשאות, צימוד והפעלת בעל מכשיר."
+                    else "Device setup, permissions, pairing, and Device Owner activation.",
+                icon = "⚙",
+                onClick = onSetup,
+            )
 
             Text(strings.settings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -2625,7 +2659,7 @@ private fun DeviceHealthScreen(
             (if (hebrew) "נגישות מדיה ומילות מפתח" else "Media and keyword accessibility enabled") to
                 state(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
             (if (hebrew) "אישור VPN" else "VPN permission granted") to state(android.net.VpnService.prepare(context) == null),
-            (if (hebrew) "סינון DNS מוגדר כפועל" else "DNS filtering configured on") to
+            (if (hebrew) "VPN מקומי (Local VPN) מוגדר כפועל" else "Local VPN configured on") to
                 state(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)),
             (if (hebrew) "פטור ממיטוב סוללה" else "Battery optimization exemption") to
                 state(power.isIgnoringBatteryOptimizations(context.packageName)),
@@ -3802,8 +3836,6 @@ private fun InfoSheet(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
-    onOpenQuickProtection: () -> Unit,
-    onOpenFactoryQr: () -> Unit,
     onLogs: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -3891,8 +3923,6 @@ private fun InfoSheet(
         Text(strings.netFreeTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.netFreeDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ManulButton(strings.netFreeButton, onClick = onNetFree, modifier = Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB", onClick = onOpenQuickProtection, modifier = Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device", onClick = onOpenFactoryQr, modifier = Modifier.fillMaxWidth())
     }
 
     ToggleRow(
@@ -4270,7 +4300,7 @@ private object EnglishStrings : UiStrings {
     override val netFreeDescription = "Check NetFree connectivity and Android CA status. Certificate installation always requires your confirmation."
     override val netFreeButton = "Open NetFree certificate manager"
     override val provisionerButton = "Provision another Android device"
-    override val quickProtectionButton = "Quick protection without ADB"
+    override val quickProtectionButton = "Initial deployment, permissions & system setup"
     override val qrProvisioningButton = "Factory-reset device QR"
     override val manageApps = "Open app catalog and management"
     override val logsButton = "Error log (Logs)"
@@ -4428,7 +4458,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val netFreeDescription = "בדיקת חיבור NetFree ומצב תעודות CA. התקנת תעודה תמיד דורשת אישור שלכם."
     override val netFreeButton = "פתיחת מנהל תעודת NetFree"
     override val provisionerButton = "הפעלת מכשיר Android אחר"
-    override val quickProtectionButton = "הפעלה מהירה ללא ADB"
+    override val quickProtectionButton = "הקמה, הרשאות והגדרות מערכת ראשוניות"
     override val qrProvisioningButton = "קוד QR למכשיר מאופס"
     override val manageApps = "פתיחת קטלוג וניהול אפליקציות"
     override val logsButton = "יומן תקלות (Logs)"

@@ -80,6 +80,12 @@ interface DnsTrafficLogDao {
     @Query("SELECT * FROM dns_traffic_logs ORDER BY timestampMillis DESC, id DESC LIMIT 100")
     fun observeRecent(): Flow<List<DnsTrafficLogEntity>>
 
+    @Query("DELETE FROM dns_traffic_logs WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM dns_traffic_logs")
+    suspend fun clear()
+
     @Query("DELETE FROM dns_traffic_logs WHERE timestampMillis < :cutoffMillis")
     suspend fun deleteOlderThan(cutoffMillis: Long)
 }
