@@ -465,7 +465,7 @@ fun AppCatalogScreen(
             onDismissRequest = { selectedApp = null },
             title = { Text(app.label, maxLines = 1) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         app.packageName,
                         style = MaterialTheme.typography.bodySmall,
@@ -660,6 +660,7 @@ private fun HorizontalAppSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
+            colors = manulSwitchColors(),
         )
     }
 }

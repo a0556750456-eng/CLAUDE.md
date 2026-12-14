@@ -132,15 +132,23 @@ internal fun StageNineScreen(
     devicePolicyManager: DevicePolicyManager,
     adminComponent: android.content.ComponentName,
     onOpenSettings: () -> Unit,
+    initialPage: String = "overview",
+    homeLauncher: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    var page by remember { mutableStateOf("overview") }
+    var page by remember(initialPage) { mutableStateOf(initialPage) }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
     var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
     var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
-    var openWebsite by remember { mutableStateOf(false) }
+    var openWebsite by remember(initialPage, homeLauncher) {
+        mutableStateOf(
+            homeLauncher && initialPage == "single" &&
+                preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
+                validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()),
+        )
+    }
     var openControlShade by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -176,6 +184,20 @@ internal fun StageNineScreen(
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
+    if (homeLauncher && initialPage == "single") {
+        LaunchedEffect(initialPage, selectedPackage) {
+            val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+            if (target.isNotBlank()) {
+                launchApp(context, target, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+            } else {
+                val url = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()
+                if (validLockedUrl(url)) {
+                    websiteUrl = url
+                    openWebsite = true
+                }
+            }
+        }
+    }
     val flashlightPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             flashlightOn = setFlashlight(context, true, strings)
@@ -229,9 +251,11 @@ internal fun StageNineScreen(
             openControlShade -> openControlShade = false
             openWebsite -> {
                 openWebsite = false
-                page = "overview"
+                page = if (homeLauncher) initialPage else "overview"
                 stopKioskLock(activity, strings) { error = it }
             }
+            homeLauncher && page == initialPage -> Unit
+            homeLauncher -> page = initialPage
             page != "overview" -> {
                 if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
                 page = "overview"
@@ -543,28 +567,28 @@ internal fun StageNineScreen(
                         onStartWebsite = {
                             if (validLockedUrl(websiteUrl)) {
                                 try {
-                                    (context as? Activity)?.startLockTask()
-                                    openWebsite = true
-                                    notice = strings.screenPinningOnly
+                                    check(preferences.edit()
+                                        .remove(ManulHomeLauncher.SINGLE_KIOSK_TARGET)
+                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, websiteUrl)
+                                        .commit()) { "Could not save the selected kiosk website." }
+                                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
+                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
+                                } catch (security: SecurityException) {
+                                    error = strings.policyFailed(security.localizedMessage.orEmpty())
                                 } catch (failure: IllegalStateException) {
                                     error = strings.policyFailed(failure.localizedMessage.orEmpty())
                                 }
                             } else error = strings.invalidUrl
                         },
                         onStartApp = {
-                            val owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
-                            val strict = preferences.getBoolean(STRICT_KIOSK, false)
                             try {
-                                if (owner && strict) {
-                                    devicePolicyManager.setLockTaskPackages(
-                                        adminComponent,
-                                        arrayOf(context.packageName, selectedPackage).filter(String::isNotBlank).toTypedArray(),
-                                    )
-                                }
                                 if (selectedPackage.isNotBlank()) {
-                                    (context as? Activity)?.startLockTask()
-                                    launchApp(context, selectedPackage, false, strings)
-                                    notice = if (owner && strict) strings.lockTaskEnabled else strings.screenPinningOnly
+                                    check(preferences.edit()
+                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, selectedPackage)
+                                        .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
+                                        .commit()) { "Could not save the selected kiosk app." }
+                                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
+                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
                                 } else {
                                     error = strings.chooseApp
                                 }
@@ -576,8 +600,16 @@ internal fun StageNineScreen(
                         },
                         onEndLockTask = {
                             try {
-                                (context as? Activity)?.stopLockTask()
+                                ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
+                                try {
+                                    (context as? Activity)?.stopLockTask()
+                                } catch (_: IllegalStateException) {}
+                                if (!ManulHomeLauncher.isActive(preferences)) {
+                                    context.startActivity(ManulHomeLauncher.stockHomeIntent())
+                                }
                                 notice = strings.lockTaskEnded
+                            } catch (security: SecurityException) {
+                                error = strings.policyFailed(security.localizedMessage.orEmpty())
                             } catch (failure: IllegalStateException) {
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
@@ -638,14 +670,8 @@ internal fun StageNineScreen(
                                 if (preferences.getBoolean(STRICT_KIOSK, false) && !owner) {
                                     error = strings.ownerRequired
                                 } else {
-                                    if (owner && preferences.getBoolean(STRICT_KIOSK, false)) {
-                                        devicePolicyManager.setLockTaskPackages(
-                                            adminComponent,
-                                            (multiApps + context.packageName).toTypedArray(),
-                                        )
-                                    }
-                                    activity?.startLockTask()
-                                    page = "multi_home"
+                                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
+                                    context.startActivity(ManulHomeLauncher.launcherIntent(context))
                                 }
                             } catch (security: SecurityException) {
                                 error = strings.policyFailed(security.localizedMessage.orEmpty())
@@ -658,10 +684,39 @@ internal fun StageNineScreen(
                     )
                 }
                 "multi_home" -> {
+                    val exitKiosk = {
+                        try {
+                            activity?.stopLockTask()
+                            ManulHomeLauncher.setMode(
+                                context,
+                                preferences,
+                                ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
+                                false,
+                            )
+                            context.startActivity(
+                                if (ManulHomeLauncher.isActive(preferences)) {
+                                    ManulHomeLauncher.launcherIntent(context)
+                                } else {
+                                    ManulHomeLauncher.stockHomeIntent()
+                                },
+                            )
+                        } catch (failure: SecurityException) {
+                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                        } catch (failure: IllegalStateException) {
+                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                        }
+                        Unit
+                    }
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        OutlinedButton(
+                            onClick = exitKiosk,
+                            modifier = Modifier.controllerActivation(exitKiosk).stageNineFocusRing().focusable(),
+                        ) {
+                            Text(if (hebrew) "יציאה ממצב קיוסק" else "Exit kiosk mode")
+                        }
                         Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
                             DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()),
@@ -738,7 +793,12 @@ internal fun StageNineScreen(
                         consoleEnabled = consoleEnabled,
                         onConsoleEnabled = {
                             consoleEnabled = it
-                            preferences.edit().putBoolean(CONSOLE_ENABLED, it).apply()
+                            ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
+                            if (it) {
+                                context.startActivity(ManulHomeLauncher.launcherIntent(context))
+                            } else if (!ManulHomeLauncher.isActive(preferences)) {
+                                context.startActivity(ManulHomeLauncher.stockHomeIntent())
+                            }
                         },
                         selectedWallpaper = selectedWallpaper,
                         onWallpaper = {
@@ -1639,6 +1699,7 @@ private fun MultiAppChoice(
                 checked,
                 onCheckedChange,
                 modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
+                colors = manulSwitchColors(),
             )
         }
         Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -1988,6 +2049,7 @@ private fun StageNineToggleControl(
             checked,
             onCheckedChange,
             modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
+            colors = manulSwitchColors(),
         )
     }
 }
@@ -2027,7 +2089,7 @@ private fun KioskToggle(
         if (checkboxMode) {
             Checkbox(checked, onChange, modifier = Modifier.stageNineFocusRing().focusable())
         } else {
-            Switch(checked, onChange, modifier = Modifier.stageNineFocusRing().focusable())
+            Switch(checked, onChange, modifier = Modifier.stageNineFocusRing().focusable(), colors = manulSwitchColors())
         }
         if (!controlsOnRight) {
             Column(Modifier.weight(1f)) {

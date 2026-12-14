@@ -372,6 +372,10 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 )
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_STAGE_NINE = "com.manul.lock.extra.OPEN_STAGE_NINE"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as ManulApplication
@@ -415,6 +419,8 @@ private fun ManulApp(
     initialAdminComponent: ComponentName,
 ) {
     val context = LocalContext.current
+    val openStageNine = (context as? ComponentActivity)
+        ?.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, false) == true
     var adminComponent by remember { mutableStateOf(initialAdminComponent) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -437,11 +443,18 @@ private fun ManulApp(
     var updateStatus by remember { mutableStateOf("") }
     var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
     var screen by remember {
-        mutableStateOf(if (preferences.getBoolean("onboarding_done", false)) "home" else "wizard")
+        mutableStateOf(
+            when {
+                openStageNine -> "stage_nine"
+                preferences.getBoolean("onboarding_done", false) -> "home"
+                else -> "wizard"
+            },
+        )
     }
     var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
     var managementReturnScreen by remember { mutableStateOf("app_center") }
     var categoryReturnScreen by remember { mutableStateOf("home") }
+    var browserSitesReturnScreen by remember { mutableStateOf("category") }
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
@@ -1036,9 +1049,10 @@ private fun ManulApp(
             screen == "stage_nine" -> screen = "home"
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "stage_five" -> screen = "category"
-            screen == "manul_browser" || screen == "browser_sites" -> screen = "category"
+            screen == "manul_browser" -> screen = "category"
+            screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
+            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
@@ -1082,11 +1096,12 @@ private fun ManulApp(
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "stage_five" -> screen = "category"
-                            screen == "manul_browser" || screen == "browser_sites" -> screen = "category"
+                            screen == "manul_browser" -> screen = "category"
+                            screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
-                            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "app_center"
+                            screen == "provisioner" || screen == "quick_protection" || screen == "factory_qr" -> screen = "home"
                             screen == "category" -> {
                                 screen = categoryReturnScreen
                                 selectedCategory = null
@@ -1302,7 +1317,7 @@ private fun ManulApp(
                             error = categoryProtectionError,
                             onBack = { screen = categoryReturnScreen },
                             onBrowser = { screen = "manul_browser" },
-                            onBrowserSites = { screen = "browser_sites" },
+                            onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
                             onToggle = ::applyProtection,
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
@@ -1400,29 +1415,22 @@ private fun ManulApp(
                         selectedCategory = categories.first { it.stage == "6, 7" }
                         screen = "category"
                     },
-                    onManageNetFree = {
-                        managementReturnScreen = "app_center"
-                        screen = "netfree"
-                    },
-                    onOpenProvisioner = { screen = "provisioner" },
-                    onOpenQuickProtection = { screen = "quick_protection" },
-                    onOpenFactoryQr = { screen = "factory_qr" },
                     onBack = { screen = "home" },
                 )
 
                 "provisioner" -> PhoneProvisionerScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "app_center" },
+                    onBack = { screen = "home" },
                 )
 
                 "quick_protection" -> QuickProtectionScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "app_center" },
+                    onBack = { screen = "home" },
                 )
 
                 "factory_qr" -> FactoryResetQrScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "app_center" },
+                    onBack = { screen = "home" },
                 )
 
                 "app_catalog" -> AppCatalogScreen(
@@ -1464,8 +1472,12 @@ private fun ManulApp(
                     onBack = { screen = "home" },
                 )
 
-                "manul_browser" -> ManulBrowserScreen(preferences, hebrew, onBack = { screen = "category" })
-                "browser_sites" -> BrowserSitesScreen(preferences, hebrew, onBack = { screen = "category" })
+                "manul_browser" -> ManulBrowserScreen(
+                    preferences, hebrew,
+                    onBack = { screen = "category" },
+                    onManageSites = { browserSitesReturnScreen = "manul_browser"; screen = "browser_sites" },
+                )
+                "browser_sites" -> BrowserSitesScreen(preferences, hebrew, onBack = { screen = browserSitesReturnScreen })
 
                 else -> HomeScreen(
                     strings = strings,
@@ -1552,6 +1564,9 @@ private fun ManulApp(
                             showInfo = false
                             screen = "netfree"
                         },
+                        onOpenProvisioner = { showInfo = false; screen = "provisioner" },
+                        onOpenQuickProtection = { showInfo = false; screen = "quick_protection" },
+                        onOpenFactoryQr = { showInfo = false; screen = "factory_qr" },
                         onLogs = {
                             showInfo = false
                             screen = "logs"
@@ -2234,6 +2249,7 @@ private fun ProtectionSettingRow(
                 checked = enabled,
                 onCheckedChange = onToggle,
                 modifier = Modifier.focusRing().focusable(),
+                colors = manulSwitchColors(),
             )
         }
     }
@@ -2426,10 +2442,6 @@ private fun AppCenterScreen(
     onRemoveGoogleAccount: () -> Unit,
     onManageApps: () -> Unit,
     onAppRestrictions: () -> Unit,
-    onManageNetFree: () -> Unit,
-    onOpenProvisioner: () -> Unit,
-    onOpenQuickProtection: () -> Unit,
-    onOpenFactoryQr: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -3033,22 +3045,6 @@ private fun AppCenterScreen(
                         onClick = onAppRestrictions,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
-                    ManulButton(
-                        if (hebrew) "הגדרת מכשיר נוסף" else "Set up another device",
-                        onClick = onOpenProvisioner,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ManulButton(
-                        if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB",
-                        onClick = onOpenQuickProtection,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ManulButton(
-                        if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device",
-                        onClick = onOpenFactoryQr,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
@@ -3370,7 +3366,7 @@ private fun ToggleRow(
         if (checkboxMode) {
             Checkbox(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
         } else {
-            Switch(checked, onCheckedChange, modifier = Modifier.focusRing().focusable())
+            Switch(checked, onCheckedChange, modifier = Modifier.focusRing().focusable(), colors = manulSwitchColors())
         }
     }
     Row(
@@ -3489,6 +3485,9 @@ private fun InfoSheet(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
+    onOpenProvisioner: () -> Unit,
+    onOpenQuickProtection: () -> Unit,
+    onOpenFactoryQr: () -> Unit,
     onLogs: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -3609,6 +3608,9 @@ private fun InfoSheet(
         Text(strings.netFreeTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.netFreeDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ManulButton(strings.netFreeButton, onClick = onNetFree, modifier = Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "הגדרת מכשיר נוסף" else "Set up another device", onClick = onOpenProvisioner, modifier = Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB", onClick = onOpenQuickProtection, modifier = Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device", onClick = onOpenFactoryQr, modifier = Modifier.fillMaxWidth())
     }
 
     ToggleRow(

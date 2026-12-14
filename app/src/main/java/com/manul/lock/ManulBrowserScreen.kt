@@ -76,7 +76,12 @@ fun BrowserSitesScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
 }
 
 @Composable
-fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: () -> Unit) {
+fun ManulBrowserScreen(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+    onManageSites: () -> Unit,
+) {
     val sites = remember { preferences.getStringSet(BROWSER_SITES, emptySet()).orEmpty().toSet() }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var blocked by remember { mutableStateOf(false) }
@@ -94,8 +99,19 @@ fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
                 Button(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) { Text(if (hebrew) "חזרה להגדרות" else "Back to settings") }
                 Text(if (hebrew) "HTTPS בלבד; JavaScript כבוי ולכן אתרים מסוימים לא יעבדו. הסינון כמיטב יכולת WebView ואינו חומת אש מובטחת." else "HTTPS only; JavaScript is disabled so some sites will not work. Filtering is best effort and not a guaranteed firewall.", style = MaterialTheme.typography.bodySmall)
                 if (blocked) Text(if (hebrew) "הכתובת או משאב באתר חסומים" else "The address or a site resource was blocked", color = MaterialTheme.colorScheme.error)
-                if (sites.isEmpty()) Text(if (hebrew) "אין אתרים מאושרים. הוסיפו אתר בהגדרות." else "No approved sites. Add one in settings.")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (sites.isEmpty()) {
+                    Text(if (hebrew) "אין אתרים מאושרים ברשימה." else "There are no approved sites.")
+                    Button(onClick = onManageSites, modifier = Modifier.controllerActivation(onManageSites).focusRing().focusable()) {
+                        Text(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites")
+                    }
+                }
+                if (sites.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val back = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoBack() }?.goBack(); Unit }
+                    val forward = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoForward() }?.goForward(); Unit }
+                    val refresh = { blocked = false; blockedPage = false; webView?.reload(); Unit }
+                    OutlinedButton(onClick = back, modifier = Modifier.controllerActivation(back).focusRing().focusable()) { Text(if (hebrew) "אחורה" else "Back") }
+                    OutlinedButton(onClick = forward, modifier = Modifier.controllerActivation(forward).focusRing().focusable()) { Text(if (hebrew) "קדימה" else "Forward") }
+                    OutlinedButton(onClick = refresh, modifier = Modifier.controllerActivation(refresh).focusRing().focusable()) { Text(if (hebrew) "רענון" else "Refresh") }
                     sites.sorted().forEach { site ->
                         val openSite = {
                             if (isBrowserUrlAllowed(site, sites)) {
@@ -111,16 +127,8 @@ fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
                         OutlinedButton(onClick = openSite, modifier = Modifier.controllerActivation(openSite).focusRing().focusable()) { Text(site) }
                     }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val back = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoBack() }?.goBack(); Unit }
-                    val forward = { blocked = false; blockedPage = false; webView?.takeIf { it.canGoForward() }?.goForward(); Unit }
-                    val refresh = { blocked = false; blockedPage = false; webView?.reload(); Unit }
-                    OutlinedButton(onClick = back, modifier = Modifier.controllerActivation(back).focusRing().focusable()) { Text(if (hebrew) "אחורה" else "Back") }
-                    OutlinedButton(onClick = forward, modifier = Modifier.controllerActivation(forward).focusRing().focusable()) { Text(if (hebrew) "קדימה" else "Forward") }
-                    OutlinedButton(onClick = refresh, modifier = Modifier.controllerActivation(refresh).focusRing().focusable()) { Text(if (hebrew) "רענון" else "Refresh") }
-                }
             }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (sites.isNotEmpty()) Box(Modifier.fillMaxWidth().weight(1f)) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize().focusRing().focusable(),
                     factory = { context ->
@@ -168,6 +176,7 @@ fun ManulBrowserScreen(preferences: SharedPreferences, hebrew: Boolean, onBack: 
                                 }
                             }
                             webView = this
+                            sites.sorted().firstOrNull { isBrowserUrlAllowed(it, sites) }?.let { loadUrl(it) }
                         }
                     },
                 )

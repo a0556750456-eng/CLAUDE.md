@@ -15,6 +15,17 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
+        try {
+            if (ManulHomeLauncher.reconcile(context, preferences)) {
+                context.startActivity(ManulHomeLauncher.launcherIntent(context))
+            }
+        } catch (error: SecurityException) {
+            Log.e("ManulBoot", "Could not restore the Manul Home launcher", error)
+            app.recordLog("ERROR", "שחזור מפעיל מנעול לאחר אתחול נכשל: ${error.message}")
+        } catch (error: IllegalStateException) {
+            Log.e("ManulBoot", "Could not restore the Manul Home launcher", error)
+            app.recordLog("ERROR", "שחזור מפעיל מנעול לאחר אתחול נכשל: ${error.message}")
+        }
         if (preferences.getBoolean("mobile_data", false) &&
             requestMobileDataOff(context) != MobileDataAttempt.DISABLED
         ) {

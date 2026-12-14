@@ -426,7 +426,7 @@ private fun ParentalControl(
     if (checkboxMode) {
         androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onCheckedChange)
     } else {
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = manulSwitchColors())
     }
 }
 

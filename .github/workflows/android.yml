@@ -162,18 +162,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v0.9.0
+      - name: Publish v0.9.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v0.9.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.9.0 already exists; refusing to replace it."
+          if gh release view v0.9.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.9.1 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v0.9.0 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v0.9.1 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v0.9.0" \
-            --notes "Manul v0.9.0 (versionCode 21) adds the opt-in Console and kiosk entry points, DisplayManager auto-console, lifecycle-based kiosk relaunch, single/multi-app and domain-locked WebView flows, custom folders, offline Hebrew calendar portions, static wallpapers, permission-gated signal/flashlight controls, configurable quick shade, and the premium palette. Network/Bluetooth/location/data tiles open Android settings rather than silently changing restricted system state. Strict Lock Task and status-bar control require Device Owner and device validation. Android/OEM policies do not provide regular apps general force-stop, all-app RAM cleanup, or a privileged power/reboot menu; these limitations are disclosed in-app. API 30/33 emulator checks verify startup, not kiosk behavior. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."
+            --title "Manul v0.9.1" \
+            --notes "Manul v0.9.1 (versionCode 22) adds a dedicated, opt-in CATEGORY_HOME launcher for Console and single/multi-app kiosk modes. The launcher is enabled only while a mode is active, is registered as the persistent HOME choice for Device Owner devices, and is restored after standard BOOT_COMPLETED. Also improves Switch contrast, prevents per-app dialog clipping, removes setup actions from App Center, and improves the whitelist browser's bookmarks, initial navigation, and empty-state guidance. Device Owner policies require provisioning and device validation. API 30/33 emulator checks verify startup, not kiosk enforcement. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."

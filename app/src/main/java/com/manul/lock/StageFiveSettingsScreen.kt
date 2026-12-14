@@ -222,7 +222,7 @@ fun StageFiveSettingsScreen(
                 if (checkboxMode) {
                     androidx.compose.material3.Checkbox(checked = watchdogEnabled, onCheckedChange = setWatchdog)
                 } else {
-                    Switch(checked = watchdogEnabled, onCheckedChange = setWatchdog)
+                    Switch(checked = watchdogEnabled, onCheckedChange = setWatchdog, colors = manulSwitchColors())
                 }
             }
             if (watchdogMessage.isNotEmpty()) {
@@ -270,6 +270,7 @@ fun StageFiveSettingsScreen(
                 } else {
                     Switch(
                         checked = enabled,
+                        colors = manulSwitchColors(),
                         onCheckedChange = { checked ->
                             if (onToggle(rule, checked)) enabledStates = enabledStates + (rule.id to checked)
                             else message = if (hebrew) "לא ניתן להפעיל את ההגדרה במצב הנוכחי." else "This setting cannot be enabled in the current state."
