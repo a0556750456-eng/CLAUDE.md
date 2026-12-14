@@ -148,6 +148,9 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 if (wifiPolicy.error != null) {
                     Text(if (hebrew) "לא ניתן לקרוא את מדיניות ה-Wi-Fi; הרשתות הוסתרו." else "Wi-Fi policy could not be read; networks are hidden.", color = MaterialTheme.colorScheme.error)
                 }
+                if (enabled && networks.isEmpty()) {
+                    Text(if (hebrew) "לא נמצאו רשתות. ודאו שהרשאת ושירותי המיקום פעילים." else "No networks found. Check location permission and services.")
+                }
                 networks.filter { wifiPolicy.allows(it.SSID) }.forEach { network ->
                     OutlinedButton(onClick = { selected = network; password = ""; showPassword = false }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
                         Text("${network.SSID} · ${WifiManager.calculateSignalLevel(network.level, 5)}/4 ${if (isSecured(network)) "🔒" else ""}")
@@ -289,7 +292,7 @@ private fun connectWifi(context: Context, wifi: WifiManager, network: ScanResult
 @Composable
 internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
-    val adapter = remember(context) { (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter }
+    val adapter = remember(context) { context.getSystemService(BluetoothManager::class.java)?.adapter }
     var revision by remember { mutableIntStateOf(0) }
     var profileRevision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
@@ -346,7 +349,11 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                 try { connected = proxies.values.flatMap { it.connectedDevices }.map { it.address }.toSet() }
                 catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
             }
-            override fun onServiceDisconnected(profile: Int) { proxies.remove(profile) }
+            override fun onServiceDisconnected(profile: Int) {
+                proxies.remove(profile)
+                try { connected = proxies.values.flatMap { it.connectedDevices }.map { it.address }.toSet() }
+                catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
+            }
         }
         if (adapter != null && hasPermission && adapter.isEnabled) {
             listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET).forEach {
@@ -378,6 +385,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                 if (adapter == null) {
                     Text(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
                 } else {
+                    if (!hasPermission) Text(if (hebrew) "נדרשת הרשאה להצגת מצב Bluetooth." else "Permission is required to show Bluetooth status.")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Bluetooth")
                         Switch(checked = enabled, onCheckedChange = { desired ->
