@@ -132,11 +132,13 @@ import kotlin.coroutines.resumeWithException
 
 private val ManulBlue = Color(0xFF38BDF8)
 private val ManulGreen = Color(0xFF10B981)
-private val DarkBackground = Color(0xFF090D12)
-private val DarkSurface = Color(0xFF141A22)
+private val ManulAmber = Color(0xFFF59E0B)
+private val ManulRose = Color(0xFFF43F5E)
+private val DarkBackground = Color(0xFF070A0F)
+private val DarkSurface = Color(0xFF111827)
 private val DarkPrimaryText = Color(0xFFF8FAFC)
 private val DarkSecondaryText = Color(0xFFCBD5E1)
-private val LightBackground = Color(0xFFF1F5F9)
+private val LightBackground = Color(0xFFF4F7FB)
 private val LightSurface = Color(0xFFFFFFFF)
 
 private fun redactRepository(text: String, owner: String, repo: String): String {
@@ -996,21 +998,28 @@ private fun ManulApp(
         darkColorScheme(
             primary = ManulBlue,
             secondary = ManulGreen,
-            background = Color(0xFF090D12),
-            surface = Color(0xFF141A22),
+            onPrimary = Color(0xFF04131E),
+            background = DarkBackground,
+            surface = DarkSurface,
             surfaceVariant = Color(0xFF1E293B),
+            outline = Color(0xFF2A374A),
+            outlineVariant = Color(0xFF2A374A),
             onBackground = Color(0xFFF8FAFC),
             onSurface = Color(0xFFF8FAFC),
             onSurfaceVariant = Color(0xFFCBD5E1),
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF0369A1),
-            secondary = Color(0xFF047857),
+            primary = Color(0xFF0284C7),
+            secondary = Color(0xFF059669),
             background = background,
             surface = surface,
-            onBackground = contentColor,
-            onSurface = contentColor,
+            surfaceVariant = Color(0xFFE2E8F0),
+            outline = Color(0xFFCBD5E1),
+            outlineVariant = Color(0xFFE2E8F0),
+            onBackground = Color(0xFF0F172A),
+            onSurface = Color(0xFF0F172A),
+            onSurfaceVariant = Color(0xFF475569),
         )
     }
 
@@ -1022,6 +1031,7 @@ private fun ManulApp(
                 screen = categoryReturnScreen
                 selectedCategory = null
             }
+            screen == "stage_nine" -> screen = "home"
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "manul_browser" || screen == "browser_sites" -> screen = "category"
@@ -1037,7 +1047,14 @@ private fun ManulApp(
         }
     }
 
-    MaterialTheme(colorScheme = colorScheme) {
+    MaterialTheme(
+        colorScheme = colorScheme,
+        shapes = androidx.compose.material3.Shapes(
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(16.dp),
+            large = RoundedCornerShape(16.dp),
+        ),
+    ) {
       androidx.compose.runtime.CompositionLocalProvider(
         LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
       ) {
@@ -1072,6 +1089,7 @@ private fun ManulApp(
                                 screen = categoryReturnScreen
                                 selectedCategory = null
                             }
+                            screen == "stage_nine" -> screen = "home"
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -1317,6 +1335,16 @@ private fun ManulApp(
                     }
                 }
 
+                "stage_nine" -> StageNineScreen(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    checkboxMode = checkboxMode,
+                    controlsOnRight = controlsOnRight,
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    onOpenSettings = { screen = "preferences" },
+                )
+
                 "stage_five" -> StageFiveSettingsScreen(
                     preferences = preferences,
                     hebrew = hebrew,
@@ -1459,7 +1487,7 @@ private fun ManulApp(
                     onCategory = {
                         categoryReturnScreen = "home"
                         selectedCategory = it
-                        screen = "category"
+                        screen = if (it.stage == "9") "stage_nine" else "category"
                     },
                     onSetup = { screen = "wizard" },
                     onFavorites = { screen = "favorites" },
@@ -1784,7 +1812,8 @@ private fun HomeScreen(
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (darkMode) DarkSurface else LightSurface),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(18.dp),
@@ -1903,7 +1932,7 @@ private fun HomeScreen(
                 strings.emergency,
                 onClick = onEmergency,
                 modifier = Modifier.fillMaxWidth(),
-                color = Color(0xFFB91C1C),
+                color = ManulRose,
             )
             Text(
                 strings.stageOneNote,
@@ -1930,7 +1959,8 @@ private fun CategoryCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
@@ -1941,6 +1971,9 @@ private fun CategoryCard(
                 if (protectionCount != null) {
                     Text(
                         protectionCount,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -2197,7 +2230,10 @@ private fun ProtectionSettingRow(
             )
         }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(
+        border = CardDefaults.outlinedCardBorder(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2280,7 +2316,10 @@ private fun WifiAllowlistScreen(
             Text(strings.noAllowedSsids, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         allowedSsids.sorted().forEach { network ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2347,7 +2386,10 @@ private fun PreferencesScreen(
 @Composable
 private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () -> Unit) {
     PageShell(category.title, strings.back, onBack) {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(category.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(category.subtitle, style = MaterialTheme.typography.titleMedium)
@@ -2688,7 +2730,10 @@ private fun AppCenterScreen(
                 } catch (_: PackageManager.NameNotFoundException) {
                     ignored.packageName
                 }
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    border = CardDefaults.outlinedCardBorder(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2706,7 +2751,10 @@ private fun AppCenterScreen(
                 }
             }
         } else if (selectedTab == 1) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "ניהול אפליקציות" else "App management", style = MaterialTheme.typography.titleMedium)
                     ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
@@ -2734,7 +2782,10 @@ private fun AppCenterScreen(
                 }
             }
         } else {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2845,7 +2896,7 @@ private fun AppCenterScreen(
                     if (updatesDisabled) {
                         Text(
                             if (hebrew) "כל העדכונים, כולל עדכונים ידניים, מושבתים בהגדרות." else "All updates, including manual updates, are disabled in settings.",
-                            color = MaterialTheme.colorScheme.error,
+                            color = ManulAmber,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -2858,7 +2909,10 @@ private fun AppCenterScreen(
             visibleUpdates.forEach { update ->
                 val ignored = update.packageName in ignoredPackages
                 val expanded = update.packageName in expandedChangelogs
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    border = CardDefaults.outlinedCardBorder(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3331,7 +3385,8 @@ private fun ManulCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -3594,7 +3649,10 @@ private fun LogsScreen(
             )
         }
         if (entries.isEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(strings.emptyLogsTitle, fontWeight = FontWeight.SemiBold)
                     Text(strings.emptyLogsDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3602,7 +3660,10 @@ private fun LogsScreen(
             }
         } else {
             entries.forEach { entry ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    border = CardDefaults.outlinedCardBorder(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),

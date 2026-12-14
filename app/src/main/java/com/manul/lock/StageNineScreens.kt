@@ -1,0 +1,2583 @@
+package com.manul.lock
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
+import android.view.KeyEvent
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
+
+private const val CONSOLE_ENABLED = "stage9_console_enabled"
+private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
+private const val GLOBAL_LANDSCAPE = "stage9_global_landscape"
+private const val TV_TILES = "stage9_tv_tiles"
+private const val NOTCH_SPACER = "stage9_notch_spacer"
+private const val STRICT_KIOSK = "stage9_strict_kiosk"
+private const val ALLOW_POWER_OFF = "stage9_allow_power_off"
+private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
+private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
+private const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
+private const val SELECTED_APP = "stage9_selected_app"
+private const val WEBSITE_URL = "stage9_website_url"
+private const val MULTI_APPS = "stage9_multi_apps"
+private const val WEB_TILES = "stage9_web_tiles"
+private const val PINNED_APPS = "stage9_pinned_apps"
+private const val KIOSK_FOLDERS = "stage9_kiosk_folders"
+private const val AUTO_RELAUNCH_KIOSK = "stage9_auto_relaunch_kiosk"
+private const val ISRAEL_CALENDAR = "stage9_israel_calendar"
+private const val CONSOLE_LAUNCH_BUTTON = "stage9_console_launch_button"
+private const val SYMBOL_STYLE = "stage9_button_symbols"
+
+private data class LauncherApp(val label: String, val packageName: String, val category: Int)
+
+@Composable
+internal fun StageNineScreen(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: android.content.ComponentName,
+    onOpenSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    var page by remember { mutableStateOf("overview") }
+    var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
+    var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
+    var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
+    var openWebsite by remember { mutableStateOf(false) }
+    var openControlShade by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var tileQuery by remember { mutableStateOf("") }
+    var filter by remember { mutableIntStateOf(0) }
+    val apps = remember(context) { launcherApps(context) }
+    val savedMultiApps = remember(preferences) {
+        preferences.getStringSet(MULTI_APPS, emptySet())?.toSet().orEmpty()
+    }
+    var multiApps by remember { mutableStateOf(savedMultiApps) }
+    var kioskFolders by remember(preferences) { mutableStateOf(loadKioskFolders(preferences)) }
+    var newFolder by remember { mutableStateOf("") }
+    var multiGrid by remember { mutableStateOf(preferences.getBoolean("stage9_multi_grid", true)) }
+    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)) }
+    val savedWebTiles = remember(preferences) {
+        preferences.getStringSet(WEB_TILES, emptySet())?.toSet().orEmpty()
+    }
+    var webTiles by remember { mutableStateOf(savedWebTiles) }
+    var newSite by remember { mutableStateOf("") }
+    var selectedWallpaper by remember { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0)) }
+    var settingsRevision by remember { mutableIntStateOf(0) }
+    val torahPortion = remember(settingsRevision, hebrew) {
+        weeklyTorahPortion(
+            LocalDate.now(),
+            preferences.getBoolean(ISRAEL_CALENDAR, Locale.getDefault().country.equals("IL", ignoreCase = true)),
+            hebrew,
+        )
+    }
+    var customWallpaperUri by remember {
+        mutableStateOf(preferences.getString("stage9_custom_wallpaper_uri", null))
+    }
+    var startButtonHeld by remember { mutableStateOf(false) }
+    var selectButtonHeld by remember { mutableStateOf(false) }
+    var flashlightOn by remember { mutableStateOf(false) }
+    val strings = StageNineStrings(hebrew)
+    val flashlightPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            flashlightOn = setFlashlight(context, true, strings)
+            if (!flashlightOn) error = strings.flashlightUnavailable
+        } else {
+            error = strings.flashlightPermissionDenied
+        }
+    }
+
+    DisposableEffect(flashlightOn) {
+        onDispose {
+            if (flashlightOn) setFlashlight(context, false, strings)
+        }
+    }
+
+    DisposableEffect(activity, page, selectedPackage, multiApps, preferences) {
+        val lifecycle = activity?.lifecycle ?: return@DisposableEffect onDispose { }
+        var externalAppWasOpened = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (page == "multi_home" ||
+                        (page == "single" && selectedPackage.isNotBlank())
+                    ) {
+                        externalAppWasOpened = true
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (externalAppWasOpened && preferences.getBoolean(AUTO_RELAUNCH_KIOSK, false)) {
+                        externalAppWasOpened = false
+                        val isApprovedKioskTarget = page != "multi_home" || selectedPackage in multiApps
+                        if (selectedPackage.isNotBlank() && isApprovedKioskTarget) {
+                            launchApp(
+                                context,
+                                selectedPackage,
+                                preferences.getBoolean("stage9_android_tv_mode", false),
+                                strings,
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(enabled = openControlShade || openWebsite || page != "overview") {
+        when {
+            openControlShade -> openControlShade = false
+            openWebsite -> {
+                openWebsite = false
+                page = "overview"
+                stopKioskLock(activity, strings) { error = it }
+            }
+            page != "overview" -> {
+                if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                page = "overview"
+            }
+        }
+    }
+
+    DisposableEffect(page, consoleEnabled, activity) {
+        val previousOrientation = activity?.requestedOrientation
+        val globalLandscapeRequested = preferences.getBoolean(GLOBAL_LANDSCAPE, false)
+        var globalLandscapeApplied = false
+        if (page != "console" && preferences.contains("stage9_original_auto_rotate")) {
+            restoreGlobalLandscape(context, preferences, strings)
+        }
+        if (page == "console" && consoleEnabled && activity != null) {
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            if (globalLandscapeRequested && Settings.System.canWrite(context)) {
+                val oldAutoRotate = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+                val oldRotation = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, android.view.Surface.ROTATION_0)
+                preferences.edit()
+                    .putInt("stage9_original_auto_rotate", oldAutoRotate)
+                    .putInt("stage9_original_user_rotation", oldRotation)
+                    .apply()
+                try {
+                    val autoRotateSaved = Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.ACCELEROMETER_ROTATION,
+                        0,
+                    )
+                    val rotationSaved = Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.USER_ROTATION,
+                        android.view.Surface.ROTATION_90,
+                    )
+                    check(autoRotateSaved && rotationSaved) { strings.rotationNotApplied }
+                    globalLandscapeApplied = true
+                } catch (security: SecurityException) {
+                    restoreGlobalLandscape(context, preferences, strings)
+                    android.widget.Toast.makeText(context, security.localizedMessage ?: strings.ownerRequired, android.widget.Toast.LENGTH_LONG).show()
+                } catch (failure: IllegalStateException) {
+                    restoreGlobalLandscape(context, preferences, strings)
+                    android.widget.Toast.makeText(context, failure.localizedMessage ?: strings.rotationNotApplied, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        onDispose {
+            if (globalLandscapeApplied) restoreGlobalLandscape(context, preferences, strings)
+            if (activity != null && previousOrientation != null) {
+                activity.requestedOrientation = previousOrientation
+            }
+        }
+    }
+
+    DisposableEffect(preferences, page, consoleEnabled, settingsRevision) {
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            private fun update() {
+                val externalDisplayConnected = displayManager.displays.any {
+                    it.displayId != android.view.Display.DEFAULT_DISPLAY &&
+                        it.state != android.view.Display.STATE_OFF
+                }
+                if (preferences.getBoolean(AUTO_CONSOLE_ENABLED, false)) {
+                    if (externalDisplayConnected && page == "overview" &&
+                        preferences.getBoolean(CONSOLE_ENABLED, false)
+                    ) {
+                        page = "console"
+                    } else if (!externalDisplayConnected && page == "console") {
+                        page = "overview"
+                    }
+                }
+            }
+
+            override fun onDisplayAdded(displayId: Int) = update()
+            override fun onDisplayRemoved(displayId: Int) = update()
+            override fun onDisplayChanged(displayId: Int) = update()
+        }
+        displayManager.registerDisplayListener(listener, android.os.Handler(context.mainLooper))
+        displayManager.displays
+            .filter { it.displayId != android.view.Display.DEFAULT_DISPLAY && it.state != android.view.Display.STATE_OFF }
+            .forEach { listener.onDisplayAdded(it.displayId) }
+        onDispose { displayManager.unregisterDisplayListener(listener) }
+    }
+
+    var pinnedApps by remember(preferences) {
+        mutableStateOf(preferences.getStringSet(PINNED_APPS, emptySet())?.toSet().orEmpty())
+    }
+
+    if (openWebsite) {
+        LockedWebTile(
+            url = websiteUrl,
+            hebrew = hebrew,
+            onBack = {
+                openWebsite = false
+                page = "overview"
+                stopKioskLock(activity, strings) { error = it }
+            },
+        )
+        return
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .pointerInput(preferences, page) {
+                var taps = 0
+                var lastTap = 0L
+                androidx.compose.foundation.gestures.detectTapGestures { point ->
+                    val inTopCorner = point.y < size.height * 0.09f &&
+                        (point.x < size.width * 0.12f || point.x > size.width * 0.88f)
+                    if (inTopCorner && preferences.getBoolean(TRIPLE_TAP_SHADE, false)) {
+                        val now = System.currentTimeMillis()
+                        taps = if (now - lastTap < 700L) taps + 1 else 1
+                        lastTap = now
+                        if (taps >= 3) {
+                            openControlShade = true
+                            taps = 0
+                        }
+                    }
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action == KeyEvent.ACTION_UP) {
+                    if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_START) startButtonHeld = false
+                    if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) selectButtonHeld = false
+                    return@onPreviewKeyEvent false
+                }
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_BUTTON_MODE -> {
+                        openControlShade = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_B -> {
+                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                        if (page != "overview") {
+                            page = "overview"
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_BUTTON_L1 -> {
+                        filter = (filter - 1).coerceAtLeast(0)
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_R1 -> {
+                        filter = (filter + 1).coerceAtMost(3)
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_START -> {
+                        if (selectButtonHeld) {
+                            notice = strings.forceStopUnavailable
+                            selectButtonHeld = false
+                        } else startButtonHeld = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_SELECT -> {
+                        if (startButtonHeld) {
+                            notice = strings.forceStopUnavailable
+                            startButtonHeld = false
+                        } else {
+                            page = "drawer"
+                            selectButtonHeld = true
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        Column(
+            Modifier.fillMaxSize().focusGroup()
+                .padding(top = if (preferences.getBoolean(NOTCH_SPACER, false)) 14.dp else 0.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ConsoleHud(
+                strings = strings,
+                page = page,
+                filter = filter,
+                onFilter = { filter = it },
+                onBack = {
+                    if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                    page = "overview"
+                },
+                onQuickSettings = { openControlShade = true },
+                onSearch = { page = "drawer" },
+            )
+            when (page) {
+                "console", "drawer" -> {
+                    if (page == "console") {
+                        Text(
+                            strings.consoleDisclaimer,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (page == "drawer") {
+                        OutlinedTextField(
+                            value = tileQuery,
+                            onValueChange = { tileQuery = it },
+                            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                            label = { Text(strings.searchApps) },
+                            singleLine = true,
+                        )
+                    }
+                    val visibleApps = apps.filter {
+                            (page != "console" || pinnedApps.isEmpty() || it.packageName in pinnedApps) &&
+                                (tileQuery.isBlank() || it.label.contains(tileQuery, ignoreCase = true)) &&
+                                when (filter) {
+                                    1 -> it.category == android.content.pm.ApplicationInfo.CATEGORY_GAME
+                                    2 -> it.category != android.content.pm.ApplicationInfo.CATEGORY_GAME
+                                    3 -> it.category in setOf(
+                                        android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY,
+                                        android.content.pm.ApplicationInfo.CATEGORY_MAPS,
+                                        android.content.pm.ApplicationInfo.CATEGORY_NEWS,
+                                        android.content.pm.ApplicationInfo.CATEGORY_SOCIAL,
+                                        android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
+                                    )
+                                    else -> true
+                                }
+                        }
+                    val launchSelectedApp: (LauncherApp) -> Unit = { app ->
+                            selectedPackage = app.packageName
+                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                            launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                        }
+                    val togglePinnedApp: (LauncherApp) -> Unit = { app ->
+                            val wasPinned = app.packageName in pinnedApps
+                            val changed = if (wasPinned) pinnedApps - app.packageName
+                            else pinnedApps + app.packageName
+                            pinnedApps = changed
+                            preferences.edit().putStringSet(PINNED_APPS, changed).apply()
+                            notice = if (wasPinned) strings.unpinned else strings.pinned
+                        }
+                    if (page == "console") {
+                        ConsoleLauncherLayout(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            apps = visibleApps,
+                            selectedPackage = selectedPackage,
+                            selectedWallpaper = selectedWallpaper,
+                            launchButtonCode = preferences.getInt(
+                                CONSOLE_LAUNCH_BUTTON,
+                                KeyEvent.KEYCODE_BUTTON_A,
+                            ),
+                            largeTiles = preferences.getBoolean(TV_TILES, false),
+                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            onLaunch = launchSelectedApp,
+                            onPin = togglePinnedApp,
+                            strings = strings,
+                        )
+                    } else {
+                        BoxWithConstraintsForTiles(
+                            apps = visibleApps,
+                            selectedPackage = selectedPackage,
+                            selectedWallpaper = selectedWallpaper,
+                            launchButtonCode = preferences.getInt(
+                                CONSOLE_LAUNCH_BUTTON,
+                                KeyEvent.KEYCODE_BUTTON_A,
+                            ),
+                            pinnedApps = pinnedApps,
+                            largeTiles = preferences.getBoolean(TV_TILES, false),
+                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            onLaunch = launchSelectedApp,
+                            onPin = togglePinnedApp,
+                            hebrew = hebrew,
+                            onEmpty = { notice = strings.noApps },
+                        )
+                    }
+                    if (page == "console") {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                strings.killApp to { notice = strings.forceStopUnavailable },
+                                strings.brightness to { openSystemSettings(context, Intent(Settings.ACTION_DISPLAY_SETTINGS), strings) },
+                                strings.volume to { openControlShade = true },
+                                strings.bluetooth to { openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
+                                strings.doNotDisturb to {
+                                    openSystemSettings(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), strings)
+                                },
+                                strings.powerMenu to { notice = strings.powerMenuDisclosure },
+                            ).forEach { (label, action) ->
+                                OutlinedButton(
+                                    onClick = action,
+                                    modifier = Modifier.controllerActivation(action).focusRing().focusable(),
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                "single" -> {
+                    SingleKioskPanel(
+                        apps = apps,
+                        selectedPackage = selectedPackage,
+                        onSelectApp = {
+                            selectedPackage = it
+                            preferences.edit().putString(SELECTED_APP, it).apply()
+                        },
+                        websiteUrl = websiteUrl,
+                        onWebsiteUrl = {
+                            websiteUrl = it
+                            preferences.edit().putString(WEBSITE_URL, it).apply()
+                        },
+                        onStartWebsite = {
+                            if (validLockedUrl(websiteUrl)) {
+                                try {
+                                    (context as? Activity)?.startLockTask()
+                                    openWebsite = true
+                                    notice = strings.screenPinningOnly
+                                } catch (failure: IllegalStateException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                }
+                            } else error = strings.invalidUrl
+                        },
+                        onStartApp = {
+                            val owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                            val strict = preferences.getBoolean(STRICT_KIOSK, false)
+                            try {
+                                if (owner && strict) {
+                                    devicePolicyManager.setLockTaskPackages(
+                                        adminComponent,
+                                        arrayOf(context.packageName, selectedPackage).filter(String::isNotBlank).toTypedArray(),
+                                    )
+                                }
+                                if (selectedPackage.isNotBlank()) {
+                                    (context as? Activity)?.startLockTask()
+                                    launchApp(context, selectedPackage, false, strings)
+                                    notice = if (owner && strict) strings.lockTaskEnabled else strings.screenPinningOnly
+                                } else {
+                                    error = strings.chooseApp
+                                }
+                            } catch (security: SecurityException) {
+                                error = strings.policyFailed(security.localizedMessage.orEmpty())
+                            } catch (failure: IllegalStateException) {
+                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                            }
+                        },
+                        onEndLockTask = {
+                            try {
+                                (context as? Activity)?.stopLockTask()
+                                notice = strings.lockTaskEnded
+                            } catch (failure: IllegalStateException) {
+                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                            }
+                        },
+                        strings = strings,
+                    )
+                }
+                "multi" -> {
+                    MultiKioskPanel(
+                        apps = apps,
+                        selectedApps = multiApps,
+                        checkboxMode = checkboxMode,
+                        grid = multiGrid,
+                        onGrid = {
+                            multiGrid = it
+                            preferences.edit().putBoolean("stage9_multi_grid", it).apply()
+                        },
+                        columns = multiColumns,
+                        onColumns = {
+                            multiColumns = it.coerceIn(2, 5)
+                            preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
+                        },
+                        onSelectedApps = {
+                            multiApps = it
+                            preferences.edit().putStringSet(MULTI_APPS, it).apply()
+                        },
+                        folders = kioskFolders,
+                        newFolder = newFolder,
+                        onNewFolder = { newFolder = it },
+                        onFolders = {
+                            kioskFolders = it
+                            saveKioskFolders(preferences, it)
+                        },
+                        webTiles = webTiles,
+                        onWebTiles = {
+                            webTiles = it
+                            preferences.edit().putStringSet(WEB_TILES, it).apply()
+                        },
+                        newSite = newSite,
+                        onNewSite = { newSite = it },
+                        torahPortion = torahPortion,
+                        onAddSite = {
+                            if (validLockedUrl(newSite)) {
+                                webTiles = webTiles + newSite.trim()
+                                preferences.edit().putStringSet(WEB_TILES, webTiles).apply()
+                                newSite = ""
+                            } else {
+                                error = strings.invalidUrl
+                            }
+                        },
+                        onOpenWebsite = {
+                            websiteUrl = it
+                            openWebsite = true
+                        },
+                        onOpenKiosk = {
+                            try {
+                                val owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                                if (preferences.getBoolean(STRICT_KIOSK, false) && !owner) {
+                                    error = strings.ownerRequired
+                                } else {
+                                    if (owner && preferences.getBoolean(STRICT_KIOSK, false)) {
+                                        devicePolicyManager.setLockTaskPackages(
+                                            adminComponent,
+                                            (multiApps + context.packageName).toTypedArray(),
+                                        )
+                                    }
+                                    activity?.startLockTask()
+                                    page = "multi_home"
+                                }
+                            } catch (security: SecurityException) {
+                                error = strings.policyFailed(security.localizedMessage.orEmpty())
+                            } catch (failure: IllegalStateException) {
+                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                            }
+                        },
+                        hebrew = hebrew,
+                        strings = strings,
+                    )
+                }
+                "multi_home" -> {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(strings.approvedApps)
+                        val approvedAppRows = apps.filter { it.packageName in multiApps }
+                            .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
+                        approvedAppRows.forEach { rowApps ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowApps.forEach { app ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedPackage = app.packageName
+                                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                            launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                            .controllerActivation {
+                                                selectedPackage = app.packageName
+                                                preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                                launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                                            }.focusRing().focusable(),
+                                    ) { Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                                }
+                                repeat((if (multiGrid) multiColumns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                        kioskFolders.toSortedMap().forEach { (folderName, members) ->
+                            val folderApps = apps.filter {
+                                it.packageName in members && it.packageName in multiApps
+                            }
+                            Text(folderName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            folderApps.forEach { app ->
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedPackage = app.packageName
+                                        launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                        .controllerActivation {
+                                            selectedPackage = app.packageName
+                                            launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                                        }.focusRing().focusable(),
+                                ) { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                        webTiles.sorted().forEach { url ->
+                            OutlinedButton(
+                                onClick = {
+                                    websiteUrl = url
+                                    openWebsite = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                                    .controllerActivation {
+                                        websiteUrl = url
+                                        openWebsite = true
+                                    }.focusRing().focusable(),
+                            ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                        if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles)
+                    }
+                }
+                "settings" -> {
+                    KioskSettingsPanel(
+                        preferences = preferences,
+                        hebrew = hebrew,
+                        checkboxMode = checkboxMode,
+                        controlsOnRight = controlsOnRight,
+                        devicePolicyManager = devicePolicyManager,
+                        adminComponent = adminComponent,
+                        context = context,
+                        consoleEnabled = consoleEnabled,
+                        onConsoleEnabled = {
+                            consoleEnabled = it
+                            preferences.edit().putBoolean(CONSOLE_ENABLED, it).apply()
+                        },
+                        selectedWallpaper = selectedWallpaper,
+                        onWallpaper = {
+                            selectedWallpaper = it
+                            preferences.edit().putInt("stage9_wallpaper", it).apply()
+                        },
+                        customWallpaperUri = customWallpaperUri,
+                        onCustomWallpaper = {
+                            customWallpaperUri = it
+                            preferences.edit().putString("stage9_custom_wallpaper_uri", it).apply()
+                        },
+                        strings = strings,
+                        onFeatureChanged = { settingsRevision += 1 },
+                        onError = { error = it },
+                    )
+                }
+                else -> {
+                    val hebrewDate = remember {
+                        runCatching {
+                            val locale = Locale.forLanguageTag("he-IL-u-ca-hebrew")
+                            DateFormat.getDateInstance(DateFormat.LONG, locale).format(Date())
+                        }.getOrDefault("")
+                    }
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Card(
+                            modifier = Modifier.weight(1.3f).fillMaxSize().border(
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                RoundedCornerShape(16.dp),
+                            ),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Column(Modifier.fillMaxSize()) {
+                                Box(
+                                    Modifier.fillMaxWidth().height(4.dp)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                                customWallpaperUri?.let { imageUri ->
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                                        factory = { viewContext ->
+                                            android.widget.ImageView(viewContext).apply {
+                                                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                                                setImageURI(Uri.parse(imageUri))
+                                            }
+                                        },
+                                        update = { it.setImageURI(Uri.parse(imageUri)) },
+                                    )
+                                } ?: Box(
+                                    Modifier.fillMaxWidth().height(120.dp).background(wallpaperBrush(selectedWallpaper)),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Text(
+                                        strings.heroTitle,
+                                        Modifier.padding(horizontal = 18.dp),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                }
+                                Column(
+                                    Modifier.weight(1f).fillMaxWidth().padding(20.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(strings.branding, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                        Text(strings.heroTitle, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                        Text(DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()))
+                                        if (hebrewDate.isNotBlank()) Text(hebrewDate, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("${strings.wallpaperLabel} ${selectedWallpaper + 1}/15", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (consoleEnabled) page = "console" else error = strings.enableConsoleFirst
+                                        },
+                                        modifier = Modifier.focusRing().focusable(),
+                                    ) { Text(strings.launch) }
+                                }
+                            }
+                        }
+                        Column(
+                            Modifier.weight(1f).fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                strings.console to {
+                                    if (consoleEnabled) page = "console" else error = strings.enableConsoleFirst
+                                },
+                                strings.singleKiosk to { page = "single" },
+                                strings.multiKiosk to { page = "multi" },
+                                strings.kioskSettings to { page = "settings" },
+                            ).forEach { (label, action) ->
+                                OutlinedButton(
+                                    onClick = action,
+                                    modifier = Modifier.fillMaxWidth().weight(1f).focusRing().focusable(),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
+            Box(
+                Modifier.align(Alignment.CenterStart).width(18.dp).fillMaxHeight()
+                    .pointerInput(openControlShade) {
+                        var dragAmount = 0f
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, amount -> dragAmount += amount },
+                            onDragEnd = {
+                                if (dragAmount > 44f) openControlShade = true
+                                dragAmount = 0f
+                            },
+                            onDragCancel = { dragAmount = 0f },
+                        )
+                    },
+            )
+        }
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+                .pointerInput(openControlShade) {
+                    var dragAmount = 0f
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, amount -> dragAmount += amount },
+                        onDragEnd = {
+                            if (dragAmount > 44f) openControlShade = true
+                            dragAmount = 0f
+                        },
+                        onDragCancel = { dragAmount = 0f },
+                    )
+                },
+        )
+        if (openControlShade) {
+            ControlShade(
+                strings = strings,
+                context = context,
+                preferences = preferences,
+                flashlightOn = flashlightOn,
+                onToggleFlashlight = {
+                    if (!flashlightOn &&
+                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        flashlightPermission.launch(android.Manifest.permission.CAMERA)
+                    } else {
+                        val enabled = !flashlightOn
+                        flashlightOn = setFlashlight(context, enabled, strings)
+                        if (flashlightOn != enabled) error = strings.flashlightUnavailable
+                    }
+                },
+                onOpenSettings = onOpenSettings,
+                onKioskSettings = { page = "settings"; openControlShade = false },
+                onClose = { openControlShade = false },
+            )
+        }
+        error?.let { message ->
+            AlertDialog(
+                onDismissRequest = { error = null },
+                title = { Text(strings.errorTitle) },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { error = null }) { Text(strings.close) } },
+            )
+        }
+        notice?.let { message ->
+            AlertDialog(
+                onDismissRequest = { notice = null },
+                title = { Text(strings.noticeTitle) },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { notice = null }) { Text(strings.close) } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConsoleHud(
+    strings: StageNineStrings,
+    page: String,
+    filter: Int,
+    onFilter: (Int) -> Unit,
+    onBack: () -> Unit,
+    onQuickSettings: () -> Unit,
+    onSearch: () -> Unit,
+) {
+    val context = LocalContext.current
+    var statusLabel by remember {
+        val status = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val charging = status?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
+            listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
+        mutableStateOf(if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}")
+    }
+    var clock by remember { mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())) }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                    val charging = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
+                        listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
+                    statusLabel = if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}"
+                } else {
+                    clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+                }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    var wifiConnected by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        val connectivityManager =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val wifiRequest = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        fun hasWifiNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
+            connectivityManager.getNetworkCapabilities(network)
+                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                wifiConnected = true
+            }
+
+            override fun onLost(network: android.net.Network) {
+                wifiConnected = hasWifiNetwork()
+            }
+        }
+        connectivityManager.registerNetworkCallback(
+            wifiRequest,
+            callback,
+            android.os.Handler(context.mainLooper),
+        )
+        wifiConnected = hasWifiNetwork()
+        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
+    }
+    var gamepadConnected by remember {
+        mutableStateOf(android.view.InputDevice.getDeviceIds().any { id ->
+            android.view.InputDevice.getDevice(id)?.let { device ->
+                device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
+                    device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
+            } ?: false
+        })
+    }
+    var cellularConnected by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        val connectivityManager =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cellularRequest = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+            .build()
+        fun hasCellularNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
+            connectivityManager.getNetworkCapabilities(network)
+                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        }
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                cellularConnected = true
+            }
+
+            override fun onLost(network: android.net.Network) {
+                cellularConnected = hasCellularNetwork()
+            }
+        }
+        connectivityManager.registerNetworkCallback(
+            cellularRequest,
+            callback,
+            android.os.Handler(context.mainLooper),
+        )
+        cellularConnected = hasCellularNetwork()
+        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
+    }
+    var hasPhoneStatePermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_PHONE_STATE) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var cellularSignalLevel by remember { mutableIntStateOf(-1) }
+    val phoneStatePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasPhoneStatePermission = granted
+        if (!granted) {
+            android.widget.Toast.makeText(context, strings.signalPermissionDenied, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    DisposableEffect(context, hasPhoneStatePermission) {
+        if (hasPhoneStatePermission) {
+            val telephonyManager =
+                context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+            val listener = object : android.telephony.PhoneStateListener() {
+                override fun onSignalStrengthsChanged(signalStrength: android.telephony.SignalStrength) {
+                    cellularSignalLevel = signalStrength.level
+                }
+            }
+            try {
+                telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
+                onDispose { telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_NONE) }
+            } catch (security: SecurityException) {
+                hasPhoneStatePermission = false
+                onDispose { }
+            }
+        } else {
+            cellularSignalLevel = -1
+            onDispose { }
+        }
+    }
+    DisposableEffect(context) {
+        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
+        fun refreshGamepadState() {
+            gamepadConnected = android.view.InputDevice.getDeviceIds().any { id ->
+                android.view.InputDevice.getDevice(id)?.let { device ->
+                    device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
+                        device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
+                } ?: false
+            }
+        }
+        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) = refreshGamepadState()
+            override fun onInputDeviceRemoved(deviceId: Int) = refreshGamepadState()
+            override fun onInputDeviceChanged(deviceId: Int) = refreshGamepadState()
+        }
+        inputManager.registerInputDeviceListener(listener, android.os.Handler(context.mainLooper))
+        onDispose {
+            inputManager.unregisterInputDeviceListener(listener)
+        }
+    }
+    val tabs = listOf(strings.all, strings.games, strings.apps, strings.tools)
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        tabs.forEachIndexed { index, label ->
+            TextButton(
+                onClick = { onFilter(index) },
+                modifier = Modifier.controllerActivation { onFilter(index) }.focusRing().focusable(),
+            ) {
+                Text(if (filter == index) "• $label" else label)
+            }
+        }
+        TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).focusRing().focusable()) {
+            Text(strings.searchApps)
+        }
+        TextButton(
+            onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
+            modifier = Modifier.controllerActivation {
+                openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
+            }.focusRing().focusable(),
+        ) { Text(strings.deviceSettings) }
+        TextButton(
+            onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
+            modifier = Modifier.controllerActivation {
+                openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
+            }.focusRing().focusable(),
+        ) { Text(strings.linkedAccount) }
+        TextButton(
+            onClick = { openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
+            modifier = Modifier.controllerActivation {
+                openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings)
+            }.focusRing().focusable(),
+        ) { Text(strings.bluetooth) }
+        TextButton(
+            onClick = {
+                if (!hasPhoneStatePermission) {
+                    phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
+                }
+            },
+            modifier = Modifier.focusRing().focusable(),
+        ) {
+            Text(
+                "$clock · $statusLabel · " +
+                    (if (hasPhoneStatePermission && cellularSignalLevel >= 0) {
+                        "${strings.cellularLabel} ${cellularSignalLevel}/4"
+                    } else if (cellularConnected) {
+                        "${strings.cellularLabel} ✓"
+                    } else {
+                        "${strings.cellularLabel} —"
+                    }) +
+                    " · ${if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi —"} · ${if (gamepadConnected) "🎮" else "—"}",
+            )
+        }
+        TextButton(
+            onClick = onQuickSettings,
+            modifier = Modifier.controllerActivation(onQuickSettings).focusRing().focusable(),
+        ) { Text("⚙") }
+        if (page != "overview") {
+            TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) {
+                Text(strings.back)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxWithConstraintsForTiles(
+    apps: List<LauncherApp>,
+    selectedPackage: String,
+    selectedWallpaper: Int,
+    launchButtonCode: Int,
+    pinnedApps: Set<String>,
+    largeTiles: Boolean,
+    usePlayStationGlyphs: Boolean,
+    onLaunch: (LauncherApp) -> Unit,
+    onPin: (LauncherApp) -> Unit,
+    hebrew: Boolean,
+    onEmpty: () -> Unit,
+) {
+    if (apps.isEmpty()) {
+        LaunchedEffect(Unit) { onEmpty() }
+        Text(if (hebrew) "לא נמצאו אפליקציות להצגה." else "No apps to show.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 560.dp).focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(apps, key = { it.packageName }) { app ->
+            var focused by remember { mutableStateOf(false) }
+            val bringIntoView = remember { BringIntoViewRequester() }
+            val scope = rememberCoroutineScope()
+            Card(
+                modifier = Modifier
+                    .width(if (largeTiles) 210.dp else 150.dp)
+                    .fillParentMaxHeight()
+                    .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)) else Modifier)
+                    .clickable { onLaunch(app) }
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (it.isFocused) scope.launch { bringIntoView.bringIntoView() }
+                    }
+                    .bringIntoViewRequester(bringIntoView)
+                    .onPreviewKeyEvent { event ->
+                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
+                        ) {
+                            onPin(app)
+                            true
+                        } else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                            (event.nativeKeyEvent.keyCode == launchButtonCode ||
+                                event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER)
+                        ) {
+                            onLaunch(app)
+                            true
+                        } else false
+                    }
+                    .focusable(),
+                colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().weight(1f).background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(12.dp),
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LauncherAppIcon(app, Modifier.size(72.dp))
+                    }
+                    Text(
+                        app.label,
+                        modifier = Modifier.padding(top = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "△" else "Y"}",
+                        color = if (app.packageName == selectedPackage) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsoleLauncherLayout(
+    modifier: Modifier = Modifier,
+    apps: List<LauncherApp>,
+    selectedPackage: String,
+    selectedWallpaper: Int,
+    launchButtonCode: Int,
+    largeTiles: Boolean,
+    usePlayStationGlyphs: Boolean,
+    onLaunch: (LauncherApp) -> Unit,
+    onPin: (LauncherApp) -> Unit,
+    strings: StageNineStrings,
+) {
+    val featured = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
+    Row(
+        modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            Modifier.weight(1.25f).fillMaxHeight(),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary),
+                )
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).background(wallpaperBrush(selectedWallpaper)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        featured?.label ?: strings.noApps,
+                        Modifier.padding(20.dp),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(strings.branding, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Text(strings.heroTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = { featured?.let(onLaunch) },
+                        enabled = featured != null,
+                        modifier = Modifier.controllerActivation { featured?.let(onLaunch) }
+                            .focusRing().focusable(),
+                    ) { Text(strings.launch) }
+                }
+            }
+        }
+        if (apps.isEmpty()) {
+            Text(strings.noApps, Modifier.weight(1f).align(Alignment.CenterVertically))
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxHeight().focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(apps, key = { it.packageName }) { app ->
+                    Card(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = if (largeTiles) 104.dp else 76.dp)
+                            .clickable { onLaunch(app) }
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
+                                ) {
+                                    onPin(app)
+                                    true
+                                } else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                    event.nativeKeyEvent.keyCode in listOf(
+                                        launchButtonCode,
+                                        KeyEvent.KEYCODE_DPAD_CENTER,
+                                        KeyEvent.KEYCODE_ENTER,
+                                    )
+                                ) {
+                                    onLaunch(app)
+                                    true
+                                } else false
+                            }
+                            .focusRing().focusable(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                Modifier.size(if (largeTiles) 78.dp else 54.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                LauncherAppIcon(
+                                    app,
+                                    Modifier.size(if (largeTiles) 62.dp else 42.dp),
+                                )
+                            }
+                            Text(
+                                app.label,
+                                Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                if (app.packageName == selectedPackage) "★" else if (usePlayStationGlyphs) "△" else "Y",
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val icon = remember(context, app.packageName) {
+        try {
+            context.packageManager.getApplicationIcon(app.packageName)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+    }
+    if (icon == null) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text(
+                app.label.take(1).uppercase(),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    } else {
+        AndroidView(
+            modifier = modifier,
+            factory = { viewContext ->
+                android.widget.ImageView(viewContext).apply {
+                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                }
+            },
+            update = { it.setImageDrawable(icon) },
+        )
+    }
+}
+
+@Composable
+private fun SingleKioskPanel(
+    apps: List<LauncherApp>,
+    selectedPackage: String,
+    onSelectApp: (String) -> Unit,
+    websiteUrl: String,
+    onWebsiteUrl: (String) -> Unit,
+    onStartWebsite: () -> Unit,
+    onStartApp: () -> Unit,
+    onEndLockTask: () -> Unit,
+    strings: StageNineStrings,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(apps.take(30), key = { it.packageName }) { app ->
+                OutlinedButton(
+                    onClick = { onSelectApp(app.packageName) },
+                    modifier = Modifier.controllerActivation { onSelectApp(app.packageName) }.focusRing().focusable(),
+                ) {
+                    Text(
+                        if (app.packageName == selectedPackage) "✓ ${app.label}" else app.label,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Button(onClick = onStartApp, modifier = Modifier.controllerActivation(onStartApp).focusRing().focusable()) {
+            Text(strings.startKiosk)
+        }
+        OutlinedButton(
+            onClick = onEndLockTask,
+            modifier = Modifier.controllerActivation(onEndLockTask).focusRing().focusable(),
+        ) { Text(strings.stopKiosk) }
+        OutlinedTextField(
+            value = websiteUrl,
+            onValueChange = onWebsiteUrl,
+            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+            label = { Text(strings.lockedUrl) },
+            singleLine = true,
+        )
+        Text(strings.webTileDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(
+            onClick = onStartWebsite,
+            modifier = Modifier.controllerActivation(onStartWebsite).focusRing().focusable(),
+        ) { Text(strings.openLockedSite) }
+    }
+}
+
+@Composable
+private fun MultiKioskPanel(
+    apps: List<LauncherApp>,
+    selectedApps: Set<String>,
+    checkboxMode: Boolean,
+    grid: Boolean,
+    onGrid: (Boolean) -> Unit,
+    columns: Int,
+    onColumns: (Int) -> Unit,
+    onSelectedApps: (Set<String>) -> Unit,
+    folders: Map<String, Set<String>>,
+    newFolder: String,
+    onNewFolder: (String) -> Unit,
+    onFolders: (Map<String, Set<String>>) -> Unit,
+    webTiles: Set<String>,
+    onWebTiles: (Set<String>) -> Unit,
+    newSite: String,
+    onNewSite: (String) -> Unit,
+    torahPortion: String?,
+    onAddSite: () -> Unit,
+    onOpenWebsite: (String) -> Unit,
+    onOpenKiosk: () -> Unit,
+    hebrew: Boolean,
+    strings: StageNineStrings,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            "${DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date())} · " +
+                DateFormat.getDateInstance(DateFormat.LONG, Locale.forLanguageTag("he-IL-u-ca-hebrew")).format(Date()),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { onGrid(true) },
+                modifier = Modifier.controllerActivation { onGrid(true) }.focusRing().focusable(),
+            ) { Text(strings.grid) }
+            OutlinedButton(
+                onClick = { onGrid(false) },
+                modifier = Modifier.controllerActivation { onGrid(false) }.focusRing().focusable(),
+            ) { Text(strings.list) }
+            if (grid) {
+                OutlinedButton(
+                    onClick = { onColumns(columns - 1) },
+                    modifier = Modifier.controllerActivation { onColumns(columns - 1) }.focusRing().focusable(),
+                ) { Text("−") }
+                Text("$columns")
+                OutlinedButton(
+                    onClick = { onColumns(columns + 1) },
+                    modifier = Modifier.controllerActivation { onColumns(columns + 1) }.focusRing().focusable(),
+                ) { Text("+") }
+            }
+        }
+        Text(strings.approvedApps)
+        val appRows = if (grid) apps.take(60).chunked(columns) else apps.take(60).map { listOf(it) }
+        appRows.forEach { rowApps ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowApps.forEach { app ->
+                    MultiAppChoice(
+                        app = app,
+                        checked = app.packageName in selectedApps,
+                        checkboxMode = checkboxMode,
+                        modifier = Modifier.weight(1f),
+                        onCheckedChange = { checked ->
+                            onSelectedApps(
+                                if (checked) selectedApps + app.packageName
+                                else selectedApps - app.packageName,
+                            )
+                        },
+                    )
+                }
+                repeat((if (grid) columns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        Text(strings.folders, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                newFolder,
+                onNewFolder,
+                modifier = Modifier.weight(1f).focusRing().focusable(),
+                label = { Text(strings.folderName) },
+                singleLine = true,
+            )
+            Button(
+                onClick = {
+                    val name = newFolder.trim()
+                    if (name.isNotEmpty() && name !in folders) {
+                        onFolders(folders + (name to emptySet()))
+                        onNewFolder("")
+                    }
+                },
+                enabled = newFolder.isNotBlank() && newFolder.trim() !in folders,
+                modifier = Modifier.align(Alignment.CenterVertically)
+                    .controllerActivation {
+                        val name = newFolder.trim()
+                        if (name.isNotEmpty() && name !in folders) {
+                            onFolders(folders + (name to emptySet()))
+                            onNewFolder("")
+                        }
+                    }.focusRing().focusable(),
+            ) { Text(strings.createFolder) }
+        }
+        folders.toSortedMap().forEach { (folderName, members) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(folderName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(
+                    onClick = { onFolders(folders - folderName) },
+                    modifier = Modifier.controllerActivation { onFolders(folders - folderName) }.focusRing().focusable(),
+                ) { Text(strings.remove) }
+            }
+            apps.filter { it.packageName in selectedApps }.forEach { app ->
+                val checked = app.packageName in members
+                MultiAppChoice(
+                    app = app,
+                    checked = checked,
+                    checkboxMode = checkboxMode,
+                    modifier = Modifier.fillMaxWidth(),
+                    onCheckedChange = { enabled ->
+                        val updatedMembers = if (enabled) members + app.packageName else members - app.packageName
+                        onFolders(folders + (folderName to updatedMembers))
+                    },
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                newSite,
+                onNewSite,
+                modifier = Modifier.weight(1f).focusRing().focusable(),
+                label = { Text(strings.website) },
+                singleLine = true,
+            )
+            Button(
+                onClick = onAddSite,
+                modifier = Modifier.align(Alignment.CenterVertically)
+                    .controllerActivation(onAddSite).focusRing().focusable(),
+            ) {
+                Text(strings.addSite)
+            }
+        }
+        webTiles.sorted().forEach { url ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onOpenWebsite(url) },
+                    modifier = Modifier.weight(1f).focusRing().focusable(),
+                ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                TextButton(
+                    onClick = { onWebTiles(webTiles - url) },
+                    modifier = Modifier.controllerActivation { onWebTiles(webTiles - url) }.focusRing().focusable(),
+                ) {
+                    Text(strings.remove)
+                }
+            }
+        }
+        Button(
+            onClick = onOpenKiosk,
+            modifier = Modifier.controllerActivation(onOpenKiosk).focusRing().focusable(),
+        ) {
+            Text(strings.openMultiKiosk)
+        }
+    }
+}
+
+@Composable
+private fun MultiAppChoice(
+    app: LauncherApp,
+    checked: Boolean,
+    checkboxMode: Boolean,
+    modifier: Modifier,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }
+            .controllerActivation { onCheckedChange(!checked) }.focusRing().focusable().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (checkboxMode) {
+            Checkbox(
+                checked,
+                onCheckedChange,
+                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+            )
+        } else {
+            Switch(
+                checked,
+                onCheckedChange,
+                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+            )
+        }
+        Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun KioskSettingsPanel(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: android.content.ComponentName,
+    context: Context,
+    consoleEnabled: Boolean,
+    onConsoleEnabled: (Boolean) -> Unit,
+    selectedWallpaper: Int,
+    onWallpaper: (Int) -> Unit,
+    customWallpaperUri: String?,
+    onCustomWallpaper: (String) -> Unit,
+    strings: StageNineStrings,
+    onFeatureChanged: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    val activity = context as? Activity
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                onCustomWallpaper(uri.toString())
+            } catch (security: SecurityException) {
+                onError(strings.imagePermissionFailure)
+            }
+        }
+    }
+    var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
+    var strict by remember { mutableStateOf(preferences.getBoolean(STRICT_KIOSK, false)) }
+    var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    var volume by remember {
+        mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            AUTO_CONSOLE_ENABLED,
+            strings.autoConsole,
+            strings.autoConsoleDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            AUTO_RELAUNCH_KIOSK,
+            strings.autoRelaunch,
+            strings.autoRelaunchDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            ISRAEL_CALENDAR,
+            strings.israelCalendar,
+            strings.israelCalendarDetail,
+            default = Locale.getDefault().country.equals("IL", ignoreCase = true),
+            onChanged = onFeatureChanged,
+        )
+        Text(strings.quickTileVisibility, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        listOf(
+            "wifi" to strings.wifi,
+            "cellular" to strings.cellular,
+            "bluetooth" to strings.bluetooth,
+            "location" to strings.location,
+            "dnd" to strings.doNotDisturb,
+            "flashlight" to strings.flashlightLabel,
+            "brightness" to strings.brightness,
+            "volume" to strings.volume,
+            "ram" to strings.ramCleaner,
+        ).forEach { (tile, label) ->
+            KioskToggle(
+                preferences,
+                checkboxMode,
+                controlsOnRight,
+                "stage9_qs_tile_$tile",
+                label,
+                strings.quickTileVisibilityDetail,
+                default = true,
+                onChanged = onFeatureChanged,
+            )
+        }
+        var globalLandscape by remember {
+            mutableStateOf(preferences.getBoolean(GLOBAL_LANDSCAPE, false))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(strings.globalLandscape, fontWeight = FontWeight.SemiBold)
+                Text(strings.globalLandscapeDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            StageNineToggleControl(globalLandscape, checkboxMode) { enabled ->
+                if (enabled && !Settings.System.canWrite(context)) {
+                    openSystemSettings(
+                        context,
+                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")),
+                        strings,
+                    )
+                    onError(strings.brightnessPermission)
+                } else {
+                    globalLandscape = enabled
+                    preferences.edit().putBoolean(GLOBAL_LANDSCAPE, enabled).apply()
+                    onFeatureChanged()
+                }
+            }
+        }
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            TV_TILES,
+            strings.largeTvTiles,
+            strings.largeTvTilesDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            "stage9_android_tv_mode",
+            strings.androidTvMode,
+            strings.androidTvModeDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            NOTCH_SPACER,
+            strings.notchSpacer,
+            strings.notchSpacerDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            LEFT_EDGE_SHADE,
+            strings.leftEdge,
+            strings.leftEdgeDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            TRIPLE_TAP_SHADE,
+            strings.tripleTap,
+            strings.tripleTapDetail,
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.consoleEnabled, Modifier.weight(1f))
+            StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.strictLock, Modifier.weight(1f))
+            StageNineToggleControl(strict, checkboxMode, { enabled ->
+                if (enabled && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                    onError(strings.ownerRequired)
+                } else if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                    try {
+                        devicePolicyManager.setLockTaskPackages(
+                            adminComponent,
+                            arrayOf(context.packageName),
+                        )
+                        strict = enabled
+                        preferences.edit().putBoolean(STRICT_KIOSK, enabled).apply()
+                    } catch (security: SecurityException) {
+                        onError(strings.policyFailed(security.localizedMessage.orEmpty()))
+                    } catch (failure: IllegalStateException) {
+                        onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+                    }
+                } else {
+                    strict = false
+                    preferences.edit().putBoolean(STRICT_KIOSK, false).apply()
+                }
+            })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.allowPowerOff, Modifier.weight(1f))
+            StageNineToggleControl(allowPower, checkboxMode, {
+                allowPower = it
+                preferences.edit().putBoolean(ALLOW_POWER_OFF, it).apply()
+            })
+        }
+        Text(strings.powerMenuDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.buttonGlyphs, Modifier.weight(1f))
+            TextButton(
+                onClick = {
+                    preferences.edit().putBoolean(SYMBOL_STYLE, false).apply()
+                    onFeatureChanged()
+                },
+                modifier = Modifier.controllerActivation {
+                    preferences.edit().putBoolean(SYMBOL_STYLE, false).apply()
+                    onFeatureChanged()
+                }.focusRing().focusable(),
+            ) { Text("A/B/X/Y") }
+            TextButton(
+                onClick = {
+                    preferences.edit().putBoolean(SYMBOL_STYLE, true).apply()
+                    onFeatureChanged()
+                },
+                modifier = Modifier.controllerActivation {
+                    preferences.edit().putBoolean(SYMBOL_STYLE, true).apply()
+                    onFeatureChanged()
+                }.focusRing().focusable(),
+            ) { Text("✕/○/□/△") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.launchButton, Modifier.weight(1f))
+            val launchButton = preferences.getInt(CONSOLE_LAUNCH_BUTTON, KeyEvent.KEYCODE_BUTTON_A)
+            listOf(
+                KeyEvent.KEYCODE_BUTTON_A to "A",
+                KeyEvent.KEYCODE_BUTTON_X to "X",
+            ).forEach { (keyCode, label) ->
+                TextButton(
+                    onClick = {
+                        preferences.edit().putInt(CONSOLE_LAUNCH_BUTTON, keyCode).apply()
+                        onFeatureChanged()
+                    },
+                    modifier = Modifier.controllerActivation {
+                        preferences.edit().putInt(CONSOLE_LAUNCH_BUTTON, keyCode).apply()
+                        onFeatureChanged()
+                    }.focusRing().focusable(),
+                ) { Text(if (launchButton == keyCode) "✓ $label" else label) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(strings.disableSystemShade, fontWeight = FontWeight.SemiBold)
+                Text(strings.systemShadeDisclosure, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            StageNineToggleControl(statusDisabled, checkboxMode, { enabled ->
+                if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                    onError(strings.ownerRequired)
+                } else {
+                    try {
+                        val applied = devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)
+                        statusDisabled = applied
+                        preferences.edit().putBoolean(STATUS_BAR_DISABLED, applied).apply()
+                        if (!applied) onError(strings.policyNotApplied)
+                    } catch (security: SecurityException) {
+                        onError(strings.policyFailed(security.localizedMessage.orEmpty()))
+                    } catch (failure: IllegalStateException) {
+                        onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+                    }
+                }
+            })
+        }
+        Text(strings.consoleControlsDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(strings.volume)
+        Slider(
+            value = volume,
+            onValueChange = {
+                volume = it
+                audio.setStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    (it * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
+                    0,
+                )
+            },
+            valueRange = 0f..100f,
+            modifier = Modifier.focusRing().focusable(),
+        )
+        Text(strings.wallpaperLabel)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items((0..14).toList()) { index ->
+                Box(
+                    Modifier.size(72.dp).background(wallpaperBrush(index), RoundedCornerShape(14.dp))
+                        .border(if (index == selectedWallpaper) 3.dp else 1.dp,
+                            if (index == selectedWallpaper) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .clickable { onWallpaper(index) }
+                        .controllerActivation { onWallpaper(index) }
+                        .focusRing().focusable(),
+                    contentAlignment = Alignment.Center,
+                ) { Text("${index + 1}", color = Color.White) }
+            }
+        }
+        OutlinedButton(
+            onClick = { imagePicker.launch(arrayOf("image/*")) },
+            modifier = Modifier.controllerActivation { imagePicker.launch(arrayOf("image/*")) }.focusRing().focusable(),
+        ) { Text(strings.chooseWallpaper) }
+        customWallpaperUri?.let { Text(strings.customWallpaperSelected, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Button(
+            onClick = {
+                try {
+                    activity?.startLockTask()
+                } catch (failure: IllegalStateException) {
+                    onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+                }
+            },
+            modifier = Modifier.controllerActivation {
+                try {
+                    activity?.startLockTask()
+                } catch (failure: IllegalStateException) {
+                    onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+                }
+            }.focusRing().focusable(),
+        ) { Text(strings.startLockTask) }
+    }
+}
+
+@Composable
+private fun StageNineToggleControl(
+    checked: Boolean,
+    checkboxMode: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    if (checkboxMode) {
+        Checkbox(
+            checked,
+            onCheckedChange,
+            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+        )
+    } else {
+        Switch(
+            checked,
+            onCheckedChange,
+            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+        )
+    }
+}
+
+@Composable
+private fun KioskToggle(
+    preferences: SharedPreferences,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    key: String,
+    title: String,
+    detail: String,
+    default: Boolean,
+    onChanged: () -> Unit = {},
+) {
+    var checked by remember(key) { mutableStateOf(preferences.getBoolean(key, default)) }
+    Row(
+        Modifier.fillMaxWidth().clickable {
+            checked = !checked
+            preferences.edit().putBoolean(key, checked).apply()
+            onChanged()
+        }.focusRing().focusable().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (controlsOnRight) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        val onChange: (Boolean) -> Unit = {
+                checked = it
+                preferences.edit().putBoolean(key, it).apply()
+                onChanged()
+            }
+        if (checkboxMode) {
+            Checkbox(checked, onChange, modifier = Modifier.focusRing().focusable())
+        } else {
+            Switch(checked, onChange, modifier = Modifier.focusRing().focusable())
+        }
+        if (!controlsOnRight) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlShade(
+    strings: StageNineStrings,
+    context: Context,
+    preferences: SharedPreferences,
+    flashlightOn: Boolean,
+    onToggleFlashlight: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onKioskSettings: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    var volume by remember {
+        mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
+    }
+    var brightness by remember {
+        mutableFloatStateOf(
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100f / 255f
+            }.getOrDefault(50f),
+        )
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color(0xCC000000)).clickable(onClick = onClose),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Card(
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).clickable(onClick = {}).padding(10.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).focusRing().focusable(),
+                ) {
+                    Text(strings.manulSettings)
+                }
+                OutlinedButton(
+                    onClick = onKioskSettings,
+                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).focusRing().focusable(),
+                ) { Text(strings.kioskManagement) }
+                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                    OutlinedButton(
+                        onClick = onToggleFlashlight,
+                        modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).focusRing().focusable(),
+                    ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
+                }
+                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                    ) { Text(strings.ramCleanerUnavailable) }
+                }
+                listOf(
+                    Triple("wifi", strings.wifi, Settings.Panel.ACTION_WIFI),
+                    Triple("bluetooth", strings.bluetooth, Settings.ACTION_BLUETOOTH_SETTINGS),
+                    Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
+                    Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                    Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+                ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
+                    .forEach { (_, label, action) ->
+                    OutlinedButton(
+                        onClick = {
+                            val intent = if (action.startsWith("android.settings.panel.")) {
+                                Intent(action)
+                            } else Intent(action)
+                            openSystemSettings(context, intent, strings)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .controllerActivation {
+                                openSystemSettings(context, Intent(action), strings)
+                            }.focusRing().focusable(),
+                    ) { Text(label) }
+                }
+                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                    Text(strings.volume)
+                    Slider(
+                        value = volume,
+                        onValueChange = {
+                            volume = it
+                            audio.setStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC,
+                                (it * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
+                                0,
+                            )
+                        },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.focusRing().focusable(),
+                    )
+                }
+                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                    Text(strings.brightness)
+                    if (!Settings.System.canWrite(context)) {
+                        OutlinedButton(
+                            onClick = {
+                                openSystemSettings(
+                                    context,
+                                    Intent(
+                                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                    strings,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                        ) { Text(strings.grantBrightnessAccess) }
+                    }
+                    Slider(
+                        value = brightness,
+                        onValueChange = { value ->
+                            if (Settings.System.canWrite(context)) {
+                                try {
+                                    val written = Settings.System.putInt(
+                                        context.contentResolver,
+                                        Settings.System.SCREEN_BRIGHTNESS,
+                                        (value * 255f / 100f).toInt().coerceIn(0, 255),
+                                    )
+                                    check(written) { strings.policyNotApplied }
+                                    brightness = value
+                                } catch (security: SecurityException) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        security.localizedMessage ?: strings.policyNotApplied,
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                } catch (failure: IllegalStateException) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        failure.localizedMessage ?: strings.policyNotApplied,
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        },
+                        enabled = Settings.System.canWrite(context),
+                        valueRange = 0f..100f,
+                        modifier = Modifier.focusRing().focusable(),
+                    )
+                }
+                Text(strings.flashlightDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(strings.ramDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(strings.brightnessDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockedWebTile(url: String, hebrew: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val strings = StageNineStrings(hebrew)
+    val batteryStatus = remember {
+        context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+    val batteryLevel = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val batteryScale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+    val batteryLabel = if (batteryLevel >= 0 && batteryScale > 0) "${batteryLevel * 100 / batteryScale}%" else "—"
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())} · $batteryLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(
+                onClick = onBack,
+                modifier = Modifier.controllerActivation(onBack).focusRing().focusable(),
+            ) { Text("⚙ ${strings.exitKiosk}") }
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                WebView(context).apply {
+                    settings.javaScriptEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.domStorageEnabled = false
+                    settings.setSupportMultipleWindows(false)
+                    setDownloadListener { _, _, _, _, _ ->
+                        android.widget.Toast.makeText(
+                            context,
+                            if (hebrew) "הורדות חסומות במצב קיוסק." else "Downloads are blocked in kiosk mode.",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    val allowedOrigin = Uri.parse(url)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                            !isWithinLockedWebDomain(allowedOrigin.toString(), request.url.toString())
+
+                        @Suppress("DEPRECATION")
+                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                            !isWithinLockedWebDomain(allowedOrigin.toString(), url)
+
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                            if (!isWithinLockedWebDomain(allowedOrigin.toString(), request.url.toString())) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Blocked by Manul kiosk",
+                                    emptyMap(),
+                                    java.io.ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+                    loadUrl(url)
+                }
+            },
+        )
+    }
+}
+
+private fun validLockedUrl(value: String): Boolean =
+    isWithinLockedWebDomain(value.trim(), value.trim())
+
+private fun kioskFolderPreferenceKey(name: String): String =
+    KIOSK_FOLDERS + "_" + android.util.Base64.encodeToString(
+        name.toByteArray(Charsets.UTF_8),
+        android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
+    )
+
+private fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<String>> {
+    val names = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
+    return names.associateWith { name ->
+        preferences.getStringSet(kioskFolderPreferenceKey(name), emptySet())?.toSet().orEmpty()
+    }
+}
+
+private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
+    val previousNames = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
+    val editor = preferences.edit().putStringSet(KIOSK_FOLDERS, folders.keys.toSet())
+    (previousNames - folders.keys).forEach { editor.remove(kioskFolderPreferenceKey(it)) }
+    folders.forEach { (name, members) ->
+        editor.putStringSet(kioskFolderPreferenceKey(name), members)
+    }
+    editor.apply()
+}
+
+private fun launcherApps(context: Context): List<LauncherApp> {
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.queryIntentActivities(intent, 0)
+    }
+    return resolved.mapNotNull { info ->
+        val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+        if (packageName == context.packageName) return@mapNotNull null
+        LauncherApp(
+            info.loadLabel(context.packageManager).toString(),
+            packageName,
+            info.activityInfo.applicationInfo.category,
+        )
+    }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+}
+
+private fun stopKioskLock(
+    activity: Activity?,
+    strings: StageNineStrings,
+    onError: (String) -> Unit,
+) {
+    try {
+        activity?.stopLockTask()
+    } catch (security: SecurityException) {
+        onError(strings.policyFailed(security.localizedMessage.orEmpty()))
+    } catch (failure: IllegalStateException) {
+        onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+    }
+}
+
+private fun launchApp(
+    context: Context,
+    packageName: String,
+    androidTvMode: Boolean,
+    strings: StageNineStrings,
+) {
+    val intent = if (androidTvMode) {
+        context.packageManager.getLeanbackLaunchIntentForPackage(packageName)
+    } else null
+    val launchIntent = intent ?: context.packageManager.getLaunchIntentForPackage(packageName)
+    if (launchIntent == null) {
+        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        return
+    }
+    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(launchIntent)
+    } catch (missing: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
+    } catch (security: SecurityException) {
+        android.widget.Toast.makeText(
+            context,
+            security.localizedMessage ?: strings.appLaunchUnavailable,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+private fun openSystemSettings(context: Context, intent: Intent, strings: StageNineStrings) {
+    try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (missing: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, strings.systemSettingsUnavailable, android.widget.Toast.LENGTH_LONG).show()
+    } catch (security: SecurityException) {
+        android.widget.Toast.makeText(
+            context,
+            security.localizedMessage ?: strings.systemSettingsUnavailable,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+private fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
+    val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+    return try {
+        val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+            cameraManager.getCameraCharacteristics(id)
+                .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: return false
+        cameraManager.setTorchMode(cameraId, enabled)
+        true
+    } catch (security: SecurityException) {
+        android.widget.Toast.makeText(context, security.localizedMessage ?: strings.flashlightUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        false
+    } catch (cameraFailure: android.hardware.camera2.CameraAccessException) {
+        android.widget.Toast.makeText(context, cameraFailure.localizedMessage ?: strings.flashlightUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        false
+    }
+}
+
+private fun restoreGlobalLandscape(
+    context: Context,
+    preferences: SharedPreferences,
+    strings: StageNineStrings,
+): Boolean {
+    if (!preferences.contains("stage9_original_auto_rotate")) return true
+    if (!Settings.System.canWrite(context)) {
+        android.widget.Toast.makeText(context, strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
+        return false
+    }
+    return try {
+        val autoRotateRestored = Settings.System.putInt(
+            context.contentResolver,
+            Settings.System.ACCELEROMETER_ROTATION,
+            preferences.getInt("stage9_original_auto_rotate", 1),
+        )
+        val rotationRestored = Settings.System.putInt(
+            context.contentResolver,
+            Settings.System.USER_ROTATION,
+            preferences.getInt("stage9_original_user_rotation", android.view.Surface.ROTATION_0),
+        )
+        check(autoRotateRestored && rotationRestored) { strings.rotationRestoreFailed }
+        preferences.edit().remove("stage9_original_auto_rotate").remove("stage9_original_user_rotation").apply()
+        true
+    } catch (security: SecurityException) {
+        android.widget.Toast.makeText(context, security.localizedMessage ?: strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
+        false
+    } catch (failure: IllegalStateException) {
+        android.widget.Toast.makeText(context, failure.localizedMessage ?: strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
+        false
+    }
+}
+
+private val builtInWallpaperColors = listOf(
+    Color(0xFF0F172A), Color(0xFF164E63), Color(0xFF1E3A8A),
+    Color(0xFF312E81), Color(0xFF581C87), Color(0xFF831843),
+    Color(0xFF7F1D1D), Color(0xFF78350F), Color(0xFF365314),
+    Color(0xFF134E4A), Color(0xFF1F2937), Color(0xFF0C4A6E),
+    Color(0xFF374151), Color(0xFF4C1D95), Color(0xFF334155),
+)
+
+private fun wallpaperColor(index: Int): Color =
+    builtInWallpaperColors.getOrElse(index) { builtInWallpaperColors.first() }
+
+private fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
+    colors = listOf(
+        wallpaperColor(index),
+        wallpaperColor((index + 5) % builtInWallpaperColors.size),
+    ),
+)
+
+@Composable
+private fun Modifier.focusRing(): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    val focusColor = MaterialTheme.colorScheme.primary
+    this.pointerHoverIcon(PointerIcon.Hand)
+        .bringIntoViewRequester(bringIntoView)
+        .onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) scope.launch { bringIntoView.bringIntoView() }
+        }
+        .then(
+            Modifier.drawWithContent {
+                drawContent()
+                if (focused) {
+                    drawRoundRect(
+                        color = focusColor,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            },
+        )
+}
+
+private data class StageNineStrings(val hebrew: Boolean) {
+    val all get() = if (hebrew) "הכל" else "All"
+    val games get() = if (hebrew) "משחקים" else "Games"
+    val apps get() = if (hebrew) "אפליקציות" else "Apps"
+    val tools get() = if (hebrew) "כלים" else "Tools"
+    val back get() = if (hebrew) "חזרה" else "Back"
+    val console get() = if (hebrew) "מצב קונסולה" else "Console"
+    val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
+    val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
+    val multiKiosk get() = if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and web kiosk"
+    val openMultiKiosk get() = if (hebrew) "פתח קיוסק מרובה אפליקציות" else "Open multi-app kiosk"
+    val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
+    val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
+    val heroTitle get() = if (hebrew) "הקונסולה שלך. בדרך שלך." else "Your console. Your way."
+    val launch get() = if (hebrew) "הפעל" else "Launch"
+    val enableConsoleFirst get() = if (hebrew) "יש להפעיל תחילה את מצב הקונסולה בהגדרות הקיוסק." else "Enable Console Mode in Kiosk settings first."
+    val deviceSettings get() = if (hebrew) "הגדרות מכשיר" else "Device settings"
+    val appLaunchUnavailable get() = if (hebrew) "לא ניתן להפעיל את האפליקציה שנבחרה." else "Could not launch the selected app."
+    val systemSettingsUnavailable get() = if (hebrew) "מסך ההגדרות המבוקש אינו זמין במכשיר." else "The requested system settings screen is unavailable."
+    val linkedAccount get() = if (hebrew) "חשבון מקושר" else "Linked account"
+    val bluetooth get() = if (hebrew) "Bluetooth" else "Bluetooth"
+    val searchApps get() = if (hebrew) "חיפוש אפליקציות" else "Search apps"
+    val selectedAppLabel get() = if (hebrew) "אפליקציה נבחרת" else "Selected app"
+    val none get() = if (hebrew) "לא נבחרה" else "None selected"
+    val strictLock get() = if (hebrew) "הגבלה מחמירה" else "Strict kiosk lock"
+    val strictLockDescription get() = if (hebrew) "מפעיל נעילת משימות רק באישור Device Owner." else "Enables Lock Task only with Device Owner authorization."
+    val kioskDisclosure get() = if (hebrew) "הצמדה רגילה עשויה להציג אישור מערכת; נעילה הרמטית זמינה רק לאחר Device Owner והגדרת חבילות מותרות." else "Screen pinning may require system confirmation; hermetic Lock Task requires Device Owner and an allowlist."
+    val webTileDisclosure get() = if (hebrew) "אתרים נפתחים ב-WebView ללא שורת כתובת, JavaScript או הורדות. קישורים חיצוניים נחסמים לפי תחום האתר." else "Sites open in a WebView without an address bar, JavaScript, or downloads. External links are blocked by domain."
+    val consoleDisclaimer get() = if (hebrew) "הכיוון האופקי חל על מסך מנעול בלבד; Android אינו מאפשר לאפליקציה רגילה לכפות כיוון לכל אפליקציה." else "Landscape applies to Manul only; Android does not let a regular app force orientation for every app."
+    val forceStopUnavailable get() = if (hebrew) "Android אינו חושף Force Stop כללי לאפליקציות אחרות. Start+Select לא יסיים תהליכים." else "Android does not expose general force-stop for other apps. Start+Select will not terminate processes."
+    val lockTaskEnabled get() = if (hebrew) "הופעלה מדיניות Lock Task עם Device Owner." else "Lock Task policy was enabled with Device Owner."
+    val screenPinningOnly get() = if (hebrew) "הופעלה הצמדה רגילה; המערכת עשויה לבקש אישור או להציג אפשרות יציאה." else "Started ordinary screen pinning; the system may request confirmation or offer an exit."
+    val lockTaskEnded get() = if (hebrew) "מצב ההצמדה הסתיים." else "Screen pinning ended."
+    val chooseApp get() = if (hebrew) "יש לבחור אפליקציה תחילה." else "Choose an app first."
+    val invalidUrl get() = if (hebrew) "נדרשת כתובת HTTPS תקינה." else "Enter a valid HTTPS URL."
+    val policyNotApplied get() = if (hebrew) "Android לא אישר את שינוי המדיניות." else "Android did not apply the requested policy."
+    val ownerRequired get() = if (hebrew) "פעולה זו דורשת הרשאת Device Owner." else "This action requires Device Owner."
+    val strictPolicyRequired get() = ownerRequired
+    val policyFailed: (String) -> String = { if (hebrew) "המדיניות נכשלה: $it" else "Policy failed: $it" }
+    val errorTitle get() = if (hebrew) "לא ניתן להשלים" else "Could not complete"
+    val noticeTitle get() = if (hebrew) "מידע" else "Notice"
+    val close get() = if (hebrew) "סגירה" else "Close"
+    val startKiosk get() = if (hebrew) "התחל קיוסק לאפליקציה" else "Start app kiosk"
+    val stopKiosk get() = if (hebrew) "יציאה מהצמדה" else "Exit pinning"
+    val lockedUrl get() = if (hebrew) "כתובת HTTPS נעולה" else "Locked HTTPS URL"
+    val openLockedSite get() = if (hebrew) "פתח אתר נעול" else "Open locked site"
+    val autoConsole get() = if (hebrew) "הפעלת קונסולה במסך חיצוני" else "Auto-console on external display"
+    val autoRelaunch get() = if (hebrew) "הפעלה מחדש של אפליקציית הקיוסק" else "Auto-relaunch kiosk app"
+    val autoRelaunchDetail get() = if (hebrew) "מפעיל מחדש אפליקציה מאושרת כאשר Manul חוזר לחזית; כבוי כברירת מחדל." else "Relaunches the selected approved app when Manul returns to foreground; off by default."
+    val globalLandscape get() = if (hebrew) "נעילת סיבוב המכשיר לרוחב בקונסולה" else "Lock device rotation to landscape in Console"
+    val globalLandscapeDetail get() = if (hebrew) "דורש הרשאת שינוי הגדרות מערכת; הערכים המקוריים נשמרים ומשוחזרים ביציאה." else "Requires Modify System Settings access; original values are restored on exit."
+    val rotationNotApplied get() = if (hebrew) "Android לא אישר את שינוי כיוון המכשיר." else "Android did not apply the device rotation change."
+    val rotationRestoreFailed get() = if (hebrew) "לא ניתן לשחזר אוטומטית את כיוון המכשיר; בדקו את הגדרות התצוגה." else "Could not restore the device rotation; check Display settings."
+    val brightnessPermission get() = if (hebrew) "יש לאשר גישה לשינוי הגדרות מערכת." else "Grant Modify System Settings access."
+    val autoConsoleDetail get() = if (hebrew) "ניטור אירועי DisplayManager; כבוי כברירת מחדל." else "Uses DisplayManager events; off by default."
+    val largeTvTiles get() = if (hebrew) "אריחים גדולים לטלוויזיה" else "Large TV tiles"
+    val largeTvTilesDetail get() = if (hebrew) "מגדיל את אריחי האפליקציות." else "Enlarges app tiles."
+    val androidTvMode get() = if (hebrew) "פתיחת אפליקציות במצב Android TV" else "Open apps in Android TV mode"
+    val androidTvModeDetail get() = if (hebrew) "משתמש בכוונת Leanback כשהאפליקציה מספקת אחת." else "Uses a Leanback launch intent when the app provides one."
+    val notchSpacer get() = if (hebrew) "ריווח למצלמה קדמית" else "Notch spacer"
+    val notchSpacerDetail get() = if (hebrew) "שומר ריווח עליון במסך הקונסולה." else "Adds spacing above the console content."
+    val leftEdge get() = if (hebrew) "פתיחה מקצה שמאל" else "Open shade from left edge"
+    val leftEdgeDetail get() = if (hebrew) "המחווה מופעלת רק כאשר ההגדרה פעילה." else "Enable the left-edge gesture."
+    val tripleTap get() = if (hebrew) "הקשה משולשת בפינה העליונה" else "Triple-tap top corner"
+    val tripleTapDetail get() = if (hebrew) "פותחת את תריס השליטה המותאם." else "Opens the custom control shade."
+    val consoleEnabled get() = if (hebrew) "הפעלת מצב קונסולה" else "Enable console mode"
+    val allowPowerOff get() = if (hebrew) "אפשר כיבוי המכשיר" else "Allow device power-off"
+    val powerMenuDisclosure get() = if (hebrew) "Android ויצרן המכשיר שולטים בתפריט הכיבוי; מתג זה הוא העדפה בלבד." else "Android and the device maker control the power menu; this switch is a preference only."
+    val buttonGlyphs get() = if (hebrew) "סמלי כפתורים" else "Button glyphs"
+    val launchButton get() = if (hebrew) "כפתור הפעלה" else "Launch button"
+    val disableSystemShade get() = if (hebrew) "השבתת תריס המערכת" else "Disable system status shade"
+    val systemShadeDisclosure get() = if (hebrew) "דורש Device Owner; ניתן לשחזר באמצעות כיבוי המתג." else "Requires Device Owner; turn the switch off to restore it."
+    val consoleControlsDisclosure get() = if (hebrew) "קיצורי חומרה, RAM ופעולות מערכת מוגבלים על ידי Android והרשאות היצרן. הפעולות שאינן זמינות מוצגות כהפניה להגדרות." else "Hardware shortcuts, RAM, and system actions are restricted by Android and OEM permissions; unavailable actions link to Settings."
+    val volume get() = if (hebrew) "עוצמת שמע" else "Volume"
+    val wallpaperLabel get() = if (hebrew) "רקע סטטי" else "Static wallpaper"
+    val chooseWallpaper get() = if (hebrew) "בחירת תמונה מהמכשיר" else "Choose an image from device"
+    val customWallpaperSelected get() = if (hebrew) "תמונת רקע מותאמת נשמרה." else "Custom wallpaper image saved."
+    val imagePermissionFailure get() = if (hebrew) "לא ניתן לשמור גישה לתמונה שנבחרה." else "Could not retain access to the selected image."
+    val startLockTask get() = if (hebrew) "התחל הצמדה" else "Start screen pinning"
+    val controlShade get() = if (hebrew) "תריס שליטה מותאם אישית" else "Custom control shade"
+    val manulSettings get() = if (hebrew) "הגדרות מנעול" else "Manul settings"
+    val kioskManagement get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
+    val wifi get() = if (hebrew) "Wi-Fi" else "Wi-Fi"
+    val cellular get() = if (hebrew) "רשת סלולרית" else "Cellular"
+    val location get() = if (hebrew) "מיקום" else "Location"
+    val brightness get() = if (hebrew) "בהירות" else "Brightness"
+    val killApp get() = if (hebrew) "סגירת אפליקציה" else "Kill app"
+    val powerMenu get() = if (hebrew) "כיבוי / אתחול" else "Power / reboot"
+    val grantBrightnessAccess get() = if (hebrew) "אפשר גישה לשינוי בהירות" else "Allow brightness access"
+    val doNotDisturb get() = if (hebrew) "נא לא להפריע" else "Do Not Disturb"
+    val flashlightDisclosure get() = if (hebrew) "פנס דורש הרשאת מצלמה; לא הופעלה הרשאה אוטומטית." else "Flashlight requires camera permission; none is granted automatically."
+    val flashlightOn get() = if (hebrew) "הפעלת הפנס" else "Turn flashlight on"
+    val flashlightOff get() = if (hebrew) "כיבוי הפנס" else "Turn flashlight off"
+    val flashlightLabel get() = if (hebrew) "פנס" else "Flashlight"
+    val flashlightUnavailable get() = if (hebrew) "לא ניתן להפעיל פנס במכשיר זה." else "Could not control the flashlight on this device."
+    val flashlightPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצלמה כדי להפעיל את הפנס." else "Camera permission is required to use the flashlight."
+    val signalPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצב הטלפון להצגת עוצמת האות הסלולרי." else "Phone permission is required to show cellular signal strength."
+    val cellularLabel get() = if (hebrew) "סלולר" else "Cell"
+    val ramDisclosure get() = if (hebrew) "ניקוי RAM/עצירת אפליקציות אחרות אינו זמין לאפליקציה רגילה." else "RAM cleaning and force-stopping other apps are unavailable to regular apps."
+    val ramCleaner get() = if (hebrew) "ניקוי RAM ואפליקציות רקע" else "RAM cleaner and background apps"
+    val ramCleanerUnavailable get() = if (hebrew) "ניקוי RAM אינו זמין ללא הרשאות מערכת." else "RAM cleaning unavailable without system privileges."
+    val brightnessDisclosure get() = if (hebrew) "בהירות דורשת הרשאה לשינוי הגדרות מערכת." else "Brightness control requires Modify System Settings access."
+    val exitKiosk get() = if (hebrew) "יציאה" else "Exit"
+    val noParsha get() = if (hebrew) "לא נקבעה פרשה לקריאה בתאריך זה." else "No weekly portion is scheduled for this date."
+    val parsha: (String) -> String = { if (hebrew) "פרשת השבוע: $it" else "Weekly Torah portion: $it" }
+    val israelCalendar get() = if (hebrew) "לוח פרשות ישראל" else "Israel Torah-reading schedule"
+    val israelCalendarDetail get() = if (hebrew) "קובע את לוח הפרשות לפי מנהג ישראל או חוץ לארץ; ברירת המחדל לפי אזור המכשיר." else "Selects the Israel or diaspora schedule; defaults from the device locale."
+    val grid get() = if (hebrew) "רשת" else "Grid"
+    val list get() = if (hebrew) "רשימה" else "List"
+    val approvedApps get() = if (hebrew) "אפליקציות מאושרות (כבויות כברירת מחדל)" else "Approved apps (off by default)"
+    val website get() = if (hebrew) "אתר HTTPS" else "HTTPS website"
+    val addSite get() = if (hebrew) "+ הוסף אתר" else "+ Add site"
+    val remove get() = if (hebrew) "הסר" else "Remove"
+    val folders get() = if (hebrew) "תיקיות מותאמות אישית" else "Custom folders"
+    val folderName get() = if (hebrew) "שם התיקייה" else "Folder name"
+    val createFolder get() = if (hebrew) "יצירת תיקייה" else "Create folder"
+    val quickTileVisibility get() = if (hebrew) "אריחים ומחוונים בתריס" else "Quick-shade tiles and sliders"
+    val quickTileVisibilityDetail get() = if (hebrew) "קובע אילו בקרות יוצגו בתריס המותאם." else "Choose which controls appear in the custom shade."
+    val noApps get() = if (hebrew) "אין אפליקציות זמינות." else "No apps available."
+    val pinned get() = if (hebrew) "נוסף למועדפים." else "Pinned."
+    val unpinned get() = if (hebrew) "הוסר מהמועדפים." else "Unpinned."
+    val selectedApp: (String) -> String = { "${selectedAppLabel}: $it" }
+}
