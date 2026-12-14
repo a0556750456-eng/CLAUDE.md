@@ -585,10 +585,7 @@ class ManulVpnService : VpnService() {
             network != lost && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
-        val vpnUnderlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && defaultNetwork != null) {
-            connectivity.getNetworkCapabilities(defaultNetwork)?.underlyingNetworks?.firstOrNull { it in candidates }
-        } else null
-        val dnsNetwork = defaultNetwork?.takeIf { it in candidates } ?: vpnUnderlay
+        val dnsNetwork = defaultNetwork?.takeIf { it in candidates }
             ?: upstream.network?.takeIf { it in candidates } ?: candidates.firstOrNull()
         val servers = dnsNetwork?.let {
             dnsByNetwork[it] ?: connectivity.getLinkProperties(it)?.dnsServers?.toList().orEmpty()
