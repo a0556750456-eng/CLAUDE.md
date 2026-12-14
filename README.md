@@ -1,6 +1,6 @@
 # Manul (מנעול)
 
-Manul is an Android device-management app. Version `1.2.3` (version code 37) provides a Hebrew-first RTL Compose interface, a Midnight-Slate palette, five illustrated scenic launcher wallpapers, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed event and DNS logs, an HTTPS-only NetFree certificate manager, DNS-only content filtering, and a phone-to-phone ADB provisioner.
+Manul is an Android device-management app. Version `1.2.4` (version code 38) provides a Hebrew-first RTL Compose interface, a Midnight-Slate palette, five illustrated scenic launcher wallpapers, Device Owner system/network restrictions, package-scoped Accessibility services, app catalog management, split-archive PackageInstaller support, Android Enterprise provisioning, GitHub self-updates, Room-backed event and DNS logs, an HTTPS-only NetFree certificate manager, DNS-only content filtering, and a phone-to-phone ADB provisioner.
 
 Parental Controls require explicitly enabling the relevant Manul Accessibility service(s) in Android Settings. Settings/System UI, WhatsApp, and Media/Keyword rules use separate services; the media service narrows its package scope to selected apps unless the offline keyword rule is enabled. All restriction rules start OFF. Parents can choose App Info actions to block per app, redirect WhatsApp and WhatsApp Business Updates/Status/Channels to Chats, and block WebViews or full-screen video in selected apps. App Info blocking recognizes Hebrew/English labels and resource IDs across Settings/package-installer screens. Accessibility events are evaluated on-device only; content is not logged or transmitted.
 
@@ -9,6 +9,8 @@ Category 1 protections and favorites start OFF. Enabling restrictions requires M
 SafeSearch uses fixed IPv4 addresses for the supported Google, YouTube, and Bing names. Other record types for those names receive an empty answer to avoid bypassing the rewrite, which can prevent access on IPv6-only networks. These addresses depend on the providers continuing to support them.
 
 The ads/tracker list exempts Android connectivity checks and selected Google API and image domains. Explicit personal or per-app blocks, other filter categories, and strict NetFree mode still apply to those domains.
+
+The local VPN uses public DNS (`8.8.8.8` and `1.1.1.1`) except in strict NetFree mode or when NetFree is detected, when it uses physical network DNS. If no usable physical resolver is available in those modes, DNS fails rather than falling back to an unfiltered public resolver. Networks that block public DNS or require internal names may need NetFree mode.
 
 The app catalog and parental controls provide launcher, installed-user, system, all, and protected-app filters. Compact app rows open dialogs for per-app rules. Device Owner-only controls are labeled and require an active Device Owner. The quick setup screen opens Android's explicit approval screens for Accessibility, Local VPN permission, overlay, and standard Device Admin; Android does not allow the app to grant these privileges silently, and VPN approval alone does not start a VPN tunnel.
 

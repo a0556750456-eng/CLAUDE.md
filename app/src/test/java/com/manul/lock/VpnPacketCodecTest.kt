@@ -6,6 +6,25 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VpnPacketCodecTest {
+    @Test
+    fun upstreamResolversAreAlwaysPublicAndExcludeTunnelAddress() {
+        assertEquals(
+            listOf("8.8.8.8", "1.1.1.1"),
+            VpnPacketCodec.publicDnsResolvers().map { it.hostAddress },
+        )
+    }
+
+    @Test
+    fun netFreeUsesPhysicalResolversButNeverTheVpnResolver() {
+        val router = java.net.InetAddress.getByName("192.168.1.1")
+        val tunnel = java.net.InetAddress.getByName("10.111.222.1")
+        val physical = listOf(tunnel, router, router)
+        assertEquals(VpnPacketCodec.publicDnsResolvers(), VpnPacketCodec.selectDnsResolvers(false, false, physical))
+        assertEquals(listOf(router), VpnPacketCodec.selectDnsResolvers(true, false, physical))
+        assertEquals(listOf(router), VpnPacketCodec.selectDnsResolvers(false, true, physical))
+        assertEquals(emptyList<java.net.InetAddress>(), VpnPacketCodec.selectDnsResolvers(true, false, listOf(tunnel)))
+    }
+
     private val dnsQuery = byteArrayOf(
         0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x01, 0x61, 0x03, 0x63,

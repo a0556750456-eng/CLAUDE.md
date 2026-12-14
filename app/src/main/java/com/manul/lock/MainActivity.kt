@@ -486,9 +486,10 @@ private fun ManulApp(
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var isAdminSessionUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
     fun requireMaster(action: () -> Unit) {
-        pendingPasswordAction = action
+        if (isAdminSessionUnlocked) action() else pendingPasswordAction = action
     }
     fun openSettings(action: () -> Unit) {
         if (passwordManager.settingsLocked) requireMaster(action) else action()
@@ -496,16 +497,16 @@ private fun ManulApp(
     fun openAppCenter() {
         when (passwordManager.appCenterAccess) {
             AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
-            AppCenterAccess.UPDATES_ONLY -> { appCenterAdmin = false; screen = "app_center" }
+            AppCenterAccess.UPDATES_ONLY -> { appCenterAdmin = isAdminSessionUnlocked; screen = "app_center" }
             AppCenterAccess.LOCKED -> requireMaster { appCenterAdmin = true; screen = "app_center" }
         }
     }
-    LaunchedEffect(Unit) {
-        if (openStageNine && passwordManager.settingsLocked) requireMaster { screen = "stage_nine" }
-    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+                requireMaster { if (openStageNine) screen = "stage_nine" }
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                isAdminSessionUnlocked = false
                 pendingPasswordAction = null
                 if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
                     screen = "home"
@@ -1732,6 +1733,7 @@ private fun ManulApp(
                         if (passwordManager.verifyMasterPassword(secret)) {
                             val action = pendingPasswordAction
                             pendingPasswordAction = null
+                            isAdminSessionUnlocked = true
                             action?.invoke()
                             null
                         } else if (hebrew) "סיסמה שגויה." else "Incorrect password."

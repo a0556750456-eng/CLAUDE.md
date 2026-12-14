@@ -233,7 +233,7 @@ class ManulVpnService : VpnService() {
     private val networkLock = Any()
     private val dnsByNetwork = mutableMapOf<Network, List<InetAddress>>()
     @Volatile private var session: TunnelSession? = null
-    @Volatile private var upstream = Upstream(null, fallbackResolvers())
+    @Volatile private var upstream = Upstream(null, emptyList())
     @Volatile private var lastNetFreeCheckMillis = 0L
     @Volatile private var cachedNetFreeDetected = false
     @Volatile private var lastOwnerUidWarningMillis = 0L
@@ -376,7 +376,8 @@ class ManulVpnService : VpnService() {
                 VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2)
             }
         } else {
-            forwardDns(current, query.dns, question) ?: VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2)
+            forwardDns(current, query.dns, question, preferences, netFreeDetected)
+                ?: VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2)
         }
         writeResponse(current, query, dnsResponse)
         logDns(current, packageNames.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "uid:unknown", question.domain, if (decision.blocked) "חסום" else decision.action)
@@ -423,10 +424,6 @@ class ManulVpnService : VpnService() {
     }
 
     private fun isNetFreeDetected(current: TunnelSession): Boolean {
-        val preferences = (application as ManulApplication).securePreferences
-        val strict = preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
-        val hotspotGuard = preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
-        if (!strict && !hotspotGuard) return false
         val now = System.currentTimeMillis()
         if (now - lastNetFreeCheckMillis >= NETFREE_CHECK_INTERVAL_MILLIS) {
             scheduleNetFreeCheck(current)
@@ -465,7 +462,7 @@ class ManulVpnService : VpnService() {
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                refreshPhysicalNetwork(current, network, linkProperties)
+                refreshPhysicalNetwork(current, network, properties = linkProperties)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -535,10 +532,6 @@ class ManulVpnService : VpnService() {
     }
 
     private fun scheduleNetFreeCheck(current: TunnelSession) {
-        val preferences = (application as ManulApplication).securePreferences
-        if (!preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) &&
-            !preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
-        ) return
         if (!current.active.get() || !current.netFreeCheckRunning.compareAndSet(false, true)) return
         current.scope.launch {
             val revision = current.networkRevision.get()
@@ -576,9 +569,7 @@ class ManulVpnService : VpnService() {
     ): Array<Network> {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         if (lost != null) dnsByNetwork.remove(lost)
-        if (updatedNetwork != null && properties != null) {
-            dnsByNetwork[updatedNetwork] = properties.dnsServers.toList()
-        }
+        if (updatedNetwork != null && properties != null) dnsByNetwork[updatedNetwork] = properties.dnsServers.toList()
         val defaultNetwork = activeNetwork ?: connectivity.activeNetwork
         val candidates = connectivity.allNetworks.filter { network ->
             val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filter false
@@ -589,8 +580,7 @@ class ManulVpnService : VpnService() {
             ?: upstream.network?.takeIf { it in candidates } ?: candidates.firstOrNull()
         val servers = dnsNetwork?.let {
             dnsByNetwork[it] ?: connectivity.getLinkProperties(it)?.dnsServers?.toList().orEmpty()
-        }
-            .orEmpty().distinctBy { it.hostAddress }.ifEmpty { fallbackResolvers() }
+        }.orEmpty()
         upstream = Upstream(dnsNetwork, servers)
         return listOfNotNull(dnsNetwork).toTypedArray()
     }
@@ -616,10 +606,25 @@ class ManulVpnService : VpnService() {
         }
     }
 
-    private fun forwardDns(current: TunnelSession, query: ByteArray, question: DnsQuestion): ByteArray? {
+    private fun forwardDns(
+        current: TunnelSession,
+        query: ByteArray,
+        question: DnsQuestion,
+        preferences: android.content.SharedPreferences,
+        netFreeDetected: Boolean,
+    ): ByteArray? {
         val selected = upstream
+        val resolvers = VpnPacketCodec.selectDnsResolvers(
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false),
+            netFreeDetected,
+            selected.servers,
+        )
+        if (resolvers.isEmpty()) {
+            (application as ManulApplication).recordLog("WARN", "No usable physical DNS server is available for NetFree mode.")
+            return null
+        }
         val deadline = System.nanoTime() + DNS_TIMEOUT_MILLIS * 1_000_000L
-        for ((index, resolver) in selected.servers.withIndex()) {
+        for ((index, resolver) in resolvers.withIndex()) {
             val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
             if (!current.active.get() || remainingMillis <= 0) break
             try {
@@ -634,7 +639,7 @@ class ManulVpnService : VpnService() {
                         socket.connect(InetSocketAddress(resolver, DNS_PORT))
                         val budget = (deadline - System.nanoTime()) / 1_000_000L
                         if (budget <= 0) throw java.net.SocketTimeoutException("DNS deadline exceeded.")
-                        socket.soTimeout = (budget / (selected.servers.size - index)).toInt().coerceAtLeast(1)
+                        socket.soTimeout = (budget / (resolvers.size - index)).toInt().coerceAtLeast(1)
                         socket.send(DatagramPacket(query, query.size))
                         val buffer = ByteArray(65535)
                         val response = DatagramPacket(buffer, buffer.size)
@@ -706,7 +711,7 @@ class ManulVpnService : VpnService() {
             old?.active?.set(false)
             cachedNetFreeDetected = false
             lastNetFreeCheckMillis = 0
-            upstream = Upstream(null, fallbackResolvers())
+            upstream = Upstream(null, emptyList())
             dnsByNetwork.clear()
             old
         }
@@ -759,9 +764,5 @@ class ManulVpnService : VpnService() {
         private const val DNS_TIMEOUT_MILLIS = 2500
         private const val NETFREE_CHECK_INTERVAL_MILLIS = 60_000L
 
-        private fun fallbackResolvers(): List<InetAddress> = listOf(
-            InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
-            InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)),
-        )
     }
 }

@@ -1,5 +1,7 @@
 package com.manul.lock
 
+import java.net.InetAddress
+
 internal data class VpnDnsPacket(
     val source: ByteArray,
     val destination: ByteArray,
@@ -9,6 +11,19 @@ internal data class VpnDnsPacket(
 )
 
 internal object VpnPacketCodec {
+    fun publicDnsResolvers(): List<InetAddress> = listOf(
+        InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)),
+        InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+    )
+
+    fun selectDnsResolvers(strict: Boolean, netFree: Boolean, physical: List<InetAddress>): List<InetAddress> {
+        if (!strict && !netFree) return publicDnsResolvers()
+        val localDns = byteArrayOf(10, 111, 222.toByte(), 1)
+        return physical.filterNot {
+            it.address.contentEquals(localDns) || it.isLoopbackAddress || it.isAnyLocalAddress || it.isMulticastAddress
+        }.distinct()
+    }
+
     fun readU16(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
 
