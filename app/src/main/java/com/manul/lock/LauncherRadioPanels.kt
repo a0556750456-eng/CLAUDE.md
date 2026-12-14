@@ -36,11 +36,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -162,7 +160,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 OutlinedButton(onClick = ::scan, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "סרוק שוב" else "Scan again") }
                 if (enabled && info.networkId >= 0) {
                     val ip = info.ipAddress
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF182333))) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.removeSurrounding("\"")}")
                             Text("${WifiManager.calculateSignalLevel(info.rssi, 5)}/4 · ${info.linkSpeed} Mbps · ${ip and 255}.${ip shr 8 and 255}.${ip shr 16 and 255}.${ip shr 24 and 255}")

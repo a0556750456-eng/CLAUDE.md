@@ -61,7 +61,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -72,13 +71,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -137,7 +134,7 @@ private val ManulGreen = Color(0xFF10B981)
 private val ManulAmber = Color(0xFFF59E0B)
 private val ManulRose = Color(0xFFF43F5E)
 private val DarkBackground = Color(0xFF070A0F)
-private val DarkSurface = Color(0xFF111827)
+private val DarkSurface = Color(0xFF0E141F)
 private val DarkPrimaryText = Color(0xFFF8FAFC)
 private val DarkSecondaryText = Color(0xFFCBD5E1)
 private val LightBackground = Color(0xFFF4F7FB)
@@ -170,6 +167,7 @@ internal fun GitHubRelease.toAppCenterUpdate(packageName: String, appName: Strin
     )
 
 private data class Category(
+    val id: String,
     val title: String,
     val subtitle: String,
     val icon: String,
@@ -355,14 +353,14 @@ private val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
 private val categories = listOf(
-    Category("Network & Filtering", "Wi-Fi, mobile data, VPN", "◉", "3, 11", "רשת וסינון", "Wi-Fi, נתונים סלולריים ו-VPN"),
-    Category("System & Display", "Device and screen controls", "▣", "4, 5", "מערכת ותצוגה", "בקרות מכשיר ומסך"),
-    Category("Communications", "Calls and messages", "⌕", "4", "תקשורת", "שיחות והודעות"),
-    Category("Apps & Content", "App management and filters", "▦", "6, 7", "אפליקציות ותוכן", "ניהול אפליקציות וסינון"),
-    Category("Launcher & Kiosk", "Console and kiosk modes", "⌂", "9", "מפעיל וקיוסק", "מצבי קונסולה וקיוסק"),
-    Category("Protection & Admin", "Device owner and maintenance", "⬡", "1, 12", "הגנה וניהול", "בעל מכשיר ותחזוקה"),
-    Category("App Center", "Updates and app sources", "↓", "2, 8", "מרכז אפליקציות", "עדכונים ומקורות אפליקציות"),
-    Category("Schedules", "Limits, calendars and location", "◷", "10", "לוחות זמנים", "מגבלות, לוחות שנה ומיקום"),
+    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
+    Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
+    Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
+    Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
+    Category("kiosk", "Launcher & Kiosk Modes", "Console and kiosk modes", "⌂", "5", "לאונצ'ר ומצבי קיוסק", "מצבי קונסולה וקיוסק"),
+    Category("protection", "Self-Protection, Remote Control & Passwords", "Protection and administration", "⬡", "6", "הגנה עצמית, שליטה מרחוק וסיסמאות", "הגנה וניהול המכשיר"),
+    Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
+    Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
 )
 
 private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
@@ -1085,15 +1083,22 @@ private fun ManulApp(
     val colorScheme = if (darkMode) {
         darkColorScheme(
             primary = ManulBlue,
+            onPrimary = Color(0xFF070A0F),
             secondary = ManulGreen,
+            secondaryContainer = Color(0xFF141C2B),
+            onSecondaryContainer = Color(0xFFF8FAFC),
             tertiary = ManulAmber,
             error = ManulRose,
-            onPrimary = Color(0xFF04131E),
             background = DarkBackground,
             surface = DarkSurface,
-            surfaceVariant = Color(0xFF1E293B),
-            outline = Color(0xFF2A374A),
-            outlineVariant = Color(0xFF2A374A),
+            surfaceVariant = DarkSurface,
+            surfaceContainerLowest = DarkBackground,
+            surfaceContainerLow = DarkSurface,
+            surfaceContainer = DarkSurface,
+            surfaceContainerHigh = DarkSurface,
+            surfaceContainerHighest = DarkSurface,
+            outline = Color(0xFF1E293B),
+            outlineVariant = Color(0xFF1E293B),
             onBackground = Color(0xFFF8FAFC),
             onSurface = Color(0xFFF8FAFC),
             onSurfaceVariant = Color(0xFFCBD5E1),
@@ -1358,7 +1363,7 @@ private fun ManulApp(
                 )
 
                 "category" -> selectedCategory?.let { category ->
-                    if (category.stage.startsWith("3")) {
+                    if (category.id == "network") {
                         CategoryOneScreen(
                             strings = strings,
                             protections = categoryOneProtections,
@@ -1382,8 +1387,12 @@ private fun ManulApp(
                                 wifiAllowlistReturnScreen = "category"
                                 screen = "wifi_allowlist"
                             },
+                            onDnsFiltering = {
+                                categoryReturnScreen = "category"
+                                screen = "dns_filtering"
+                            },
                         )
-                    } else if (category.stage == "6, 7") {
+                    } else if (category.id == "apps") {
                         AppInstallRestrictionsScreen(
                             strings = strings,
                             hebrew = hebrew,
@@ -1402,10 +1411,10 @@ private fun ManulApp(
                                 favoriteStates = favoriteStates + (protection.id to favorite)
                             },
                         )
-                    } else if (category.stage == "4, 5" || category.stage == "4") {
+                    } else if (category.id == "system" || category.id == "communications") {
                         DevicePolicyScreen(
                             title = category.title,
-                            protections = if (category.stage == "4") communicationProtections else systemProtections,
+                            protections = if (category.id == "communications") communicationProtections else systemProtections,
                             strings = strings,
                             hebrew = hebrew,
                             protectionStates = protectionStates,
@@ -1422,10 +1431,10 @@ private fun ManulApp(
                                 if (enabled && protection.id == "watermark") screen = "watermark"
                             },
                             onBack = { screen = categoryReturnScreen },
-                            onAccessibility = if (category.stage == "4, 5") ({ screen = "stage_five" }) else null,
-                            onFrpSettings = if (category.stage == "4, 5") ({ screen = "frp" }) else null,
+                            onAccessibility = if (category.id == "system") ({ screen = "stage_five" }) else null,
+                            onFrpSettings = if (category.id == "system") ({ screen = "frp" }) else null,
                         )
-                    } else if (category.stage == "10") {
+                    } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
                     } else {
                         CategoryScreen(category, strings, onBack = { screen = "home" })
@@ -1439,6 +1448,7 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
+                    onBack = { screen = "home" },
                     onOpenSettings = { screen = "preferences" },
                 )
 
@@ -1493,7 +1503,7 @@ private fun ManulApp(
                     },
                     onAppRestrictions = {
                         categoryReturnScreen = "app_center"
-                        selectedCategory = categories.first { it.stage == "6, 7" }
+                        selectedCategory = categories.first { it.id == "apps" }
                         screen = "category"
                     },
                     onBack = { screen = "home" },
@@ -1514,7 +1524,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = "home" },
+                    onBack = { screen = categoryReturnScreen },
                 )
 
                 "factory_qr" -> FactoryResetQrScreen(
@@ -1599,14 +1609,17 @@ private fun ManulApp(
                     onCategory = {
                         categoryReturnScreen = "home"
                         selectedCategory = it
-                        screen = if (it.stage == "9") "stage_nine" else "category"
+                        screen = when (it.id) {
+                            "kiosk" -> "stage_nine"
+                            "protection" -> "quick_protection"
+                            "updates" -> "app_center"
+                            else -> "category"
+                        }
                     },
                     onSetup = { screen = "wizard" },
                     onFavorites = { screen = "favorites" },
                     onParentalControls = { screen = "parental_controls" },
-                    onDnsFiltering = { screen = "dns_filtering" },
                     onPreferences = { screen = "preferences" },
-                    onAppCenter = { screen = "app_center" },
                     onEmergency = { showEmergency = true },
                     onInfo = { showInfo = true },
                 )
@@ -1880,9 +1893,7 @@ private fun HomeScreen(
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
     onParentalControls: () -> Unit,
-    onDnsFiltering: () -> Unit,
     onPreferences: () -> Unit,
-    onAppCenter: () -> Unit,
     onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
@@ -1999,13 +2010,13 @@ private fun HomeScreen(
                                     CategoryCard(
                                         category,
                                         strings,
-                                        protectionCount = if (category.stage.startsWith("3")) {
+                                        protectionCount = if (category.id == "network") {
                                             strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
-                                        } else if (category.stage == "6, 7") {
+                                        } else if (category.id == "apps") {
                                             strings.protectionCount(activeAppProtectionCount, appInstallProtections.size)
-                                        } else if (category.stage == "4, 5") {
+                                        } else if (category.id == "system") {
                                             strings.protectionCount(activeSystemProtectionCount, systemProtections.size)
-                                        } else if (category.stage == "4") {
+                                        } else if (category.id == "communications") {
                                             strings.protectionCount(activeCommunicationProtectionCount, communicationProtections.size)
                                         } else {
                                             null
@@ -2036,26 +2047,10 @@ private fun HomeScreen(
                 onClick = onParentalControls,
             )
 
-            ManulCard(
-                title = if (strings === HebrewStrings) "סינון DNS" else "DNS filtering",
-                subtitle = if (strings === HebrewStrings) "סינון תכנים, כללי אפליקציות ויומן DNS חי." else
-                    "Content filters, per-app DNS rules, and a live DNS log.",
-                icon = "⌕",
-                onClick = onDnsFiltering,
-            )
-
-            ManulCard(
-                title = strings.appCenter,
-                subtitle = strings.appCenterSubtitle,
-                icon = "↓",
-                onClick = onAppCenter,
-            )
-
             ManulButton(
                 strings.emergency,
                 onClick = onEmergency,
                 modifier = Modifier.fillMaxWidth(),
-                color = ManulRose,
             )
             Text(
                 strings.stageOneNote,
@@ -2087,7 +2082,7 @@ private fun CategoryCard(
     ) {
         Column(
             Modifier.fillMaxSize().padding(14.dp),
-            verticalArrangement = if (category.stage == "10") Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
+            verticalArrangement = if (category.id == "schedules") Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
         ) {
             Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
             Column {
@@ -2124,6 +2119,7 @@ private fun CategoryOneScreen(
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
     onManageAllowlist: () -> Unit,
+    onDnsFiltering: () -> Unit,
 ) {
     PageShell(strings.categoryOneTitle, strings.back, onBack) {
         Text(strings.categoryOneDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2138,6 +2134,11 @@ private fun CategoryOneScreen(
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error)
         }
+        ManulButton(
+            if (hebrew) "סינון תוכן וכללי DNS" else "Content filtering and DNS rules",
+            onClick = onDnsFiltering,
+            modifier = Modifier.fillMaxWidth(),
+        )
         protections.forEach { protection ->
             val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
@@ -3550,18 +3551,15 @@ private fun ManulButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    color: Color? = null,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.controllerActivation(onClick).focusRing().focusable(),
         shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = color ?: MaterialTheme.colorScheme.primary,
-        ),
+        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
     ) {
-        Text(label)
+        Text(label, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -3806,7 +3804,6 @@ private fun LogsScreen(
                 strings.clearLogs,
                 onClick = onClear,
                 modifier = Modifier.weight(1f),
-                color = Color(0xFFB91C1C),
                 enabled = entries.isNotEmpty(),
             )
         }
@@ -4187,8 +4184,8 @@ private object EnglishStrings : UiStrings {
     override val emergencyTitle = "Emergency"
     override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
     override val openDialer = "Open system dialer"
-    override fun stageLabel(stage: String) = "Stage $stage"
-    override fun categoryStage(stage: String) = "Planned stages: $stage"
+    override fun stageLabel(stage: String) = "Category $stage"
+    override fun categoryStage(stage: String) = "Category $stage"
     override fun accountsFound(count: Int) = "$count Google account(s) detected"
 }
 
@@ -4345,7 +4342,7 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val emergencyTitle = "חירום"
     override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."
     override val openDialer = "פתיחת חייגן המערכת"
-    override fun stageLabel(stage: String) = "שלב $stage"
-    override fun categoryStage(stage: String) = "שלבים מתוכננים: $stage"
+    override fun stageLabel(stage: String) = "קטגוריה $stage"
+    override fun categoryStage(stage: String) = "קטגוריה $stage"
     override fun accountsFound(count: Int) = "זוהו $count חשבונות Google"
 }

@@ -1,5 +1,7 @@
 package com.manul.lock
 
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -13,6 +15,76 @@ class DnsFilterPolicyTest {
         assertTrue(DnsFilterPolicy.matchesDomain("example.com", "*.example.com"))
         assertFalse(DnsFilterPolicy.matchesDomain("notexample.com", "example.com"))
         assertEquals("example.com", DnsFilterPolicy.normalizeDomain(" *.Example.com. "))
+    }
+
+    @Test
+    fun essentialConnectivityDomainsBypassOnlyAdsAndTrackerLists() {
+        val ads = DnsFilterPolicy.categories.first { it.id == "ads_trackers" }
+        val malware = DnsFilterPolicy.categories.first { it.id == "phishing_malware" }
+        val rules = setOf("gstatic.com", "google.com", "googleapis.com", "googleusercontent.com")
+
+        listOf(
+            "connectivitycheck.gstatic.com",
+            "clients3.google.com",
+            "googleapis.com",
+            "storage.googleapis.com",
+            "lh3.googleusercontent.com",
+        ).forEach { domain ->
+            assertFalse(DnsFilterPolicy.categoryBlocksDomain(ads, domain, rules))
+            assertTrue(DnsFilterPolicy.categoryBlocksDomain(malware, domain, rules))
+        }
+        assertTrue(DnsFilterPolicy.categoryBlocksDomain(ads, "other.gstatic.com", rules))
+        assertTrue(DnsFilterPolicy.categoryBlocksDomain(ads, "notclients3.google.com", rules))
+    }
+
+    @Test
+    fun explicitBlacklistAndOtherCategoriesStillBlockEssentialDomains() {
+        val ads = DnsFilterPolicy.categories.first { it.id == "ads_trackers" }
+        val malware = DnsFilterPolicy.categories.first { it.id == "phishing_malware" }
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            ads.preferenceKey to true,
+            ads.listKey to setOf("googleapis.com"),
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        fun blocked() = DnsFilterPolicy.evaluate(preferences, emptyList(), "storage.googleapis.com", true).blocked
+
+        assertFalse(blocked())
+        values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("googleapis.com")
+        assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_BLACKLIST)
+        values[malware.preferenceKey] = true
+        values[malware.listKey] = setOf("googleapis.com")
+        assertTrue(blocked())
+    }
+
+    @Test
+    fun allSevenContentCategoriesAreOffByDefault() {
+        assertEquals(7, DnsFilterPolicy.categories.size)
+        val values = mapOf<String, Any>(DnsFilterPolicy.PREF_MASTER to true)
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        DnsFilterPolicy.categories.forEach { category ->
+            val domain = category.domains.first()
+            assertFalse(DnsFilterPolicy.evaluate(preferences, emptyList(), domain, true).blocked)
+        }
     }
 
     @Test

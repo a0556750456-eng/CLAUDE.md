@@ -75,6 +75,20 @@ internal object DnsFilterPolicy {
         Category("whatsapp_media", "מדיית WhatsApp", "WhatsApp media", setOf("mmg.whatsapp.net")),
     )
 
+    private val essentialConnectivityDomains = setOf(
+        "connectivitycheck.gstatic.com",
+        "clients3.google.com",
+        "googleapis.com",
+        "lh3.googleusercontent.com",
+    )
+
+    internal fun categoryBlocksDomain(category: Category, domain: String, rules: Set<String>): Boolean {
+        if (category.id == "ads_trackers" && essentialConnectivityDomains.any { matchesDomain(domain, it) }) {
+            return false
+        }
+        return rules.any { matchesDomain(domain, it) }
+    }
+
     fun appMode(preferences: android.content.SharedPreferences, packageName: String): DnsAppMode {
         val savedMode = preferences.getString(appModeKey(packageName), DnsAppMode.FILTERED.name)
         return DnsAppMode.entries.firstOrNull { it.name == savedMode } ?: DnsAppMode.FILTERED
@@ -131,7 +145,7 @@ internal object DnsFilterPolicy {
 
         val enabledCategories = categories.filter { preferences.getBoolean(it.preferenceKey, false) }
         if (enabledCategories.any { category ->
-                domainsForCategory(preferences, category).any { matchesDomain(normalized, it) }
+                categoryBlocksDomain(category, normalized, domainsForCategory(preferences, category))
             }
         ) {
             return DnsDecision(true, normalized, "חסום")

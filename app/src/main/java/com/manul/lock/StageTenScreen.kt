@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -37,7 +36,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,15 +69,19 @@ internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -
         onPrimary = Color(0xFF070A0F),
         primaryContainer = Color(0xFF075985),
         onPrimaryContainer = Color(0xFFF8FAFC),
-        secondaryContainer = Color(0xFF38BDF8),
-        onSecondaryContainer = Color(0xFF070A0F),
+        secondaryContainer = Color(0xFF141C2B),
+        onSecondaryContainer = Color(0xFFF8FAFC),
         background = Color(0xFF070A0F),
         onBackground = Color(0xFFF8FAFC),
         surface = Color(0xFF0E141F),
+        surfaceContainerLowest = Color(0xFF070A0F),
+        surfaceContainerLow = Color(0xFF0E141F),
+        surfaceContainer = Color(0xFF0E141F),
+        surfaceContainerHigh = Color(0xFF0E141F),
         surfaceContainerHighest = Color(0xFF0E141F),
-        surfaceVariant = Color(0xFF141C2B),
+        surfaceVariant = Color(0xFF0E141F),
         onSurface = Color(0xFFF8FAFC),
-        onSurfaceVariant = Color(0xFF94A3B8),
+        onSurfaceVariant = Color(0xFFCBD5E1),
         outline = Color(0xFF1E293B),
         outlineVariant = Color(0xFF1E293B),
     )

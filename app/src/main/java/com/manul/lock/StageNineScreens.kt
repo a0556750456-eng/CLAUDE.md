@@ -52,18 +52,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -137,6 +133,7 @@ internal fun StageNineScreen(
     controlsOnRight: Boolean,
     devicePolicyManager: DevicePolicyManager,
     adminComponent: android.content.ComponentName,
+    onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     initialPage: String = "overview",
     homeLauncher: Boolean = false,
@@ -451,20 +448,31 @@ internal fun StageNineScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ConsoleHud(
-                strings = strings,
-                page = page,
-                filter = filter,
-                onFilter = { filter = it },
-                onBack = {
-                    if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                    page = "overview"
-                },
-                onQuickSettings = { openControlShade = true },
-                onSearch = { page = "drawer" },
-                onWifi = { radioPanel = "wifi" },
-                onBluetooth = { radioPanel = "bluetooth" },
-            )
+            if (homeLauncher) {
+                ConsoleHud(
+                    strings = strings,
+                    page = page,
+                    filter = filter,
+                    onFilter = { filter = it },
+                    onBack = {
+                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                        page = "overview"
+                    },
+                    onQuickSettings = { openControlShade = true },
+                    onSearch = { page = "drawer" },
+                    onWifi = { radioPanel = "wifi" },
+                    onBluetooth = { radioPanel = "bluetooth" },
+                )
+            } else {
+                OutlinedButton(onClick = {
+                    if (page == "overview") {
+                        onBack()
+                    } else {
+                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                        page = "overview"
+                    }
+                }) { Text(strings.back) }
+            }
             when (page) {
                 "console", "drawer" -> {
                     if (page == "console") {
@@ -2081,7 +2089,6 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
     Button(
         onClick = exit,
         modifier = Modifier.fillMaxWidth().controllerActivation(exit).stageNineFocusRing().focusable(),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C), contentColor = Color.White),
     ) {
         Text(if (hebrew) "צא מקיוסק וחזור למסך הבית הרגיל" else "Exit kiosk and return to normal Home")
     }
