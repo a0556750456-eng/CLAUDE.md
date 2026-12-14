@@ -998,6 +998,8 @@ private fun ManulApp(
         darkColorScheme(
             primary = ManulBlue,
             secondary = ManulGreen,
+            tertiary = ManulAmber,
+            error = ManulRose,
             onPrimary = Color(0xFF04131E),
             background = DarkBackground,
             surface = DarkSurface,
@@ -1363,6 +1365,8 @@ private fun ManulApp(
                 "app_center" -> AppCenterScreen(
                     app = app,
                     preferences = preferences,
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
                     strings = strings,
                     hebrew = hebrew,
                     updateBusy = updateBusy,
@@ -1962,7 +1966,10 @@ private fun CategoryCard(
         shape = RoundedCornerShape(16.dp),
         border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
-        Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+        Column(
+            Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = if (category.stage == "10") Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
+        ) {
             Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
             Column {
                 Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
@@ -2405,6 +2412,8 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
 private fun AppCenterScreen(
     app: ManulApplication,
     preferences: SharedPreferences,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
     strings: UiStrings,
     hebrew: Boolean,
     updateBusy: Boolean,
@@ -2673,7 +2682,10 @@ private fun AppCenterScreen(
     val selfUpdateAvailable = selfUpdate != null
     val pendingUpdateCount = allUpdates.size
 
-    PageShell(strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding()) {
+    PageShell(
+        strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding(),
+        scrollable = selectedTab != 1 || showIgnoredApps,
+    ) {
         if (selectedTab == 0 && !showIgnoredApps) {
             OutlinedTextField(
                 value = searchText,
@@ -2751,36 +2763,15 @@ private fun AppCenterScreen(
                 }
             }
         } else if (selectedTab == 1) {
-            Card(
-                border = CardDefaults.outlinedCardBorder(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (hebrew) "ניהול אפליקציות" else "App management", style = MaterialTheme.typography.titleMedium)
-                    ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
-                    ManulButton(
-                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
-                        onClick = onAppRestrictions,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
-                    ManulButton(
-                        if (hebrew) "הגדרת מכשיר נוסף" else "Set up another device",
-                        onClick = onOpenProvisioner,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ManulButton(
-                        if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB",
-                        onClick = onOpenQuickProtection,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ManulButton(
-                        if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device",
-                        onClick = onOpenFactoryQr,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
+            AppCatalogScreen(
+                preferences = preferences,
+                devicePolicyManager = devicePolicyManager,
+                adminComponent = adminComponent,
+                hebrew = hebrew,
+                onBack = onBack,
+                modifier = Modifier.weight(1f),
+                embedded = true,
+            )
         } else {
             Card(
                 border = CardDefaults.outlinedCardBorder(),
@@ -3031,6 +3022,35 @@ private fun AppCenterScreen(
                     }
                 }
             }
+            Card(
+                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ManulButton(strings.manageApps, onClick = onManageApps, modifier = Modifier.fillMaxWidth())
+                    ManulButton(
+                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                        onClick = onAppRestrictions,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ManulButton(strings.netFreeButton, onClick = onManageNetFree, modifier = Modifier.fillMaxWidth())
+                    ManulButton(
+                        if (hebrew) "הגדרת מכשיר נוסף" else "Set up another device",
+                        onClick = onOpenProvisioner,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ManulButton(
+                        if (hebrew) "הפעלה מהירה ללא ADB" else "Quick setup without ADB",
+                        onClick = onOpenQuickProtection,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ManulButton(
+                        if (hebrew) "קוד QR למכשיר מאופס" else "QR for a reset device",
+                        onClick = onOpenFactoryQr,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 
@@ -3065,10 +3085,12 @@ private fun PageShell(
     backDescription: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp).focusGroup(),
+        (if (scrollable) modifier.fillMaxSize().verticalScroll(rememberScrollState()) else modifier.fillMaxSize())
+            .padding(18.dp).focusGroup(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

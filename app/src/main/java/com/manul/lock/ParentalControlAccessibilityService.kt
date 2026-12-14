@@ -68,6 +68,10 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private var globalDisableArchive = false
     private var globalForceStopClear = false
     private var globalOpenApp = false
+    private var settingsGuardEnabled = false
+    private var legacySettingsGuardEnabled = false
+    private var systemUiTreeGuardEnabled = false
+    private var enabledSections: Set<String> = emptySet()
 
     private val preferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshRules() }
@@ -85,7 +89,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         val sourcePackage = event.packageName?.toString() ?: return
         when (scope) {
             GuardScope.SETTINGS -> if (
-                sourcePackage !in settingsPackages + SYSTEM_UI_PACKAGE ||
+                !settingsGuardEnabled ||
+                (sourcePackage !in settingsPackages && sourcePackage != SYSTEM_UI_PACKAGE) ||
                 event.eventType !in settingsEventTypes
             ) return
             GuardScope.WHATSAPP -> if (
@@ -101,14 +106,14 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
                 event.eventType !in mediaEventTypes
             ) return
         }
+        if (scope == GuardScope.SETTINGS) {
+            guardSettingsEvent(event, sourcePackage)
+            return
+        }
         val root = rootInActiveWindow ?: return
         try {
             when (scope) {
-                GuardScope.SETTINGS -> if (sourcePackage == SYSTEM_UI_PACKAGE) {
-                    guardSystemUi(event, root)
-                } else {
-                    guardSettingsActions(event, root)
-                }
+                GuardScope.SETTINGS -> Unit
                 GuardScope.WHATSAPP -> guardWhatsApp(event, root)
                 GuardScope.MEDIA -> {
                     if (keywordGuardEnabled) guardKeywords(root)
@@ -157,6 +162,18 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         globalDisableArchive = preferences.getBoolean("disable_archive", false)
         globalForceStopClear = preferences.getBoolean("force_stop_clear", false)
         globalOpenApp = preferences.getBoolean("open_app", false)
+        enabledSections = settingsSections.mapNotNull { (id, _) ->
+            id.takeIf { preferences.getBoolean("guard_settings_$id", false) }
+        }.toSet()
+        legacySettingsGuardEnabled = settingsRulesByPackage.isNotEmpty() || globalDisableArchive ||
+            globalForceStopClear || globalOpenApp || preferences.getBoolean("guard_anti_tamper", false)
+        systemUiTreeGuardEnabled = listOf(
+            "mobile_data", "guard_quick_settings_edit", "guard_status_bar",
+            "guard_hardware_power", "guard_hardware_screenshot",
+        ).any { preferences.getBoolean(it, false) }
+        settingsGuardEnabled = enabledSections.isNotEmpty() || legacySettingsGuardEnabled ||
+            systemUiTreeGuardEnabled || listOf("nfc", "guard_reset_options", "guard_quick_settings_gear")
+                .any { preferences.getBoolean(it, false) }
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {
@@ -176,8 +193,164 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun guardSettingsEvent(event: AccessibilityEvent, sourcePackage: String) {
+        val prefs = preferences ?: return
+        val eventClass = event.className?.toString().orEmpty()
+        val classSection = if (sourcePackage == "com.android.settings") {
+            settingsActivitySections[eventClass.substringAfterLast('.').substringAfterLast('$')]
+        } else {
+            null
+        }
+        val searchActivity = sourcePackage == "com.android.settings" &&
+            eventClass.substringAfterLast('.').contains("SearchActivity", ignoreCase = true)
+        val nfcActivity = sourcePackage == "com.android.settings" &&
+            eventClass.substringAfterLast('.').contains("Nfc", ignoreCase = true) &&
+            prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35
+        if ((classSection != null && classSection in enabledSections) ||
+            ("search" in enabledSections && (sourcePackage == SETTINGS_INTELLIGENCE_PACKAGE || searchActivity)) ||
+            nfcActivity) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
+            return
+        }
+        if (sourcePackage == SETTINGS_INTELLIGENCE_PACKAGE) return
+        val clicked = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        if (sourcePackage == SYSTEM_UI_PACKAGE && !clicked && !systemUiTreeGuardEnabled) return
+        val source = event.source
+        val sourceLabels = source?.let(::nodeText).orEmpty()
+        val labels = buildList {
+            addAll(event.text.map(CharSequence::toString))
+            event.contentDescription?.let { add(it.toString()) }
+            source?.let { node ->
+                addAll(nodeText(node))
+                for (i in 0 until minOf(node.childCount, 12)) {
+                    node.getChild(i)?.let { child ->
+                        addAll(nodeText(child))
+                        child.recycle()
+                    }
+                }
+            }
+        }
+        val sourceId = source?.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase()
+        val sourceClass = source?.className?.toString().orEmpty()
+        val sourceEditable = source?.isEditable == true
+        source?.recycle()
+        if (sourcePackage == SYSTEM_UI_PACKAGE) {
+            val gear = shouldBlockSettingsGear(
+                enabled = prefs.getBoolean("guard_quick_settings_gear", false),
+                clicked = clicked,
+                sourceId = sourceId,
+                sourceClass = sourceClass,
+                sourceLabels = sourceLabels,
+            )
+            if (gear) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                showBlockOverlay("הפעולה חסומה לפי הגדרות מנעול", "This action is blocked by Manul.")
+                return
+            }
+            if (clicked && prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35 &&
+                labels.any(::isNfcControlLabel)) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                showBlockOverlay("הפעולה חסומה לפי הגדרות מנעול", "This action is blocked by Manul.")
+                return
+            }
+            if (systemUiTreeGuardEnabled) {
+                val root = rootInActiveWindow ?: return
+                try {
+                    if (root.packageName?.toString() == sourcePackage) guardSystemUi(event, root)
+                } finally {
+                    root.recycle()
+                }
+            }
+            return
+        }
+
+        val searchEnabled = "search" in enabledSections
+        val searchNode = sourceId.contains("search") || labels.any { label ->
+            settingsSections.first().second.any { label.matchesControlLabel(it) }
+        }
+        val searchEntered = shouldBlockSettingsSearch(
+            enabled = searchEnabled,
+            intelligencePackage = sourcePackage == SETTINGS_INTELLIGENCE_PACKAGE,
+            searchActivity = searchActivity,
+            clicked = clicked,
+            focused = event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            searchNode = searchNode,
+            editable = sourceEditable || sourceClass.endsWith("EditText") || sourceClass.endsWith("SearchView"),
+        )
+        if (searchEntered) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
+            return
+        }
+        val sectionClicked = sourcePackage == "com.android.settings" && clicked && settingsSections.any { (id, names) ->
+            id != "search" && id in enabledSections &&
+                labels.any { label -> matchesSettingsSection(label, names) }
+        }
+        val resetClicked = clicked && prefs.getBoolean("guard_reset_options", false) &&
+            labels.any { label -> resetLabels.any { label.matchesControlLabel(it) } }
+        val nfcClicked = clicked && prefs.getBoolean("nfc", false) &&
+            android.os.Build.VERSION.SDK_INT < 35 && labels.any(::isNfcControlLabel)
+        if (sectionClicked || resetClicked || nfcClicked) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
+            return
+        }
+
+        val needsTitle = sourcePackage == "com.android.settings" &&
+            (enabledSections.any { it != "search" } || prefs.getBoolean("guard_reset_options", false) ||
+                (prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35))
+        val needsRoot = needsTitle || legacySettingsGuardEnabled || prefs.getBoolean("mobile_data", false)
+        if (!needsRoot) return
+        val root = rootInActiveWindow ?: return
+        try {
+            if (root.packageName?.toString() != sourcePackage) return
+            if (needsTitle) {
+                val title = findToolbarTitle(root)
+                val blockedTitle = title != null && (
+                    settingsSections.any { (id, names) ->
+                        id != "search" && id in enabledSections && matchesSettingsSection(title, names)
+                    } || (prefs.getBoolean("guard_reset_options", false) &&
+                        resetLabels.any { title.matchesControlLabel(it) }) ||
+                        (prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35 &&
+                            isNfcControlLabel(title))
+                    )
+                if (blockedTitle) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
+                    return
+                }
+            }
+            enforceVisibleMobileDataSwitch(event, root)
+            if (legacySettingsGuardEnabled) guardSettingsActions(event, root)
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun findToolbarTitle(
+        node: AccessibilityNodeInfo,
+        depth: Int = 0,
+        inToolbar: Boolean = false,
+        remaining: IntArray = intArrayOf(100),
+    ): String? {
+        if (depth > 5 || node.isScrollable || remaining[0]-- <= 0) return null
+        val id = node.viewIdResourceName.orEmpty().substringAfterLast('/')
+        val toolbar = inToolbar || id in setOf("action_bar", "toolbar", "action_bar_container") ||
+            node.className?.toString()?.endsWith("Toolbar") == true
+        if (toolbar && (id == "action_bar_title" || id == "title" ||
+                node.className?.toString()?.endsWith("TextView") == true)) {
+            node.text?.toString()?.takeIf(String::isNotBlank)?.let { return it }
+        }
+        for (i in 0 until minOf(node.childCount, 20)) {
+            val child = node.getChild(i) ?: continue
+            val title = try { findToolbarTitle(child, depth + 1, toolbar, remaining) } finally { child.recycle() }
+            if (title != null) return title
+        }
+        return null
+    }
+
     private fun guardSettingsActions(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
-        enforceVisibleMobileDataSwitch(event, root)
         val screenText = collectText(root).joinToString(" ").normalizeControlText()
         val viewIds = collectViewIds(root)
         val source = event.source
@@ -207,35 +380,6 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
                 showBlockOverlay("הגדרות מנעול מוגנות", "Manul settings are protected.")
                 return
             }
-        }
-
-        val headerText = collectText(root).take(5).joinToString(" ").normalizeControlText()
-        val nfcGuardEnabled = preferences?.getBoolean("nfc", false) == true &&
-            android.os.Build.VERSION.SDK_INT < 35
-        val nfcSettings = event.className?.toString()?.contains("nfc", ignoreCase = true) == true ||
-            listOf("nfc", "near field communication").any { headerText == it.normalizeControlText() }
-        val nfcClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-            clickedLabels.any(::isNfcControlLabel)
-        if (nfcGuardEnabled && (nfcSettings || nfcClick)) {
-            if (!isRecentBlock("settings:nfc")) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                showBlockOverlay("הגדרות NFC חסומות כמיטב יכולת הנגישות", "NFC settings are blocked on a best-effort basis.")
-            }
-            return
-        }
-        if (isBlockedSettingsSection(event, headerText, clickedText)) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            showBlockOverlay("המסך חסום לפי הגדרות מנעול", "This Settings screen is blocked.")
-            return
-        }
-
-        if (
-            preferences?.getBoolean("guard_reset_options", false) == true &&
-            matchesAny(combinedText, resetLabels)
-        ) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            showBlockOverlay("אפשרויות האיפוס חסומות", "Reset options are blocked.")
-            return
         }
 
         val actionFromClick = settingsActionLabels.firstOrNull { (id, labels) ->
@@ -427,13 +571,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         val text = (collectText(root) + eventLabels).joinToString(" ").normalizeControlText()
         val prefs = preferences ?: return
         val blocked = when {
-            prefs.getBoolean("nfc", false) && android.os.Build.VERSION.SDK_INT < 35 &&
-                event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-                eventLabels.any(::isNfcControlLabel) -> true
             prefs.getBoolean("guard_quick_settings_edit", false) &&
                 matchesAny(text, quickSettingsEditLabels) -> true
-            prefs.getBoolean("guard_quick_settings_gear", false) &&
-                matchesAny(text, quickSettingsGearLabels) -> true
             prefs.getBoolean("guard_status_bar", false) &&
                 matchesAny(text, shadeLabels) -> true
             prefs.getBoolean("guard_hardware_power", false) &&
@@ -501,22 +640,6 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         if (!matched || isRecentBlock("keyword")) return
         if (!cleared) performGlobalAction(GLOBAL_ACTION_BACK)
         showBlockOverlay("התוכן חסום לפי מילת מפתח", "This content is blocked by a keyword rule.")
-    }
-
-    private fun isBlockedSettingsSection(
-        event: AccessibilityEvent,
-        headerText: String,
-        clickedText: String,
-    ): Boolean {
-        val prefs = preferences ?: return false
-        return settingsSections.any { section ->
-            prefs.getBoolean("guard_settings_${section.first}", false) &&
-                if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-                    matchesAny(clickedText, section.second)
-                } else {
-                    matchesAny(headerText, section.second)
-                }
-        }
     }
 
     private fun matchesAny(text: String, labels: List<String>): Boolean {
@@ -693,10 +816,12 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     private companion object {
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+        const val SETTINGS_INTELLIGENCE_PACKAGE = "com.android.settings.intelligence"
         const val BLOCK_DEBOUNCE_MS = 1_500L
         const val OVERLAY_DURATION_MS = 2_000L
         val settingsPackages = setOf(
             "com.android.settings",
+            SETTINGS_INTELLIGENCE_PACKAGE,
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
         )
@@ -705,6 +830,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
         )
         val contentEventTypes = setOf(
             AccessibilityEvent.TYPE_VIEW_CLICKED,
@@ -719,7 +845,17 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_CLICKED,
         )
         val quickSettingsEditLabels = listOf("edit tiles", "edit", "עריכת אריחים", "עריכה")
-        val quickSettingsGearLabels = listOf("settings", "הגדרות")
+        val settingsActivitySections = mapOf(
+            "NetworkDashboardActivity" to "network", "ConnectedDeviceDashboardActivity" to "connected",
+            "AppDashboardActivity" to "apps", "NotificationStationActivity" to "notifications",
+            "PowerUsageSummaryActivity" to "battery", "StorageDashboardActivity" to "storage",
+            "SoundSettingsActivity" to "sound", "DisplaySettingsActivity" to "display",
+            "WallpaperSettingsActivity" to "wallpaper", "AccessibilitySettingsActivity" to "accessibility",
+            "SecuritySettingsActivity" to "security", "LocationSettingsActivity" to "location",
+            "SafetyCenterActivity" to "emergency", "AccountDashboardActivity" to "accounts",
+            "DigitalWellbeingActivity" to "wellbeing", "GoogleSettingsActivity" to "google",
+            "SystemDashboardActivity" to "system", "DeviceInfoSettingsActivity" to "about",
+        )
         val shadeLabels = listOf("internet", "bluetooth", "do not disturb", "אינטרנט", "בלוטות")
         val powerMenuLabels = listOf("power menu", "power off", "restart", "כיבוי", "הפעלה מחדש")
         val screenshotLabels = listOf("screenshot", "screen captured", "צילום מסך")

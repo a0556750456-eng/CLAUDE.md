@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.manul.lock
 
 import android.app.Activity
@@ -25,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +88,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -131,6 +135,7 @@ internal fun StageNineScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     var page by remember { mutableStateOf("overview") }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
     var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
@@ -186,8 +191,8 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(activity, page, selectedPackage, multiApps, preferences) {
-        val lifecycle = activity?.lifecycle ?: return@DisposableEffect onDispose { }
+    DisposableEffect(lifecycleOwner, page, selectedPackage, multiApps, preferences) {
+        val lifecycle = lifecycleOwner.lifecycle
         var externalAppWasOpened = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -334,7 +339,7 @@ internal fun StageNineScreen(
             .pointerInput(preferences, page) {
                 var taps = 0
                 var lastTap = 0L
-                androidx.compose.foundation.gestures.detectTapGestures { point ->
+                detectTapGestures { point ->
                     val inTopCorner = point.y < size.height * 0.09f &&
                         (point.x < size.width * 0.12f || point.x > size.width * 0.88f)
                     if (inTopCorner && preferences.getBoolean(TRIPLE_TAP_SHADE, false)) {
@@ -429,7 +434,7 @@ internal fun StageNineScreen(
                         OutlinedTextField(
                             value = tileQuery,
                             onValueChange = { tileQuery = it },
-                            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
                             label = { Text(strings.searchApps) },
                             singleLine = true,
                         )
@@ -514,7 +519,7 @@ internal fun StageNineScreen(
                             ).forEach { (label, action) ->
                                 OutlinedButton(
                                     onClick = action,
-                                    modifier = Modifier.controllerActivation(action).focusRing().focusable(),
+                                    modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable(),
                                 ) {
                                     Text(label, maxLines = 1)
                                 }
@@ -680,7 +685,7 @@ internal fun StageNineScreen(
                                                 selectedPackage = app.packageName
                                                 preferences.edit().putString(SELECTED_APP, app.packageName).apply()
                                                 launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
-                                            }.focusRing().focusable(),
+                                            }.stageNineFocusRing().focusable(),
                                     ) { Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                                 }
                                 repeat((if (multiGrid) multiColumns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
@@ -701,7 +706,7 @@ internal fun StageNineScreen(
                                         .controllerActivation {
                                             selectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
-                                        }.focusRing().focusable(),
+                                        }.stageNineFocusRing().focusable(),
                                 ) { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
@@ -715,7 +720,7 @@ internal fun StageNineScreen(
                                     .controllerActivation {
                                         websiteUrl = url
                                         openWebsite = true
-                                    }.focusRing().focusable(),
+                                    }.stageNineFocusRing().focusable(),
                             ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                         if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles)
@@ -810,7 +815,7 @@ internal fun StageNineScreen(
                                         onClick = {
                                             if (consoleEnabled) page = "console" else error = strings.enableConsoleFirst
                                         },
-                                        modifier = Modifier.focusRing().focusable(),
+                                        modifier = Modifier.stageNineFocusRing().focusable(),
                                     ) { Text(strings.launch) }
                                 }
                             }
@@ -829,7 +834,7 @@ internal fun StageNineScreen(
                             ).forEach { (label, action) ->
                                 OutlinedButton(
                                     onClick = action,
-                                    modifier = Modifier.fillMaxWidth().weight(1f).focusRing().focusable(),
+                                    modifier = Modifier.fillMaxWidth().weight(1f).stageNineFocusRing().focusable(),
                                     shape = RoundedCornerShape(14.dp),
                                 ) { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                             }
@@ -1084,31 +1089,31 @@ private fun ConsoleHud(
         tabs.forEachIndexed { index, label ->
             TextButton(
                 onClick = { onFilter(index) },
-                modifier = Modifier.controllerActivation { onFilter(index) }.focusRing().focusable(),
+                modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
             ) {
                 Text(if (filter == index) "• $label" else label)
             }
         }
-        TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).focusRing().focusable()) {
+        TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
             Text(strings.searchApps)
         }
         TextButton(
             onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
             modifier = Modifier.controllerActivation {
                 openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
-            }.focusRing().focusable(),
+            }.stageNineFocusRing().focusable(),
         ) { Text(strings.deviceSettings) }
         TextButton(
             onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
             modifier = Modifier.controllerActivation {
                 openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
-            }.focusRing().focusable(),
+            }.stageNineFocusRing().focusable(),
         ) { Text(strings.linkedAccount) }
         TextButton(
             onClick = { openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
             modifier = Modifier.controllerActivation {
                 openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings)
-            }.focusRing().focusable(),
+            }.stageNineFocusRing().focusable(),
         ) { Text(strings.bluetooth) }
         TextButton(
             onClick = {
@@ -1116,7 +1121,7 @@ private fun ConsoleHud(
                     phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
                 }
             },
-            modifier = Modifier.focusRing().focusable(),
+            modifier = Modifier.stageNineFocusRing().focusable(),
         ) {
             Text(
                 "$clock · $statusLabel · " +
@@ -1132,10 +1137,10 @@ private fun ConsoleHud(
         }
         TextButton(
             onClick = onQuickSettings,
-            modifier = Modifier.controllerActivation(onQuickSettings).focusRing().focusable(),
+            modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
         ) { Text("⚙") }
         if (page != "overview") {
-            TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).focusRing().focusable()) {
+            TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
                 Text(strings.back)
             }
         }
@@ -1284,7 +1289,7 @@ private fun ConsoleLauncherLayout(
                         onClick = { featured?.let(onLaunch) },
                         enabled = featured != null,
                         modifier = Modifier.controllerActivation { featured?.let(onLaunch) }
-                            .focusRing().focusable(),
+                            .stageNineFocusRing().focusable(),
                     ) { Text(strings.launch) }
                 }
             }
@@ -1318,7 +1323,7 @@ private fun ConsoleLauncherLayout(
                                     true
                                 } else false
                             }
-                            .focusRing().focusable(),
+                            .stageNineFocusRing().focusable(),
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1411,7 +1416,7 @@ private fun SingleKioskPanel(
             items(apps.take(30), key = { it.packageName }) { app ->
                 OutlinedButton(
                     onClick = { onSelectApp(app.packageName) },
-                    modifier = Modifier.controllerActivation { onSelectApp(app.packageName) }.focusRing().focusable(),
+                    modifier = Modifier.controllerActivation { onSelectApp(app.packageName) }.stageNineFocusRing().focusable(),
                 ) {
                     Text(
                         if (app.packageName == selectedPackage) "✓ ${app.label}" else app.label,
@@ -1420,24 +1425,24 @@ private fun SingleKioskPanel(
                 }
             }
         }
-        Button(onClick = onStartApp, modifier = Modifier.controllerActivation(onStartApp).focusRing().focusable()) {
+        Button(onClick = onStartApp, modifier = Modifier.controllerActivation(onStartApp).stageNineFocusRing().focusable()) {
             Text(strings.startKiosk)
         }
         OutlinedButton(
             onClick = onEndLockTask,
-            modifier = Modifier.controllerActivation(onEndLockTask).focusRing().focusable(),
+            modifier = Modifier.controllerActivation(onEndLockTask).stageNineFocusRing().focusable(),
         ) { Text(strings.stopKiosk) }
         OutlinedTextField(
             value = websiteUrl,
             onValueChange = onWebsiteUrl,
-            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
             label = { Text(strings.lockedUrl) },
             singleLine = true,
         )
         Text(strings.webTileDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(
             onClick = onStartWebsite,
-            modifier = Modifier.controllerActivation(onStartWebsite).focusRing().focusable(),
+            modifier = Modifier.controllerActivation(onStartWebsite).stageNineFocusRing().focusable(),
         ) { Text(strings.openLockedSite) }
     }
 }
@@ -1481,21 +1486,21 @@ private fun MultiKioskPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
-                modifier = Modifier.controllerActivation { onGrid(true) }.focusRing().focusable(),
+                modifier = Modifier.controllerActivation { onGrid(true) }.stageNineFocusRing().focusable(),
             ) { Text(strings.grid) }
             OutlinedButton(
                 onClick = { onGrid(false) },
-                modifier = Modifier.controllerActivation { onGrid(false) }.focusRing().focusable(),
+                modifier = Modifier.controllerActivation { onGrid(false) }.stageNineFocusRing().focusable(),
             ) { Text(strings.list) }
             if (grid) {
                 OutlinedButton(
                     onClick = { onColumns(columns - 1) },
-                    modifier = Modifier.controllerActivation { onColumns(columns - 1) }.focusRing().focusable(),
+                    modifier = Modifier.controllerActivation { onColumns(columns - 1) }.stageNineFocusRing().focusable(),
                 ) { Text("−") }
                 Text("$columns")
                 OutlinedButton(
                     onClick = { onColumns(columns + 1) },
-                    modifier = Modifier.controllerActivation { onColumns(columns + 1) }.focusRing().focusable(),
+                    modifier = Modifier.controllerActivation { onColumns(columns + 1) }.stageNineFocusRing().focusable(),
                 ) { Text("+") }
             }
         }
@@ -1525,7 +1530,7 @@ private fun MultiKioskPanel(
             OutlinedTextField(
                 newFolder,
                 onNewFolder,
-                modifier = Modifier.weight(1f).focusRing().focusable(),
+                modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
                 label = { Text(strings.folderName) },
                 singleLine = true,
             )
@@ -1545,7 +1550,7 @@ private fun MultiKioskPanel(
                             onFolders(folders + (name to emptySet()))
                             onNewFolder("")
                         }
-                    }.focusRing().focusable(),
+                    }.stageNineFocusRing().focusable(),
             ) { Text(strings.createFolder) }
         }
         folders.toSortedMap().forEach { (folderName, members) ->
@@ -1553,7 +1558,7 @@ private fun MultiKioskPanel(
                 Text(folderName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 TextButton(
                     onClick = { onFolders(folders - folderName) },
-                    modifier = Modifier.controllerActivation { onFolders(folders - folderName) }.focusRing().focusable(),
+                    modifier = Modifier.controllerActivation { onFolders(folders - folderName) }.stageNineFocusRing().focusable(),
                 ) { Text(strings.remove) }
             }
             apps.filter { it.packageName in selectedApps }.forEach { app ->
@@ -1574,14 +1579,14 @@ private fun MultiKioskPanel(
             OutlinedTextField(
                 newSite,
                 onNewSite,
-                modifier = Modifier.weight(1f).focusRing().focusable(),
+                modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
                 label = { Text(strings.website) },
                 singleLine = true,
             )
             Button(
                 onClick = onAddSite,
                 modifier = Modifier.align(Alignment.CenterVertically)
-                    .controllerActivation(onAddSite).focusRing().focusable(),
+                    .controllerActivation(onAddSite).stageNineFocusRing().focusable(),
             ) {
                 Text(strings.addSite)
             }
@@ -1590,11 +1595,11 @@ private fun MultiKioskPanel(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { onOpenWebsite(url) },
-                    modifier = Modifier.weight(1f).focusRing().focusable(),
+                    modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
                 ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 TextButton(
                     onClick = { onWebTiles(webTiles - url) },
-                    modifier = Modifier.controllerActivation { onWebTiles(webTiles - url) }.focusRing().focusable(),
+                    modifier = Modifier.controllerActivation { onWebTiles(webTiles - url) }.stageNineFocusRing().focusable(),
                 ) {
                     Text(strings.remove)
                 }
@@ -1602,7 +1607,7 @@ private fun MultiKioskPanel(
         }
         Button(
             onClick = onOpenKiosk,
-            modifier = Modifier.controllerActivation(onOpenKiosk).focusRing().focusable(),
+            modifier = Modifier.controllerActivation(onOpenKiosk).stageNineFocusRing().focusable(),
         ) {
             Text(strings.openMultiKiosk)
         }
@@ -1619,7 +1624,7 @@ private fun MultiAppChoice(
 ) {
     Row(
         modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }
-            .controllerActivation { onCheckedChange(!checked) }.focusRing().focusable().padding(vertical = 3.dp),
+            .controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1627,13 +1632,13 @@ private fun MultiAppChoice(
             Checkbox(
                 checked,
                 onCheckedChange,
-                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
             )
         } else {
             Switch(
                 checked,
                 onCheckedChange,
-                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+                modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
             )
         }
         Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -1858,7 +1863,7 @@ private fun KioskSettingsPanel(
                 modifier = Modifier.controllerActivation {
                     preferences.edit().putBoolean(SYMBOL_STYLE, false).apply()
                     onFeatureChanged()
-                }.focusRing().focusable(),
+                }.stageNineFocusRing().focusable(),
             ) { Text("A/B/X/Y") }
             TextButton(
                 onClick = {
@@ -1868,7 +1873,7 @@ private fun KioskSettingsPanel(
                 modifier = Modifier.controllerActivation {
                     preferences.edit().putBoolean(SYMBOL_STYLE, true).apply()
                     onFeatureChanged()
-                }.focusRing().focusable(),
+                }.stageNineFocusRing().focusable(),
             ) { Text("✕/○/□/△") }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1886,7 +1891,7 @@ private fun KioskSettingsPanel(
                     modifier = Modifier.controllerActivation {
                         preferences.edit().putInt(CONSOLE_LAUNCH_BUTTON, keyCode).apply()
                         onFeatureChanged()
-                    }.focusRing().focusable(),
+                    }.stageNineFocusRing().focusable(),
                 ) { Text(if (launchButton == keyCode) "✓ $label" else label) }
             }
         }
@@ -1925,7 +1930,7 @@ private fun KioskSettingsPanel(
                 )
             },
             valueRange = 0f..100f,
-            modifier = Modifier.focusRing().focusable(),
+            modifier = Modifier.stageNineFocusRing().focusable(),
         )
         Text(strings.wallpaperLabel)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1937,14 +1942,14 @@ private fun KioskSettingsPanel(
                             else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                         .clickable { onWallpaper(index) }
                         .controllerActivation { onWallpaper(index) }
-                        .focusRing().focusable(),
+                        .stageNineFocusRing().focusable(),
                     contentAlignment = Alignment.Center,
                 ) { Text("${index + 1}", color = Color.White) }
             }
         }
         OutlinedButton(
             onClick = { imagePicker.launch(arrayOf("image/*")) },
-            modifier = Modifier.controllerActivation { imagePicker.launch(arrayOf("image/*")) }.focusRing().focusable(),
+            modifier = Modifier.controllerActivation { imagePicker.launch(arrayOf("image/*")) }.stageNineFocusRing().focusable(),
         ) { Text(strings.chooseWallpaper) }
         customWallpaperUri?.let { Text(strings.customWallpaperSelected, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Button(
@@ -1961,7 +1966,7 @@ private fun KioskSettingsPanel(
                 } catch (failure: IllegalStateException) {
                     onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
                 }
-            }.focusRing().focusable(),
+            }.stageNineFocusRing().focusable(),
         ) { Text(strings.startLockTask) }
     }
 }
@@ -1976,13 +1981,13 @@ private fun StageNineToggleControl(
         Checkbox(
             checked,
             onCheckedChange,
-            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
         )
     } else {
         Switch(
             checked,
             onCheckedChange,
-            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.focusRing().focusable(),
+            modifier = Modifier.controllerActivation { onCheckedChange(!checked) }.stageNineFocusRing().focusable(),
         )
     }
 }
@@ -2004,7 +2009,7 @@ private fun KioskToggle(
             checked = !checked
             preferences.edit().putBoolean(key, checked).apply()
             onChanged()
-        }.focusRing().focusable().padding(vertical = 8.dp),
+        }.stageNineFocusRing().focusable().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -2020,9 +2025,9 @@ private fun KioskToggle(
                 onChanged()
             }
         if (checkboxMode) {
-            Checkbox(checked, onChange, modifier = Modifier.focusRing().focusable())
+            Checkbox(checked, onChange, modifier = Modifier.stageNineFocusRing().focusable())
         } else {
-            Switch(checked, onChange, modifier = Modifier.focusRing().focusable())
+            Switch(checked, onChange, modifier = Modifier.stageNineFocusRing().focusable())
         }
         if (!controlsOnRight) {
             Column(Modifier.weight(1f)) {
@@ -2073,25 +2078,25 @@ private fun ControlShade(
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Button(
                     onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).focusRing().focusable(),
+                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
                 ) {
                     Text(strings.manulSettings)
                 }
                 OutlinedButton(
                     onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).focusRing().focusable(),
+                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
                 if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
-                        modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).focusRing().focusable(),
+                        modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
                 if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
                     OutlinedButton(
                         onClick = {},
                         enabled = false,
-                        modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                        modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
                     ) { Text(strings.ramCleanerUnavailable) }
                 }
                 listOf(
@@ -2112,7 +2117,7 @@ private fun ControlShade(
                         modifier = Modifier.fillMaxWidth()
                             .controllerActivation {
                                 openSystemSettings(context, Intent(action), strings)
-                            }.focusRing().focusable(),
+                            }.stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
                 if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
@@ -2128,7 +2133,7 @@ private fun ControlShade(
                             )
                         },
                         valueRange = 0f..100f,
-                        modifier = Modifier.focusRing().focusable(),
+                        modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
                 if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
@@ -2145,7 +2150,7 @@ private fun ControlShade(
                                     strings,
                                 )
                             },
-                            modifier = Modifier.fillMaxWidth().focusRing().focusable(),
+                            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
                         ) { Text(strings.grantBrightnessAccess) }
                     }
                     Slider(
@@ -2177,7 +2182,7 @@ private fun ControlShade(
                         },
                         enabled = Settings.System.canWrite(context),
                         valueRange = 0f..100f,
-                        modifier = Modifier.focusRing().focusable(),
+                        modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
                 Text(strings.flashlightDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2214,7 +2219,7 @@ private fun LockedWebTile(url: String, hebrew: Boolean, onBack: () -> Unit) {
             }
             TextButton(
                 onClick = onBack,
-                modifier = Modifier.controllerActivation(onBack).focusRing().focusable(),
+                modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable(),
             ) { Text("⚙ ${strings.exitKiosk}") }
         }
         AndroidView(
@@ -2434,7 +2439,7 @@ private fun wallpaperBrush(index: Int): Brush = Brush.verticalGradient(
 )
 
 @Composable
-private fun Modifier.focusRing(): Modifier = composed {
+private fun Modifier.stageNineFocusRing(): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val bringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()

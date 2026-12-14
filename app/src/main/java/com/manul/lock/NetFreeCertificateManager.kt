@@ -24,6 +24,7 @@ data class NetFreeCertificate(
 object NetFreeCertificateManager {
     private const val CERTIFICATE_URL = "https://netfree.link/netfree-ca.crt"
     private const val HTTP_CERTIFICATE_URL = "http://netfree.link/netfree-ca.crt"
+    private const val INTERNAL_CERTIFICATE_URL = "http://api.internal.netfree.link/ca/netfree-ca.crt"
     private const val STATUS_URL = "http://netfree.link/"
     private const val MAX_CERTIFICATE_BYTES = 1024L * 1024L
 
@@ -67,18 +68,19 @@ object NetFreeCertificateManager {
         return false
     }
 
-    fun downloadCertificate(useHttp: Boolean = false): NetFreeCertificate {
-        if (useHttp) return downloadCertificateFrom(HTTP_CERTIFICATE_URL)
-        return try {
-            downloadCertificateFrom(CERTIFICATE_URL)
-        } catch (httpsError: IOException) {
+    fun downloadCertificate(): NetFreeCertificate {
+        val urls = listOf(HTTP_CERTIFICATE_URL, INTERNAL_CERTIFICATE_URL, CERTIFICATE_URL)
+        val failures = mutableListOf<IOException>()
+        for (url in urls) {
             try {
-                downloadCertificateFrom(HTTP_CERTIFICATE_URL)
-            } catch (httpError: IOException) {
-                httpError.addSuppressed(httpsError)
-                throw httpError
+                return downloadCertificateFrom(url)
+            } catch (error: IOException) {
+                failures.add(error)
             }
         }
+        val error = IOException("Could not download a valid NetFree certificate from any endpoint")
+        failures.forEach(error::addSuppressed)
+        throw error
     }
 
     private fun requestStatus(initialUrl: String): Int {
@@ -119,7 +121,11 @@ object NetFreeCertificateManager {
             } catch (error: Exception) {
                 throw IOException("NetFree did not return a valid X.509 certificate", error)
             }
-            certificate.checkValidity()
+            try {
+                certificate.checkValidity()
+            } catch (error: java.security.cert.CertificateException) {
+                throw IOException("NetFree certificate is not valid", error)
+            }
             val subject = certificate.subjectX500Principal.name
             if (!subject.contains("netfree", ignoreCase = true)) {
                 throw IOException("The downloaded certificate subject is not a NetFree CA")

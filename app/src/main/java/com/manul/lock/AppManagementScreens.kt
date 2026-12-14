@@ -83,13 +83,15 @@ fun AppCatalogScreen(
     adminComponent: ComponentName,
     hebrew: Boolean,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf<List<ManagedApp>>(emptyList()) }
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(AppFilter.LAUNCHER) }
+    var filter by remember { mutableStateOf(if (embedded) AppFilter.ALL else AppFilter.LAUNCHER) }
     var selectedApp by remember { mutableStateOf<ManagedApp?>(null) }
     var showOwnerWarning by remember { mutableStateOf(false) }
     var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -208,110 +210,112 @@ fun AppCatalogScreen(
     val disabledCount = apps.count { it.disabled || it.suspended == true }
     val visibleCount = apps.count { !it.hidden }
     LazyColumn(
-        Modifier.fillMaxSize().padding(18.dp),
+        modifier.fillMaxSize().padding(if (embedded) 0.dp else 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(onClick = onBack) { Text(strings.back) }
-                    Text(strings.title, style = MaterialTheme.typography.titleLarge)
-                }
-                Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(if (owner) strings.adminActive else strings.adminInactive, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                        Text(strings.adminInfo, style = MaterialTheme.typography.bodySmall)
+                if (!embedded) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(onClick = onBack) { Text(strings.back) }
+                        Text(strings.title, style = MaterialTheme.typography.titleLarge)
                     }
-                }
-                Button(
-                    onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*")) },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (busy) strings.installing else strings.installApk) }
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            if (hebrew) "חסימה והסרה" else "Blocking and removal",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            if (hebrew) {
-                                "חסומות להסרה: $blockedCount · מוסתרות: $hiddenCount · מושבתות: $disabledCount · גלויות: $visibleCount"
-                            } else {
-                                "Uninstall blocked: $blockedCount · Hidden: $hiddenCount · Disabled: $disabledCount · Visible: $visibleCount"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(if (owner) strings.adminActive else strings.adminInactive, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            Text(strings.adminInfo, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                }
-                HorizontalAppSwitch(
-                    label = if (hebrew) "השבתה אוטומטית של אפליקציות מותקנות חדשות" else "Auto-disable newly installed apps",
-                    checked = autoDisableNewApps,
-                    enabled = !busy,
-                    onCheckedChange = { checked ->
-                        autoDisableNewApps = checked
-                        preferences.edit().putBoolean("auto_disable_new_apps", checked).apply()
-                    },
-                )
-                HorizontalAppSwitch(
-                    label = if (hebrew) "התראות על עדכוני אפליקציות" else "App update notifications",
-                    checked = updateNotifications,
-                    enabled = !busy,
-                    onCheckedChange = { checked ->
-                        updateNotifications = checked
-                        preferences.edit().putBoolean("app_update_notifications", checked).apply()
-                    },
-                )
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
-                        HorizontalAppSwitch(
-                            label = if (hebrew) "השבתת החנות בלבד" else "Disable Play Store",
-                            checked = playStoreDisabled,
-                            enabled = !busy,
-                            onCheckedChange = { checked ->
-                                if (!owner) showOwnerWarning = true
-                                else {
-                                    val result = runCatching {
-                                        devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", false)
-                                        context.packageManager.setApplicationEnabledSetting(
-                                            "com.android.vending",
-                                            if (checked) AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                            else AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                                            0,
-                                        )
+                    Button(
+                        onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*")) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (busy) strings.installing else strings.installApk) }
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                if (hebrew) "חסימה והסרה" else "Blocking and removal",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                if (hebrew) {
+                                    "חסומות להסרה: $blockedCount · מוסתרות: $hiddenCount · מושבתות: $disabledCount · גלויות: $visibleCount"
+                                } else {
+                                    "Uninstall blocked: $blockedCount · Hidden: $hiddenCount · Disabled: $disabledCount · Visible: $visibleCount"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    HorizontalAppSwitch(
+                        label = if (hebrew) "השבתה אוטומטית של אפליקציות מותקנות חדשות" else "Auto-disable newly installed apps",
+                        checked = autoDisableNewApps,
+                        enabled = !busy,
+                        onCheckedChange = { checked ->
+                            autoDisableNewApps = checked
+                            preferences.edit().putBoolean("auto_disable_new_apps", checked).apply()
+                        },
+                    )
+                    HorizontalAppSwitch(
+                        label = if (hebrew) "התראות על עדכוני אפליקציות" else "App update notifications",
+                        checked = updateNotifications,
+                        enabled = !busy,
+                        onCheckedChange = { checked ->
+                            updateNotifications = checked
+                            preferences.edit().putBoolean("app_update_notifications", checked).apply()
+                        },
+                    )
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
+                            HorizontalAppSwitch(
+                                label = if (hebrew) "השבתת החנות בלבד" else "Disable Play Store",
+                                checked = playStoreDisabled,
+                                enabled = !busy,
+                                onCheckedChange = { checked ->
+                                    if (!owner) showOwnerWarning = true
+                                    else {
+                                        val result = runCatching {
+                                            devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", false)
+                                            context.packageManager.setApplicationEnabledSetting(
+                                                "com.android.vending",
+                                                if (checked) AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                                else AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                                                0,
+                                            )
+                                        }
+                                        if (result.isSuccess) {
+                                            playStoreDisabled = checked
+                                            preferences.edit().putBoolean("play_store_disabled", checked).apply()
+                                            refreshApps()
+                                        } else {
+                                            status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
+                                        }
                                     }
-                                    if (result.isSuccess) {
-                                        playStoreDisabled = checked
-                                        preferences.edit().putBoolean("play_store_disabled", checked).apply()
-                                        refreshApps()
-                                    } else {
-                                        status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
+                                },
+                            )
+                            HorizontalAppSwitch(
+                                label = if (hebrew) "הסתרת אייקון החנות בלבד" else "Hide Play Store icon",
+                                checked = playStoreHidden,
+                                enabled = !busy,
+                                onCheckedChange = { checked ->
+                                    if (!owner) showOwnerWarning = true
+                                    else {
+                                        val result = runCatching {
+                                            devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", checked)
+                                        }
+                                        if (result.isSuccess) {
+                                            playStoreHidden = checked
+                                            preferences.edit().putBoolean("play_store_hidden", checked).apply()
+                                            refreshApps()
+                                        } else {
+                                            status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
+                                        }
                                     }
-                                }
-                            },
-                        )
-                        HorizontalAppSwitch(
-                            label = if (hebrew) "הסתרת אייקון החנות בלבד" else "Hide Play Store icon",
-                            checked = playStoreHidden,
-                            enabled = !busy,
-                            onCheckedChange = { checked ->
-                                if (!owner) showOwnerWarning = true
-                                else {
-                                    val result = runCatching {
-                                        devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", checked)
-                                    }
-                                    if (result.isSuccess) {
-                                        playStoreHidden = checked
-                                        preferences.edit().putBoolean("play_store_hidden", checked).apply()
-                                        refreshApps()
-                                    } else {
-                                        status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
-                                    }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
                 if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -851,13 +855,13 @@ fun NetFreeCertificateScreen(
         status = strings.installIntentOpened
         refreshStatus()
     }
-    fun downloadAndContinue(useHttp: Boolean) {
+    fun downloadAndContinue() {
         busy = true
         status = strings.downloading
         scope.launch {
             try {
                 val certificate = withContext(Dispatchers.IO) {
-                    NetFreeCertificateManager.downloadCertificate(useHttp)
+                    NetFreeCertificateManager.downloadCertificate()
                 }
                 pendingCertificate = certificate
             } catch (error: Exception) {
@@ -912,15 +916,10 @@ fun NetFreeCertificateScreen(
             }
         }
         Button(
-            onClick = { downloadAndContinue(useHttp = false) },
+            onClick = { downloadAndContinue() },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) strings.working else strings.downloadInstall) }
-        OutlinedButton(
-            onClick = { downloadAndContinue(useHttp = true) },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(strings.downloadHttp) }
         Button(onClick = ::refreshStatus, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(strings.refresh)
         }
@@ -986,7 +985,6 @@ private data class CertificateLanguage(
     val notInstalled: String,
     val certificateInfo: String,
     val downloadInstall: String,
-    val downloadHttp: String,
     val working: String,
     val downloading: String,
     val refresh: String,
@@ -1015,9 +1013,8 @@ private object CertificateStrings {
         certificateTitle = "Android CA store",
         installed = "A NetFree CA certificate is installed",
         notInstalled = "No NetFree CA certificate was detected",
-        certificateInfo = "HTTPS is tried first, then HTTP if needed. HTTP is not authenticated; verify the fingerprint against a trusted source before installing.",
+        certificateInfo = "HTTP endpoints are tried first, then HTTPS. HTTP is not authenticated; verify the fingerprint against a trusted source before installing.",
         downloadInstall = "Download certificate and continue",
-        downloadHttp = "Download directly over HTTP",
         working = "Working…",
         downloading = "Downloading and validating the NetFree certificate…",
         refresh = "Refresh status",
@@ -1044,9 +1041,8 @@ private object CertificateStrings {
         certificateTitle = "מאגר תעודות CA של Android",
         installed = "זוהתה תעודת NetFree מותקנת",
         notInstalled = "לא זוהתה תעודת NetFree",
-        certificateInfo = "תחילה יבוצע ניסיון דרך HTTPS ולאחר כישלון דרך HTTP. הורדת HTTP אינה מאומתת; יש לבדוק את טביעת האצבע מול מקור מהימן לפני ההתקנה.",
+        certificateInfo = "תחילה יבוצע ניסיון דרך HTTP ולאחר מכן דרך HTTPS. הורדת HTTP אינה מאומתת; יש לבדוק את טביעת האצבע מול מקור מהימן לפני ההתקנה.",
         downloadInstall = "הורדת תעודה והמשך",
-        downloadHttp = "הורדה ישירה באמצעות HTTP",
         working = "פועל…",
         downloading = "מוריד ומאמת את תעודת NetFree…",
         refresh = "רענון מצב",
