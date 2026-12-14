@@ -17,6 +17,8 @@ import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
+import com.manul.lock.SettingsAndShadeAccessibilityService
+import com.manul.lock.isAccessibilityServiceEnabled
 import com.manul.lock.manulAdminComponent
 import com.manul.lock.manulHomeTheme
 
@@ -66,8 +68,22 @@ class ManulHomeActivity : ComponentActivity() {
         val mode = currentMode(preferences)
         activeMode = mode
         activeLaunchConfig = launchConfig(mode, preferences)
+        if (mode == "single" &&
+            !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
+            !isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
+        ) {
+            android.widget.Toast.makeText(
+                this,
+                if (preferences.getBoolean("hebrew", true)) {
+                    "למחוות קצה מעל אפליקציית הקיוסק יש להפעיל את שירות הנגישות של מנעול."
+                } else {
+                    "Enable Manul's Settings accessibility service for edge gestures over the kiosk app."
+                },
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
         if (mode == "console") {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

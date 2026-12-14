@@ -82,6 +82,98 @@ private data class ManagedApp(
 private enum class AppFilter { LAUNCHER, USER, SYSTEM, BLOCKED, DISABLED, ALL, PROTECTED }
 
 @Composable
+internal fun UninstallProtectionScreen(
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+    var apps by remember { mutableStateOf<List<ManagedApp>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    suspend fun refresh() {
+        apps = withContext(Dispatchers.IO) {
+            loadManagedApps(context, devicePolicyManager, adminComponent, owner)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            refresh()
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            error = failure.localizedMessage ?: "Could not load applications."
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Text(if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose apps to protect from uninstall", style = MaterialTheme.typography.titleLarge)
+            if (!owner) Text(if (hebrew) "נדרשת הרשאת בעל מכשיר." else "Device Owner is required.")
+            Text(if (hebrew) "חסימה כללית של הסרת אפליקציות גוברת על הבחירות האישיות." else "A global uninstall restriction overrides individual choices.")
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text(if (hebrew) "חיפוש" else "Search") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        }
+        items(
+            apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) },
+            key = { it.packageName },
+        ) { app ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(app.label)
+                    Text(
+                        if (app.system) {
+                            if (hebrew) "אפליקציית מערכת — מוגנת מהסרה" else "System app — protected from uninstall"
+                        } else app.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (!app.system) {
+                    Switch(
+                        checked = app.uninstallBlocked == true,
+                        enabled = owner && !busy && app.packageName != context.packageName,
+                        onCheckedChange = { blocked ->
+                            scope.launch {
+                                busy = true
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        if (blocked) requireUserAppForRestriction(context, app.packageName)
+                                        devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, blocked)
+                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == blocked) {
+                                            "Android rejected uninstall protection."
+                                        }
+                                    }
+                                    refresh()
+                                    error = ""
+                                } catch (failure: kotlinx.coroutines.CancellationException) {
+                                    throw failure
+                                } catch (failure: Exception) {
+                                    error = failure.localizedMessage ?: "Could not update uninstall protection."
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun AppCatalogScreen(
     preferences: SharedPreferences,
     devicePolicyManager: DevicePolicyManager,
@@ -98,6 +190,7 @@ fun AppCatalogScreen(
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(if (embedded) AppFilter.ALL else AppFilter.LAUNCHER) }
     var selectedApp by remember { mutableStateOf<ManagedApp?>(null) }
+    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var showOwnerWarning by remember { mutableStateOf(false) }
     var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
@@ -281,9 +374,12 @@ fun AppCatalogScreen(
                                 checked = playStoreDisabled,
                                 enabled = !busy,
                                 onCheckedChange = { checked ->
-                                    if (!owner) showOwnerWarning = true
+                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system != false) {
+                                        protectedSystemPackage = "com.android.vending"
+                                    } else if (!owner) showOwnerWarning = true
                                     else {
                                         val result = runCatching {
+                                            if (checked) requireUserAppForRestriction(context, "com.android.vending")
                                             devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", false)
                                             context.packageManager.setApplicationEnabledSetting(
                                                 "com.android.vending",
@@ -414,10 +510,12 @@ fun AppCatalogScreen(
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
-                                if (!owner) showOwnerWarning = true
+                                if (app.system && !app.disabled) protectedSystemPackage = app.packageName
+                                else if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
                                         requireNonessentialApp(context, app.packageName)
+                                        if (!app.disabled) requireUserAppForRestriction(context, app.packageName)
                                         check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, !app.hidden)) {
                                             strings.actionFailed
                                         }
@@ -449,7 +547,12 @@ fun AppCatalogScreen(
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
-                                runCatching { requireNonessentialApp(context, app.packageName) }
+                                if (app.system) {
+                                    protectedSystemPackage = app.packageName
+                                } else runCatching {
+                                    requireUserAppForRestriction(context, app.packageName)
+                                    requireNonessentialApp(context, app.packageName)
+                                }
                                     .onSuccess {
                                         context.startActivity(
                                             Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
@@ -488,7 +591,9 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         onCheckedChange = { selected ->
                             try {
-                                if (selected && isEssentialPackage(context, app.packageName)) {
+                                if (selected && app.system) {
+                                    protectedSystemPackage = app.packageName
+                                } else if (selected && isEssentialPackage(context, app.packageName)) {
                                     status = if (hebrew) "לא ניתן לבחור יישום חיוני לניטור החירום." else "Essential apps cannot be selected for emergency suspension."
                                 } else {
                                     watchdogTargets = if (selected) watchdogTargets + app.packageName else watchdogTargets - app.packageName
@@ -528,7 +633,9 @@ fun AppCatalogScreen(
                         checked = app.suspended == true,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { suspended ->
-                            if (!owner) {
+                            if (suspended && app.system) {
+                                protectedSystemPackage = app.packageName
+                            } else if (!owner) {
                                 showOwnerWarning = true
                             } else {
                                 performAppAction(app.packageName) {
@@ -552,9 +659,12 @@ fun AppCatalogScreen(
                         checked = app.disabled,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { disabled ->
-                            performAppAction(app.packageName) {
+                            if (disabled && app.system) {
+                                protectedSystemPackage = app.packageName
+                            } else performAppAction(app.packageName) {
                                 withContext(Dispatchers.IO) {
                                     requireNonessentialApp(context, app.packageName)
+                                    if (disabled) requireUserAppForRestriction(context, app.packageName)
                                     context.packageManager.setApplicationEnabledSetting(
                                         app.packageName,
                                         if (disabled) {
@@ -573,11 +683,14 @@ fun AppCatalogScreen(
                         checked = app.uninstallBlocked == true,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { blocked ->
-                            if (!owner) {
+                            if (blocked && app.system) {
+                                protectedSystemPackage = app.packageName
+                            } else if (!owner) {
                                 showOwnerWarning = true
                             } else {
                                 performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
+                                        if (blocked) requireUserAppForRestriction(context, app.packageName)
                                         devicePolicyManager.setUninstallBlocked(
                                             adminComponent,
                                             app.packageName,
@@ -595,6 +708,30 @@ fun AppCatalogScreen(
             },
             confirmButton = {
                 TextButton(onClick = { selectedApp = null }) { Text(strings.close) }
+            },
+        )
+    }
+
+    protectedSystemPackage?.let { packageName ->
+        AlertDialog(
+            onDismissRequest = { protectedSystemPackage = null },
+            title = { Text("אפליקציית מערכת מוגנת") },
+            text = { Text("לא ניתן לחסום, להשבית או להסיר אפליקציית מערכת כדי לשמור על תקינות המכשיר. ניתן להסתיר את האפליקציה בלבד.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    protectedSystemPackage = null
+                    if (!owner) showOwnerWarning = true
+                    else performAppAction(packageName) {
+                        withContext(Dispatchers.IO) {
+                            check(devicePolicyManager.setApplicationHidden(adminComponent, packageName, true)) {
+                                strings.actionFailed
+                            }
+                        }
+                    }
+                }) { Text("הסתר אפליקציה") }
+            },
+            dismissButton = {
+                TextButton(onClick = { protectedSystemPackage = null }) { Text("סגור") }
             },
         )
     }
@@ -617,6 +754,11 @@ fun AppCatalogScreen(
             },
         )
     }
+}
+
+private fun requireUserAppForRestriction(context: Context, packageName: String) {
+    val info = context.packageManager.getApplicationInfo(packageName, 0)
+    check(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be disabled or blocked." }
 }
 
 private fun requireNonessentialApp(context: Context, packageName: String) {

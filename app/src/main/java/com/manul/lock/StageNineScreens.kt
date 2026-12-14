@@ -141,6 +141,17 @@ internal fun StageNineScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var page by remember(initialPage) { mutableStateOf(initialPage) }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
+    var singleEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)) }
+    var multiEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            consoleEnabled = preferences.getBoolean(CONSOLE_ENABLED, false)
+            singleEnabled = preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
+            multiEnabled = preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
     var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
     var openWebsite by remember(initialPage, homeLauncher) {
@@ -151,6 +162,7 @@ internal fun StageNineScreen(
         )
     }
     var openControlShade by remember { mutableStateOf(false) }
+    var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var tileQuery by remember { mutableStateOf("") }
@@ -445,6 +457,8 @@ internal fun StageNineScreen(
                 },
                 onQuickSettings = { openControlShade = true },
                 onSearch = { page = "drawer" },
+                onWifi = { radioPanel = "wifi" },
+                onBluetooth = { radioPanel = "bluetooth" },
             )
             when (page) {
                 "console", "drawer" -> {
@@ -536,7 +550,7 @@ internal fun StageNineScreen(
                                 strings.killApp to { notice = strings.forceStopUnavailable },
                                 strings.brightness to { openSystemSettings(context, Intent(Settings.ACTION_DISPLAY_SETTINGS), strings) },
                                 strings.volume to { openControlShade = true },
-                                strings.bluetooth to { openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
+                                strings.bluetooth to { radioPanel = "bluetooth" },
                                 strings.doNotDisturb to {
                                     openSystemSettings(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), strings)
                                 },
@@ -799,87 +813,50 @@ internal fun StageNineScreen(
                     )
                 }
                 else -> {
-                    val hebrewDate = remember {
-                        runCatching {
-                            val locale = Locale.forLanguageTag("he-IL-u-ca-hebrew")
-                            DateFormat.getDateInstance(DateFormat.LONG, locale).format(Date())
-                        }.getOrDefault("")
-                    }
-                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Card(
-                            modifier = Modifier.weight(1.3f).fillMaxSize().border(
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                RoundedCornerShape(16.dp),
-                            ),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Column(Modifier.fillMaxSize()) {
-                                Box(
-                                    Modifier.fillMaxWidth().height(4.dp)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                )
-                                customWallpaperUri?.let { imageUri ->
-                                    AndroidView(
-                                        modifier = Modifier.fillMaxWidth().height(120.dp),
-                                        factory = { viewContext ->
-                                            android.widget.ImageView(viewContext).apply {
-                                                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                                                setImageURI(Uri.parse(imageUri))
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val modes = listOf(
+                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
+                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and website kiosk", multiEnabled),
+                        )
+                        modes.forEach { (key, title, enabled) ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                        Switch(checked = enabled, onCheckedChange = { checked ->
+                                            if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
+                                                preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
+                                                !validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty())
+                                            ) {
+                                                page = "single"
+                                            } else {
+                                                try {
+                                                    ManulHomeLauncher.setMode(context, preferences, key, checked)
+                                                } catch (failure: SecurityException) {
+                                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                                } catch (failure: IllegalStateException) {
+                                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                                }
                                             }
-                                        },
-                                        update = { it.setImageURI(Uri.parse(imageUri)) },
-                                    )
-                                } ?: Box(
-                                    Modifier.fillMaxWidth().height(120.dp).background(wallpaperBrush(selectedWallpaper)),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Text(
-                                        strings.heroTitle,
-                                        Modifier.padding(horizontal = 18.dp),
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                }
-                                Column(
-                                    Modifier.weight(1f).fillMaxWidth().padding(20.dp),
-                                    verticalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(strings.branding, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                        Text(strings.heroTitle, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                                        Text(DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()))
-                                        if (hebrewDate.isNotBlank()) Text(hebrewDate, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("${strings.wallpaperLabel} ${selectedWallpaper + 1}/15", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        })
                                     }
-                                    Button(
-                                        onClick = {
-                                            if (consoleEnabled) page = "console" else error = strings.enableConsoleFirst
-                                        },
-                                        modifier = Modifier.stageNineFocusRing().focusable(),
-                                    ) { Text(strings.launch) }
+                                    val label = when (key) {
+                                        ManulHomeLauncher.CONSOLE_ENABLED -> if (hebrew) "בחירת משחקים/אפליקציות והגדרות קונסולה" else "Choose apps and console settings"
+                                        ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> if (hebrew) "בחירת אפליקציה או כתובת אתר" else "Choose app or website"
+                                        else -> if (hebrew) "בחירת אפליקציות, אתרים ורקע" else "Choose apps, websites and wallpaper"
+                                    }
+                                    OutlinedButton(onClick = {
+                                        page = when (key) {
+                                            ManulHomeLauncher.CONSOLE_ENABLED -> "settings"
+                                            ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> "single"
+                                            else -> "multi"
+                                        }
+                                    }, modifier = Modifier.fillMaxWidth()) { Text(label) }
                                 }
-                            }
-                        }
-                        Column(
-                            Modifier.weight(1f).fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                strings.console to {
-                                    if (consoleEnabled) page = "console" else error = strings.enableConsoleFirst
-                                },
-                                strings.singleKiosk to { page = "single" },
-                                strings.multiKiosk to { page = "multi" },
-                                strings.kioskSettings to { page = "settings" },
-                            ).forEach { (label, action) ->
-                                OutlinedButton(
-                                    onClick = action,
-                                    modifier = Modifier.fillMaxWidth().weight(1f).stageNineFocusRing().focusable(),
-                                    shape = RoundedCornerShape(14.dp),
-                                ) { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }
@@ -938,7 +915,13 @@ internal fun StageNineScreen(
                 onOpenSettings = onOpenSettings,
                 onKioskSettings = { page = "settings"; openControlShade = false },
                 onClose = { openControlShade = false },
+                onWifi = { openControlShade = false; radioPanel = "wifi" },
+                onBluetooth = { openControlShade = false; radioPanel = "bluetooth" },
             )
+        }
+        when (radioPanel) {
+            "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
+            "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
         }
         error?.let { message ->
             AlertDialog(
@@ -968,8 +951,8 @@ internal fun ConsoleHud(
     onBack: () -> Unit,
     onQuickSettings: () -> Unit,
     onSearch: () -> Unit,
-    onWifi: (() -> Unit)? = null,
-    onBluetooth: (() -> Unit)? = null,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
 ) {
     val context = LocalContext.current
     var statusLabel by remember {
@@ -1155,15 +1138,11 @@ internal fun ConsoleHud(
             }.stageNineFocusRing().focusable(),
         ) { Text(strings.linkedAccount) }
         TextButton(
-            onClick = { if (onBluetooth != null) onBluetooth() else openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings) },
-            modifier = Modifier.controllerActivation {
-                if (onBluetooth != null) onBluetooth() else openSystemSettings(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), strings)
-            }.stageNineFocusRing().focusable(),
+            onClick = onBluetooth,
+            modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable(),
         ) { Text(strings.bluetooth) }
-        if (onWifi != null) {
-            TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
+        TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
+            Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
         }
         TextButton(
             onClick = {
@@ -1950,9 +1929,13 @@ private fun KioskSettingsPanel(
                     onError(strings.ownerRequired)
                 } else {
                     try {
-                        val applied = devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)
-                        statusDisabled = applied
-                        preferences.edit().putBoolean(STATUS_BAR_DISABLED, applied).apply()
+                        val applied = devicePolicyManager.setStatusBarDisabled(
+                            adminComponent, statusBarDisabled(preferences, STATUS_BAR_DISABLED, enabled),
+                        )
+                        if (applied) {
+                            statusDisabled = enabled
+                            preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).apply()
+                        }
                         if (!applied) onError(strings.policyNotApplied)
                     } catch (security: SecurityException) {
                         onError(strings.policyFailed(security.localizedMessage.orEmpty()))
@@ -2094,8 +2077,8 @@ internal fun ControlShade(
     onOpenSettings: () -> Unit,
     onKioskSettings: () -> Unit,
     onClose: () -> Unit,
-    onWifi: (() -> Unit)? = null,
-    onBluetooth: (() -> Unit)? = null,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
 ) {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -2157,8 +2140,8 @@ internal fun ControlShade(
                     .forEach { (tile, label, action) ->
                     val open = {
                         when {
-                            tile == "wifi" && onWifi != null -> onWifi()
-                            tile == "bluetooth" && onBluetooth != null -> onBluetooth()
+                            tile == "wifi" -> onWifi()
+                            tile == "bluetooth" -> onBluetooth()
                             else -> openSystemSettings(context, Intent(action), strings)
                         }
                     }

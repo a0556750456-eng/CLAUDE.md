@@ -61,6 +61,13 @@
         </activity>
 
         <activity
+            android:name=".KioskQuickDrawerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
             android:name=".CrashFallbackActivity"
             android:exported="false"
             android:process=":crash" />

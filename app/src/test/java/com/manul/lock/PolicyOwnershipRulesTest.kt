@@ -1,9 +1,25 @@
 package com.manul.lock
 
+import android.content.pm.ApplicationInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PolicyOwnershipRulesTest {
+    @Test
+    fun systemAndUnknownPackagesAreIneligibleAndPreviouslyOwnedSuspensionsAreReleased() {
+        assertTrue(isUserAppFlags(0))
+        assertFalse(isUserAppFlags(null))
+        assertFalse(isUserAppFlags(ApplicationInfo.FLAG_SYSTEM))
+        assertFalse(isUserAppFlags(ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))
+        val flags = mapOf("user" to 0, "system" to ApplicationInfo.FLAG_SYSTEM)
+        val desired = flags.keys.filterTo(mutableSetOf()) { isUserAppFlags(flags[it]) }
+        val plan = resolvePolicyOwnership(listOf(desired), setOf("system"), setOf("system"))
+        assertEquals(setOf("user"), plan.suspend)
+        assertEquals(setOf("system"), plan.release)
+    }
+
     @Test
     fun settingRestrictionsUseMostRestrictiveActiveSource() {
         assertEquals(

@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,8 +58,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -107,13 +110,21 @@ internal fun ManulHomeScreen(
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
+                    event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE
+                ) {
+                    shadeOpen = true
+                    true
+                } else false
+            }
             .pointerInput(preferences) {
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
                     val inTopCorner = point.y < size.height * 0.09f &&
                         (point.x < size.width * 0.12f || point.x > size.width * 0.88f)
-                    if (inTopCorner && preferences.getBoolean("stage9_triple_tap_shade", false)) {
+                    if (inTopCorner) {
                         val now = System.currentTimeMillis()
                         taps = if (now - lastTap < 700L) taps + 1 else 1
                         lastTap = now
@@ -134,7 +145,7 @@ internal fun ManulHomeScreen(
                 showHeader = false,
                 onBack = { if (mode != "single") openUrl = null },
             )
-            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings, hebrew, preferences, { radioPanel = it }, { shadeOpen = true })
+            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings)
             mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true }) { openUrl = it }
             else -> ConsoleHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true })
         }
@@ -147,9 +158,8 @@ internal fun ManulHomeScreen(
                 color = Color.White,
             )
         }
-        if (preferences.getBoolean("stage9_left_edge_shade", false)) {
-            Box(
-                Modifier.align(Alignment.CenterStart).width(18.dp).fillMaxHeight()
+        Box(
+                Modifier.align(Alignment.Absolute.CenterLeft).width(18.dp).fillMaxHeight()
                     .pointerInput(Unit) {
                         var drag = 0f
                         detectHorizontalDragGestures(
@@ -161,8 +171,7 @@ internal fun ManulHomeScreen(
                             onDragCancel = { drag = 0f },
                         )
                     },
-            )
-        }
+        )
         Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
                 .pointerInput(Unit) {
@@ -209,18 +218,13 @@ internal fun ManulHomeScreen(
 }
 
 @Composable
-private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNineStrings, hebrew: Boolean, preferences: SharedPreferences, onRadio: (String) -> Unit, onShade: () -> Unit) {
+private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNineStrings) {
     val context = LocalContext.current
     LaunchedEffect(target) {
         if (target.isNotBlank()) launchApp(context, target, androidTv, strings)
     }
     if (target.isNotBlank()) {
-        Column(Modifier.fillMaxSize().padding(12.dp)) {
-            HomeHeader(hebrew, preferences, onRadio, onShade)
-            Box(Modifier.weight(1f).fillMaxWidth().clickable { launchApp(context, target, androidTv, strings) }.stageNineFocusRing().focusable(), contentAlignment = Alignment.Center) {
-                LauncherAppIcon(LauncherApp("", target, 0), Modifier.size(72.dp))
-            }
-        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center)
     }
 }
 
@@ -433,6 +437,7 @@ private fun ConsoleHome(
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var selectedPackage by remember { mutableStateOf<String?>(null) }
     val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
@@ -450,8 +455,8 @@ private fun ConsoleHome(
         }
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
+    val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        HomeHeader(hebrew, preferences, onRadio, onShade)
         ConsoleHud(
             strings = strings,
             page = if (drawer) "drawer" else "overview",
@@ -472,22 +477,41 @@ private fun ConsoleHome(
                 singleLine = true,
             )
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (apps.isEmpty()) {
+        if (selected == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(strings.noApps, color = Color.White)
-            } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            }
+        } else {
+            Card(
+                Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
+            ) {
+                Row(Modifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 64.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                        Text(selected.label, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Button(onClick = { launchApp(context, selected.packageName, androidTv, strings) },
+                            modifier = Modifier.stageNineFocusRing()) {
+                            Text(if (hebrew) "הפעל" else "Launch")
+                        }
+                    }
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(apps, key = { it.packageName }) { app ->
                         Card(
-                            Modifier.width(if (large) 220.dp else 170.dp).height(if (large) 300.dp else 240.dp)
-                                .clickable { launchApp(context, app.packageName, androidTv, strings) }
+                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
+                                .onFocusChanged { if (it.isFocused) selectedPackage = app.packageName }
+                                .clickable { selectedPackage = app.packageName }
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(1.dp, Color(0xFF1E293B)),
                             colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141F)),
                         ) {
                             Column(
-                                Modifier.fillMaxSize().padding(14.dp),
+                                Modifier.fillMaxSize().padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -501,7 +525,6 @@ private fun ConsoleHome(
                                 }
                                 Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
-                            }
                         }
                     }
                 }

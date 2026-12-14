@@ -45,6 +45,7 @@ val stageFiveGuardRules = listOf(
     StageFiveGuardRule("quick_settings_edit", "Block Quick Settings edit", "חסימת עריכת ההגדרות המהירות", "Dismiss the System UI edit-pencil screen when enabled.", "סגירת מסך עריכת ההגדרות המהירות."),
     StageFiveGuardRule("quick_settings_gear", "Block Quick Settings Settings gear", "חסימת גלגל השיניים בהגדרות המהירות", "Dismiss Settings navigation opened from Quick Settings.", "סגירת מעבר להגדרות מתוך ההגדרות המהירות."),
     StageFiveGuardRule("status_bar", "Disable status bar and notification shade", "השבתת שורת המצב ומגירת ההתראות", "Requires active Device Owner; Accessibility provides best-effort shade dismissal.", "נדרש בעל מכשיר פעיל; הנגישות מספקת סגירה כמיטב יכולתה."),
+    StageFiveGuardRule("settings_owner_hidden", "Hide System Settings through Device Owner", "הסתרת הגדרות המערכת דרך מנהל מערכת (ללא תלות בנגישות)", "Hides System Settings and disables the status bar using Device Owner, independently of Accessibility.", "הסתרת הגדרות המערכת והשבתת שורת המצב באמצעות בעל המכשיר, ללא תלות בנגישות."),
     StageFiveGuardRule("reset_options", "Block reset options screens", "חסימת מסכי אפשרויות איפוס", "Return from Android reset-options screens.", "חזרה ממסכי אפשרויות האיפוס של Android."),
     StageFiveGuardRule("hardware_power", "Dismiss power-menu screens", "סגירת מסכי תפריט ההפעלה", "Best-effort Accessibility dismissal; hardware-key interception is not guaranteed by Android.", "סגירה כמיטב יכולת הנגישות; Android אינה מבטיחה חסימת מקשי חומרה."),
     StageFiveGuardRule("hardware_screenshot", "Dismiss screenshot surfaces", "סגירת ממשקי צילום המסך", "Dismiss visible screenshot UI; hardware screenshot shortcuts cannot be intercepted reliably.", "סגירת ממשק צילום מסך גלוי; לא ניתן להבטיח חסימת קיצורי חומרה."),
@@ -106,7 +107,7 @@ fun StageFiveSettingsScreen(
     val watchdogRunning by AccessibilityWatchdogService.running.collectAsState()
     var serviceStatus by remember { mutableStateOf(readServiceStatus(context)) }
     val settingsServiceRequired = stageFiveGuardRules.any { rule ->
-        rule.id != "status_bar" && enabledStates[rule.id] == true
+        rule.id !in setOf("status_bar", "settings_owner_hidden") && enabledStates[rule.id] == true
     }
     val whatsappServiceRequired =
         preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
@@ -123,7 +124,7 @@ fun StageFiveSettingsScreen(
                 serviceStatus = readServiceStatus(context)
                 watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
                 val settingsRulesActive = stageFiveGuardRules.any { rule ->
-                    rule.id != "status_bar" && enabledStates[rule.id] == true
+                    rule.id !in setOf("status_bar", "settings_owner_hidden") && enabledStates[rule.id] == true
                 }
                 val whatsAppActive = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
                 val mediaActive = enabledStates["on_screen_keyword"] == true ||

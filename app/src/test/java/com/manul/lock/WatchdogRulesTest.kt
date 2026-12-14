@@ -17,6 +17,11 @@ class WatchdogRulesTest {
     }
 
     @Test
+    fun ownerSettingsHideDoesNotRequireAccessibility() {
+        assertFalse(watchdogRequirements(mapOf(OWNER_HIDE_SETTINGS to true), 33).settings)
+    }
+
+    @Test
     fun settingsRestrictionRequiresSettingsService() {
         val required = watchdogRequirements(mapOf("disable_archive" to true), 33)
         assertTrue(watchdogNeedsSuspension(required, WatchdogRequirements(false, true, true)))

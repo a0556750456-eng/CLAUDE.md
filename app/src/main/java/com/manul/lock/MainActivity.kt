@@ -513,9 +513,42 @@ private fun ManulApp(
             categoryProtectionError = if (hebrew) "יש לשמור מילת מפתח לפני הפעלת החסימה." else "Save at least one keyword before enabling this guard."
             return false
         }
-        if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+        if (rule.id == "settings_owner_hidden") {
+            if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                categoryProtectionError = strings.deviceOwnerRequired
+                return false
+            }
             try {
-                check(devicePolicyManager.setStatusBarDisabled(adminComponent, enabled)) {
+                val oldHidden = devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")
+                if (oldHidden != enabled) {
+                    check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", enabled)) {
+                        "Android rejected the Settings visibility change."
+                    }
+                }
+                try {
+                    check(devicePolicyManager.setStatusBarDisabled(
+                        adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, enabled),
+                    )) { "Android rejected the status bar change." }
+                } catch (failure: Exception) {
+                    if (oldHidden != enabled &&
+                        !devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", oldHidden)
+                    ) {
+                        app.recordLog("ERROR", "לא ניתן לשחזר את מצב הסתרת הגדרות המערכת.")
+                    }
+                    throw failure
+                }
+            } catch (failure: SecurityException) {
+                categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
+                app.recordLog("ERROR", "שינוי הסתרת הגדרות המערכת נכשל: ${failure.message}")
+                return false
+            } catch (failure: IllegalStateException) {
+                categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
+                app.recordLog("ERROR", "שינוי הסתרת הגדרות המערכת נכשל: ${failure.message}")
+                return false
+            }
+        } else if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+            try {
+                check(devicePolicyManager.setStatusBarDisabled(adminComponent, statusBarDisabled(preferences, rule.preferenceKey, enabled))) {
                     if (hebrew) "Android לא אישר את שינוי שורת המצב." else "Android rejected the status bar change."
                 }
             } catch (error: SecurityException) {
@@ -828,6 +861,11 @@ private fun ManulApp(
     fun applySelfProtection() {
         if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (protectionConsent && !isUserAppFlags(context.applicationInfo.flags)) {
+            protectionError = if (hebrew) "לא ניתן לחסום הסרה של אפליקציית מערכת." else "A system app cannot be blocked from uninstall."
+            app.recordLog("ERROR", protectionError.orEmpty())
+            return
+        }
         try {
             devicePolicyManager.setUninstallBlocked(
                 adminComponent,
@@ -1068,6 +1106,7 @@ private fun ManulApp(
             screen == "stage_nine" -> screen = "home"
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "stage_five" -> screen = "category"
+            screen == "uninstall_picker" -> screen = "category"
             screen == "manul_browser" -> screen = "category"
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
@@ -1115,6 +1154,7 @@ private fun ManulApp(
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "stage_five" -> screen = "category"
+                            screen == "uninstall_picker" -> screen = "category"
                             screen == "manul_browser" -> screen = "category"
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
@@ -1337,6 +1377,7 @@ private fun ManulApp(
                             onBack = { screen = categoryReturnScreen },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
+                            onUninstallPicker = { screen = "uninstall_picker" },
                             onToggle = ::applyProtection,
                             onFavorite = { protection, favorite ->
                                 preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
@@ -1461,6 +1502,13 @@ private fun ManulApp(
                     adminComponent = adminComponent,
                     hebrew = hebrew,
                     onBack = { screen = managementReturnScreen },
+                )
+
+                "uninstall_picker" -> UninstallProtectionScreen(
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = "category" },
                 )
 
                 "frp" -> FrpAccountsScreen(
@@ -2160,12 +2208,14 @@ private fun AppInstallRestrictionsScreen(
     onBack: () -> Unit,
     onBrowser: () -> Unit,
     onBrowserSites: () -> Unit,
+    onUninstallPicker: () -> Unit,
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
 ) {
     PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
         ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth())
         ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose uninstall protections", onUninstallPicker, Modifier.fillMaxWidth())
         val context = LocalContext.current
         Text(
             if (hebrew) "החסימות תלויות בשירותי הנגישות של WhatsApp ומדיה. הזיהוי מקומי ולפי המידע שהאפליקציות חושפות; הוא אינו מובטח."
@@ -2980,7 +3030,7 @@ private fun AppCenterScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                update.changelog,
+                                android.text.Html.fromHtml(update.changelog, android.text.Html.FROM_HTML_MODE_COMPACT).toString().trim(),
                                 maxLines = if (expanded) Int.MAX_VALUE else 3,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3035,35 +3085,36 @@ private fun AppCenterScreen(
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            ManulButton(
-                                if (hebrew) "עדכן" else "Update",
+                            OutlinedButton(
                                 onClick = {
-                                    if (!updatesDisabled && !appUpdateBusy && !updateBusy) {
-                                        if (update.source == AppUpdateSource.GITHUB) onInstallUpdate() else installOne(update)
+                                    scope.launch {
+                                        if (ignored) {
+                                            ignoredDao.unignore(update.packageName)
+                                        } else {
+                                            ignoredDao.ignore(
+                                                IgnoredUpdate(update.packageName, System.currentTimeMillis()),
+                                            )
+                                            selectedPackages = selectedPackages - update.packageName
+                                            if (update.source == AppUpdateSource.GITHUB) selfUpdateSelected = false
+                                        }
                                     }
                                 },
-                                enabled = !updatesDisabled && !appUpdateBusy && !updateBusy,
-                            )
+                            ) {
+                                Text(if (ignored) {
+                                    if (hebrew) "הסר החרגה" else "Unignore"
+                                } else {
+                                    if (hebrew) "החרג" else "Ignore"
+                                })
+                            }
                         }
                         ManulButton(
-                            if (ignored) {
-                                if (hebrew) "הסר החרגה" else "Unignore"
-                            } else {
-                                if (hebrew) "החרג" else "Ignore"
-                            },
+                            if (hebrew) "עדכן" else "Update",
                             onClick = {
-                                scope.launch {
-                                    if (ignored) {
-                                        ignoredDao.unignore(update.packageName)
-                                    } else {
-                                        ignoredDao.ignore(
-                                            IgnoredUpdate(update.packageName, System.currentTimeMillis()),
-                                        )
-                                        selectedPackages = selectedPackages - update.packageName
-                                        if (update.source == AppUpdateSource.GITHUB) selfUpdateSelected = false
-                                    }
+                                if (!updatesDisabled && !appUpdateBusy && !updateBusy) {
+                                    if (update.source == AppUpdateSource.GITHUB) onInstallUpdate() else installOne(update)
                                 }
                             },
+                            enabled = !ignored && !updatesDisabled && !appUpdateBusy && !updateBusy,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

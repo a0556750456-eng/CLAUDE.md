@@ -72,14 +72,22 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private var legacySettingsGuardEnabled = false
     private var systemUiTreeGuardEnabled = false
     private var enabledSections: Set<String> = emptySet()
+    private var kioskEdgeOverlay: KioskEdgeOverlay? = null
 
     private val preferenceListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshRules() }
+        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            refreshRules()
+            handler.post { kioskEdgeOverlay?.refresh() }
+        }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         preferences = (application as ManulApplication).securePreferences.also {
             it.registerOnSharedPreferenceChangeListener(preferenceListener)
+        }
+        if (scope == GuardScope.SETTINGS) {
+            kioskEdgeOverlay?.destroy()
+            kioskEdgeOverlay = KioskEdgeOverlay(this, requireNotNull(preferences)).also { it.refresh() }
         }
         refreshRules()
     }
@@ -130,6 +138,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         preferences?.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        kioskEdgeOverlay?.destroy()
+        kioskEdgeOverlay = null
         dismissOverlay()
         super.onDestroy()
     }

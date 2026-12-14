@@ -9,7 +9,7 @@ internal data class WatchdogRequirements(
 internal fun watchdogRequirements(values: Map<String, *>, apiLevel: Int): WatchdogRequirements {
     val settingsGuard = values.any { (key, value) ->
         key.startsWith("guard_") &&
-            key !in setOf("guard_anti_tamper", "guard_status_bar", "guard_on_screen_keyword") &&
+            key !in setOf("guard_anti_tamper", "guard_status_bar", "guard_on_screen_keyword", OWNER_HIDE_SETTINGS) &&
             value == true
     }
     val appSettingsGuard = values.any { (key, value) ->

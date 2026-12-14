@@ -2,7 +2,7 @@
     <string name="app_name">מנעול Manul</string>
     <string name="device_admin_description">תכונות ניהול המכשיר של מנעול יופעלו רק לאחר ההגדרה ואישורכם.</string>
     <string name="settings_shade_accessibility_label">הגדרות ומגירת התראות של מנעול</string>
-    <string name="settings_shade_accessibility_description">מעבד אירועים נבחרים בהגדרות, במגירת ההתראות ובממשק המערכת רק לאכיפת כללים שהופעלו.</string>
+    <string name="settings_shade_accessibility_description">מעבד אירועים נבחרים בהגדרות ובממשק המערכת לאכיפת כללים שהופעלו, ומציג מחוות קצה בזמן קיוסק לאפליקציה בודדת.</string>
     <string name="whatsapp_accessibility_label">הגנת WhatsApp של מנעול</string>
     <string name="whatsapp_accessibility_description">מעבד אירועים ב-WhatsApp וב-WhatsApp Business רק כאשר חסימת עדכונים וערוצים הופעלה.</string>
     <string name="media_accessibility_label">הגנת מדיה ומילות מפתח של מנעול</string>

@@ -3,6 +3,7 @@ package com.manul.lock
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.util.Log
 
 internal enum class RestrictionSource(val preferenceKey: String) {
@@ -50,7 +51,9 @@ internal object PolicyEnforcementManager {
         val admin = manulAdminComponent(context)
         val sourceSets = RestrictionSource.values().map { sourcePackages(preferences, it) }
         val allDesired = sourceSets.flatten().toSet()
-        val desired = allDesired.filterNotTo(mutableSetOf()) { isEssentialPackage(context, it) || it == context.packageName }
+        val desired = allDesired.filterTo(mutableSetOf()) {
+            isSuspendablePackage(context, it) && !isEssentialPackage(context, it) && it != context.packageName
+        }
         val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
         val currentlySuspended = (desired + owned).filterTo(mutableSetOf()) { isSuspended(dpm, admin, it) }
         val plan = resolvePolicyOwnership(listOf(desired), owned, currentlySuspended)
@@ -83,6 +86,17 @@ internal object PolicyEnforcementManager {
             dpm.isPackageSuspended(admin, packageName)
         } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
             Log.w(TAG, "Package no longer installed: $packageName", error)
+            false
+        }
+
+    private fun isSuspendablePackage(context: Context, packageName: String): Boolean =
+        try {
+            isUserAppFlags(context.packageManager.getApplicationInfo(packageName, 0).flags)
+        } catch (error: PackageManager.NameNotFoundException) {
+            Log.w(TAG, "Cannot classify package for suspension: $packageName", error)
+            false
+        } catch (error: SecurityException) {
+            Log.e(TAG, "Cannot classify package for suspension: $packageName", error)
             false
         }
 }

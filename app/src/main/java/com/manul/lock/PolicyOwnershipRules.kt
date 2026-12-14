@@ -1,5 +1,10 @@
 package com.manul.lock
 
+import android.content.pm.ApplicationInfo
+
+internal fun isUserAppFlags(flags: Int?): Boolean =
+    flags != null && flags and ApplicationInfo.FLAG_SYSTEM == 0
+
 internal data class PolicyOwnershipPlan(
     val desired: Set<String>,
     val suspend: Set<String>,

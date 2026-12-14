@@ -38,7 +38,14 @@ internal object ManulHomeLauncher {
             CONSOLE_ENABLED -> CONSOLE_ENABLED
             else -> error("Unknown Manul home mode: $mode")
         }
-        check(preferences.edit().putBoolean(key, enabled).commit()) {
+        val editor = preferences.edit()
+        if (enabled) {
+            listOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)
+                .forEach { editor.putBoolean(it, it == key) }
+        } else {
+            editor.putBoolean(key, false)
+        }
+        check(editor.commit()) {
             "Could not save Manul home mode."
         }
         val active = reconcile(context, preferences)
@@ -144,6 +151,13 @@ internal object ManulHomeLauncher {
         preferences.getBoolean(CONSOLE_ENABLED, false),
         preferences.getString(SCHEDULED_HOME_MODE, null),
     )
+
+    fun isSingleMode(preferences: SharedPreferences): Boolean =
+        when (preferences.getString(SCHEDULED_HOME_MODE, null)) {
+            "SINGLE_KIOSK" -> true
+            "MULTI_KIOSK", "CONSOLE" -> false
+            else -> preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false)
+        }
 
     fun launcherIntent(context: Context): Intent =
         Intent(context, ManulHomeActivity::class.java)
