@@ -27,13 +27,14 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val admin = manulAdminComponent(context)
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
         try {
-            val rejected = dpm.setPackagesSuspended(
-                admin,
-                arrayOf(packageName),
-                true,
+            val existing = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.AUTO_INSTALL)
+            PolicyEnforcementManager.setSourcePackages(
+                context,
+                RestrictionSource.AUTO_INSTALL,
+                existing + packageName,
             )
-            if (rejected.isNotEmpty()) {
-                Log.e("ManulPackages", "Android refused to suspend newly installed package $packageName")
+            if (!dpm.isPackageSuspended(admin, packageName)) {
+                Log.e("ManulPackages", "Android did not suspend newly installed package $packageName")
                 (context.applicationContext as ManulApplication).recordLog("ERROR", "Android סירב להשעות אפליקציה חדשה: $packageName")
             }
         } catch (error: SecurityException) {

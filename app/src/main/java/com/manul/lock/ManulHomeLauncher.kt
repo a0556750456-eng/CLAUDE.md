@@ -19,6 +19,7 @@ internal object ManulHomeLauncher {
     const val CONSOLE_ENABLED = "stage9_console_enabled"
     const val SINGLE_KIOSK_TARGET = "stage9_single_kiosk_target"
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
+    const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
     private const val STRICT_KIOSK = "stage9_strict_kiosk"
 
     fun setMode(
@@ -120,7 +121,8 @@ internal object ManulHomeLauncher {
     fun isActive(preferences: SharedPreferences): Boolean =
         preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false) ||
             preferences.getBoolean(MULTI_KIOSK_ACTIVE, false) ||
-            preferences.getBoolean(CONSOLE_ENABLED, false)
+            preferences.getBoolean(CONSOLE_ENABLED, false) ||
+            preferences.getString(SCHEDULED_HOME_MODE, null)?.let { it != "NORMAL" } == true
 
     fun launcherIntent(context: Context): Intent =
         Intent(context, ManulHomeActivity::class.java)

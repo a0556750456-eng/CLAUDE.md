@@ -40,8 +40,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.9.2"
+        versionCode = 24
+        versionName = "1.0.0"
     }
 
     signingConfigs {
@@ -99,6 +99,7 @@ dependencies {
     implementation("com.kosherjava:zmanim:2.3.0")
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

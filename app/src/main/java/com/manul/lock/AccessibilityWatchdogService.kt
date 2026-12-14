@@ -102,22 +102,30 @@ class AccessibilityWatchdogService : Service() {
                     whatsapp = accessibilityEnabled && isAccessibilityServiceEnabled(this@AccessibilityWatchdogService, WhatsAppGuardAccessibilityService::class.java),
                 )
                 if (!watchdogNeedsSuspension(required, available)) {
+                    PolicyEnforcementManager.setSourcePackages(
+                        this@AccessibilityWatchdogService,
+                        RestrictionSource.ACCESSIBILITY_WATCHDOG,
+                        emptySet(),
+                    )
                     updateNotification("שירותי הנגישות הנדרשים זמינים")
                     return@withLock
                 }
                 val admin = manulAdminComponent(this@AccessibilityWatchdogService)
                 val targets = preferences.getStringSet(TARGETS, emptySet()).orEmpty().toSet()
+                val safeTargets = targets.filterNot { isEssentialPackage(this@AccessibilityWatchdogService, it) }.toSet()
+                PolicyEnforcementManager.setSourcePackages(
+                    this@AccessibilityWatchdogService,
+                    RestrictionSource.ACCESSIBILITY_WATCHDOG,
+                    safeTargets,
+                )
                 var suspended = 0
                 var failed = 0
-                for (target in targets) {
+                for (target in safeTargets) {
                     if (!preferences.getBoolean(ENABLED, false)) return@withLock
                     if (target !in preferences.getStringSet(TARGETS, emptySet()).orEmpty()) continue
                     try {
-                        if (isEssentialPackage(this@AccessibilityWatchdogService, target)) continue
-                        if (dpm.isPackageSuspended(admin, target)) continue
-                        if (dpm.setPackagesSuspended(admin, arrayOf(target), true).isEmpty()) {
+                        if (dpm.isPackageSuspended(admin, target)) {
                             suspended++
-                            (application as ManulApplication).recordLog("WARN", "האפליקציה הושעתה לאחר כיבוי נגישות: $target")
                         } else {
                             failed++
                             Log.e(TAG, "Android refused to suspend $target")

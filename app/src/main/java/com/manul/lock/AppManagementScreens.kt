@@ -525,16 +525,16 @@ fun AppCatalogScreen(
                                 showOwnerWarning = true
                             } else {
                                 performAppAction(app.packageName) {
-                                    val rejected = withContext(Dispatchers.IO) {
-                                        if (suspended) requireNonessentialApp(context, app.packageName)
-                                        devicePolicyManager.setPackagesSuspended(
-                                            adminComponent,
-                                            arrayOf(app.packageName),
-                                            suspended,
+                                    withContext(Dispatchers.IO) {
+                                        val current = PolicyEnforcementManager.sourcePackages(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            RestrictionSource.MANUAL,
                                         )
-                                    }
-                                    if (rejected.isNotEmpty()) {
-                                        throw IllegalStateException(strings.rejected(rejected.joinToString()))
+                                        PolicyEnforcementManager.setSourcePackages(
+                                            context,
+                                            RestrictionSource.MANUAL,
+                                            if (suspended) current + app.packageName else current - app.packageName,
+                                        )
                                     }
                                 }
                             }

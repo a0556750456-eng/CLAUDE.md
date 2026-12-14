@@ -202,10 +202,15 @@ fun StageFiveSettingsScreen(
                                     context.startForegroundService(Intent(context, AccessibilityWatchdogService::class.java))
                                 } else {
                                     context.stopService(Intent(context, AccessibilityWatchdogService::class.java))
+                                    PolicyEnforcementManager.setSourcePackages(
+                                        context,
+                                        RestrictionSource.ACCESSIBILITY_WATCHDOG,
+                                        emptySet(),
+                                    )
                                 }
                                 watchdogEnabled = checked
                                 watchdogMessage = if (!checked) {
-                                    if (hebrew) "אפליקציות שהושעו לא ישוחררו אוטומטית." else "Previously suspended apps are not automatically released."
+                                    if (hebrew) "השעיה תוסר רק לאחר שכל מקורות החסימה הוסרו." else "A suspension is released only after every owning restriction is removed."
                                 } else ""
                             } catch (error: SecurityException) {
                                 preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, false).apply()

@@ -91,14 +91,22 @@ interface IgnoredUpdateDao {
 }
 
 @Database(
-    entities = [SetupCheck::class, LogEntity::class, IgnoredUpdate::class],
-    version = 3,
+    entities = [
+        SetupCheck::class, LogEntity::class, IgnoredUpdate::class,
+        WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
+        AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
+    ],
+    version = 5,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
     abstract fun setupCheckDao(): SetupCheckDao
     abstract fun logDao(): LogDao
     abstract fun ignoredUpdateDao(): IgnoredUpdateDao
+    abstract fun weeklyScheduleDao(): WeeklyScheduleDao
+    abstract fun automationPresetDao(): AutomationPresetDao
+    abstract fun dailyQuotaDao(): DailyQuotaDao
+    abstract fun geofenceZoneDao(): GeofenceZoneDao
 }
 
 class ManulApplication : Application() {
@@ -162,7 +170,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -229,6 +237,35 @@ class ManulApplication : Application() {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS `ignored_updates` (`packageName` TEXT NOT NULL, `ignoredAtMillis` INTEGER NOT NULL, PRIMARY KEY(`packageName`))",
+                )
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `weekly_schedules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `enabled` INTEGER NOT NULL, `daysMask` INTEGER NOT NULL, `appPolicy` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER)",
+                )
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `weekly_schedule_ranges` (`scheduleId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `startMinute` INTEGER NOT NULL, `endMinute` INTEGER NOT NULL, PRIMARY KEY(`scheduleId`, `position`), FOREIGN KEY(`scheduleId`) REFERENCES `weekly_schedules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `weekly_schedule_apps` (`scheduleId` INTEGER NOT NULL, `packageName` TEXT NOT NULL, PRIMARY KEY(`scheduleId`, `packageName`), FOREIGN KEY(`scheduleId`) REFERENCES `weekly_schedules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_weekly_schedule_apps_packageName` ON `weekly_schedule_apps` (`packageName`)")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `automation_presets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `packageNames` TEXT NOT NULL, `appPolicy` TEXT NOT NULL, `homeMode` TEXT, `userRestrictions` TEXT NOT NULL, `enabled` INTEGER NOT NULL)",
+                )
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `daily_quotas` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `packageNames` TEXT NOT NULL, `allowanceMinutes` INTEGER NOT NULL, `enabled` INTEGER NOT NULL)",
+                )
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                 )
             }
         }

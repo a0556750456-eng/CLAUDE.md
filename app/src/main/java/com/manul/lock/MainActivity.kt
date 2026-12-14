@@ -565,7 +565,7 @@ private fun ManulApp(
                     if (enabled && !wifi.setWifiEnabled(false)) {
                         throw IllegalStateException(strings.wifiDisableFailed)
                     }
-                    setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, enabled)
+                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, enabled)
                 }
                 "wifi_allowlist" -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -594,6 +594,7 @@ private fun ManulApp(
                     val mobileSettings = mobileNetworkSettingsEnabled(context, devicePolicyManager)
                     val lockSettings = keepMobileNetworkSettingsLocked(enabled, mobileSettings)
                     setRestriction(
+                        context,
                         devicePolicyManager,
                         adminComponent,
                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
@@ -630,6 +631,7 @@ private fun ManulApp(
                 "mobile_networks" -> {
                     val lockSettings = keepMobileNetworkSettingsLocked(preferences.getBoolean("mobile_data", false), enabled)
                     setRestriction(
+                        context,
                         devicePolicyManager,
                         adminComponent,
                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
@@ -673,9 +675,9 @@ private fun ManulApp(
                                 "This version requires Manul's Accessibility service; it cannot guarantee the NFC radio is off.",
                         )
                     }
-                    setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_OUTGOING_BEAM, enabled)
+                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_OUTGOING_BEAM, enabled)
                     if (Build.VERSION.SDK_INT >= 35) {
-                        setRestriction(devicePolicyManager, adminComponent, UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO, enabled)
+                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO, enabled)
                     }
                     preferences.edit().putBoolean("nfc", enabled).apply()
                 }
@@ -691,6 +693,7 @@ private fun ManulApp(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         if (enabled) devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
                         setRestriction(
+                            context,
                             devicePolicyManager,
                             adminComponent,
                             UserManager.DISALLOW_CONFIG_DATE_TIME,
@@ -710,6 +713,7 @@ private fun ManulApp(
                     }
                     if (enabled) devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
                     setRestriction(
+                        context,
                         devicePolicyManager,
                         adminComponent,
                         UserManager.DISALLOW_CONFIG_DATE_TIME,
@@ -794,7 +798,7 @@ private fun ManulApp(
                 else -> {
                     val restriction = protection.restriction
                         ?: throw IllegalArgumentException(strings.protectionNotSupported)
-                    setRestriction(devicePolicyManager, adminComponent, restriction, enabled)
+                    setRestriction(context, devicePolicyManager, adminComponent, restriction, enabled)
                 }
             }
             categoryProtectionError = warning
@@ -1347,6 +1351,8 @@ private fun ManulApp(
                             onAccessibility = if (category.stage == "4, 5") ({ screen = "stage_five" }) else null,
                             onFrpSettings = if (category.stage == "4, 5") ({ screen = "frp" }) else null,
                         )
+                    } else if (category.stage == "10") {
+                        StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
                     } else {
                         CategoryScreen(category, strings, onBack = { screen = "home" })
                     }
@@ -1727,16 +1733,13 @@ private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: 
 }
 
 private fun setRestriction(
+    context: Context,
     devicePolicyManager: DevicePolicyManager,
     adminComponent: ComponentName,
     restriction: String,
     enabled: Boolean,
 ) {
-    if (enabled) {
-        devicePolicyManager.addUserRestriction(adminComponent, restriction)
-    } else {
-        devicePolicyManager.clearUserRestriction(adminComponent, restriction)
-    }
+    SettingPolicyEnforcementManager.setManualRestriction(context, restriction, enabled)
 }
 
 private fun runDeviceOwnerCommand(context: Context): String {
