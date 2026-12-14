@@ -107,9 +107,6 @@ internal object DnsFilterPolicy {
         netFreeDetected: Boolean,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
-        if (essentialConnectivityDomains.any { matchesDomain(normalized, it) }) {
-            return DnsDecision(false, normalized, "מותר")
-        }
         val appModes = packageNames.map { appMode(preferences, it) }
         if (appModes.any { it == DnsAppMode.BLOCKED }) return DnsDecision(true, normalized, "חסום")
 

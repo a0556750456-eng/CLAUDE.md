@@ -65,6 +65,17 @@ class DnsFilterPolicyTest {
         values[malware.preferenceKey] = true
         values[malware.listKey] = setOf("googleapis.com")
         assertTrue(blocked())
+        values.remove(malware.preferenceKey)
+        values[DnsFilterPolicy.PREF_KEYWORDS] = setOf("storage")
+        assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_KEYWORDS)
+        values[DnsFilterPolicy.appBlockedDomainsKey("example.app")] = setOf("googleapis.com")
+        assertTrue(DnsFilterPolicy.evaluate(preferences, listOf("example.app"), "storage.googleapis.com", true).blocked)
+        values.remove(DnsFilterPolicy.appBlockedDomainsKey("example.app"))
+        values[DnsFilterPolicy.appModeKey("example.app")] = DnsAppMode.BLOCKED.name
+        assertTrue(DnsFilterPolicy.evaluate(preferences, listOf("example.app"), "storage.googleapis.com", true).blocked)
+        values[DnsFilterPolicy.PREF_STRICT_NETFREE] = true
+        assertTrue(DnsFilterPolicy.evaluate(preferences, emptyList(), "storage.googleapis.com", false).blocked)
     }
 
     @Test
