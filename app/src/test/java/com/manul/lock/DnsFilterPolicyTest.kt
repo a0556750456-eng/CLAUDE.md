@@ -115,16 +115,27 @@ class DnsFilterPolicyTest {
     }
 
     @Test
-    fun safeSearchQuestionRewritePreservesTheClientQuestion() {
+    fun safeSearchIsOptInAndStillHonorsExplicitBlocking() {
+        val values = mutableMapOf<String, Any>(DnsFilterPolicy.PREF_MASTER to true)
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        assertEquals("www.google.com", DnsFilterPolicy.evaluate(preferences, emptyList(), "www.google.com", true).forwardedDomain)
+        values["dns_filter_safe_search"] = true
+        val decision = DnsFilterPolicy.evaluate(preferences, emptyList(), "www.google.com", true)
+        assertEquals("forcesafesearch.google.com", decision.forwardedDomain)
         val query = dnsQuery("www.google.com")
         val question = requireNotNull(DnsFilterPolicy.parseQuestion(query, query.size))
-        val rewritten = requireNotNull(
-            DnsFilterPolicy.responseName(query, query.size, question, "forcesafesearch.google.com"),
-        )
-        assertEquals("forcesafesearch.google.com", DnsFilterPolicy.parseQuestion(rewritten, rewritten.size)?.domain)
-        rewritten[2] = (rewritten[2].toInt() or 0x80).toByte()
-        val restored = requireNotNull(DnsFilterPolicy.restoreQuestionName(rewritten, "www.google.com"))
-        assertEquals("www.google.com", DnsFilterPolicy.parseQuestion(restored, restored.size, allowResponse = true)?.domain)
+        assertNotNull(VpnPacketCodec.safeSearchResponse(query, question.questionEnd, question.qtype, decision.forwardedDomain))
+        values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("google.com")
+        assertTrue(DnsFilterPolicy.evaluate(preferences, emptyList(), "www.google.com", true).blocked)
     }
 
     private fun dnsQuery(domain: String): ByteArray {

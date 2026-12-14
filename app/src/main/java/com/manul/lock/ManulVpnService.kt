@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -14,6 +18,8 @@ import android.os.UserManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -21,7 +27,10 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal enum class DnsAppMode {
     FILTERED,
@@ -191,52 +200,8 @@ internal object DnsFilterPolicy {
         return DnsQuestion(labels.joinToString(".").lowercase(), index + 4, qtype)
     }
 
-    fun responseName(query: ByteArray, length: Int, question: DnsQuestion, target: String): ByteArray? {
-        val encoded = encodeName(target) ?: return null
-        val nameStart = 12
-        val nameEnd = question.questionEnd - 4
-        if (nameEnd < nameStart || nameEnd > length) return null
-        return query.copyOfRange(0, length).let { bytes ->
-            val result = ByteArray(bytes.size + encoded.size - (nameEnd - nameStart))
-            bytes.copyInto(result, 0, 0, nameStart)
-            encoded.copyInto(result, nameStart)
-            bytes.copyInto(result, nameStart + encoded.size, nameEnd, bytes.size)
-            result
-        }
-    }
-
-    fun restoreQuestionName(response: ByteArray, originalDomain: String): ByteArray? {
-        val question = parseQuestion(response, response.size, allowResponse = true) ?: return null
-        val encoded = encodeName(originalDomain) ?: return null
-        val nameEnd = question.questionEnd - 4
-        val result = ByteArray(response.size + encoded.size - (nameEnd - 12))
-        response.copyInto(result, 0, 0, 12)
-        encoded.copyInto(result, 12)
-        response.copyInto(result, 12 + encoded.size, nameEnd, response.size)
-        return result
-    }
-
-    fun nxDomain(query: ByteArray, question: DnsQuestion): ByteArray {
-        val response = query.copyOf(question.questionEnd)
-        val flags = readU16(response, 2)
-        writeU16(response, 2, (flags and 0x7900) or 0x8083)
-        writeU16(response, 6, 0)
-        writeU16(response, 8, 0)
-        writeU16(response, 10, 0)
-        return response
-    }
-
-    private fun encodeName(domain: String): ByteArray? {
-        val output = java.io.ByteArrayOutputStream()
-        for (label in normalizeDomain(domain).split('.')) {
-            val bytes = label.toByteArray(Charsets.US_ASCII)
-            if (bytes.isEmpty() || bytes.size > 63) return null
-            output.write(bytes.size)
-            output.write(bytes)
-        }
-        output.write(0)
-        return output.toByteArray()
-    }
+    fun nxDomain(query: ByteArray, question: DnsQuestion): ByteArray =
+        VpnPacketCodec.dnsResponse(query, question.questionEnd, 3)
 
     private fun safeSearchTarget(domain: String): String? = when (domain) {
         "www.google.com", "google.com" -> "forcesafesearch.google.com"
@@ -247,23 +212,32 @@ internal object DnsFilterPolicy {
 
     private fun readU16(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
-
-    private fun writeU16(bytes: ByteArray, offset: Int, value: Int) {
-        bytes[offset] = (value ushr 8).toByte()
-        bytes[offset + 1] = value.toByte()
-    }
 }
 
 class ManulVpnService : VpnService() {
-    private var tunnel: ParcelFileDescriptor? = null
-    private var packetThread: Thread? = null
-    private val stopping = AtomicBoolean(false)
-    private val netFreeCheckRunning = AtomicBoolean(false)
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    @Volatile private var upstreamDnsServers: List<InetAddress> = emptyList()
+    private inner class TunnelSession(val descriptor: ParcelFileDescriptor, val startId: Int) {
+        val active = AtomicBoolean(true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val permits = Semaphore(MAX_PENDING_QUERIES)
+        val sockets = ConcurrentHashMap.newKeySet<DatagramSocket>()
+        val writeLock = Any()
+        val output = FileOutputStream(descriptor.fileDescriptor)
+        val netFreeCheckRunning = AtomicBoolean(false)
+        val networkRevision = AtomicLong()
+        var networkCallback: ConnectivityManager.NetworkCallback? = null
+        var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    }
+
+    private data class Upstream(val network: Network?, val servers: List<InetAddress>)
+
+    private val networkLock = Any()
+    private val dnsByNetwork = mutableMapOf<Network, List<InetAddress>>()
+    @Volatile private var session: TunnelSession? = null
+    @Volatile private var upstream = Upstream(null, fallbackResolvers())
     @Volatile private var lastNetFreeCheckMillis = 0L
     @Volatile private var cachedNetFreeDetected = false
     @Volatile private var lastOwnerUidWarningMillis = 0L
+    @Volatile private var lastCapacityWarningMillis = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -273,7 +247,7 @@ class ManulVpnService : VpnService() {
         }
         try {
             startForeground(NOTIFICATION_ID, notification())
-            startFiltering()
+            startFiltering(startId)
         } catch (error: SecurityException) {
             (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
             stopFiltering()
@@ -291,7 +265,12 @@ class ManulVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startFiltering() {
+    override fun onRevoke() {
+        stopFiltering()
+        super.onRevoke()
+    }
+
+    private fun startFiltering(startId: Int) {
         stopFiltering(removeNotification = false)
         val preferences = (application as ManulApplication).securePreferences
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -319,30 +298,52 @@ class ManulVpnService : VpnService() {
                 }
         }
 
-        tunnel = builder.establish() ?: error("Android refused to establish the Local VPN.")
+        val newSession = TunnelSession(builder.establish() ?: error("Android refused to establish the Local VPN."), startId)
+        synchronized(networkLock) { session = newSession }
         if (!setUnderlyingNetworks(selectedUnderlyingNetworks.takeIf { it.isNotEmpty() })) {
             (application as ManulApplication).recordLog("WARN", "Android did not accept the selected VPN underlay.")
         }
-        stopping.set(false)
-        packetThread = Thread({ readPackets(preferences) }, "ManulDnsTunnel").apply {
+        Thread({ readPackets(newSession, preferences) }, "ManulDnsTunnel").apply {
             isDaemon = true
             start()
         }
-        registerNetworkMonitor()
+        registerNetworkMonitor(newSession)
+        refreshNetworkStatus(newSession, null)
     }
 
-    private fun readPackets(preferences: android.content.SharedPreferences) {
-        val descriptor = tunnel ?: return
-        val input = FileInputStream(descriptor.fileDescriptor)
-        val output = FileOutputStream(descriptor.fileDescriptor)
-        val buffer = ByteArray(32767)
-        while (!stopping.get()) {
+    private fun readPackets(current: TunnelSession, preferences: android.content.SharedPreferences) {
+        val input = FileInputStream(current.descriptor.fileDescriptor)
+        val buffer = ByteArray(65535)
+        while (current.active.get()) {
             try {
                 val length = input.read(buffer)
-                if (length <= 0) continue
-                processIpv4Packet(buffer, length, output, preferences)
+                if (length < 0) break
+                if (length == 0) continue
+                val query = VpnPacketCodec.parseIpv4(buffer, length) ?: continue
+                val question = DnsFilterPolicy.parseQuestion(query.dns, query.dns.size) ?: continue
+                if (!current.permits.tryAcquire()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastCapacityWarningMillis >= NETFREE_CHECK_INTERVAL_MILLIS) {
+                        lastCapacityWarningMillis = now
+                        (application as ManulApplication).recordLog("WARN", "DNS forwarding capacity reached.")
+                    }
+                    writeResponse(current, query, VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2))
+                    continue
+                }
+                current.scope.launch {
+                    try {
+                        processIpv4Packet(current, query, question, preferences)
+                    } catch (error: RuntimeException) {
+                        if (current.active.get()) {
+                            (application as ManulApplication).recordLog("ERROR", "עיבוד חבילת DNS נכשל: ${error.message}")
+                            writeResponse(current, query, VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2))
+                        }
+                    } finally {
+                        current.permits.release()
+                    }
+                }
             } catch (error: java.io.IOException) {
-                if (!stopping.get()) {
+                if (current.active.get()) {
                     (application as ManulApplication).recordLog("ERROR", "קריאת חבילת DNS נכשלה: ${error.message}")
                 }
                 break
@@ -350,56 +351,35 @@ class ManulVpnService : VpnService() {
                 (application as ManulApplication).recordLog("ERROR", "עיבוד חבילת DNS נכשל: ${error.message}")
             }
         }
+        if (current.active.get()) {
+            (application as ManulApplication).recordLog("ERROR", "DNS tunnel reader stopped unexpectedly.")
+            stopSelf(current.startId)
+        }
     }
 
-    private fun processIpv4Packet(
-        packet: ByteArray,
-        length: Int,
-        output: FileOutputStream,
+    private suspend fun processIpv4Packet(
+        current: TunnelSession,
+        query: VpnDnsPacket,
+        question: DnsQuestion,
         preferences: android.content.SharedPreferences,
     ) {
-        if (length < 28 ||
-            ((packet[0].toInt() ushr 4) and 0x0f) != 4 ||
-            (packet[9].toInt() and 0xff) != IP_UDP
-        ) return
-        val ipHeaderLength = (packet[0].toInt() and 0x0f) * 4
-        if (ipHeaderLength < 20 || length < ipHeaderLength + 8) return
-        val ipTotalLength = u16(packet, 2)
-        if (ipTotalLength < ipHeaderLength + 8 || ipTotalLength > length) return
-        if ((u16(packet, 6) and 0x3fff) != 0) return
-        val sourcePort = u16(packet, ipHeaderLength)
-        val destinationPort = u16(packet, ipHeaderLength + 2)
-        if (destinationPort != DNS_PORT) return
-        val udpLength = u16(packet, ipHeaderLength + 4)
-        val dnsLength = udpLength - 8
-        val dnsOffset = ipHeaderLength + 8
-        if (dnsLength < 12 || dnsOffset + dnsLength > ipTotalLength) return
-        val question = DnsFilterPolicy.parseQuestion(packet.copyOfRange(dnsOffset, dnsOffset + dnsLength), dnsLength) ?: return
-        val sourceAddress = InetAddress.getByAddress(packet.copyOfRange(12, 16))
-        val destinationAddress = InetAddress.getByAddress(packet.copyOfRange(16, 20))
-        val packageNames = connectionPackages(sourceAddress, sourcePort, destinationAddress, destinationPort)
-        val netFreeDetected = isNetFreeDetected()
+        val sourceAddress = InetAddress.getByAddress(query.source)
+        val destinationAddress = InetAddress.getByAddress(query.destination)
+        val packageNames = connectionPackages(sourceAddress, query.sourcePort, destinationAddress, query.destinationPort)
+        val netFreeDetected = isNetFreeDetected(current)
         val decision = DnsFilterPolicy.evaluate(preferences, packageNames, question.domain, netFreeDetected)
-        val dnsQuery = packet.copyOfRange(dnsOffset, dnsOffset + dnsLength)
         val dnsResponse = if (decision.blocked) {
-            DnsFilterPolicy.nxDomain(dnsQuery, question)
-        } else {
-            val rewritten = if (decision.forwardedDomain != question.domain) {
-                DnsFilterPolicy.responseName(dnsQuery, dnsLength, question, decision.forwardedDomain)
-            } else {
-                null
+            DnsFilterPolicy.nxDomain(query.dns, question)
+        } else if (decision.forwardedDomain != question.domain) {
+            VpnPacketCodec.safeSearchResponse(query.dns, question.questionEnd, question.qtype, decision.forwardedDomain) ?: run {
+                (application as ManulApplication).recordLog("ERROR", "Unknown SafeSearch target: ${decision.forwardedDomain}")
+                VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2)
             }
-            forwardDns(rewritten ?: dnsQuery, question.domain)
+        } else {
+            forwardDns(current, query.dns, question) ?: VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2)
         }
-        writeIpv4UdpResponse(
-            output,
-            sourceAddress,
-            sourcePort,
-            destinationAddress,
-            destinationPort,
-            dnsResponse ?: serverFailure(dnsQuery, question),
-        )
-        logDns(packageNames.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "uid:unknown", question.domain, if (decision.blocked) "חסום" else decision.action)
+        writeResponse(current, query, dnsResponse)
+        logDns(current, packageNames.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "uid:unknown", question.domain, if (decision.blocked) "חסום" else decision.action)
     }
 
     private fun connectionPackages(
@@ -442,53 +422,129 @@ class ManulVpnService : VpnService() {
         }
     }
 
-    private fun isNetFreeDetected(): Boolean {
+    private fun isNetFreeDetected(current: TunnelSession): Boolean {
         val preferences = (application as ManulApplication).securePreferences
         val strict = preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
         val hotspotGuard = preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
         if (!strict && !hotspotGuard) return false
         val now = System.currentTimeMillis()
         if (now - lastNetFreeCheckMillis >= NETFREE_CHECK_INTERVAL_MILLIS) {
-            refreshNetworkStatus(null)
+            scheduleNetFreeCheck(current)
         }
         return cachedNetFreeDetected
     }
 
-    private fun registerNetworkMonitor() {
+    private fun registerNetworkMonitor(current: TunnelSession) {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                refreshNetworkStatus(network)
+            override fun onAvailable(network: Network) {
+                refreshNetworkStatus(current, network)
             }
 
-            override fun onLost(network: android.net.Network) {
-                cachedNetFreeDetected = false
-                lastNetFreeCheckMillis = System.currentTimeMillis()
-                updateHotspotRestriction(false)
-                refreshNetworkStatus(null)
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                refreshNetworkStatus(current, network, updatedNetwork = network, properties = linkProperties)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                refreshNetworkStatus(current, network)
+            }
+
+            override fun onLost(network: Network) {
+                refreshNetworkStatus(current, null, network)
             }
         }
         try {
             connectivity.registerDefaultNetworkCallback(callback)
-            networkCallback = callback
+            current.networkCallback = callback
         } catch (error: RuntimeException) {
             (application as ManulApplication).recordLog("ERROR", "ניטור רשת NetFree נכשל: ${error.message}")
         }
+        val physicalCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                refreshPhysicalNetwork(current, network)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                refreshPhysicalNetwork(current, network, linkProperties)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                refreshPhysicalNetwork(current, network, capabilities = networkCapabilities)
+            }
+
+            override fun onLost(network: Network) {
+                refreshNetworkStatus(current, null, network)
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            connectivity.registerNetworkCallback(request, physicalCallback)
+            current.physicalNetworkCallback = physicalCallback
+        } catch (error: RuntimeException) {
+            (application as ManulApplication).recordLog("ERROR", "Could not monitor physical networks: ${error.message}")
+        }
     }
 
-    private fun refreshNetworkStatus(activeNetwork: android.net.Network?) {
-        if (!netFreeCheckRunning.compareAndSet(false, true)) return
-        Thread({
-            try {
-                val underlyingNetworks = refreshUnderlyingNetworks(activeNetwork)
-                if (tunnel != null && !setUnderlyingNetworks(underlyingNetworks.takeIf { it.isNotEmpty() })) {
+    private fun refreshPhysicalNetwork(
+        current: TunnelSession,
+        network: Network,
+        properties: LinkProperties? = null,
+        capabilities: NetworkCapabilities? = null,
+    ) {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val selected = upstream.network
+        val candidate = capabilities ?: connectivity.getNetworkCapabilities(network)
+        val previous = selected?.let { connectivity.getNetworkCapabilities(it) }
+        val preferWifi = candidate?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+            candidate.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            previous?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val preferred = network.takeIf { selected == null || selected == it || connectivity.activeNetwork == it || preferWifi }
+        refreshNetworkStatus(current, preferred, updatedNetwork = network, properties = properties)
+    }
+
+    private fun refreshNetworkStatus(
+        current: TunnelSession,
+        activeNetwork: Network?,
+        lost: Network? = null,
+        updatedNetwork: Network? = null,
+        properties: LinkProperties? = null,
+    ) {
+        val changed: Boolean
+        synchronized(networkLock) {
+            if (session !== current || !current.active.get()) return
+            val previous = upstream
+            val underlyingNetworks = refreshUnderlyingNetworks(activeNetwork, lost, updatedNetwork, properties)
+            changed = previous != upstream
+            if (changed) {
+                current.networkRevision.incrementAndGet()
+                cachedNetFreeDetected = false
+                lastNetFreeCheckMillis = 0
+                synchronized(current.sockets) { current.sockets.forEach { it.close() } }
+                updateHotspotRestriction(false)
+                if (previous.network != upstream.network &&
+                    !setUnderlyingNetworks(underlyingNetworks.takeIf { it.isNotEmpty() })
+                ) {
                     (application as ManulApplication).recordLog("WARN", "Android did not accept the updated VPN underlay.")
                 }
+            }
+        }
+        if (changed || lastNetFreeCheckMillis == 0L) scheduleNetFreeCheck(current)
+    }
+
+    private fun scheduleNetFreeCheck(current: TunnelSession) {
+        val preferences = (application as ManulApplication).securePreferences
+        if (!preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) &&
+            !preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+        ) return
+        if (!current.active.get() || !current.netFreeCheckRunning.compareAndSet(false, true)) return
+        current.scope.launch {
+            val revision = current.networkRevision.get()
+            try {
                 val isNetFree = try {
                     NetFreeCertificateManager.checkNetworkStatus().connected == true
-                } catch (error: java.io.IOException) {
-                    (application as ManulApplication).recordLog("WARN", "בדיקת רשת NetFree נכשלה: ${error.message}")
-                    false
                 } catch (error: SecurityException) {
                     (application as ManulApplication).recordLog("WARN", "בדיקת רשת NetFree נדחתה: ${error.message}")
                     false
@@ -496,48 +552,50 @@ class ManulVpnService : VpnService() {
                     (application as ManulApplication).recordLog("WARN", "בדיקת רשת NetFree נכשלה: ${error.message}")
                     false
                 }
-                cachedNetFreeDetected = isNetFree
-                updateHotspotRestriction(isNetFree)
-            } catch (error: SecurityException) {
-                (application as ManulApplication).recordLog("ERROR", "ניטור רשת NetFree נדחה: ${error.message}")
-                cachedNetFreeDetected = false
-                updateHotspotRestriction(false)
-            } catch (error: IllegalArgumentException) {
-                (application as ManulApplication).recordLog("ERROR", "ניטור רשת NetFree נכשל: ${error.message}")
-                cachedNetFreeDetected = false
-                updateHotspotRestriction(false)
-            } catch (error: IllegalStateException) {
-                (application as ManulApplication).recordLog("ERROR", "ניטור רשת NetFree נכשל: ${error.message}")
-                cachedNetFreeDetected = false
-                updateHotspotRestriction(false)
+                synchronized(networkLock) {
+                    if (session === current && current.active.get() && revision == current.networkRevision.get()) {
+                        cachedNetFreeDetected = isNetFree
+                        lastNetFreeCheckMillis = System.currentTimeMillis()
+                        updateHotspotRestriction(isNetFree)
+                    }
+                }
             } finally {
-                lastNetFreeCheckMillis = System.currentTimeMillis()
-                netFreeCheckRunning.set(false)
+                current.netFreeCheckRunning.set(false)
+                if (current.active.get() && revision != current.networkRevision.get()) {
+                    scheduleNetFreeCheck(current)
+                }
             }
-        }, "ManulNetFreeCheck").apply { isDaemon = true; start() }
+        }
     }
 
-    private fun refreshUnderlyingNetworks(activeNetwork: android.net.Network? = null): Array<android.net.Network> {
+    private fun refreshUnderlyingNetworks(
+        activeNetwork: Network? = null,
+        lost: Network? = null,
+        updatedNetwork: Network? = null,
+        properties: LinkProperties? = null,
+    ): Array<Network> {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val preferredNetwork = activeNetwork ?: connectivity.activeNetwork
+        if (lost != null) dnsByNetwork.remove(lost)
+        if (updatedNetwork != null && properties != null) {
+            dnsByNetwork[updatedNetwork] = properties.dnsServers.toList()
+        }
+        val defaultNetwork = activeNetwork ?: connectivity.activeNetwork
         val candidates = connectivity.allNetworks.filter { network ->
             val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filter false
-            !capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
-                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        }.sortedByDescending { it == preferredNetwork }
-        val dnsNetwork = preferredNetwork?.takeIf { it in candidates } ?: candidates.firstOrNull()
-        upstreamDnsServers = dnsNetwork
-            ?.let { connectivity.getLinkProperties(it)?.dnsServers.orEmpty() }
-            .orEmpty()
-            .filter { it.address.size == 4 }
-            .distinctBy { it.hostAddress }
-            .ifEmpty {
-                listOf(
-                    InetAddress.getByName("8.8.8.8"),
-                    InetAddress.getByName("1.1.1.1"),
-                )
-            }
-        return candidates.take(1).toTypedArray()
+            network != lost && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        val vpnUnderlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && defaultNetwork != null) {
+            connectivity.getNetworkCapabilities(defaultNetwork)?.underlyingNetworks?.firstOrNull { it in candidates }
+        } else null
+        val dnsNetwork = defaultNetwork?.takeIf { it in candidates } ?: vpnUnderlay
+            ?: upstream.network?.takeIf { it in candidates } ?: candidates.firstOrNull()
+        val servers = dnsNetwork?.let {
+            dnsByNetwork[it] ?: connectivity.getLinkProperties(it)?.dnsServers?.toList().orEmpty()
+        }
+            .orEmpty().distinctBy { it.hostAddress }.ifEmpty { fallbackResolvers() }
+        upstream = Upstream(dnsNetwork, servers)
+        return listOfNotNull(dnsNetwork).toTypedArray()
     }
 
     private fun updateHotspotRestriction(netFree: Boolean) {
@@ -561,37 +619,56 @@ class ManulVpnService : VpnService() {
         }
     }
 
-    private fun forwardDns(query: ByteArray, originalDomain: String): ByteArray? {
-        val resolvers = (upstreamDnsServers + listOf(
-            InetAddress.getByName("8.8.8.8"),
-            InetAddress.getByName("1.1.1.1"),
-        )).distinctBy { it.hostAddress }
-        for (resolver in resolvers) {
+    private fun forwardDns(current: TunnelSession, query: ByteArray, question: DnsQuestion): ByteArray? {
+        val selected = upstream
+        val deadline = System.nanoTime() + DNS_TIMEOUT_MILLIS * 1_000_000L
+        for ((index, resolver) in selected.servers.withIndex()) {
+            val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
+            if (!current.active.get() || remainingMillis <= 0) break
             try {
                 DatagramSocket().use { socket ->
-                    if (!protect(socket)) throw java.io.IOException("Could not protect the upstream DNS socket.")
-                    socket.soTimeout = DNS_TIMEOUT_MILLIS
-                    socket.send(DatagramPacket(query, query.size, resolver, DNS_PORT))
-                    val buffer = ByteArray(4096)
-                    val response = DatagramPacket(buffer, buffer.size)
-                    socket.receive(response)
-                    val bytes = response.data.copyOf(response.length)
-                    return if (DnsFilterPolicy.parseQuestion(query, query.size)?.domain == originalDomain) {
-                        bytes
-                    } else {
-                        DnsFilterPolicy.restoreQuestionName(bytes, originalDomain) ?: bytes
+                    synchronized(current.sockets) {
+                        if (!current.active.get() || selected != upstream) return null
+                        current.sockets.add(socket)
+                    }
+                    try {
+                        if (!protect(socket)) throw java.io.IOException("Could not protect the upstream DNS socket.")
+                        selected.network?.bindSocket(socket)
+                        socket.connect(InetSocketAddress(resolver, DNS_PORT))
+                        val budget = (deadline - System.nanoTime()) / 1_000_000L
+                        if (budget <= 0) throw java.net.SocketTimeoutException("DNS deadline exceeded.")
+                        socket.soTimeout = (budget / (selected.servers.size - index)).toInt().coerceAtLeast(1)
+                        socket.send(DatagramPacket(query, query.size))
+                        val buffer = ByteArray(65535)
+                        val response = DatagramPacket(buffer, buffer.size)
+                        socket.receive(response)
+                        val bytes = response.data.copyOfRange(response.offset, response.offset + response.length)
+                        val returnedQuestion = DnsFilterPolicy.parseQuestion(bytes, bytes.size, allowResponse = true)
+                        if (bytes.size !in 12..65507 || VpnPacketCodec.readU16(bytes, 0) != VpnPacketCodec.readU16(query, 0) ||
+                            VpnPacketCodec.readU16(bytes, 2) and 0x8000 == 0 ||
+                            returnedQuestion == null || returnedQuestion.domain != question.domain ||
+                            returnedQuestion.qtype != question.qtype ||
+                            VpnPacketCodec.readU16(bytes, returnedQuestion.questionEnd - 2) !=
+                            VpnPacketCodec.readU16(query, question.questionEnd - 2)
+                        ) throw java.io.IOException("Invalid upstream DNS response.")
+                        return bytes
+                    } finally {
+                        synchronized(current.sockets) { current.sockets.remove(socket) }
                     }
                 }
             } catch (error: java.io.IOException) {
-                (application as ManulApplication).recordLog("WARN", "שרת DNS ${resolver.hostAddress} לא הגיב: ${error.message}")
+                if (current.active.get()) {
+                    (application as ManulApplication).recordLog("WARN", "שרת DNS ${resolver.hostAddress} לא הגיב: ${error.message}")
+                }
             }
         }
         return null
     }
 
-    private fun logDns(packageName: String, domain: String, action: String) {
+    private suspend fun logDns(current: TunnelSession, packageName: String, domain: String, action: String) {
+        if (!current.active.get()) return
         val app = application as ManulApplication
-        CoroutineScope(Dispatchers.IO).launch {
+        try {
             app.database.dnsTrafficLogDao().insert(
                 DnsTrafficLogEntity(
                     timestampMillis = System.currentTimeMillis(),
@@ -600,61 +677,60 @@ class ManulVpnService : VpnService() {
                     action = action,
                 ),
             )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: RuntimeException) {
+            android.util.Log.e("ManulDnsTunnel", "Could not save DNS traffic log", error)
         }
     }
 
-    private fun writeIpv4UdpResponse(
-        output: FileOutputStream,
-        source: InetAddress,
-        sourcePort: Int,
-        destination: InetAddress,
-        destinationPort: Int,
-        dns: ByteArray,
-    ) {
-        val packet = ByteArray(IP_HEADER_LENGTH + UDP_HEADER_LENGTH + dns.size)
-        packet[0] = 0x45
-        putU16(packet, 2, packet.size)
-        packet[8] = 64
-        packet[9] = IP_UDP.toByte()
-        source.address.copyInto(packet, 12)
-        destination.address.copyInto(packet, 16)
-        putU16(packet, 10, checksum(packet, 0, IP_HEADER_LENGTH))
-        putU16(packet, IP_HEADER_LENGTH, destinationPort)
-        putU16(packet, IP_HEADER_LENGTH + 2, sourcePort)
-        putU16(packet, IP_HEADER_LENGTH + 4, UDP_HEADER_LENGTH + dns.size)
-        dns.copyInto(packet, IP_HEADER_LENGTH + UDP_HEADER_LENGTH)
-        output.write(packet)
-    }
-
-    private fun serverFailure(query: ByteArray, question: DnsQuestion): ByteArray {
-        val response = DnsFilterPolicy.nxDomain(query, question)
-        val flags = ((response[2].toInt() and 0xff) shl 8) or (response[3].toInt() and 0xff)
-        val newFlags = (flags and 0xfff0) or 2
-        response[2] = (newFlags ushr 8).toByte()
-        response[3] = newFlags.toByte()
-        return response
+    private fun writeResponse(current: TunnelSession, query: VpnDnsPacket, dns: ByteArray) {
+        val packet = VpnPacketCodec.ipv4Response(query, dns)
+        if (packet == null) {
+            (application as ManulApplication).recordLog("ERROR", "DNS response exceeds the IPv4 packet limit.")
+            return
+        }
+        synchronized(current.writeLock) {
+            if (!current.active.get()) return
+            try {
+                current.output.write(packet)
+            } catch (error: java.io.IOException) {
+                if (current.active.get()) {
+                    (application as ManulApplication).recordLog("ERROR", "כתיבת תשובת DNS נכשלה: ${error.message}")
+                }
+            }
+        }
     }
 
     private fun stopFiltering(removeNotification: Boolean = true) {
-        stopping.set(true)
-        try {
-            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).let { connectivity ->
-                networkCallback?.let {
-                    try {
-                        connectivity.unregisterNetworkCallback(it)
-                    } catch (_: IllegalArgumentException) {
-                    }
+        val current = synchronized(networkLock) {
+            val old = session
+            session = null
+            old?.active?.set(false)
+            cachedNetFreeDetected = false
+            lastNetFreeCheckMillis = 0
+            upstream = Upstream(null, fallbackResolvers())
+            dnsByNetwork.clear()
+            old
+        }
+        if (current != null) {
+            listOfNotNull(current.networkCallback, current.physicalNetworkCallback).forEach {
+                try {
+                    (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+                } catch (error: IllegalArgumentException) {
+                    (application as ManulApplication).recordLog("WARN", "Could not unregister VPN network callback: ${error.message}")
                 }
             }
-        } catch (_: RuntimeException) {
+            current.scope.cancel()
+            synchronized(current.sockets) { current.sockets.forEach { it.close() } }
+            synchronized(current.writeLock) {
+                try {
+                    current.descriptor.close()
+                } catch (error: java.io.IOException) {
+                    (application as ManulApplication).recordLog("WARN", "Could not close VPN tunnel: ${error.message}")
+                }
+            }
         }
-        networkCallback = null
-        try {
-            tunnel?.close()
-        } catch (_: java.io.IOException) {
-        }
-        tunnel = null
-        packetThread = null
         if (removeNotification) stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
@@ -673,26 +749,6 @@ class ManulVpnService : VpnService() {
             .build()
     }
 
-    private fun u16(bytes: ByteArray, index: Int): Int =
-        ((bytes[index].toInt() and 0xff) shl 8) or (bytes[index + 1].toInt() and 0xff)
-
-    private fun putU16(bytes: ByteArray, index: Int, value: Int) {
-        bytes[index] = (value ushr 8).toByte()
-        bytes[index + 1] = value.toByte()
-    }
-
-    private fun checksum(bytes: ByteArray, start: Int, length: Int): Int {
-        var sum = 0L
-        var index = start
-        while (index < start + length) {
-            sum += ((bytes[index].toInt() and 0xff) shl 8).toLong()
-            if (index + 1 < start + length) sum += (bytes[index + 1].toInt() and 0xff).toLong()
-            index += 2
-        }
-        while ((sum ushr 16) != 0L) sum = (sum and 0xffff) + (sum ushr 16)
-        return sum.inv().toInt() and 0xffff
-    }
-
     companion object {
         const val ACTION_START = "com.manul.lock.action.START_DNS_VPN"
         const val ACTION_STOP = "com.manul.lock.action.STOP_DNS_VPN"
@@ -702,9 +758,13 @@ class ManulVpnService : VpnService() {
         private const val DNS_ADDRESS = "10.111.222.1"
         private const val DNS_PORT = 53
         private const val IP_UDP = 17
-        private const val IP_HEADER_LENGTH = 20
-        private const val UDP_HEADER_LENGTH = 8
+        private const val MAX_PENDING_QUERIES = 32
         private const val DNS_TIMEOUT_MILLIS = 2500
         private const val NETFREE_CHECK_INTERVAL_MILLIS = 60_000L
+
+        private fun fallbackResolvers(): List<InetAddress> = listOf(
+            InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+            InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)),
+        )
     }
 }
