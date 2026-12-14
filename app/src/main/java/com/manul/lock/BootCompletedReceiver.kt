@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import android.widget.Toast
+import android.net.VpnService
+import androidx.core.content.ContextCompat
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -57,6 +59,28 @@ class BootCompletedReceiver : BroadcastReceiver() {
             } catch (error: SecurityException) {
                 Log.e("ManulBoot", "Could not restart the watermark", error)
                 app.recordLog("ERROR", "הפעלת סימן המים לאחר אתחול נכשלה: ${error.message}")
+            }
+        }
+        if (preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+        ) {
+            if (VpnService.prepare(context) == null) {
+                try {
+                    ContextCompat.startForegroundService(
+                        context,
+                        Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_START),
+                    )
+                } catch (error: IllegalStateException) {
+                    Log.e("ManulBoot", "Could not restart DNS filtering VPN", error)
+                    app.recordLog("ERROR", "הפעלת סינון DNS לאחר אתחול נכשלה: ${error.message}")
+                } catch (error: SecurityException) {
+                    Log.e("ManulBoot", "Could not restart DNS filtering VPN", error)
+                    app.recordLog("ERROR", "הפעלת סינון DNS לאחר אתחול נכשלה: ${error.message}")
+                }
+            } else {
+                app.recordLog("ERROR", "נדרשת הרשאת VPN להפעלה מחדש של סינון DNS.")
             }
         }
         if (preferences.getBoolean("boot_message", false)) {

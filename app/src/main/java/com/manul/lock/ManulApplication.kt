@@ -60,6 +60,30 @@ data class LogEntity(
     val description: String,
 )
 
+@Entity(
+    tableName = "dns_traffic_logs",
+    indices = [Index(value = ["timestampMillis"])],
+)
+data class DnsTrafficLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMillis: Long,
+    val packageName: String,
+    val domain: String,
+    val action: String,
+)
+
+@Dao
+interface DnsTrafficLogDao {
+    @Insert
+    suspend fun insert(entry: DnsTrafficLogEntity)
+
+    @Query("SELECT * FROM dns_traffic_logs ORDER BY timestampMillis DESC, id DESC LIMIT 100")
+    fun observeRecent(): Flow<List<DnsTrafficLogEntity>>
+
+    @Query("DELETE FROM dns_traffic_logs WHERE timestampMillis < :cutoffMillis")
+    suspend fun deleteOlderThan(cutoffMillis: Long)
+}
+
 @Dao
 interface LogDao {
     @Insert
@@ -93,15 +117,17 @@ interface IgnoredUpdateDao {
 @Database(
     entities = [
         SetupCheck::class, LogEntity::class, IgnoredUpdate::class,
+        DnsTrafficLogEntity::class,
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
     abstract fun setupCheckDao(): SetupCheckDao
     abstract fun logDao(): LogDao
+    abstract fun dnsTrafficLogDao(): DnsTrafficLogDao
     abstract fun ignoredUpdateDao(): IgnoredUpdateDao
     abstract fun weeklyScheduleDao(): WeeklyScheduleDao
     abstract fun automationPresetDao(): AutomationPresetDao
@@ -182,7 +208,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -279,6 +305,17 @@ class ManulApplication : Application() {
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                 )
+            }
+
+            private val MIGRATION_5_6 = object : Migration(5, 6) {
+                override fun migrate(database: SupportSQLiteDatabase) {
+                    database.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `dns_traffic_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMillis` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `domain` TEXT NOT NULL, `action` TEXT NOT NULL)",
+                    )
+                    database.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_dns_traffic_logs_timestampMillis` ON `dns_traffic_logs` (`timestampMillis`)",
+                    )
+                }
             }
         }
     }

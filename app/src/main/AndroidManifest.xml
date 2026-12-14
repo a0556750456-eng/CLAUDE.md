@@ -252,9 +252,13 @@
         </service>
 
         <service
-            android:name=".LocalVpnPermissionService"
+            android:name=".ManulVpnService"
             android:exported="false"
+            android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="DNS-only filtering VPN for user-selected domain policies." />
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>

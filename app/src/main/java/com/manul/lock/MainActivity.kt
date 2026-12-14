@@ -1509,6 +1509,14 @@ private fun ManulApp(
                     onBack = { screen = "home" },
                 )
 
+                "dns_filtering" -> DnsFilteringScreen(
+                    app = app,
+                    devicePolicyManager = devicePolicyManager,
+                    adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = "home" },
+                )
+
                 "factory_qr" -> FactoryResetQrScreen(
                     hebrew = hebrew,
                     onBack = { screen = "home" },
@@ -1596,6 +1604,7 @@ private fun ManulApp(
                     onSetup = { screen = "wizard" },
                     onFavorites = { screen = "favorites" },
                     onParentalControls = { screen = "parental_controls" },
+                    onDnsFiltering = { screen = "dns_filtering" },
                     onPreferences = { screen = "preferences" },
                     onAppCenter = { screen = "app_center" },
                     onEmergency = { showEmergency = true },
@@ -1871,6 +1880,7 @@ private fun HomeScreen(
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
     onParentalControls: () -> Unit,
+    onDnsFiltering: () -> Unit,
     onPreferences: () -> Unit,
     onAppCenter: () -> Unit,
     onEmergency: () -> Unit,
@@ -2024,6 +2034,14 @@ private fun HomeScreen(
                 subtitle = strings.parentalControlsDescription,
                 icon = "▣",
                 onClick = onParentalControls,
+            )
+
+            ManulCard(
+                title = if (strings === HebrewStrings) "סינון DNS" else "DNS filtering",
+                subtitle = if (strings === HebrewStrings) "סינון תכנים, כללי אפליקציות ויומן DNS חי." else
+                    "Content filters, per-app DNS rules, and a live DNS log.",
+                icon = "⌕",
+                onClick = onDnsFiltering,
             )
 
             ManulCard(

@@ -168,18 +168,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v1.0.5
+      - name: Publish v1.1.0
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v1.0.5 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v1.0.5 already exists; refusing to replace it."
+          if gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.1.0 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v1.0.5 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v1.1.0 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v1.0.5" \
-            --notes "Manul v1.0.5 (versionCode 29) updates launcher exit controls and radio panels, and adds a NetFree status check. NetFree HTTP status is unauthenticated and may be forged. Foreground kiosk edge gestures require the Settings accessibility service; Android permissions and Device Owner/platform limitations still apply. API 30/33 emulator checks verify installation and startup, not kiosk or Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+            --title "Manul v1.1.0" \
+            --notes "Manul v1.1.0 (versionCode 30) adds DNS-only content filtering, per-app DNS modes, SafeSearch rewriting, Room DNS traffic history, list refresh, and optional Always-on/NetFree/hotspot policies. The VPN does not block raw TCP, direct-IP access, DoH/DoT, or QUIC outside its UDP/53 route. NetFree status uses unauthenticated HTTP and is not cryptographic network verification. API 30/33 emulator checks verify installation and startup, not DNS interception or Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."

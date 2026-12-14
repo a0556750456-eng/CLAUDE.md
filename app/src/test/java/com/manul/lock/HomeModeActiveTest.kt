@@ -22,15 +22,15 @@ class HomeModeActiveTest {
         listOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE").forEach {
             assertTrue(ManulHomeLauncher.homeModeActive(false, false, false, it))
         }
+    }
 
-        @Test
-        fun manualExitSuppressesActiveScheduledHome() {
-            listOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE").forEach {
-                assertNull(ManulHomeLauncher.scheduledHomeAfterExit(it, true))
-                assertEquals(it, ManulHomeLauncher.scheduledHomeAfterExit(it, false))
-            }
-            assertNull(ManulHomeLauncher.scheduledHomeAfterExit(null, true))
-            assertEquals("NORMAL", ManulHomeLauncher.scheduledHomeAfterExit("NORMAL", true))
+    @Test
+    fun manualExitSuppressesActiveScheduledHome() {
+        listOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE").forEach {
+            assertNull(ManulHomeLauncher.scheduledHomeAfterExit(it, true))
+            assertEquals(it, ManulHomeLauncher.scheduledHomeAfterExit(it, false))
         }
+        assertNull(ManulHomeLauncher.scheduledHomeAfterExit(null, true))
+        assertEquals("NORMAL", ManulHomeLauncher.scheduledHomeAfterExit("NORMAL", true))
     }
 }

@@ -365,5 +365,3 @@ private fun createProvisioningQr(context: Context): Triple<String, Bitmap, Strin
         }
     }
 }
-
-class LocalVpnPermissionService : VpnService()
