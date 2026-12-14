@@ -112,6 +112,8 @@ import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.manul.lock.security.AppCenterAccess
+import com.manul.lock.security.PasswordManager
 import io.github.muntashirakon.adb.LocalServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -442,6 +444,7 @@ private fun ManulApp(
     initialAdminComponent: ComponentName,
 ) {
     val context = LocalContext.current
+    val passwordManager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
     val openStageNine = (context as? ComponentActivity)
         ?.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, false) == true
     var adminComponent by remember { mutableStateOf(initialAdminComponent) }
@@ -469,7 +472,8 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(
             when {
-                openStageNine -> "stage_nine"
+                openStageNine && !passwordManager.settingsLocked -> "stage_nine"
+                openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
                 else -> "wizard"
             },
@@ -482,6 +486,38 @@ private fun ManulApp(
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
+    var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var appCenterAdmin by remember { mutableStateOf(false) }
+    fun requireMaster(action: () -> Unit) {
+        pendingPasswordAction = action
+    }
+    fun openSettings(action: () -> Unit) {
+        if (passwordManager.settingsLocked) requireMaster(action) else action()
+    }
+    fun openAppCenter() {
+        when (passwordManager.appCenterAccess) {
+            AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
+            AppCenterAccess.UPDATES_ONLY -> { appCenterAdmin = false; screen = "app_center" }
+            AppCenterAccess.LOCKED -> requireMaster { appCenterAdmin = true; screen = "app_center" }
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (openStageNine && passwordManager.settingsLocked) requireMaster { screen = "stage_nine" }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                pendingPasswordAction = null
+                if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
+                    screen = "home"
+                    showInfo = false
+                }
+                appCenterAdmin = passwordManager.appCenterAccess == AppCenterAccess.OPEN
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var protectionConsent by remember {
         mutableStateOf(preferences.getBoolean("self_protection_consent", false))
     }
@@ -1272,6 +1308,7 @@ private fun ManulApp(
 
                 "preferences" -> PreferencesScreen(
                     strings = strings,
+                    passwordManager = passwordManager,
                     darkMode = darkMode,
                     checkboxMode = checkboxMode,
                     hebrew = hebrew,
@@ -1464,7 +1501,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = { screen = "home" },
-                    onOpenSettings = { screen = "preferences" },
+                    onOpenSettings = { openSettings { screen = "preferences" } },
                 )
 
                 "stage_five" -> StageFiveSettingsScreen(
@@ -1494,6 +1531,8 @@ private fun ManulApp(
                     downloadProgress = downloadProgress,
                     release = availableRelease,
                     updatesDisabled = updatesDisabled,
+                    updatesOnly = !appCenterAdmin,
+                    onUnlock = { requireMaster { appCenterAdmin = true } },
                     onCheckUpdates = checkForUpdates,
                     onInstallUpdate = installAvailableUpdate,
                     onSaveGoogleAccount = { email, aasToken, displayName ->
@@ -1516,11 +1555,11 @@ private fun ManulApp(
                         managementReturnScreen = "app_center"
                         screen = "app_catalog"
                     },
-                    onAppRestrictions = {
+                    onAppRestrictions = { openSettings {
                         categoryReturnScreen = "app_center"
                         selectedCategory = categories.first { it.id == "apps" }
                         screen = "category"
-                    },
+                    } },
                     onBack = { screen = "home" },
                 )
 
@@ -1622,21 +1661,40 @@ private fun ManulApp(
                     },
                     darkMode = darkMode,
                     onCategory = {
-                        categoryReturnScreen = "home"
-                        selectedCategory = it
-                        screen = when (it.id) {
-                            "kiosk" -> "stage_nine"
-                            "protection" -> "quick_protection"
-                            "updates" -> "app_center"
-                            else -> "category"
+                        if (it.id == "updates") {
+                            openAppCenter()
+                        } else openSettings {
+                            categoryReturnScreen = "home"
+                            selectedCategory = it
+                            screen = when (it.id) {
+                                "kiosk" -> "stage_nine"
+                                "protection" -> "quick_protection"
+                                else -> "category"
+                            }
                         }
                     },
-                    onSetup = { screen = "wizard" },
-                    onFavorites = { screen = "favorites" },
-                    onParentalControls = { screen = "parental_controls" },
-                    onPreferences = { screen = "preferences" },
+                    onSetup = { openSettings { screen = "wizard" } },
+                    onFavorites = { openSettings { screen = "favorites" } },
+                    onParentalControls = { openSettings { screen = "parental_controls" } },
+                    onPreferences = { openSettings { screen = "preferences" } },
                     onEmergency = { showEmergency = true },
-                    onInfo = { showInfo = true },
+                    onInfo = { openSettings { showInfo = true } },
+                )
+            }
+
+            if (pendingPasswordAction != null) {
+                PasswordModal(
+                    title = if (hebrew) "סיסמת מנהל" else "Master password",
+                    hebrew = hebrew,
+                    onDismiss = { pendingPasswordAction = null },
+                    onSubmit = { secret, _ ->
+                        if (passwordManager.verifyMasterPassword(secret)) {
+                            val action = pendingPasswordAction
+                            pendingPasswordAction = null
+                            action?.invoke()
+                            null
+                        } else if (hebrew) "סיסמה שגויה." else "Incorrect password."
+                    },
                 )
             }
 
@@ -2481,6 +2539,7 @@ private fun WifiAllowlistScreen(
 @Composable
 private fun PreferencesScreen(
     strings: UiStrings,
+    passwordManager: PasswordManager,
     darkMode: Boolean,
     checkboxMode: Boolean,
     hebrew: Boolean,
@@ -2500,6 +2559,7 @@ private fun PreferencesScreen(
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
     PageShell(strings.preferences, strings.back, onBack) {
+        PasswordSettings(passwordManager, hebrew)
         ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
@@ -2641,6 +2701,8 @@ private fun AppCenterScreen(
     downloadProgress: Int?,
     release: GitHubRelease?,
     updatesDisabled: Boolean,
+    updatesOnly: Boolean,
+    onUnlock: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onSaveGoogleAccount: (email: String, aasToken: String, displayName: String) -> Unit,
@@ -2914,6 +2976,9 @@ private fun AppCenterScreen(
         strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding(),
         scrollable = selectedTab != 1 || showIgnoredApps,
     ) {
+        if (updatesOnly) {
+            ManulButton(if (hebrew) "פתיחת ניהול בסיסמת מנהל" else "Unlock management", onClick = onUnlock)
+        }
         if (selectedTab == 0 && !showIgnoredApps) {
             OutlinedTextField(
                 value = searchText,
@@ -2941,11 +3006,13 @@ private fun AppCenterScreen(
             ) {
                 Text(if (hebrew) "עדכונים" else "Updates", fontWeight = if (selectedTab == 0 && !showIgnoredApps) FontWeight.Bold else FontWeight.Normal)
             }
-            TextButton(
-                onClick = { selectedTab = 1; showIgnoredApps = false },
-                modifier = Modifier.weight(1f).focusRing().focusable().controllerActivation { selectedTab = 1; showIgnoredApps = false },
-            ) {
-                Text(if (hebrew) "חסימה והסרה" else "Block & Uninstall", fontWeight = if (selectedTab == 1 && !showIgnoredApps) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+            if (!updatesOnly) {
+                TextButton(
+                    onClick = { selectedTab = 1; showIgnoredApps = false },
+                    modifier = Modifier.weight(1f).focusRing().focusable().controllerActivation { selectedTab = 1; showIgnoredApps = false },
+                ) {
+                    Text(if (hebrew) "חסימה והסרה" else "Block & Uninstall", fontWeight = if (selectedTab == 1 && !showIgnoredApps) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                }
             }
         }
 
@@ -3061,6 +3128,7 @@ private fun AppCenterScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!updatesOnly) {
                     HorizontalDivider()
                     Text(
                         when {
@@ -3115,6 +3183,7 @@ private fun AppCenterScreen(
                         onClick = { showIgnoredApps = true },
                         modifier = Modifier.focusRing().focusable().controllerActivation { showIgnoredApps = true },
                     ) { Text(if (hebrew) "אפליקציות מוחרגות" else "Ignored apps") }
+                    }
                     if (updatesDisabled) {
                         Text(
                             if (hebrew) "כל העדכונים, כולל עדכונים ידניים, מושבתים בהגדרות." else "All updates, including manual updates, are disabled in settings.",
@@ -3221,7 +3290,7 @@ private fun AppCenterScreen(
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            OutlinedButton(
+                            if (!updatesOnly) OutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         if (ignored) {
@@ -3256,7 +3325,7 @@ private fun AppCenterScreen(
                     }
                 }
             }
-            Card(
+            if (!updatesOnly) Card(
                 border = CardDefaults.outlinedCardBorder(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {

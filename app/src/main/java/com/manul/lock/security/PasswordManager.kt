@@ -1,0 +1,76 @@
+package com.manul.lock.security
+
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+interface PasswordStore {
+    fun getString(key: String): String?
+    fun getBoolean(key: String): Boolean
+    fun putStrings(values: Map<String, String>)
+    fun putBoolean(key: String, value: Boolean)
+}
+
+enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
+
+class PasswordManager(private val store: PasswordStore) {
+    private val random = SecureRandom()
+
+    val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
+    val hasKioskPin: Boolean get() = store.getString("kiosk_salt") != null && store.getString("kiosk_hash") != null
+    val settingsLocked: Boolean get() = store.getBoolean("settings_locked")
+    val appCenterAccess: AppCenterAccess
+        get() = when (store.getString("app_center_access")) {
+            null, AppCenterAccess.OPEN.name -> AppCenterAccess.OPEN
+            AppCenterAccess.UPDATES_ONLY.name -> AppCenterAccess.UPDATES_ONLY
+            else -> AppCenterAccess.LOCKED
+        }
+
+    fun setMasterPassword(password: String, confirmation: String) {
+        require(password.isNotBlank()) { "Password must not be empty." }
+        require(password == confirmation) { "Passwords do not match." }
+        save("master", password)
+    }
+
+    fun setKioskPin(pin: String, confirmation: String) {
+        require(pin.length >= 4 && pin.all { it in '0'..'9' }) { "PIN must contain at least four digits." }
+        require(pin == confirmation) { "PINs do not match." }
+        save("kiosk", pin)
+    }
+
+    fun verifyMasterPassword(password: String): Boolean = verify("master", password)
+    fun verifyKioskPin(pin: String): Boolean = verify("kiosk", pin)
+
+    fun setSettingsLocked(enabled: Boolean) {
+        require(!enabled || hasMasterPassword) { "Set a master password first." }
+        store.putBoolean("settings_locked", enabled)
+    }
+
+    fun setAppCenterAccess(access: AppCenterAccess) {
+        require(access == AppCenterAccess.OPEN || hasMasterPassword) { "Set a master password first." }
+        store.putStrings(mapOf("app_center_access" to access.name))
+    }
+
+    private fun save(prefix: String, secret: String) {
+        val salt = ByteArray(32).also(random::nextBytes)
+        store.putStrings(mapOf("${prefix}_salt" to salt.toHex(), "${prefix}_hash" to digest(salt, secret).toHex()))
+    }
+
+    private fun verify(prefix: String, secret: String): Boolean {
+        val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
+        val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
+        return salt.size == 32 && expected.size == 32 && MessageDigest.isEqual(expected, digest(salt, secret))
+    }
+
+    private fun digest(salt: ByteArray, secret: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").run {
+            update(salt)
+            digest(secret.toByteArray(Charsets.UTF_8))
+        }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private fun String.fromHex(): ByteArray? {
+        if (length % 2 != 0 || any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+        return ByteArray(length / 2) { substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+}
