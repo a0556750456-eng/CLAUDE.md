@@ -108,22 +108,22 @@ class ManulHomeActivity : ComponentActivity() {
                         },
                     )
                 }
-
-                override fun onDestroy() {
-                    if (stopReceiverRegistered) unregisterReceiver(stopLockTaskReceiver)
-                    super.onDestroy()
-                }
-
-                private fun currentMode(preferences: android.content.SharedPreferences): String = when {
-                    preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
-                    preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
-                    else -> "console"
-                }
-
-                private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
-                    "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
-                        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
             }
         }
     }
+
+    override fun onDestroy() {
+        if (stopReceiverRegistered) unregisterReceiver(stopLockTaskReceiver)
+        super.onDestroy()
+    }
+
+    private fun currentMode(preferences: android.content.SharedPreferences): String = when {
+        preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
+        preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
+        else -> "console"
+    }
+
+    private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
+        "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
+            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
 }
