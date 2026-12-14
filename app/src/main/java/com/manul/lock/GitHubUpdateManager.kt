@@ -105,23 +105,29 @@ object GitHubUpdateManager {
         }
     }
 
-    fun downloadApk(release: GitHubRelease, destination: File, token: String? = null): File {
+    fun downloadApk(
+        context: Context,
+        release: GitHubRelease,
+        destination: File,
+        token: String? = null,
+        onProgress: (Int) -> Unit = {},
+    ): File {
         val connection = openApkConnection(
             URL(release.apkUrl),
             release.repositoryOwner,
             release.repositoryName,
             token,
         )
+        var valid = false
         try {
             val status = connection.responseCode
-            if (status !in 200..299) {
+            if (status != 200) {
                 throw IllegalStateException("APK download returned HTTP $status")
             }
             val expectedLength = connection.contentLengthLong
-            if (expectedLength > MAX_APK_BYTES) {
-                throw IllegalStateException("APK exceeds the 100 MB download limit")
-            }
+            validateApkLength(expectedLength, release.assetSizeBytes, MAX_APK_BYTES)
             var downloaded = 0L
+            var lastProgress = -1
             val digest = java.security.MessageDigest.getInstance("SHA-256")
             connection.inputStream.use { input ->
                 FileOutputStream(destination).use { output ->
@@ -135,22 +141,38 @@ object GitHubUpdateManager {
                         }
                         digest.update(buffer, 0, count)
                         output.write(buffer, 0, count)
+                        val progress = (downloaded * 100 / expectedLength).toInt().coerceIn(0, 100)
+                        if (progress != lastProgress) {
+                            lastProgress = progress
+                            onProgress(progress)
+                        }
                     }
                     output.fd.sync()
                 }
             }
-            if (downloaded == 0L || (expectedLength >= 0 && downloaded != expectedLength)) {
-                throw IllegalStateException("APK download was incomplete")
+            validateDownloadedApkLength(downloaded, expectedLength)
+            val header = ByteArray(4)
+            destination.inputStream().use { input ->
+                require(input.read(header) == header.size) { "Downloaded file is not an APK ZIP archive" }
+                validateApkHeader(header)
             }
+            @Suppress("DEPRECATION")
+            val archive = context.packageManager.getPackageArchiveInfo(destination.absolutePath, 0)
+                ?: throw IllegalStateException("Android could not parse the downloaded APK")
+            require(archive.packageName == context.packageName) { "Downloaded APK has the wrong package name" }
             if (release.expectedSha256 != null) {
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha256.equals(release.expectedSha256, ignoreCase = true)) {
                     throw IllegalStateException("Downloaded APK checksum does not match the GitHub release digest.")
                 }
             }
+            valid = true
             return destination
         } finally {
             connection.disconnect()
+            if (!valid && destination.exists() && !destination.delete()) {
+                android.util.Log.w("GitHubUpdate", "Could not delete invalid APK download")
+            }
         }
     }
 

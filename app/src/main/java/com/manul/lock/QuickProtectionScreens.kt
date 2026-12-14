@@ -321,7 +321,7 @@ private fun createProvisioningQr(context: Context): Triple<String, Bitmap, Strin
     val release = GitHubUpdateManager.checkForUpdate(UpdateChannel.STABLE, owner, repo, token)
     val apkFile = File(context.cacheDir, "manul-provisioning.apk")
     try {
-        GitHubUpdateManager.downloadApk(release, apkFile, token)
+        GitHubUpdateManager.downloadApk(context, release, apkFile, token)
         val digest = MessageDigest.getInstance("SHA-256")
         apkFile.inputStream().use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

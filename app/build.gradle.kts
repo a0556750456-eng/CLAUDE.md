@@ -40,12 +40,14 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.0.0"
+        versionCode = 25
+        versionName = "1.0.1"
     }
 
     signingConfigs {
         create("release") {
+            enableV1Signing = true
+            enableV2Signing = true
             if (hasReleaseSigning) {
                 storeFile = file(requireNotNull(releaseStoreFile))
                 storePassword = releaseStorePassword
@@ -53,6 +55,10 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+    }
+
+    androidResources {
+        noCompress += "arsc"
     }
 
     buildTypes {

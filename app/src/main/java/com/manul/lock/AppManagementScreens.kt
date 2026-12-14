@@ -60,6 +60,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -67,6 +71,7 @@ private data class ManagedApp(
     val packageName: String,
     val label: String,
     val system: Boolean,
+    val userInstalled: Boolean,
     val launcher: Boolean,
     val suspended: Boolean?,
     val uninstallBlocked: Boolean?,
@@ -97,6 +102,7 @@ fun AppCatalogScreen(
     var parentalProtectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var watchdogTargets by remember {
         mutableStateOf(preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet()).orEmpty().toSet())
     }
@@ -133,6 +139,7 @@ fun AppCatalogScreen(
     }
 
     fun refreshApps() {
+        if (refreshJob?.isActive == true) return
         parentalProtectedPackages = buildSet {
             addAll(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty())
             ParentalControlPreferences.settingsActions.forEach { action ->
@@ -142,7 +149,7 @@ fun AppCatalogScreen(
                 )
             }
         }
-        scope.launch {
+        refreshJob = scope.launch {
             try {
                 apps = withContext(Dispatchers.IO) {
                     loadManagedApps(context, devicePolicyManager, adminComponent, owner)
@@ -183,7 +190,7 @@ fun AppCatalogScreen(
         val matchesFilter = when (filter) {
             AppFilter.LAUNCHER -> app.launcher
             AppFilter.ALL -> true
-            AppFilter.USER -> !app.system
+            AppFilter.USER -> app.userInstalled
             AppFilter.SYSTEM -> app.system
             AppFilter.BLOCKED -> app.uninstallBlocked == true
             AppFilter.DISABLED -> app.disabled || app.suspended == true
@@ -675,44 +682,55 @@ private fun StatusBadge(text: String) {
     }
 }
 
-private fun loadManagedApps(
+private suspend fun loadManagedApps(
     context: Context,
     dpm: DevicePolicyManager,
     adminComponent: ComponentName,
     owner: Boolean,
-): List<ManagedApp> {
+): List<ManagedApp> = coroutineScope {
     val packageManager = context.packageManager
     val launchablePackages = packageManager.queryIntentActivities(
         android.content.Intent(android.content.Intent.ACTION_MAIN)
             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
-    return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-        .map { info ->
-            val packageName = info.packageName
-            val suspended = packageManager.isPackageSuspended(packageName)
-            val uninstallBlocked = if (owner) {
-                dpm.isUninstallBlocked(adminComponent, packageName)
-            } else {
-                false
+    val installed = packageManager.getInstalledApplications(0)
+    installed.chunked(maxOf(1, (installed.size + 7) / 8))
+        .map { chunk ->
+            async(Dispatchers.IO) {
+                chunk.mapNotNull { info ->
+                    try {
+                        val packageName = info.packageName
+                        val suspended = packageManager.isPackageSuspended(packageName)
+                        val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
+                        val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
+                        val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
+                        val disabled = enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                        ManagedApp(
+                            packageName = packageName,
+                            label = packageManager.getApplicationLabel(info).toString(),
+                            system = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                            userInstalled = info.flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
+                                info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0,
+                            launcher = packageName in launchablePackages,
+                            suspended = suspended,
+                            uninstallBlocked = uninstallBlocked,
+                            hidden = hidden,
+                            disabled = disabled,
+                        )
+                    } catch (error: PackageManager.NameNotFoundException) {
+                        android.util.Log.i("AppCatalog", "Package disappeared during scan: ${info.packageName}")
+                        null
+                    } catch (error: IllegalArgumentException) {
+                        android.util.Log.w("AppCatalog", "Could not read package: ${info.packageName}", error)
+                        null
+                    }
+                }
             }
-            val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
-            val enabledSetting = runCatching {
-                packageManager.getApplicationEnabledSetting(packageName)
-            }.getOrDefault(ApplicationInfo.FLAG_INSTALLED)
-            val disabled = enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-            ManagedApp(
-                packageName = packageName,
-                label = packageManager.getApplicationLabel(info).toString(),
-                system = info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
-                launcher = packageName in launchablePackages,
-                suspended = suspended,
-                uninstallBlocked = uninstallBlocked,
-                hidden = hidden,
-                disabled = disabled,
-            )
         }
+        .awaitAll()
+        .flatten()
         .sortedBy { it.label.lowercase() }
 }
 

@@ -106,6 +106,12 @@ jobs:
           fi
           mkdir -p builds
           cp "$apk" builds/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose builds/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 23 builds/app-release.apk | tee "$RUNNER_TEMP/apksigner.log"
+          grep -Fq 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.log"
+          grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.log"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -v 4 builds/app-release.apk
+          python3 .github/scripts/verify-apk-resources.py builds/app-release.apk
           openssl dgst -sha256 -binary "$apk" | base64 -w0 | tr '+/' '-_' | tr -d '=' > builds/app-release.apk.sha256
           printf 'Verified signed APK: %s bytes\n' "$apk_size"
       - uses: actions/upload-artifact@v4
@@ -162,18 +168,18 @@ jobs:
         with:
           name: app-release-signed
           path: release
-      - name: Publish v1.0.0
+      - name: Publish v1.0.1
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v1.0.0 already exists; refusing to replace it."
+          if gh release view v1.0.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.0.1 already exists; refusing to replace it."
             exit 0
           fi
-          gh release create v1.0.0 release/app-release.apk release/app-release.apk.sha256 \
+          gh release create v1.0.1 release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Manul v1.0.0" \
-            --notes "Manul v1.0.0 (versionCode 24) adds opt-in weekly schedules with overnight ranges and exact boundary alarms; source-aware app and selected system-setting restrictions; built-in/custom presets; event-based daily usage quotas; offline Shabbat and Jewish holiday windows; and opt-in geofencing with location-triggered package and Home-mode policies. Schedule, quota, Shabbat, geofence, and preset activation defaults are OFF. These features require appropriate Device Owner, Usage Access, exact-alarm, and location permissions; enforcement depends on Android platform/device support. API 30/33 emulator checks verify startup, not device-owner policy, quota accuracy, astronomical accuracy, or geofence behavior. Real-device verification remains required. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."
+            --title "Manul v1.0.1" \
+            --notes "Manul v1.0.1 (versionCode 25) improves APK verification, update downloads and App Center discovery. Restrictions remain opt-in. API 30/33 emulator checks verify installation and startup; real-device verification remains required. Persistent signing secrets are required for publication. Includes app-release.apk.sha256."

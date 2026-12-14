@@ -70,6 +70,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -116,6 +117,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.muntashirakon.adb.LocalServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -441,6 +443,7 @@ private fun ManulApp(
     var updatesDisabled by remember { mutableStateOf(preferences.getBoolean("updates_disabled", false)) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
+    var downloadProgress by remember { mutableStateOf<Int?>(null) }
     var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
     var screen by remember {
         mutableStateOf(
@@ -972,14 +975,19 @@ private fun ManulApp(
         if (release != null && release.hasUpdate && !updatesDisabled && !updateBusy) {
             updateBusy = true
             updateStatus = strings.downloadingUpdate
+            downloadProgress = 0
             scope.launch {
                 try {
+                    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
                     val apk = withContext(Dispatchers.IO) {
                         GitHubUpdateManager.downloadApk(
+                            context,
                             release,
                             java.io.File(context.cacheDir, "manul-update.apk"),
                             preferences.getString("github_pat", null),
-                        )
+                        ) { progress ->
+                            mainHandler.post { downloadProgress = progress }
+                        }
                     }
                     if (updatesDisabled) {
                         updateStatus = strings.updateCancelled
@@ -1003,8 +1011,15 @@ private fun ManulApp(
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } finally {
                     updateBusy = false
+                    downloadProgress = null
                 }
             }
+        }
+    }
+
+    LaunchedEffect(showInfo, screen, updateChannel, updatesDisabled) {
+        if ((showInfo || screen == "app_center") && availableRelease == null && !updatesDisabled) {
+            checkForUpdates()
         }
     }
 
@@ -1392,6 +1407,7 @@ private fun ManulApp(
                     hebrew = hebrew,
                     updateBusy = updateBusy,
                     updateStatus = updateStatus,
+                    downloadProgress = downloadProgress,
                     release = availableRelease,
                     updatesDisabled = updatesDisabled,
                     onCheckUpdates = checkForUpdates,
@@ -1532,6 +1548,7 @@ private fun ManulApp(
                         updatesDisabled = updatesDisabled,
                         updateBusy = updateBusy,
                         updateStatus = updateStatus,
+                        downloadProgress = downloadProgress,
                         release = availableRelease,
                         onLanguage = {
                             hebrew = it
@@ -2437,6 +2454,7 @@ private fun AppCenterScreen(
     hebrew: Boolean,
     updateBusy: Boolean,
     updateStatus: String,
+    downloadProgress: Int?,
     release: GitHubRelease?,
     updatesDisabled: Boolean,
     onCheckUpdates: () -> Unit,
@@ -2470,14 +2488,21 @@ private fun AppCenterScreen(
         mutableStateOf(preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS) == UpdateCenterManager.MODE_GOOGLE)
     }
     fun runAppScan() {
-        if (updatesDisabled || scanBusy || appUpdateBusy || updateBusy) return
+        if (updatesDisabled || scanBusy || appUpdateBusy) return
         scanBusy = true
         scanStatus = if (hebrew) "סורק אפליקציות ועדכונים..." else "Scanning installed apps for updates..."
-        onCheckUpdates()
+        if (release == null) onCheckUpdates()
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    UpdateCenterManager.scanInstalledApps(context, preferences)
+                    UpdateCenterManager.scanInstalledApps(context, preferences) { partial ->
+                        withContext(Dispatchers.Main) {
+                            updateItems = partial.updates
+                            selectedPackages = partial.updates.map { it.packageName }.filterNot { it in ignoredPackages }.toSet()
+                            scanStatus = if (hebrew) "נמצאו ${partial.updates.size} עדכונים; הסריקה נמשכת..."
+                            else "Found ${partial.updates.size} updates; scan continuing..."
+                        }
+                    }
                 }
                 updateItems = result.updates
                 selectedPackages = result.updates
@@ -2530,6 +2555,8 @@ private fun AppCenterScreen(
                         )
                     }
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 scanStatus = if (hebrew) {
                     "סריקת האפליקציות נכשלה: ${error.message ?: error.javaClass.simpleName}"
@@ -2543,8 +2570,10 @@ private fun AppCenterScreen(
         }
     }
 
+    LaunchedEffect(updatesDisabled) { if (!updatesDisabled) runAppScan() }
+
     fun installOne(update: AppUpdate) {
-        if (updatesDisabled || appUpdateBusy || scanBusy || updateBusy) return
+        if (updatesDisabled || appUpdateBusy || updateBusy) return
         appUpdateBusy = true
         scanStatus = if (hebrew) "מוריד ומתקין ${update.appName}..." else "Downloading and installing ${update.appName}..."
         scope.launch {
@@ -2788,6 +2817,9 @@ private fun AppCenterScreen(
                 embedded = true,
             )
         } else {
+            if (release?.hasUpdate == true) {
+                SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate)
+            }
             Card(
                 border = CardDefaults.outlinedCardBorder(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -3006,11 +3038,11 @@ private fun AppCenterScreen(
                             ManulButton(
                                 if (hebrew) "עדכן" else "Update",
                                 onClick = {
-                                    if (!updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy) {
+                                    if (!updatesDisabled && !appUpdateBusy && !updateBusy) {
                                         if (update.source == AppUpdateSource.GITHUB) onInstallUpdate() else installOne(update)
                                     }
                                 },
-                                enabled = !updatesDisabled && !appUpdateBusy && !updateBusy && !scanBusy,
+                                enabled = !updatesDisabled && !appUpdateBusy && !updateBusy,
                             )
                         }
                         ManulButton(
@@ -3477,6 +3509,7 @@ private fun InfoSheet(
     updatesDisabled: Boolean,
     updateBusy: Boolean,
     updateStatus: String,
+    downloadProgress: Int?,
     release: GitHubRelease?,
     onLanguage: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
@@ -3508,6 +3541,10 @@ private fun InfoSheet(
     }
     Text("com.manul.lock · ${BuildConfig.VERSION_NAME}", color = ManulBlue)
     HorizontalDivider()
+
+    if (release?.hasUpdate == true) {
+        SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.languageTitle, fontWeight = FontWeight.SemiBold)
@@ -3597,14 +3634,6 @@ private fun InfoSheet(
             Text(strings.releaseNotesTitle(available.versionName), fontWeight = FontWeight.SemiBold)
             Text(available.visibleReleaseNotes(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (available.hasUpdate) {
-            ManulButton(
-                if (updateBusy) strings.downloadingUpdate else strings.downloadInstallUpdate,
-                onClick = onInstallUpdate,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !updatesDisabled && !updateBusy,
-            )
-        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -3638,6 +3667,23 @@ private fun InfoSheet(
         ManulButton(strings.logsButton, onClick = onLogs, modifier = Modifier.fillMaxWidth())
     }
     ManulButton(strings.close, onClick = onClose, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun SelfUpdateAction(
+    release: GitHubRelease,
+    hebrew: Boolean,
+    disabled: Boolean,
+    progress: Int?,
+    onInstall: () -> Unit,
+) {
+    Button(onClick = onInstall, enabled = !disabled, modifier = Modifier.fillMaxWidth()) {
+        Text(if (hebrew) "הורד והתקן עדכון (v${release.versionName})" else "Download and install update (v${release.versionName})")
+    }
+    if (progress != null) {
+        LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+        Text("$progress%", style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 @Composable

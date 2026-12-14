@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-adb install -r release/app-release.apk || exit 1
+adb install -r -g release/app-release.apk || exit 1
 adb logcat -c || exit 1
 failed=0
 adb shell am start -W com.manul.lock/.MainActivity || failed=1

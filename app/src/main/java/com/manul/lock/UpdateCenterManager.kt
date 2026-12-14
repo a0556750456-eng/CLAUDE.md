@@ -5,7 +5,6 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -19,6 +18,14 @@ import com.aurora.gplayapi.data.providers.DeviceInfoProvider
 import com.aurora.gplayapi.helpers.AppDetailsHelper
 import com.aurora.gplayapi.helpers.AuthHelper
 import com.aurora.gplayapi.helpers.PurchaseHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -60,24 +67,77 @@ data class UpdateScanResult(
     val successfulSources: Int,
 )
 
+private data class ScanEvent(val result: UpdateScanResult, val sourceComplete: Boolean)
+
 object UpdateCenterManager {
     private const val FDROID_INDEX_URL = "https://f-droid.org/repo/index-v1.jar"
     private const val AURORA_DISPENSER_URL = "https://auroraoss.com/api/auth"
     private const val MAX_INDEX_BYTES = 128L * 1024L * 1024L
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
 
-    fun scanInstalledApps(context: Context, preferences: SharedPreferences): UpdateScanResult {
+    suspend fun scanInstalledApps(
+        context: Context,
+        preferences: SharedPreferences,
+        onPartialResult: suspend (UpdateScanResult) -> Unit = {},
+    ): UpdateScanResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val packageManager = appContext.packageManager
-        val installed = packageManager.getInstalledPackages(PackageManager.GET_META_DATA)
+        val installed = packageManager.getInstalledPackages(0)
             .asSequence()
-            .filter { it.packageName != appContext.packageName && isUpdatablePackage(it) }
+            .filter { it.packageName != appContext.packageName && it.applicationInfo != null }
             .associateBy { it.packageName }
-        val updates = mutableMapOf<String, AppUpdate>()
-        val errors = mutableListOf<String>()
-        var successfulSources = 0
+        coroutineScope {
+            val results = kotlinx.coroutines.channels.Channel<ScanEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val google = async {
+                val result = scanGooglePlay(appContext, preferences, installed, packageManager) { batch ->
+                    results.send(ScanEvent(UpdateScanResult(batch, emptyList(), 0), false))
+                }
+                results.send(ScanEvent(result, true))
+            }
+            val fdroid = async {
+                val result = try {
+                    UpdateScanResult(scanFdroidIndex(installed, packageManager), emptyList(), 1)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.w("UpdateCenter", "F-Droid scan failed.", error)
+                    UpdateScanResult(emptyList(), listOf("F-Droid scan failed; check the network connection."), 0)
+                }
+                results.send(ScanEvent(result, true))
+            }
+            val updates = mutableMapOf<String, AppUpdate>()
+            val errors = mutableListOf<String>()
+            var successfulSources = 0
+            var completedSources = 0
+            while (completedSources < 2) {
+                val event = results.receive()
+                val result = event.result
+                if (event.sourceComplete) completedSources++
+                result.updates.forEach { candidate ->
+                    val previous = updates[candidate.packageName]
+                    if (previous == null || candidate.availableVersionCode > previous.availableVersionCode) {
+                        updates[candidate.packageName] = candidate
+                    }
+                }
+                errors += result.sourceErrors
+                successfulSources += result.successfulSources
+                onPartialResult(UpdateScanResult(updates.values.sortedBy { it.appName.lowercase(Locale.ROOT) }, errors.toList(), successfulSources))
+            }
+            google.await()
+            fdroid.await()
+            results.close()
+            UpdateScanResult(updates.values.sortedBy { it.appName.lowercase(Locale.ROOT) }, errors, successfulSources)
+        }
+    }
 
-        try {
+    private suspend fun scanGooglePlay(
+        appContext: Context,
+        preferences: SharedPreferences,
+        installed: Map<String, PackageInfo>,
+        packageManager: PackageManager,
+        onBatch: suspend (List<AppUpdate>) -> Unit,
+    ): UpdateScanResult {
+        return try {
             val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
                 val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
                     ?.takeIf(String::isNotBlank)
@@ -89,51 +149,44 @@ object UpdateCenterManager {
             } else {
                 buildAnonymousAuthData(appContext)
             }
-            val detailsHelper = AppDetailsHelper(authData)
             val batches = installed.keys.toList().chunked(25)
-            var successfulBatches = 0
-            var failedBatches = 0
-            batches.forEach { packageBatch ->
-                try {
-                    val details = detailsHelper.getAppByPackageName(packageBatch)
-                    details.forEach appLoop@{ app ->
-                        val packageInfo = installed[app.packageName] ?: return@appLoop
-                        if (app.versionCode.toLong() > packageInfo.versionCodeLong()) {
-                            updates[app.packageName] = app.toUpdate(packageInfo, packageManager)
+            val limiter = Semaphore(4)
+            val batchResults = coroutineScope {
+                batches.map { packageBatch ->
+                    async {
+                        limiter.withPermit {
+                            try {
+                                val details = AppDetailsHelper(authData).getAppByPackageName(packageBatch)
+                                val updates = details.mapNotNull { app ->
+                                    val packageInfo = installed[app.packageName]
+                                    if (packageInfo != null && app.versionCode.toLong() > packageInfo.versionCodeLong()) {
+                                        app.toUpdate(packageInfo, packageManager)
+                                    } else null
+                                }
+                                onBatch(updates)
+                                updates
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                android.util.Log.w("UpdateCenter", "A Google Play package batch failed (${error.javaClass.simpleName}).")
+                                null
+                            }
                         }
                     }
-                    successfulBatches++
-                } catch (error: Exception) {
-                    android.util.Log.w("UpdateCenter", "A Google Play package batch failed (${error.javaClass.simpleName}).")
-                    failedBatches++
-                }
+                }.awaitAll()
             }
-            if (successfulBatches > 0 || batches.isEmpty()) successfulSources++
-            if (failedBatches > 0) errors += "Google Play could not scan $failedBatches package groups."
+            val failedBatches = batchResults.count { it == null }
+            UpdateScanResult(
+                batchResults.filterNotNull().flatten(),
+                if (failedBatches > 0) listOf("Google Play could not scan $failedBatches package groups.") else emptyList(),
+                if (failedBatches < batches.size || batches.isEmpty()) 1 else 0,
+            )
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             android.util.Log.w("UpdateCenter", "Google Play scan failed (${error.javaClass.simpleName}).")
-            errors += "Google Play scan failed; check the account and network connection."
+            UpdateScanResult(emptyList(), listOf("Google Play scan failed; check the account and network connection."), 0)
         }
-
-        try {
-            val fdroidUpdates = scanFdroidIndex(installed, packageManager)
-            fdroidUpdates.forEach { candidate ->
-                val previous = updates[candidate.packageName]
-                if (previous == null || candidate.availableVersionCode > previous.availableVersionCode) {
-                    updates[candidate.packageName] = candidate
-                }
-            }
-            successfulSources++
-        } catch (error: Exception) {
-            android.util.Log.w("UpdateCenter", "F-Droid scan failed.", error)
-            errors += "F-Droid scan failed; check the network connection."
-        }
-
-        return UpdateScanResult(
-            updates = updates.values.sortedBy { it.appName.lowercase(Locale.ROOT) },
-            sourceErrors = errors,
-            successfulSources = successfulSources,
-        )
     }
 
     fun installUpdate(context: Context, update: AppUpdate, preferences: SharedPreferences) {
@@ -153,12 +206,6 @@ object UpdateCenterManager {
             }
             if (!sessionFolder.delete()) sessionFolder.deleteOnExit()
         }
-    }
-
-    private fun isUpdatablePackage(packageInfo: PackageInfo): Boolean {
-        val flags = packageInfo.applicationInfo?.flags ?: return false
-        return flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
-            flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
     }
 
     private fun PackageInfo.versionCodeLong(): Long =
