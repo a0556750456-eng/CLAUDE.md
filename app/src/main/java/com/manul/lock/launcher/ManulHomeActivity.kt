@@ -28,9 +28,16 @@ class ManulHomeActivity : ComponentActivity() {
     private val stopLockTaskReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == ACTION_STOP_LOCK_TASK) {
+                if (ManulHomeLauncher.isActive((application as ManulApplication).securePreferences)) return
                 try {
                     stopLockTask()
-                } catch (_: IllegalStateException) {}
+                } catch (error: IllegalStateException) {
+                    android.util.Log.i("ManulHome", "Lock task was already stopped", error)
+                } catch (error: SecurityException) {
+                    android.util.Log.e("ManulHome", "Could not stop lock task", error)
+                }
+                startActivity(ManulHomeLauncher.stockHomeIntent())
+                finish()
             }
         }
     }

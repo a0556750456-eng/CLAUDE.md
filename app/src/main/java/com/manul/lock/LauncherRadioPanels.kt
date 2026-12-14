@@ -19,7 +19,6 @@ import android.net.wifi.ScanResult
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
-import android.net.wifi.WifiSsid
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -113,6 +112,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
             emptyList()
         }
     }
+    val wifiPolicy = remember(context, preferences, revision) { readWifiPolicy(context, preferences) }
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = PanelColor,
@@ -145,7 +145,10 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                         }
                     }
                 }
-                networks.filter { wifiNetworkAllowed(context, preferences, it.SSID) }.forEach { network ->
+                if (wifiPolicy.error != null) {
+                    Text(if (hebrew) "לא ניתן לקרוא את מדיניות ה-Wi-Fi; הרשתות הוסתרו." else "Wi-Fi policy could not be read; networks are hidden.", color = MaterialTheme.colorScheme.error)
+                }
+                networks.filter { wifiPolicy.allows(it.SSID) }.forEach { network ->
                     OutlinedButton(onClick = { selected = network; password = ""; showPassword = false }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
                         Text("${network.SSID} · ${WifiManager.calculateSignalLevel(network.level, 5)}/4 ${if (isSecured(network)) "🔒" else ""}")
                     }
@@ -177,9 +180,15 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
             confirmButton = {
                 TextButton(onClick = {
                     try {
-                        check(wifiNetworkAllowed(context, preferences, network.SSID)) { "This network is blocked by the Wi-Fi policy." }
-                        val detail = connectWifi(wifi, network, password)
-                        message = if (hebrew) "בקשת החיבור נשלחה. $detail" else "Connection request submitted. $detail"
+                        check(readWifiPolicy(context, preferences).allows(network.SSID)) { "This network is blocked by the Wi-Fi policy." }
+                        val direct = connectWifi(context, wifi, network, password)
+                        message = if (hebrew) {
+                            if (!direct) "הרשת הוצעה ל-Android; ייתכן שיידרש אישור והחיבור אינו מיידי."
+                            else "בקשת החיבור נשלחה ל-Android."
+                        } else {
+                            if (!direct) "Network suggested to Android; approval may be required and connection is not immediate."
+                            else "Connection requested from Android."
+                        }
                         selected = null
                     } catch (error: IllegalArgumentException) {
                         message = error.localizedMessage ?: "Invalid Wi-Fi credentials"
@@ -198,51 +207,82 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
     }
 }
 
-private fun wifiNetworkAllowed(context: Context, preferences: SharedPreferences, ssid: String): Boolean {
+internal data class WifiFilter(val allowList: Boolean?, val ssids: Set<String>, val error: String? = null) {
+    fun allows(ssid: String): Boolean = when (allowList) {
+        true -> ssid in ssids
+        false -> ssid !in ssids
+        null -> true
+    }
+}
+
+private fun readWifiPolicy(context: Context, preferences: SharedPreferences): WifiFilter {
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         (dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName))
     ) {
         return try {
-            val policy = dpm.wifiSsidPolicy ?: return true
-            val listed = WifiSsid.fromBytes(ssid.toByteArray(Charsets.UTF_8)) in policy.ssids
-            if (policy.policyType == WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST) listed else !listed
+            val policy = dpm.wifiSsidPolicy ?: return WifiFilter(null, emptySet())
+            val allowList = when (policy.policyType) {
+                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST -> true
+                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_DENYLIST -> false
+                else -> return WifiFilter(true, emptySet(), "Unknown Wi-Fi policy")
+            }
+            WifiFilter(allowList, policy.ssids.mapTo(mutableSetOf()) { it.bytes.toString(Charsets.UTF_8) })
         } catch (error: SecurityException) {
             android.util.Log.e("ManulWifi", "Cannot read Wi-Fi policy", error)
-            false
+            WifiFilter(true, emptySet(), error.message ?: "Wi-Fi policy unavailable")
         }
     }
-    return !preferences.getBoolean("wifi_allowlist", false) ||
-        ssid in preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty()
+    return if (preferences.getBoolean("wifi_allowlist", false)) {
+        WifiFilter(true, preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty())
+    } else WifiFilter(null, emptySet())
 }
 
 private fun isSecured(network: ScanResult): Boolean =
     listOf("WEP", "PSK", "SAE", "EAP", "OWE").any { network.capabilities.contains(it, ignoreCase = true) }
 
 @Suppress("DEPRECATION")
-private fun connectWifi(wifi: WifiManager, network: ScanResult, password: String): String {
+private fun connectWifi(context: Context, wifi: WifiManager, network: ScanResult, password: String): Boolean {
     val capabilities = network.capabilities.uppercase(Locale.ROOT)
     require("EAP" !in capabilities && "WEP" !in capabilities && "OWE" !in capabilities) {
         "Enterprise, WEP and enhanced-open networks are not supported here."
     }
     val secured = isSecured(network)
     if (secured) require(password.length in 8..63) { "A WPA passphrase must contain 8–63 characters." }
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val owner = dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || owner) {
+        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || "SAE" !in capabilities || "PSK" in capabilities) {
+            "WPA3 requires Android 10 or later."
+        }
+        val config = WifiConfiguration().apply {
+            SSID = "\"${network.SSID.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+            allowedKeyManagement.clear()
+            if (secured) {
+                preSharedKey = "\"${password.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && "SAE" in capabilities && "PSK" !in capabilities) {
+                    allowedKeyManagement.set(WifiConfiguration.KeyMgmt.SAE)
+                } else {
+                    allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK)
+                }
+            } else allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
+        }
+        val id = wifi.addNetwork(config)
+        if (id >= 0) {
+            check(wifi.enableNetwork(id, true)) { "Android rejected the Wi-Fi connection." }
+            return true
+        }
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "Android rejected the Wi-Fi configuration." }
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val builder = WifiNetworkSuggestion.Builder().setSsid(network.SSID)
         if ("SAE" in capabilities && "PSK" !in capabilities) builder.setWpa3Passphrase(password)
         else if (secured) builder.setWpa2Passphrase(password)
         val result = wifi.addNetworkSuggestions(listOf(builder.build()))
         check(result == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) { "Wi-Fi suggestion rejected ($result)." }
-        return "Android chooses when to connect and may request approval."
+        return false
     }
-    val config = WifiConfiguration().apply {
-        SSID = "\"${network.SSID.replace("\"", "\\\"")}\""
-        if (secured) preSharedKey = "\"${password.replace("\"", "\\\"")}\""
-        else allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
-    }
-    val id = wifi.addNetwork(config)
-    check(id >= 0 && wifi.enableNetwork(id, true)) { "Android rejected the Wi-Fi configuration." }
-    return "Android controls the final connection."
+    error("Wi-Fi connection is unavailable.")
 }
 
 @SuppressLint("MissingPermission")
@@ -357,7 +397,14 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
                     bonded.forEach { device ->
                         val name = device.name ?: device.address
-                        Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
+                        Column {
+                            Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "התחבר" else "Connect") }
+                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "נתק" else "Disconnect") }
+                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "בטל צימוד" else "Unpair") }
+                            }
+                        }
                     }
                     Text(if (hebrew) "חיבור, ניתוק וביטול צימוד דורשים הרשאות מערכת במכשיר זה." else "Profile connection, disconnection and unpairing require system privileges.")
                     Text(if (hebrew) "מכשירים בסביבה" else "Nearby devices", style = MaterialTheme.typography.titleSmall)

@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.Icon
@@ -409,7 +410,9 @@ private data class HomeEntry(val label: String, val packageName: String?, val ur
 @Composable
 private fun HomeEntryIcon(entry: HomeEntry, modifier: Modifier) {
     if (entry.packageName != null) {
-        LauncherAppIcon(LauncherApp(entry.label, entry.packageName, 0), modifier)
+        Box(modifier.background(Color(0xFF182333), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+            LauncherAppIcon(LauncherApp(entry.label, entry.packageName, 0), Modifier.fillMaxSize().padding(5.dp))
+        }
     } else {
         Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.Public, contentDescription = entry.label, tint = Color(0xFF22D3EE), modifier = Modifier.size(38.dp))
@@ -429,12 +432,14 @@ private fun ConsoleHome(
     val context = LocalContext.current
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
-        (drawer || pinned.isEmpty() || app.packageName in pinned) && when (filter) {
+        (drawer || pinned.isEmpty() || app.packageName in pinned) &&
+            (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true)) && when (filter) {
             1 -> app.category == ApplicationInfo.CATEGORY_GAME
             2 -> app.category != ApplicationInfo.CATEGORY_GAME
             3 -> app.category in setOf(
@@ -452,12 +457,21 @@ private fun ConsoleHome(
             page = if (drawer) "drawer" else "overview",
             filter = filter,
             onFilter = { filter = it },
-            onBack = { drawer = false },
+            onBack = { drawer = false; query = "" },
             onQuickSettings = onShade,
-            onSearch = { drawer = true },
+            onSearch = { drawer = true; filter = 0 },
             onWifi = { onRadio("wifi") },
             onBluetooth = { onRadio("bluetooth") },
         )
+        if (drawer) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing(),
+                singleLine = true,
+            )
+        }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (apps.isEmpty()) {
                 Text(strings.noApps, color = Color.White)
@@ -478,7 +492,12 @@ private fun ConsoleHome(
                                 verticalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
+                                    Box(
+                                        Modifier.size(if (large) 72.dp else 64.dp).background(Color(0xFF182333), RoundedCornerShape(16.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
+                                    }
                                 }
                                 Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)

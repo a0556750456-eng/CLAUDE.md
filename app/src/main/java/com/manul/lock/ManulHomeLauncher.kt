@@ -1,5 +1,7 @@
 package com.manul.lock
 
+import android.app.Activity
+import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
@@ -40,7 +42,15 @@ internal object ManulHomeLauncher {
             "Could not save Manul home mode."
         }
         val active = reconcile(context, preferences)
-        if (active) activate(context) else context.startActivity(stockHomeIntent())
+        if (active) {
+            activate(context)
+        } else {
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            if (context is Activity && activityManager.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) {
+                context.stopLockTask()
+            }
+            context.startActivity(stockHomeIntent())
+        }
     }
 
     private fun homeFilter() = IntentFilter(Intent.ACTION_MAIN).apply {
