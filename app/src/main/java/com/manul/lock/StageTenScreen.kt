@@ -842,32 +842,32 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 if (!alarm.canScheduleExactAlarms()) {
                     context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                picker?.let { target ->
-                    val selected = when (target) {
-                        "weekly" -> selectedPackages
-                        "preset" -> presetPackages.parsePackageList().toSet()
-                        "quota" -> quotaPackages.parsePackageList().toSet()
-                        "holiday" -> holidayPackages.parsePackageList().toSet()
-                        else -> zonePackages.parsePackageList().toSet()
-                    }
-                    AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
-                        when (target) {
-                            "weekly" -> selectedPackages = updated
-                            "preset" -> presetPackages = updated.encodePackageList()
-                            "quota" -> quotaPackages = updated.encodePackageList()
-                            "holiday" -> {
-                                holidayPackages = updated.encodePackageList()
-                                saveHolidaySettings(holidayEnabled)
-                            }
-                            else -> zonePackages = updated.encodePackageList()
-                        }
-                        picker = null
-                    }
-                }
             }
             refreshAutomation()
             usagePermission = hasUsageAccess(context)
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
+    }
+    picker?.let { target ->
+        val selected = when (target) {
+            "weekly" -> selectedPackages
+            "preset" -> presetPackages.parsePackageList()
+            "quota" -> quotaPackages.parsePackageList()
+            "holiday" -> holidayPackages.parsePackageList()
+            else -> zonePackages.parsePackageList()
+        }
+        AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+            when (target) {
+                "weekly" -> selectedPackages = updated
+                "preset" -> presetPackages = updated.encodePackageList()
+                "quota" -> quotaPackages = updated.encodePackageList()
+                "holiday" -> {
+                    holidayPackages = updated.encodePackageList()
+                    saveHolidaySettings(holidayEnabled)
+                }
+                else -> zonePackages = updated.encodePackageList()
+            }
+            picker = null
+        }
     }
     protectedSystemPackage?.let { packageName ->
         SystemAppWarningDialog(
