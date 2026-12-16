@@ -43,7 +43,7 @@ begin
     raise exception 'Batch ID is required';
   end if;
 
-  if jsonb_typeof(_commands) <> 'array'
+  if jsonb_typeof(_commands) is distinct from 'array'
      or jsonb_array_length(_commands) < 1
      or jsonb_array_length(_commands) > 100 then
     raise exception 'A batch must contain between 1 and 100 commands';
