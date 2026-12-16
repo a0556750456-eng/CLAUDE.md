@@ -85,6 +85,7 @@ internal fun SupabaseRemoteManagementScreen(
     var devices by remember { mutableStateOf(JSONArray()) }
     var pairingRequests by remember { mutableStateOf(JSONArray()) }
     var approvedAdmins by remember { mutableStateOf(JSONArray()) }
+    var unlockRequests by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
     var managedMessageDraft by remember { mutableStateOf("") }
@@ -111,6 +112,7 @@ internal fun SupabaseRemoteManagementScreen(
             val stateRows = repository.state(selectedDeviceId)
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             selectedApps = repository.installedApps(selectedDeviceId)
+            unlockRequests = repository.unlockRequests(selectedDeviceId)
         }
     }
 
@@ -353,6 +355,16 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
+            Button(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        repository.createUnlockRequest(deviceId)
+                        status = if (hebrew) "בקשת פתיחה ל-15 דקות נשלחה למנהל." else "A 15-minute unlock request was sent to the administrator."
+                    } catch (error: Exception) { reportError(error) }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "בקשת פתיחה ל-15 דקות" else "Request 15-minute unlock") }
             Text(if (hebrew) "הודעות מהמנהל" else "Messages from administrator", style = MaterialTheme.typography.titleMedium)
             for (index in 0 until managedMessages.length()) {
                 val item = managedMessages.optJSONObject(index) ?: continue
@@ -415,6 +427,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     val rows = repository.state(id)
                                     selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
                                     selectedApps = repository.installedApps(id)
+                                    unlockRequests = repository.unlockRequests(id)
                                     messages = repository.messages(id)
                                 } catch (error: Exception) { reportError(error) }
                             }
@@ -460,6 +473,40 @@ internal fun SupabaseRemoteManagementScreen(
                             enabled = !busy,
                             onCheckedChange = { enqueueCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow") },
                         )
+                    }
+                }
+                if (unlockRequests.length() > 0) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (hebrew) "בקשות פתיחה ממתינות" else "Pending unlock requests", style = MaterialTheme.typography.titleMedium)
+                            for (index in 0 until unlockRequests.length()) {
+                                val request = unlockRequests.optJSONObject(index) ?: continue
+                                Text("${if (hebrew) "בקשה ל-15 דקות" else "15-minute request"} · ${request.optString("created_at")}", style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                repository.decideUnlock(request.optString("id"), true)
+                                                unlockRequests = repository.unlockRequests(selectedDeviceId)
+                                                status = if (hebrew) "בקשת הפתיחה אושרה. המכשיר יפעיל תחזוקה ל-15 דקות." else "Unlock approved. The device will enter 15-minute maintenance."
+                                            } catch (error: Exception) { reportError(error) }
+                                            finally { busy = false }
+                                        }
+                                    }) { Text(if (hebrew) "אישור" else "Approve") }
+                                    TextButton(enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                repository.decideUnlock(request.optString("id"), false)
+                                                unlockRequests = repository.unlockRequests(selectedDeviceId)
+                                            } catch (error: Exception) { reportError(error) }
+                                            finally { busy = false }
+                                        }
+                                    }) { Text(if (hebrew) "דחייה" else "Reject") }
+                                }
+                            }
+                        }
                     }
                 }
                 Card(Modifier.fillMaxWidth()) {
