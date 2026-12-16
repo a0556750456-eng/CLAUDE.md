@@ -141,11 +141,12 @@ internal object DnsFilterPolicy {
             return DnsDecision(true, normalized, "חסום")
         }
 
-        val whitelist = preferences.getStringSet(PREF_WHITELIST, emptySet()).orEmpty()
-        if (whitelist.any { matchesDomain(normalized, it) }) return DnsDecision(false, normalized, "מותר")
-
+        // Explicit user blocks take precedence over personal allow rules.
         val blacklist = preferences.getStringSet(PREF_BLACKLIST, emptySet()).orEmpty()
         if (blacklist.any { matchesDomain(normalized, it) }) return DnsDecision(true, normalized, "חסום")
+
+        val whitelist = preferences.getStringSet(PREF_WHITELIST, emptySet()).orEmpty()
+        if (whitelist.any { matchesDomain(normalized, it) }) return DnsDecision(false, normalized, "מותר")
 
         val keywords = preferences.getStringSet(PREF_KEYWORDS, emptySet()).orEmpty()
         if (keywords.any { it.isNotBlank() && normalized.contains(it.trim(), ignoreCase = true) }) {
