@@ -921,7 +921,8 @@ private fun ManulApp(
     fun applySelfProtection() {
         if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        if (protectionConsent && !isUserAppFlags(context.applicationInfo.flags)) {
+        val shouldProtectSelf = preferences.getBoolean("self_protection_consent", false)
+        if (shouldProtectSelf && !isUserAppFlags(context.applicationInfo.flags)) {
             protectionError = if (hebrew) "לא ניתן לחסום הסרה של אפליקציית מערכת." else "A system app cannot be blocked from uninstall."
             app.recordLog("ERROR", protectionError.orEmpty())
             return
@@ -930,7 +931,7 @@ private fun ManulApp(
             devicePolicyManager.setUninstallBlocked(
                 adminComponent,
                 context.packageName,
-                protectionConsent,
+                shouldProtectSelf,
             )
             protectionError = null
         } catch (error: SecurityException) {
