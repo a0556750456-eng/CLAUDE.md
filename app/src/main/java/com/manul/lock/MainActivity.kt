@@ -453,6 +453,20 @@ private fun ManulApp(
     var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
     var controlsOnRight by remember { mutableStateOf(preferences.getBoolean("controls_on_right", true)) }
     var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", true)) }
+    // Remote appearance changes are committed by the managed-device service. Observe the same
+    // preference store so the native Manul UI updates immediately without restarting the app.
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                "dark_mode" -> darkMode = preferences.getBoolean("dark_mode", true)
+                "checkbox_mode" -> checkboxMode = preferences.getBoolean("checkbox_mode", false)
+                "controls_on_right" -> controlsOnRight = preferences.getBoolean("controls_on_right", true)
+                "hebrew" -> hebrew = preferences.getBoolean("hebrew", true)
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val strings = if (hebrew) HebrewStrings else EnglishStrings
     var updateChannel by remember {
         mutableStateOf(
