@@ -8,6 +8,14 @@ import org.junit.Test
 
 class PolicyOwnershipRulesTest {
     @Test
+    fun manualSwitchIsActiveOnlyWhenSelectedAndActuallyEnforcedByManul() {
+        assertTrue(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = true, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = false, isDeviceOwner = true, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = false, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = true, enforcedByManul = false))
+    }
+
+    @Test
     fun systemAndUnknownPackagesAreIneligibleAndPreviouslyOwnedSuspensionsAreReleased() {
         assertTrue(isUserAppFlags(0))
         assertFalse(isUserAppFlags(null))
