@@ -1284,22 +1284,30 @@ private fun ManulApp(
                         adbStatus = strings.settingDeviceOwner
                         app.recordLog("INFO", "התחיל ניסיון להגדיר את מנעול כבעל המכשיר.")
                         scope.launch {
-                            val commandOutput = runAdbOperation(strings) {
-                                withContext(Dispatchers.IO) {
-                                    runDeviceOwnerCommand(context)
+                            val commandOutput = try {
+                                runAdbOperation(strings) {
+                                    withContext(Dispatchers.IO) {
+                                        runDeviceOwnerCommand(context)
+                                    }
                                 }
+                            } finally {
+                                adbBusy = false
                             }
                             val ownerIsActive = devicePolicyManager.isDeviceOwnerApp(context.packageName)
                             adminComponent = manulAdminComponent(context)
                             adbStatus = if (ownerIsActive) {
                                 if (hebrew) "מנעול הוגדרה בהצלחה כבעלת המכשיר." else "Manul is now the Device Owner."
                             } else {
-                                commandOutput
+                                val verification = if (hebrew) {
+                                    "Android עדיין לא אישר שמנעול היא בעלת המכשיר. בדקו את הודעת ADB, הסירו חשבונות Google אם קיימים, וודאו שהצימוד האלחוטי מחובר."
+                                } else {
+                                    "Android has not confirmed Device Owner. Check the ADB output, remove Google accounts if present, and verify Wireless debugging is connected."
+                                }
+                                listOf(commandOutput, verification).filter(String::isNotBlank).joinToString("\\n")
                             }
-                            adbBusy = false
                             app.recordLog(
                                 if (ownerIsActive) "INFO" else "ERROR",
-                                "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else commandOutput}",
+                                "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else adbStatus}",
                             )
                             refreshAccounts()
                             applySelfProtection()
@@ -1959,20 +1967,8 @@ private fun setRestriction(
     SettingPolicyEnforcementManager.setManualRestriction(context, restriction, enabled)
 }
 
-private fun runDeviceOwnerCommand(context: Context): String {
-    val manager = ManulAdbConnectionManager.get(context)
-    val stream = manager.openStream(LocalServices.SHELL)
-    return try {
-        stream.openOutputStream().apply {
-            write("dpm set-device-owner com.manul.lock/.admin.ManulDeviceAdminReceiver\nexit\n".toByteArray())
-            flush()
-        }
-        stream.openInputStream().bufferedReader().use { it.readText() }
-            .ifBlank { "No output was returned. Reopen Manul to check Device Owner status." }
-    } finally {
-        stream.close()
-    }
-}
+private fun runDeviceOwnerCommand(context: Context): String =
+    ManulAdbConnectionManager.get(context).setConnectedDeviceOwner()
 
 private suspend fun runAdbOperation(
     strings: UiStrings,
@@ -1989,6 +1985,8 @@ private suspend fun runAdbOperation(
     strings.adbFailure(error.localizedMessage)
 } catch (error: IllegalStateException) {
     strings.adbFailure(error.localizedMessage)
+} catch (error: Exception) {
+    strings.adbFailure(error.localizedMessage ?: error.javaClass.simpleName)
 }
 
 @Composable
