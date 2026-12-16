@@ -157,6 +157,14 @@ internal class SupabaseRemoteRepository(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
         )
 
+    suspend fun commandStatuses(commandIds: Set<String>): JSONArray {
+        require(commandIds.isNotEmpty() && commandIds.all { it.matches(Regex("[0-9a-fA-F-]{36}")) }) {
+            "Invalid remote command IDs."
+        }
+        val filter = "(${commandIds.joinToString(",")})"
+        return getArray("/rest/v1/remote_commands?id=in.${enc(filter)}&select=id,status")
+    }
+
     suspend fun pendingCommands(deviceId: String): JSONArray =
         getArray(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=eq.PENDING" +
