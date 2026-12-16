@@ -2659,6 +2659,45 @@ private fun PreferencesScreen(
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (manulIsDeviceOwner) {
+                    val uninstallBlocked = devicePolicyManager
+                        .getUserRestrictions(adminComponent)
+                        .getBoolean(UserManager.DISALLOW_UNINSTALL_APPS, false)
+                    Text(
+                        if (hebrew) "חסימת הסרת אפליקציות" else "App uninstall restriction",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (hebrew) "אפשר לכבות כאן רק את החסימה שמנוהלת על ידי מנעול. הגבלות של מנהל אחר, כולל Switch או SecureGuard, לא ישתנו." else "This only changes the restriction managed by Manul. Restrictions set by another administrator, including Switch or SecureGuard, are not changed.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ManulButton(
+                        if (hebrew) {
+                            if (uninstallBlocked) "אפשר הסרת אפליקציות" else "חסימת הסרת אפליקציות כבויה"
+                        } else {
+                            if (uninstallBlocked) "Allow app uninstallation" else "App uninstall restriction is off"
+                        },
+                        onClick = {
+                            if (uninstallBlocked) {
+                                setRestriction(
+                                    context,
+                                    devicePolicyManager,
+                                    adminComponent,
+                                    UserManager.DISALLOW_UNINSTALL_APPS,
+                                    false,
+                                )
+                                adminStateRevision++
+                            }
+                        },
+                        enabled = uninstallBlocked,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        if (hebrew) "לאחר הכיבוי, Android עשוי לאפשר להסיר אפליקציות דרך פרטי האפליקציה. אין בכך הסרה של מנהל אחר." else "After disabling it, Android may allow apps to be uninstalled from App Info. This does not remove another administrator.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HorizontalDivider()
+                }
                 if (manulIsAdmin && !manulIsDeviceOwner) {
                     ManulButton(
                         if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
@@ -2674,8 +2713,8 @@ private fun PreferencesScreen(
                     )
                 } else if (manulIsDeviceOwner) {
                     Text(
-                        if (hebrew) "לא ניתן לבטל בעלות מכשיר באמצעות כפתור מנהל רגיל. לא יבוצע ניסיון להסיר מנהל אחר." else "Device Owner cannot be removed with the standard admin button. No attempt will be made to remove another administrator.",
-                        color = MaterialTheme.colorScheme.error,
+                        if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
