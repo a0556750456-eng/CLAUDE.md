@@ -822,15 +822,15 @@ private fun clearManagedLink(
     dpm: DevicePolicyManager,
     admin: ComponentName,
 ) {
+    if (dpm.isDeviceOwnerApp(context.packageName) && preferences.contains(REMOTE_WIFI_SLEEP_PREVIOUS)) {
+        val previous = preferences.getInt(REMOTE_WIFI_SLEEP_PREVIOUS, Settings.Global.WIFI_SLEEP_POLICY_DEFAULT)
+        dpm.setGlobalSetting(admin, Settings.Global.WIFI_SLEEP_POLICY, previous.toString())
+    }
     SettingPolicyEnforcementManager.setSourceRestrictions(
         context,
         SettingRestrictionSource.REMOTE,
         emptySet(),
     )
-    if (dpm.isDeviceOwnerApp(context.packageName) && preferences.contains(REMOTE_WIFI_SLEEP_PREVIOUS)) {
-        val previous = preferences.getInt(REMOTE_WIFI_SLEEP_PREVIOUS, Settings.Global.WIFI_SLEEP_POLICY_DEFAULT)
-        dpm.setGlobalSetting(admin, Settings.Global.WIFI_SLEEP_POLICY, previous.toString())
-    }
     (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(maintenancePendingIntent(context))
     check(preferences.edit()
         .remove(REMOTE_ROLE)
