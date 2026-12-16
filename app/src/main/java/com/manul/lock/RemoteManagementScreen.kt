@@ -761,14 +761,23 @@ private fun startRemoteMaintenance(
         .commit()) { "Could not save maintenance mode state." }
     val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     val pendingIntent = maintenancePendingIntent(context)
-    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
     try {
+        // Schedule restoration before relaxing the REMOTE policy. If scheduling fails,
+        // the policy remains unchanged and the persisted maintenance state is rolled back.
+        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
         applyRemoteRestrictionSource(context, preferences)
     } catch (error: Exception) {
-        check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
-            "Could not cancel failed maintenance state."
-        }
         alarm.cancel(pendingIntent)
+        try {
+            check(preferences.edit()
+                .remove(REMOTE_MAINTENANCE_RESTORE)
+                .remove(REMOTE_MAINTENANCE_END)
+                .commit()) {
+                "Could not roll back failed maintenance state."
+            }
+        } catch (rollbackError: Exception) {
+            error.addSuppressed(rollbackError)
+        }
         throw error
     }
 }
