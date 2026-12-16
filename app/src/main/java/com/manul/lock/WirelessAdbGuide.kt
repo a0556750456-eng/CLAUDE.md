@@ -3,10 +3,12 @@ package com.manul.lock
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.nsd.NsdManager
+import android.provider.Settings
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -17,6 +19,36 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 object WirelessAdbGuide {
+    /**
+     * OEMs do not always expose the dedicated Wireless debugging settings activity.
+     * Try the dedicated page first, then Developer options, then the main Settings app.
+     */
+    fun openWirelessDebuggingSettings(context: Context): Boolean {
+        val intents = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            listOf(
+                Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
+        } else {
+            listOf(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
+        }
+        for (intent in intents) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next Android settings entry point.
+            } catch (_: SecurityException) {
+                // Some OEM settings activities are not exported; try a broader screen.
+            }
+        }
+        return false
+    }
+
     private const val CHANNEL_ID = "wireless_adb_pairing"
     private const val NOTIFICATION_ID = 6201
     private const val PREFS = "wireless_adb_discovery"
@@ -139,12 +171,13 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
         thread(name = "manul-adb-pair") {
             try {
                 val adb = ManulAdbConnectionManager.get(context)
-                val message = if (!adb.pair(pairing.first, pairing.second, pairingCode)) {
+                val paired = adb.pairWithTarget(pairing.first, pairing.second, pairingCode)
+                val message = if (!paired) {
                     "הצימוד נכשל. בדקו את קוד הצימוד ונסו שוב."
-                } else if (connect != null && adb.connect(connect.first, connect.second)) {
+                } else if (connect != null && adb.connectToTarget(connect.first, connect.second)) {
                     "הצימוד והחיבור הצליחו. חזרו למנעול להמשך ההגדרה."
                 } else {
-                    "הצימוד הצליח. חזרו למנעול; החיבור האלחוטי עדיין לא זמין."
+                    "הצימוד הצליח, אך ADB עדיין לא מחובר. ודאו שניפוי אלחוטי פעיל ונסו שוב."
                 }
                 (context.applicationContext as ManulApplication).recordLog("INFO", message)
                 WirelessAdbGuide.showPairingResult(context, message)
