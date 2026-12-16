@@ -662,7 +662,6 @@ internal suspend fun applyManagedCommand(
                 "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
                 "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
                 "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
-                "backup_service" -> UserManager.DISALLOW_BACKUP
                 "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
                 "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
                 "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
@@ -671,6 +670,7 @@ internal suspend fun applyManagedCommand(
             when (key) {
                 "camera" -> dpm.setCameraDisabled(admin, enabled)
                 "screen_capture" -> dpm.setScreenCaptureDisabled(admin, enabled)
+                "backup_service" -> dpm.setBackupServiceEnabled(admin, enabled)
                 else -> {
                     require(restriction != null) { "This protection is not available for remote changes." }
                     if (enabled) dpm.addUserRestriction(admin, restriction)
