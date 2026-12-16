@@ -81,6 +81,50 @@ class SupabaseRemoteManagementService : Service() {
                 val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val version = preferences.getLong("supabase_remote_state_version", 0L) + 1L
+                val guardRules = JSONObject()
+                stageFiveGuardRules.forEach { rule ->
+                    guardRules.put(rule.preferenceKey, preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled))
+                }
+                val protections = JSONObject()
+                listOf(
+                    "wifi_lock", "wifi_allowlist", "mobile_data", "physical_media", "usb_file_transfer",
+                    "debugging", "safe_boot", "auto_time", "auto_timezone", "third_party_capture",
+                    "keyguard", "camera", "screen_capture", "backup_service", "frp", "watermark",
+                    "incoming_calls", "unknown_sources", "uninstall_apps", "disable_archive",
+                    "force_stop_clear", "open_app",
+                ).forEach { key -> protections.put(key, preferences.getBoolean(key, false)) }
+                val settingsSnapshot = JSONObject()
+                    .put("guard_rules", guardRules)
+                    .put("protections", protections)
+                    .put("appearance", JSONObject()
+                        .put("dark_mode", preferences.getBoolean("dark_mode", false))
+                        .put("hebrew", preferences.getBoolean("hebrew", true))
+                        .put("checkbox_mode", preferences.getBoolean("checkbox_mode", false))
+                        .put("controls_on_right", preferences.getBoolean("controls_on_right", false)))
+                    .put("remote", JSONObject()
+                        .put("wifi_blocked", preferences.getBoolean("remote_block_wifi", false))
+                        .put("bluetooth_blocked", preferences.getBoolean("remote_block_bluetooth", false))
+                        .put("home_mode_active", ManulHomeLauncher.isActive(preferences)))
+                val schedulesSnapshot = JSONArray()
+                app.database.weeklyScheduleDao().getAll().forEach { stored ->
+                    val ranges = JSONArray()
+                    stored.ranges.sortedBy { it.position }.forEach { range ->
+                        ranges.put(JSONObject()
+                            .put("start_minute", range.startMinute)
+                            .put("end_minute", range.endMinute))
+                    }
+                    val packages = JSONArray()
+                    stored.apps.forEach { packages.put(it.packageName) }
+                    schedulesSnapshot.put(JSONObject()
+                        .put("id", stored.schedule.id)
+                        .put("name", stored.schedule.name)
+                        .put("enabled", stored.schedule.enabled)
+                        .put("days_mask", stored.schedule.daysMask)
+                        .put("app_policy", stored.schedule.appPolicy)
+                        .put("home_mode", stored.schedule.homeMode ?: JSONObject.NULL)
+                        .put("ranges", ranges)
+                        .put("apps", packages))
+                }
                 repository.saveState(
                     deviceId,
                     JSONObject()
@@ -88,6 +132,8 @@ class SupabaseRemoteManagementService : Service() {
                         .put("app_version", BuildConfig.VERSION_NAME)
                         .put("battery_percent", battery.takeIf { it in 0..100 } ?: JSONObject.NULL)
                         .put("device_owner", dpm.isDeviceOwnerApp(packageName))
+                        .put("settings", settingsSnapshot)
+                        .put("weekly_schedules", schedulesSnapshot)
                         .put("reported_at", java.time.Instant.now().toString()),
                     version,
                 )
