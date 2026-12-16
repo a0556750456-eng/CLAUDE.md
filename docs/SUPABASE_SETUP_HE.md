@@ -2,7 +2,7 @@
 
 ## פרטי הפרויקט
 כתובת הפרויקט שהוגדרה בקוד:
-`https://mmfqznmdortogcbayrdd.supabase.co`
+`https://gzhtftejgothblhahkqo.supabase.co`
 
 ## מה הוכן בקוד
 - מסך ניהול חדש המבוסס על Supabase Auth ו-PostgREST.
@@ -21,8 +21,13 @@
 - שמירת אסימוני ההתחברות בהעדפות המאובטחות של Android.
 - שימוש ב-RLS וב-RPCs מוגנים; אין שימוש במפתח service_role או secret באפליקציה.
 
+## מצב החיבור בפועל
+- כתובת הפרויקט והמפתח הציבורי הוגדרו כברירת מחדל ב-Gradle.
+- הפרויקט שוחזר, אך בבדיקה האחרונה עדיין החזיר `COMING_UP`; מסד הנתונים לא היה זמין ולכן המיגרציות טרם הורצו.
+- אין להפעיל את האפליקציה מול הפרויקט עד שהסטטוס יהיה `ACTIVE_HEALTHY`, שתי המיגרציות יופיעו, והטבלאות יאומתו.
+
 ## מה צריך להגדיר ב-Supabase
-1. ב-Authentication → Providers להפעיל Email.
+1. לאחר שהפרויקט פעיל, ב-Authentication → Providers להפעיל Email.
 2. ב-SQL Editor להריץ לפי הסדר את שני הקבצים:
    - `supabase/migrations/001_manul_remote_management.sql`
    - `supabase/migrations/002_remote_command_batches.sql`
@@ -31,11 +36,7 @@
 אין צורך להפעיל Realtime עבור המימוש הנוכחי: הסנכרון נעשה באמצעות polling מאובטח בזמן שמסך הניהול פתוח.
 
 ## מפתח ציבורי באפליקציה
-1. ב-Supabase Project Settings → API Keys להעתיק את ה-Publishable key שמתחיל ב-`sb_publishable_`.
-2. במסך הכניסה של Manul להדביק אותו בשדה "מפתח Supabase Publishable".
-3. לאחר מכן להתחבר או ליצור חשבון.
-
-המפתח נשמר בהעדפות המאובטחות של Android. אפשר גם להגדיר אותו מראש בבנייה באמצעות `MANUL_SUPABASE_PUBLISHABLE_KEY`, אך אין בכך חובה.
+המפתח הציבורי Publishable של הפרויקט החדש מוגדר כברירת מחדל בבניית Android. אפשר לדרוס אותו באמצעות `MANUL_SUPABASE_PUBLISHABLE_KEY` או להזין מפתח חדש במסך הכניסה. המפתח הוא מפתח לקוח בלבד ואינו סוד.
 
 אין להכניס מפתח `secret` או `service_role` לאפליקציה.
 
