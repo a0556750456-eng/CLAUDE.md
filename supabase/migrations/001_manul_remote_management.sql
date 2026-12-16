@@ -317,3 +317,25 @@ begin
   end if;
 end;
 $$;
+
+-- Allow the device owner to revoke an administrator without exposing table writes.
+create or replace function public.revoke_approved_admin(_device_id text, _admin_uid uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_device_owner(_device_id) then
+    raise exception 'Only device owner can revoke an administrator';
+  end if;
+  delete from public.approved_admins
+  where device_id = _device_id and admin_uid = _admin_uid;
+end;
+$$;
+
+revoke all on function public.revoke_approved_admin(text, uuid) from public, anon;
+grant execute on function public.revoke_approved_admin(text, uuid) to authenticated;
