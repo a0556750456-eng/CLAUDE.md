@@ -92,6 +92,7 @@ internal fun SupabaseRemoteManagementScreen(
     var selectedDeviceId by remember { mutableStateOf("") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
     var selectedApps by remember { mutableStateOf(JSONArray()) }
+    var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
     var pendingValues by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
@@ -115,6 +116,7 @@ internal fun SupabaseRemoteManagementScreen(
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             selectedApps = repository.installedApps(selectedDeviceId)
             unlockRequests = repository.unlockRequests(selectedDeviceId)
+            commandHistory = repository.recentCommands(selectedDeviceId)
         }
     }
 
@@ -176,8 +178,9 @@ internal fun SupabaseRemoteManagementScreen(
                     val preview = JSONObject(pendingValues.toString()).also { it.remove(key) }
                     pendingValues = preview
                 }
+                commandHistory = repository.recentCommands(selectedDeviceId)
                 status = if (pendingChanges.length() == 0) {
-                    if (hebrew) "כל השינויים נשמרו ונשלחו למכשיר. ההגדרות יתעדכנו לאחר אישור המכשיר." else "Changes saved and sent to the device. Settings update after device acknowledgement."
+                    if (hebrew) "השינויים נשלחו למכשיר. הם עדיין ממתינים לאישור ביצוע מהמכשיר." else "Changes were queued for the device and are awaiting device acknowledgement."
                 } else {
                     if (hebrew) "חלק מהשינויים נשלחו. אפשר ללחוץ שוב על שמירה להמשך." else "Some changes were sent. Press Save again to continue."
                 }
@@ -198,7 +201,8 @@ internal fun SupabaseRemoteManagementScreen(
                     .put("value", value)
                     .put("issuedAt", System.currentTimeMillis())
                 repository.createCommand(selectedDeviceId, action, payload, null)
-                status = if (hebrew) "הפקודה נשלחה למכשיר." else "Command sent to device."
+                commandHistory = repository.recentCommands(selectedDeviceId)
+                status = if (hebrew) "הפקודה נשלחה וממתינה לאישור המכשיר." else "Command queued and awaiting device acknowledgement."
             } catch (error: Exception) { reportError(error) }
             finally { busy = false }
         }
@@ -459,6 +463,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     selectedApps = repository.installedApps(id)
                                     unlockRequests = repository.unlockRequests(id)
                                     messages = repository.messages(id)
+                                    commandHistory = repository.recentCommands(id)
                                 } catch (error: Exception) { reportError(error) }
                             }
                         }, modifier = Modifier.fillMaxWidth()) {
@@ -496,6 +501,28 @@ internal fun SupabaseRemoteManagementScreen(
                 }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (hebrew) "סטטוס פקודות אחרונות" else "Recent command status", style = MaterialTheme.typography.titleMedium)
+                        if (commandHistory.length() == 0) {
+                            Text(if (hebrew) "עדיין לא נשלחו פקודות למכשיר הזה." else "No commands have been sent to this device yet.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            for (index in 0 until commandHistory.length()) {
+                                val command = commandHistory.optJSONObject(index) ?: continue
+                                val commandStatus = command.optString("status", "UNKNOWN")
+                                val statusLabel = when (commandStatus) {
+                                    "ACK" -> if (hebrew) "בוצע ואושר" else "Applied and acknowledged"
+                                    "PENDING" -> if (hebrew) "ממתין למכשיר" else "Waiting for device"
+                                    "FAILED" -> if (hebrew) "נכשל" else "Failed"
+                                    "REJECTED" -> if (hebrew) "נדחה" else "Rejected"
+                                    "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
+                                    else -> commandStatus
+                                }
+                                Text("\u0024{command.optString("command_type")} · \u0024statusLabel", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
                         Text(if (hebrew) "המתגים מציגים את המצב בפועל במכשיר. הפעולות דורשות הרשאת Device Owner." else "Switches show the effective device state. Changes require Device Owner.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val protectionState = (selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject())
@@ -527,7 +554,7 @@ internal fun SupabaseRemoteManagementScreen(
                         Switch(
                             checked = pendingValues.optBoolean("remote:bluetooth", remoteState.optBoolean("bluetooth_blocked")),
                             enabled = !busy,
-                            onCheckedChange = { stageSimpleCommand("restriction", "bluetooth", if (it) "block" else "allow") },
+                            onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
                         )
                     }
                 }
