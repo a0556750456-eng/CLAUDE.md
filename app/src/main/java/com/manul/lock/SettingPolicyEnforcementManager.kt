@@ -173,8 +173,9 @@ internal object SettingPolicyEnforcementManager {
     }
 
     /**
-     * Existing restrictions are deliberately not adopted as Manul-owned during migration.
-     * Only restrictions that this manager successfully adds are entered in MANAGED_KEY.
+     * Normal initialization never adopts pre-existing restrictions.
+     * The explicit legacy migration path may adopt only restrictions previously recorded
+     * by a Manul feature that directly applied them before source ownership was introduced.
      */
     private fun initialize(context: Context, preferences: android.content.SharedPreferences) {
         if (preferences.getBoolean(INITIALIZED_KEY, false)) return
