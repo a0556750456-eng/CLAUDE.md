@@ -190,12 +190,25 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
             try {
                 val adb = ManulAdbConnectionManager.get(context)
                 val paired = adb.pairWithTarget(pairing.first, pairing.second, pairingCode)
-                val message = if (!paired) {
-                    "הצימוד נכשל. בדקו את קוד הצימוד ונסו שוב."
-                } else if (connect != null && adb.connectToTarget(connect.first, connect.second)) {
-                    "הצימוד והחיבור הצליחו. חזרו למנעול להמשך ההגדרה."
-                } else {
-                    "הצימוד הצליח, אך ADB עדיין לא מחובר. ודאו שניפוי אלחוטי פעיל ונסו שוב."
+                var connected = false
+                if (paired) {
+                    // Android may publish the TLS connect endpoint only after pairing completes.
+                    // Keep discovery alive and wait briefly instead of failing on the first lookup.
+                    val deadline = SystemClock.elapsedRealtime() + 10_000L
+                    while (!connected && SystemClock.elapsedRealtime() < deadline) {
+                        val latestConnect = discoveredEndpoints(context).second
+                        if (latestConnect != null) {
+                            connected = runCatching {
+                                adb.connectToTarget(latestConnect.first, latestConnect.second)
+                            }.getOrDefault(false)
+                        }
+                        if (!connected) SystemClock.sleep(250L)
+                    }
+                }
+                val message = when {
+                    !paired -> "הצימוד נכשל. בדקו את קוד הצימוד ונסו שוב."
+                    connected -> "הצימוד והחיבור הצליחו. חזרו למנעול להמשך ההגדרה."
+                    else -> "הצימוד הצליח, אך לא נמצא חיבור ADB. ודאו שניפוי אלחוטי פעיל ונסו שוב."
                 }
                 (context.applicationContext as ManulApplication).recordLog("INFO", message)
                 WirelessAdbGuide.showPairingResult(context, message)
