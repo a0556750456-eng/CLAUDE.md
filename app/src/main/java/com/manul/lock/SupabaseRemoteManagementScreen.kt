@@ -146,13 +146,9 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageSimpleCommand(commandType: String, value: String, previewKey: String? = null, previewValue: Boolean? = null) {
-        stageChange("$commandType:$value", commandType,
+        stageChange(previewKey ?: "$commandType:$value", commandType,
             JSONObject().put("action", commandType).put("value", value).put("issuedAt", System.currentTimeMillis()),
             previewValue)
-        if (previewKey != null && previewValue != null) {
-            val values = JSONObject(pendingValues.toString()).put(previewKey, previewValue)
-            pendingValues = values
-        }
     }
 
     fun discardChanges() {
@@ -177,10 +173,7 @@ internal fun SupabaseRemoteManagementScreen(
                     )
                     val remaining = JSONObject(pendingChanges.toString()).also { it.remove(key) }
                     pendingChanges = remaining
-                    val preview = JSONObject(pendingValues.toString()).also {
-                        it.remove(key)
-                        if (key.startsWith("guard:")) it.remove(key.removePrefix("guard:"))
-                    }
+                    val preview = JSONObject(pendingValues.toString()).also { it.remove(key) }
                     pendingValues = preview
                 }
                 status = if (pendingChanges.length() == 0) {
