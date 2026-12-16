@@ -2660,40 +2660,46 @@ private fun PreferencesScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (manulIsDeviceOwner) {
-                    val uninstallBlocked = devicePolicyManager
-                        .getUserRestrictions(adminComponent)
-                        .getBoolean(UserManager.DISALLOW_UNINSTALL_APPS, false)
+                    val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
                     Text(
-                        if (hebrew) "חסימת הסרת אפליקציות" else "App uninstall restriction",
+                        if (hebrew) "הסרת אפליקציית מנעול" else "Uninstall Manul",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        if (hebrew) "אפשר לכבות כאן רק את החסימה שמנוהלת על ידי מנעול. הגבלות של מנהל אחר, כולל Switch או SecureGuard, לא ישתנו." else "This only changes the restriction managed by Manul. Restrictions set by another administrator, including Switch or SecureGuard, are not changed.",
+                        if (hebrew) "הכפתור משחרר רק את חסימת ההסרה שמנעול עצמה הפעילה על החבילה שלה. הוא לא משנה את חסימת הסרת האפליקציות הכללית ולא יכול לבטל חסימה שמנהל Switch או SecureGuard." else "This only releases the per-app uninstall block that Manul itself set on its own package. It does not change the global uninstall restriction and cannot override a block set by Switch or SecureGuard.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     ManulButton(
                         if (hebrew) {
-                            if (uninstallBlocked) "אפשר הסרת אפליקציות" else "חסימת הסרת אפליקציות כבויה"
+                            if (selfUninstallBlocked) "אפשר להסיר את מנעול" else "חסימת ההסרה של מנעול כבויה"
                         } else {
-                            if (uninstallBlocked) "Allow app uninstallation" else "App uninstall restriction is off"
+                            if (selfUninstallBlocked) "Allow Manul to be uninstalled" else "Manul uninstall block is off"
                         },
                         onClick = {
-                            if (uninstallBlocked) {
-                                setRestriction(
-                                    context,
-                                    devicePolicyManager,
-                                    adminComponent,
-                                    UserManager.DISALLOW_UNINSTALL_APPS,
-                                    false,
-                                )
-                                adminStateRevision++
+                            if (selfUninstallBlocked) {
+                                try {
+                                    devicePolicyManager.setUninstallBlocked(
+                                        adminComponent,
+                                        context.packageName,
+                                        false,
+                                    )
+                                    preferences.edit().putBoolean("self_protection_consent", false).apply()
+                                    adminStateRevision++
+                                } catch (error: SecurityException) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשחרר את החסימה." else "Android did not allow the uninstall block to be released.",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
                             }
                         },
-                        enabled = uninstallBlocked,
+                        enabled = selfUninstallBlocked,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        if (hebrew) "לאחר הכיבוי, Android עשוי לאפשר להסיר אפליקציות דרך פרטי האפליקציה. אין בכך הסרה של מנהל אחר." else "After disabling it, Android may allow apps to be uninstalled from App Info. This does not remove another administrator.",
+                        if (hebrew) "אם עדיין אי אפשר להסיר את מנעול, ייתכן שמנהל מכשיר אחר חוסם אותה. במקרה כזה רק אותו מנהל או ספק החסימה יכולים לשחרר את ההגבלה." else "If Manul still cannot be uninstalled, another device administrator may be blocking it. Only that administrator or its provider can release that restriction.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     HorizontalDivider()
