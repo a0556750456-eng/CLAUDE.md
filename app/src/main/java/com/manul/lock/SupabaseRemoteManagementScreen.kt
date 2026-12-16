@@ -1,0 +1,370 @@
+package com.manul.lock
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.UserManager
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.util.Base64
+
+private const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
+private const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
+
+/**
+ * Supabase-backed remote management. This screen deliberately uses the authenticated
+ * user's JWT for every database operation; the publishable key is never treated as a user.
+ */
+@Composable
+internal fun SupabaseRemoteManagementScreen(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
+    val deviceId = remember {
+        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(ByteArray(18).also(SecureRandom()::nextBytes)).also {
+                preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply()
+            }
+    }
+
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf(Build.MODEL.ifBlank { "Manul device" }) }
+    var signedIn by remember { mutableStateOf(repository.isSignedIn) }
+    var role by remember { mutableStateOf(preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()) }
+    var adminDeviceId by remember { mutableStateOf("") }
+    var devices by remember { mutableStateOf(JSONArray()) }
+    var pairingRequests by remember { mutableStateOf(JSONArray()) }
+    var messages by remember { mutableStateOf(JSONArray()) }
+    var selectedDeviceId by remember { mutableStateOf("") }
+    var messageDraft by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun reportError(error: Throwable) {
+        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
+        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
+    }
+
+    suspend fun refreshAdmin() {
+        devices = repository.approvedDevices()
+        if (selectedDeviceId.isBlank() && devices.length() > 0) {
+            selectedDeviceId = devices.getJSONObject(0).optString("device_id")
+        }
+        if (selectedDeviceId.isNotBlank()) messages = repository.messages(selectedDeviceId)
+    }
+
+    if (!signedIn) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+                Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+            }
+            Text(if (hebrew) "התחברות לחשבון ניהול מאובטח" else "Sign in to your secure management account")
+            OutlinedTextField(email, { email = it }, label = { Text(if (hebrew) "דוא״ל" else "Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Button(
+                enabled = !busy && email.isNotBlank() && password.length >= 6,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            repository.signIn(email, password)
+                            signedIn = repository.isSignedIn
+                            status = if (hebrew) "התחברת בהצלחה." else "Signed in successfully."
+                        } catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (hebrew) "התחברות" else "Sign in") }
+            Button(
+                enabled = !busy && email.isNotBlank() && password.length >= 8,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            val result = repository.signUp(email, password, displayName)
+                            signedIn = repository.isSignedIn
+                            status = if (signedIn) {
+                                if (hebrew) "החשבון נוצר והתחברת." else "Account created and signed in."
+                            } else {
+                                if (hebrew) "נשלח אימייל לאימות. לאחר האימות יש להתחבר." else "Confirmation email sent. Sign in after confirming."
+                            }
+                            if (result.optJSONObject("user") == null) status = result.toString()
+                        } catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (hebrew) "יצירת חשבון" else "Create account") }
+            if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
+            Text(
+                if (hebrew) "הסיסמה נשמרת רק בשדה ההתחברות ואינה נשלחת לשום מקום מלבד Supabase Auth."
+                else "Your password is sent only to Supabase Auth.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    LaunchedEffect(signedIn, role, deviceId) {
+        if (!signedIn) return@LaunchedEffect
+        while (isActive) {
+            try {
+                if (role == "managed") {
+                    repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
+                    repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                    pairingRequests = repository.pairingRequests(deviceId)
+                    val commands = repository.pendingCommands(deviceId)
+                    for (index in 0 until commands.length()) {
+                        val command = commands.getJSONObject(index)
+                        val id = command.optString("id")
+                        val payload = command.optJSONObject("payload") ?: JSONObject()
+                        val action = payload.optString("action")
+                        val enabled = payload.optBoolean("enabled")
+                        val accepted = runCatching {
+                            check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                                "Device Owner is required for device-policy commands."
+                            }
+                            when (action) {
+                                "wifi" -> if (enabled) devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+                                    else devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+                                "bluetooth" -> if (enabled) devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
+                                    else devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
+                                else -> error("Unsupported command.")
+                            }
+                        }
+                        repository.acknowledgeCommand(id, if (accepted.isSuccess) "ACK" else "REJECTED")
+                        accepted.exceptionOrNull()?.let(::reportError)
+                    }
+                } else if (role == "admin") {
+                    refreshAdmin()
+                }
+            } catch (error: Exception) { reportError(error) }
+            delay(8_000L)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(if (hebrew) "מחובר: ${repository.userId}" else "Signed in: ${repository.userId}", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                role = "managed"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
+            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
+            Button(onClick = {
+                role = "admin"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
+        }
+
+        if (role == "managed") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "פרטי המכשיר" else "Device details", style = MaterialTheme.typography.titleMedium)
+                    Text(if (hebrew) "מזהה מכשיר: $deviceId" else "Device ID: $deviceId")
+                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המכשיר" else "Device name") }, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
+                                repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                                status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (hebrew) "רישום / עדכון מכשיר" else "Register / update device")
+                    }
+                }
+            }
+            Text(if (hebrew) "בקשות הצטרפות של מנהלים" else "Administrator pairing requests", style = MaterialTheme.typography.titleMedium)
+            if (pairingRequests.length() == 0) Text(if (hebrew) "אין בקשות ממתינות." else "No pending requests.")
+            for (index in 0 until pairingRequests.length()) {
+                val request = pairingRequests.optJSONObject(index) ?: continue
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(request.optString("admin_name"))
+                        Text(request.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    try { repository.decidePairing(request.optString("id"), true); pairingRequests = repository.pairingRequests(deviceId); status = if (hebrew) "המנהל אושר." else "Administrator approved." }
+                                    catch (error: Exception) { reportError(error) }
+                                }
+                            }) { Text(if (hebrew) "אישור" else "Approve") }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try { repository.decidePairing(request.optString("id"), false); pairingRequests = repository.pairingRequests(deviceId) }
+                                    catch (error: Exception) { reportError(error) }
+                                }
+                            }) { Text(if (hebrew) "דחייה" else "Reject") }
+                        }
+                    }
+                }
+            }
+            Text(if (hebrew) "פקודות נתמכות כרגע: חסימה או פתיחה של שינוי הגדרות Wi-Fi ו-Bluetooth. נדרש Device Owner." else "Currently supported commands: block or allow Wi-Fi and Bluetooth settings. Device Owner is required.")
+        } else if (role == "admin") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "צימוד מכשיר" else "Pair a device", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "מזהה המכשיר" else "Device ID") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המנהל" else "Administrator name") }, modifier = Modifier.fillMaxWidth())
+                    Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                repository.createPairingRequest(adminDeviceId, displayName)
+                                status = if (hebrew) "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל." else "Pairing request sent. Approve it on the managed device."
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת בקשת צימוד" else "Send pairing request") }
+                }
+            }
+            Text(if (hebrew) "מכשירים שאישרו אותך" else "Devices that approved you", style = MaterialTheme.typography.titleMedium)
+            if (devices.length() == 0) Text(if (hebrew) "עדיין אין מכשירים מאושרים." else "No approved devices yet.")
+            for (index in 0 until devices.length()) {
+                val device = devices.optJSONObject(index) ?: continue
+                val nested = device.optJSONObject("devices") ?: JSONObject()
+                val id = device.optString("device_id")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(nested.optString("display_name", id), style = MaterialTheme.typography.titleMedium)
+                        Text(id, style = MaterialTheme.typography.bodySmall)
+                        Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
+                        Button(onClick = { selectedDeviceId = id }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (hebrew) "ניהול המכשיר" else "Manage device")
+                        }
+                    }
+                }
+            }
+            if (selectedDeviceId.isNotBlank()) {
+                Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
+                Button(enabled = !busy, onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "wifi").put("enabled", true), null); status = if (hebrew) "פקודת חסימת Wi-Fi נשלחה." else "Wi-Fi restriction command sent." }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "wifi").put("enabled", false), null); status = if (hebrew) "פקודת פתיחת Wi-Fi נשלחה." else "Wi-Fi restriction removal sent." }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "bluetooth").put("enabled", true), null); status = if (hebrew) "פקודת חסימת Bluetooth נשלחה." else "Bluetooth restriction command sent." }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
+                Button(enabled = !busy, onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "bluetooth").put("enabled", false), null); status = if (hebrew) "פקודת פתיחת Bluetooth נשלחה." else "Bluetooth restriction removal sent." }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
+                for (index in 0 until messages.length()) {
+                    val item = messages.optJSONObject(index) ?: continue
+                    Text("${item.optString("sender_role")}: ${item.optString("message")}", style = MaterialTheme.typography.bodyMedium)
+                }
+                OutlinedTextField(messageDraft, { messageDraft = it }, label = { Text(if (hebrew) "הודעה" else "Message") }, modifier = Modifier.fillMaxWidth())
+                Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft); messageDraft = ""; messages = repository.messages(selectedDeviceId) }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחה" else "Send") }
+            }
+        } else {
+            Text(if (hebrew) "בחר אם המכשיר הזה הוא מכשיר מנוהל או מכשיר מנהל." else "Choose whether this is a managed device or an administrator device.")
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                scope.launch {
+                    repository.signOut()
+                    signedIn = false
+                    role = ""
+                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                }
+            }) { Text(if (hebrew) "התנתקות" else "Sign out") }
+            TextButton(onClick = {
+                scope.launch {
+                    try {
+                        if (role == "admin") refreshAdmin()
+                        else if (role == "managed") {
+                            pairingRequests = repository.pairingRequests(deviceId)
+                            repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                        }
+                        status = if (hebrew) "הנתונים עודכנו." else "Data refreshed."
+                    } catch (error: Exception) { reportError(error) }
+                }
+            }) { Text(if (hebrew) "רענון" else "Refresh") }
+        }
+        if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
+        Text(if (hebrew) "הסנכרון מתבצע כשהמסך פתוח. הפעלה ברקע תתווסף בשלב הבא." else "Sync runs while this screen is open. Background sync is a later step.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
