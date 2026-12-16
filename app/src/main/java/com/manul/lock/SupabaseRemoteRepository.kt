@@ -79,7 +79,7 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun approvedDevices(): JSONArray =
-        getArray("/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen)")
+        getArray("/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen,device_state(state,state_version,updated_at))")
 
     suspend fun approvedAdmins(deviceId: String): JSONArray =
         getArray("/rest/v1/approved_admins?device_id=eq.${enc(deviceId)}&select=device_id,admin_uid,admin_name&order=created_at.asc")
