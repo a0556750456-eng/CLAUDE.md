@@ -370,7 +370,7 @@ internal fun SupabaseRemoteManagementScreen(
                     finally { busy = false }
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת הודעה" else "Send message") }
-            Text(if (hebrew) "פקודות נתמכות כרגע: חסימה או פתיחה של שינוי הגדרות Wi-Fi ו-Bluetooth. נדרש Device Owner." else "Currently supported commands: block or allow Wi-Fi and Bluetooth settings. Device Owner is required.")
+            Text(if (hebrew) "המכשיר מדווח את ההגדרות, ההגנות, האפליקציות ולוחות הזמנים שלו. מנהל מאושר יכול לשנות רק פעולות שנתמכות ומאושרות במכשיר." else "The device reports its settings, protections, apps and schedules. Approved administrators can change only supported actions authorized on the device.")
         } else if (role == "admin") {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
