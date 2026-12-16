@@ -63,6 +63,7 @@ begin
     end if;
     if item_type is null or item_type not in (
       'protection_toggle',
+      'preference_toggle',
       'guard_toggle',
       'app_control',
       'restriction',
