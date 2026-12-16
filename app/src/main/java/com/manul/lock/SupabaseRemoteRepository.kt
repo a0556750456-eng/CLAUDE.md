@@ -22,8 +22,8 @@ internal class SupabaseRemoteRepository(
     val isSignedIn get() = userId.isNotBlank() && accessToken.isNotBlank()
 
     suspend fun signIn(email: String, password: String): JSONObject =
-        request("POST", "/auth/v1/token?grant_type=password",
-            JSONObject().put("email", email.trim()).put("password", password), authenticated = false)
+        (request("POST", "/auth/v1/token?grant_type=password",
+            JSONObject().put("email", email.trim()).put("password", password), authenticated = false) as JSONObject)
             .also(::saveSession)
 
     suspend fun signUp(email: String, password: String, displayName: String): JSONObject {
@@ -31,8 +31,9 @@ internal class SupabaseRemoteRepository(
             JSONObject().put("email", email.trim()).put("password", password)
                 .put("data", JSONObject().put("display_name", displayName.trim())),
             authenticated = false)
-        if (result.has("access_token")) saveSession(result)
-        return result
+        val json = result as JSONObject
+        if (json.has("access_token")) saveSession(json)
+        return json
     }
 
     suspend fun signOut() {
@@ -59,7 +60,7 @@ internal class SupabaseRemoteRepository(
 
     suspend fun updateDeviceHeartbeat(deviceId: String, appVersion: String) {
         request("PATCH", "/rest/v1/devices?device_id=eq.${enc(deviceId)}",
-            JSONObject().put("last_seen", "now()").put("app_version", appVersion),
+            JSONObject().put("last_seen", java.time.Instant.now().toString()).put("app_version", appVersion),
             prefer = "return=minimal")
     }
 
@@ -89,7 +90,7 @@ internal class SupabaseRemoteRepository(
     suspend fun saveState(deviceId: String, state: JSONObject, version: Long) {
         request("POST", "/rest/v1/device_state?on_conflict=device_id",
             JSONObject().put("device_id", deviceId).put("state", state).put("state_version", version)
-                .put("updated_at", "now()"),
+                .put("updated_at", java.time.Instant.now().toString()),
             prefer = "resolution=merge-duplicates,return=minimal")
     }
 
