@@ -246,3 +246,74 @@ create index if not exists remote_commands_device_status_idx on public.remote_co
 create index if not exists chat_messages_device_created_idx on public.chat_messages(device_id, created_at);
 create index if not exists unlock_requests_device_status_idx on public.unlock_requests(device_id, status);
 create index if not exists installed_apps_device_idx on public.installed_apps(device_id);
+
+
+-- Explicit table privileges; RLS remains the row-level security boundary.
+grant select, insert, update on public.devices to authenticated;
+grant select on public.approved_admins to authenticated;
+grant select, insert on public.pairing_requests to authenticated;
+grant select, insert, update on public.device_state to authenticated;
+grant select, insert, update, delete on public.installed_apps to authenticated;
+grant select, insert on public.remote_commands to authenticated;
+grant select, insert on public.unlock_requests to authenticated;
+grant select, insert on public.chat_messages to authenticated;
+
+-- Mark only messages received by the current participant as read.
+create or replace function public.mark_chat_messages_read(_device_id text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if not (
+    public.is_device_owner(_device_id)
+    or public.is_approved_admin(_device_id)
+  ) then
+    raise exception 'Device participant required';
+  end if;
+
+  update public.chat_messages
+  set is_read = true
+  where device_id = _device_id
+    and sender_uid <> auth.uid()
+    and is_read = false;
+end;
+$$;
+
+revoke all on function public.mark_chat_messages_read(text) from public, anon;
+grant execute on function public.mark_chat_messages_read(text) to authenticated;
+
+-- Enable Supabase Realtime for the tables used by the remote-management UI.
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array[
+      'devices',
+      'pairing_requests',
+      'device_state',
+      'installed_apps',
+      'remote_commands',
+      'unlock_requests',
+      'chat_messages'
+    ]
+    loop
+      if not exists (
+        select 1
+        from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = table_name
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      end if;
+    end loop;
+  end if;
+end;
+$$;
