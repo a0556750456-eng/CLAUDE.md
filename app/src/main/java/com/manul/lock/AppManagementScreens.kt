@@ -151,6 +151,11 @@ internal fun UninstallProtectionScreen(
                                         check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == blocked) {
                                             "Android rejected uninstall protection."
                                         }
+                                        AppStateMemory.setUninstallBlocked(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            blocked,
+                                        )
                                     }
                                     refresh()
                                     error = ""
@@ -495,6 +500,11 @@ fun AppCatalogScreen(
                                         check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, !app.hidden)) {
                                             strings.actionFailed
                                         }
+                                        AppStateMemory.setHidden(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            !app.hidden,
+                                        )
                                     }
                                 }
                             },
@@ -517,6 +527,11 @@ fun AppCatalogScreen(
                                             app.packageName,
                                             state,
                                             0,
+                                        )
+                                        AppStateMemory.setDisabled(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            state == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
                                         )
                                     }
                                 }
@@ -601,6 +616,11 @@ fun AppCatalogScreen(
                                             hidden,
                                         )
                                         if (!updated) throw IllegalStateException(strings.actionFailed)
+                                        AppStateMemory.setHidden(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            hidden,
+                                        )
                                     }
                                 }
                             }
@@ -627,6 +647,11 @@ fun AppCatalogScreen(
                                             RestrictionSource.MANUAL,
                                             if (suspended) current + app.packageName else current - app.packageName,
                                         )
+                                        AppStateMemory.setManuallySuspended(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            suspended,
+                                        )
                                     }
                                 }
                             }
@@ -651,6 +676,11 @@ fun AppCatalogScreen(
                                             AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT
                                         },
                                         0,
+                                    )
+                                    AppStateMemory.setDisabled(
+                                        (context.applicationContext as ManulApplication).securePreferences,
+                                        app.packageName,
+                                        disabled,
                                     )
                                 }
                             }
@@ -677,6 +707,11 @@ fun AppCatalogScreen(
                                         check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == blocked) {
                                             strings.actionFailed
                                         }
+                                        AppStateMemory.setUninstallBlocked(
+                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            app.packageName,
+                                            blocked,
+                                        )
                                     }
                                 }
                             }
