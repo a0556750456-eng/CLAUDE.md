@@ -94,6 +94,7 @@ internal fun SupabaseRemoteManagementScreen(
     var selectedApps by remember { mutableStateOf(JSONArray()) }
     var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
+    var pendingBatchId by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
     var pendingValues by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -121,6 +122,7 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
+        if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
         val changes = JSONObject(pendingChanges.toString())
         changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
         pendingChanges = changes
@@ -155,6 +157,7 @@ internal fun SupabaseRemoteManagementScreen(
 
     fun discardChanges() {
         pendingChanges = JSONObject()
+        pendingBatchId = java.util.UUID.randomUUID().toString()
         pendingValues = JSONObject()
         status = if (hebrew) "השינויים בוטלו." else "Changes discarded."
     }
@@ -164,25 +167,29 @@ internal fun SupabaseRemoteManagementScreen(
         scope.launch {
             busy = true
             try {
+                val batch = JSONArray()
                 val keys = pendingChanges.keys().asSequence().toList()
                 for (key in keys) {
                     val item = pendingChanges.optJSONObject(key) ?: continue
-                    repository.createCommand(
-                        selectedDeviceId,
-                        item.optString("type"),
-                        item.optJSONObject("payload") ?: JSONObject(),
-                        null,
+                    batch.put(
+                        JSONObject()
+                            .put("key", key)
+                            .put("type", item.optString("type"))
+                            .put("payload", item.optJSONObject("payload") ?: JSONObject()),
                     )
-                    val remaining = JSONObject(pendingChanges.toString()).also { it.remove(key) }
-                    pendingChanges = remaining
-                    val preview = JSONObject(pendingValues.toString()).also { it.remove(key) }
-                    pendingValues = preview
                 }
+                check(batch.length() > 0) { "There are no valid changes to save." }
+                // The server validates and inserts the whole draft in one transaction.
+                // Reuse the batch ID if the request must be retried after a network timeout.
+                repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
+                pendingChanges = JSONObject()
+                pendingValues = JSONObject()
+                pendingBatchId = java.util.UUID.randomUUID().toString()
                 commandHistory = repository.recentCommands(selectedDeviceId)
-                status = if (pendingChanges.length() == 0) {
-                    if (hebrew) "השינויים נשלחו למכשיר. הם עדיין ממתינים לאישור ביצוע מהמכשיר." else "Changes were queued for the device and are awaiting device acknowledgement."
+                status = if (hebrew) {
+                    "הטיוטה נשמרה ונשלחה כקבוצה אחת. כל פעולה ממתינה לאישור ביצוע מהמכשיר."
                 } else {
-                    if (hebrew) "חלק מהשינויים נשלחו. אפשר ללחוץ שוב על שמירה להמשך." else "Some changes were sent. Press Save again to continue."
+                    "The draft was queued as one batch. Each action is awaiting device acknowledgement."
                 }
             } catch (error: Exception) {
                 reportError(error)
