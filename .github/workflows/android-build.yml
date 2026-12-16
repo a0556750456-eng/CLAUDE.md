@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,4 +29,18 @@ jobs:
           validate-wrappers: false
 
       - name: Build debug APK and run unit tests
-        run: gradle --no-daemon assembleDebug testDebugUnitTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt ${attempt}/3"
+            if gradle --no-daemon --stacktrace assembleDebug testDebugUnitTest; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "Build failed; retrying after transient dependency/repository failures."
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "Debug build failed after 3 attempts." >&2
+          exit 1
