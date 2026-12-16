@@ -87,19 +87,42 @@ internal object SettingPolicyEnforcementManager {
         val preferences = app.securePreferences
         initialize(context, preferences)
         val previous = sourceRestrictions(preferences, source)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName)
+        val admin = if (isOwner) manulAdminComponent(context) else null
+        val previousDesired = resolveMostRestrictiveRestrictions(
+            SettingRestrictionSource.values().map { sourceRestrictions(preferences, it) },
+        )
+        val previouslyEnabled = admin?.let { enabledRestrictions(dpm.getUserRestrictions(it)) }.orEmpty()
         check(preferences.edit().putStringSet(source.preferenceKey, restrictions.toSet()).commit()) {
             "Could not persist ${source.name} setting restrictions."
         }
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) {
+        if (!isOwner) {
             if (restrictions.isNotEmpty()) app.recordLog("ERROR", "הגבלות הגדרות במסלולים דורשות הרשאת Device Owner.")
             return
         }
         try {
             reconcile(context, preferences)
         } catch (error: Exception) {
-            check(preferences.edit().putStringSet(source.preferenceKey, previous).commit()) {
-                "Could not restore the previous ${source.name} restriction selection after failure."
+            try {
+                val attemptedDesired = resolveMostRestrictiveRestrictions(
+                    SettingRestrictionSource.values().map { sourceRestrictions(preferences, it) },
+                )
+                val currentlyEnabled = enabledRestrictions(dpm.getUserRestrictions(requireNotNull(admin)))
+                val newlyApplied = (attemptedDesired - previousDesired) intersect (currentlyEnabled - previouslyEnabled)
+                if (newlyApplied.isNotEmpty()) {
+                    val owned = preferences.getStringSet(MANAGED_KEY, emptySet()).orEmpty().toSet()
+                    check(preferences.edit().putStringSet(MANAGED_KEY, owned + newlyApplied).commit()) {
+                        "Could not record partially applied setting restrictions."
+                    }
+                }
+            } catch (ownershipError: Exception) {
+                app.recordLog("ERROR", "לא ניתן היה לתעד שינויי מדיניות חלקיים: ${ownershipError.message}")
+                error.addSuppressed(ownershipError)
+            }
+            if (!preferences.edit().putStringSet(source.preferenceKey, previous).commit()) {
+                error.addSuppressed(IllegalStateException("Could not restore the previous ${source.name} restriction selection."))
+                throw error
             }
             try {
                 reconcile(context, preferences)
