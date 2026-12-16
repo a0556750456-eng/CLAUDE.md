@@ -75,6 +75,7 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     var email by remember { mutableStateOf("") }
+    var publishableKey by remember { mutableStateOf(preferences.getString("supabase_publishable_key", "").orEmpty().ifBlank { BuildConfig.SUPABASE_PUBLISHABLE_KEY }) }
     var password by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf(Build.MODEL.ifBlank { "Manul device" }) }
     var signedIn by remember { mutableStateOf(repository.isSignedIn) }
@@ -129,6 +130,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
             }
             Text(if (hebrew) "התחברות לחשבון ניהול מאובטח" else "Sign in to your secure management account")
+            OutlinedTextField(publishableKey, { publishableKey = it.trim() }, label = { Text(if (hebrew) "מפתח Supabase Publishable" else "Supabase Publishable key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(email, { email = it }, label = { Text(if (hebrew) "דוא״ל" else "Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Button(
@@ -137,6 +139,7 @@ internal fun SupabaseRemoteManagementScreen(
                     scope.launch {
                         busy = true
                         try {
+                            preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
                             repository.signIn(email, password)
                             signedIn = repository.isSignedIn
                             status = if (hebrew) "התחברת בהצלחה." else "Signed in successfully."
@@ -152,6 +155,7 @@ internal fun SupabaseRemoteManagementScreen(
                     scope.launch {
                         busy = true
                         try {
+                            preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
                             val result = repository.signUp(email, password, displayName)
                             signedIn = repository.isSignedIn
                             status = if (signedIn) {
