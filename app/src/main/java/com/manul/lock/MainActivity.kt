@@ -177,7 +177,7 @@ private data class Category(
     val subtitleHe: String,
 )
 
-private data class Protection(
+internal data class Protection(
     val id: String,
     val title: String,
     val description: String,
@@ -186,7 +186,7 @@ private data class Protection(
     val restriction: String? = null,
 )
 
-private val categoryOneProtections = listOf(
+internal val categoryOneProtections = listOf(
     Protection(
         "wifi_lock",
         "Disable and lock Wi-Fi",
@@ -254,7 +254,7 @@ private fun systemRestriction(
     restriction: String,
 ) = Protection(id, title, description, titleHe, descriptionHe, restriction)
 
-private val systemProtections = listOf(
+internal val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
     systemRestriction("nfc", "Block NFC", "חסימת NFC", "Android 15+: disable the NFC radio. Earlier versions: block Beam and use a best-effort Settings guard; NFC itself can remain active.", "ב-Android 15 ומעלה מכבה את רכיב ה-NFC. בגרסאות קודמות נחסמים Beam ומסכי הגדרות כמיטב יכולתם; NFC עשוי להישאר פעיל.", UserManager.DISALLOW_OUTGOING_BEAM),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
@@ -294,7 +294,7 @@ private val systemProtections = listOf(
     Protection("watermark", "Screen watermark overlay", "Custom text and visual watermark overlay.", "סמל מים על המסך", "שכבת טקסט/סמל מותאמת למסך."),
 )
 
-private val communicationProtections = listOf(
+internal val communicationProtections = listOf(
     Protection("incoming_calls", "Block incoming calls", "Block incoming calls through Android's Call Screening role.", "חסימת שיחות נכנסות", "חסימת שיחות נכנסות באמצעות שירות סינון שיחות של Android."),
     systemRestriction("outgoing_calls", "Block outgoing calls", "חסימת שיחות יוצאות", "Prevent outgoing calls; emergency calls remain available.", "מונעת שיחות יוצאות; שיחות חירום נשארות זמינות.", UserManager.DISALLOW_OUTGOING_CALLS),
     systemRestriction("sms", "Block SMS", "חסימת הודעות SMS", "Prevent sending and receiving SMS; MMS behavior depends on Android and the messaging app.", "מונעת שליחה וקבלה של SMS; התנהגות MMS תלויה ב-Android ובאפליקציית ההודעות.", UserManager.DISALLOW_SMS),
@@ -310,7 +310,7 @@ private val stageSevenProtections = listOf(
     Protection(ParentalControlPreferences.REELS, "Block Instagram Reels", "Closes recognized Reels screens; app updates may affect detection.", "חסימת Instagram Reels", "סוגר מסכי Reels מזוהים; עדכוני האפליקציה עלולים להשפיע על הזיהוי."),
 )
 
-private val appInstallProtections = listOf(
+internal val appInstallProtections = listOf(
     Protection(
         "unknown_sources",
         "Block unknown-source installations",
@@ -350,10 +350,10 @@ private val appInstallProtections = listOf(
     ),
 ) + stageSevenProtections
 
-private val devicePolicyProtections =
+internal val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
-private val categories = listOf(
+internal val categories = listOf(
     Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
@@ -1893,7 +1893,7 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     )
 }
 
-private fun protectionIsActive(
+internal fun protectionIsActive(
     context: Context,
     devicePolicyManager: DevicePolicyManager,
     protection: Protection,
