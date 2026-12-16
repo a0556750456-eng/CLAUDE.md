@@ -16,7 +16,8 @@ internal class SupabaseRemoteRepository(
     private val preferences: SharedPreferences,
 ) {
     private val baseUrl get() = SupabaseRemoteConfig.projectUrl
-    private val publishableKey get() = SupabaseRemoteConfig.publishableKey
+    private val publishableKey get() = preferences.getString(KEY_PUBLISHABLE_KEY, "").orEmpty().ifBlank { SupabaseRemoteConfig.publishableKey }
+    private val isConfigured get() = baseUrl.startsWith("https://") && baseUrl.endsWith(".supabase.co") && publishableKey.startsWith("sb_publishable_")
     val userId get() = preferences.getString(KEY_USER_ID, "").orEmpty()
     val accessToken get() = preferences.getString(KEY_ACCESS_TOKEN, "").orEmpty()
     val isSignedIn get() = userId.isNotBlank() && accessToken.isNotBlank()
@@ -188,7 +189,7 @@ internal class SupabaseRemoteRepository(
         prefer: String? = null,
         retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        check(SupabaseRemoteConfig.isConfigured) { "Supabase חסר מפתח Publishable. יש להגדיר אותו לפני התחברות." }
+        check(isConfigured) { "יש להדביק מפתח Supabase Publishable שמתחיל ב-sb_publishable_ לפני ההתחברות." }
         if (authenticated && accessToken.isBlank()) {
             throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
         }
@@ -259,5 +260,6 @@ internal class SupabaseRemoteRepository(
         private const val KEY_ACCESS_TOKEN = "supabase_access_token"
         private const val KEY_REFRESH_TOKEN = "supabase_refresh_token"
         private const val KEY_USER_ID = "supabase_user_id"
+        private const val KEY_PUBLISHABLE_KEY = "supabase_publishable_key"
     }
 }
