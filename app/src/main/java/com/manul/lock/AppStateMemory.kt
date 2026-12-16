@@ -14,10 +14,10 @@ internal object AppStateMemory {
     private const val KEY = "app_state_memory_v1"
 
     data class State(
-        val hidden: Boolean = false,
-        val disabled: Boolean = false,
-        val uninstallBlocked: Boolean = false,
-        val manuallySuspended: Boolean = false,
+        val hidden: Boolean?,
+        val disabled: Boolean?,
+        val uninstallBlocked: Boolean?,
+        val manuallySuspended: Boolean?,
     )
 
     @Synchronized
@@ -26,10 +26,10 @@ internal object AppStateMemory {
             JSONObject(preferences.getString(KEY, "{}") ?: "{}").optJSONObject(packageName)
         }.getOrNull() ?: return null
         return State(
-            hidden = entry.optBoolean("hidden", false),
-            disabled = entry.optBoolean("disabled", false),
-            uninstallBlocked = entry.optBoolean("uninstallBlocked", false),
-            manuallySuspended = entry.optBoolean("manuallySuspended", false),
+            hidden = if (entry.has("hidden")) entry.optBoolean("hidden") else null,
+            disabled = if (entry.has("disabled")) entry.optBoolean("disabled") else null,
+            uninstallBlocked = if (entry.has("uninstallBlocked")) entry.optBoolean("uninstallBlocked") else null,
+            manuallySuspended = if (entry.has("manuallySuspended")) entry.optBoolean("manuallySuspended") else null,
         )
     }
 
@@ -88,29 +88,37 @@ internal object AppStateMemory {
         ) return false
 
         val admin = manulAdminComponent(context)
-        check(dpm.setApplicationHidden(admin, packageName, state.hidden)) {
-            "Android rejected restoring hidden state for $packageName."
+        state.hidden?.let { hidden ->
+            check(dpm.setApplicationHidden(admin, packageName, hidden)) {
+                "Android rejected restoring hidden state for $packageName."
+            }
         }
-        context.packageManager.setApplicationEnabledSetting(
-            packageName,
-            if (state.disabled) {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            },
-            0,
-        )
-        dpm.setUninstallBlocked(admin, packageName, state.uninstallBlocked)
-        check(dpm.isUninstallBlocked(admin, packageName) == state.uninstallBlocked) {
-            "Android rejected restoring uninstall protection for $packageName."
+        state.disabled?.let { disabled ->
+            context.packageManager.setApplicationEnabledSetting(
+                packageName,
+                if (disabled) {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                },
+                0,
+            )
+        }
+        state.uninstallBlocked?.let { blocked ->
+            dpm.setUninstallBlocked(admin, packageName, blocked)
+            check(dpm.isUninstallBlocked(admin, packageName) == blocked) {
+                "Android rejected restoring uninstall protection for $packageName."
+            }
         }
 
-        val manual = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.MANUAL)
-        PolicyEnforcementManager.setSourcePackages(
-            context,
-            RestrictionSource.MANUAL,
-            if (state.manuallySuspended) manual + packageName else manual - packageName,
-        )
+        state.manuallySuspended?.let { suspended ->
+            val manual = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.MANUAL)
+            PolicyEnforcementManager.setSourcePackages(
+                context,
+                RestrictionSource.MANUAL,
+                if (suspended) manual + packageName else manual - packageName,
+            )
+        }
         PolicyEnforcementManager.reconcile(context, preferences)
         return true
     }
