@@ -1924,15 +1924,8 @@ private fun protectionIsActive(
                 context.getSystemService(android.app.role.RoleManager::class.java)
                     .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
         }
-        "nfc" -> {
-            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
-            if (Build.VERSION.SDK_INT >= 35) {
-                userManager.hasUserRestriction(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
-            } else {
-                userManager.hasUserRestriction(UserManager.DISALLOW_OUTGOING_BEAM) &&
-                    (context.applicationContext as ManulApplication).securePreferences.getBoolean("nfc", false)
-            }
-        }
+        "nfc" -> (context.applicationContext as ManulApplication).securePreferences
+            .getBoolean("nfc", false)
         "frp" -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 devicePolicyManager.isDeviceOwnerApp(context.packageName)
@@ -1969,8 +1962,7 @@ private fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
-            userManager.hasUserRestriction(restriction)
+            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
         } ?: false
     }
 }
