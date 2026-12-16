@@ -86,6 +86,7 @@ internal object SettingPolicyEnforcementManager {
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
         initialize(context, preferences)
+        val previous = sourceRestrictions(preferences, source)
         check(preferences.edit().putStringSet(source.preferenceKey, restrictions.toSet()).commit()) {
             "Could not persist ${source.name} setting restrictions."
         }
@@ -94,7 +95,23 @@ internal object SettingPolicyEnforcementManager {
             if (restrictions.isNotEmpty()) app.recordLog("ERROR", "הגבלות הגדרות במסלולים דורשות הרשאת Device Owner.")
             return
         }
-        reconcile(context, preferences)
+        try {
+            reconcile(context, preferences)
+        } catch (error: Exception) {
+            check(preferences.edit().putStringSet(source.preferenceKey, previous).commit()) {
+                "Could not restore the previous ${source.name} restriction selection after failure."
+            }
+            try {
+                reconcile(context, preferences)
+            } catch (rollbackError: Exception) {
+                app.recordLog(
+                    "ERROR",
+                    "שחזור מדיניות ${source.name} לאחר כשל לא הושלם: ${rollbackError.message}",
+                )
+                error.addSuppressed(rollbackError)
+            }
+            throw error
+        }
     }
 
     @Synchronized
