@@ -124,12 +124,22 @@ internal class SupabaseRemoteRepository(
         }
     }
 
-    suspend fun createCommand(deviceId: String, commandType: String, payload: JSONObject, expectedVersion: Long?) {
+    suspend fun createCommand(deviceId: String, commandType: String, payload: JSONObject, expectedVersion: Long?): String {
         val row = JSONObject().put("device_id", deviceId).put("admin_uid", userId)
             .put("command_type", commandType).put("payload", payload)
         if (expectedVersion != null) row.put("expected_state_version", expectedVersion)
-        request("POST", "/rest/v1/remote_commands", row, prefer = "return=minimal")
+        val created = request("POST", "/rest/v1/remote_commands", row, prefer = "return=representation")
+        val command = (created as? JSONArray)?.optJSONObject(0)
+            ?: (created as? JSONObject)
+            ?: error("Supabase did not return the created command.")
+        return command.optString("id").takeIf { it.isNotBlank() }
+            ?: error("Supabase created a command without returning its ID.")
     }
+
+    suspend fun recentCommands(deviceId: String): JSONArray =
+        getArray(
+            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
+        )
 
     suspend fun pendingCommands(deviceId: String): JSONArray =
         getArray(
