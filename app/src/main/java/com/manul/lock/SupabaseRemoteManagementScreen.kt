@@ -114,6 +114,21 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
+    fun enqueueProtectionToggle(key: String, enabled: Boolean) {
+        scope.launch {
+            busy = true
+            try {
+                val payload = JSONObject()
+                    .put("key", key)
+                    .put("enabled", enabled)
+                    .put("issuedAt", System.currentTimeMillis())
+                repository.createCommand(selectedDeviceId, "protection_toggle", payload, null)
+                status = if (hebrew) "שינוי ההגנה נשלח למכשיר." else "Protection change sent to device."
+            } catch (error: Exception) { reportError(error) }
+            finally { busy = false }
+        }
+    }
+
     fun enqueueAppCommand(packageName: String, operation: String) {
         scope.launch {
             busy = true
@@ -435,6 +450,43 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
             if (selectedDeviceId.isNotBlank()) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
+                        Text(if (hebrew) "המתגים מציגים את המצב בפועל במכשיר. הפעולות דורשות הרשאת Device Owner." else "Switches show the effective device state. Changes require Device Owner.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val protectionState = (selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject())
+                        val controls = listOf(
+                            Triple("wifi_lock", "Wi-Fi", "נעילת Wi-Fi"),
+                            Triple("camera", "Camera", "מצלמה"),
+                            Triple("screen_capture", "Screen capture", "צילום מסך"),
+                            Triple("safe_boot", "Safe boot", "מצב בטוח"),
+                            Triple("usb_file_transfer", "USB file transfer", "העברת קבצים ב-USB"),
+                            Triple("physical_media", "External storage", "אחסון חיצוני"),
+                            Triple("backup_service", "Backup", "גיבוי"),
+                            Triple("unknown_sources", "Unknown app installs", "התקנה ממקורות לא מוכרים"),
+                            Triple("uninstall_apps", "App uninstall", "הסרת אפליקציות"),
+                            Triple("mobile_networks", "Mobile network settings", "הגדרות רשת סלולרית"),
+                        )
+                        for ((key, title, titleHe) in controls) {
+                            val enabled = protectionState.optBoolean(key, false)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(if (hebrew) titleHe else title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = enabled,
+                                    enabled = !busy,
+                                    onCheckedChange = { enqueueProtectionToggle(key, it) },
+                                )
+                            }
+                        }
+                        Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
+                        val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
+                        Switch(
+                            checked = remoteState.optBoolean("bluetooth_blocked"),
+                            enabled = !busy,
+                            onCheckedChange = { enqueueCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow") },
+                        )
+                    }
+                }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(if (hebrew) "הגדרות המכשיר כפי שהן אצלו" else "Mirrored device settings", style = MaterialTheme.typography.titleMedium)
