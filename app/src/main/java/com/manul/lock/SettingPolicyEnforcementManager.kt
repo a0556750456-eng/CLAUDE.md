@@ -127,16 +127,25 @@ internal object SettingPolicyEnforcementManager {
         val currentlyEnabled = enabledRestrictions(dpm.getUserRestrictions(admin))
         val plan = resolveSettingRestrictionOwnership(desired, owned, currentlyEnabled)
 
-        for (restriction in plan.add) dpm.addUserRestriction(admin, restriction)
-        for (restriction in plan.clear) dpm.clearUserRestriction(admin, restriction)
+        val updatedOwned = owned.toMutableSet()
+        for (restriction in plan.add) {
+            dpm.addUserRestriction(admin, restriction)
+            updatedOwned += restriction
+            check(preferences.edit().putStringSet(MANAGED_KEY, updatedOwned.toSet()).commit()) {
+                "Could not persist ownership of the newly applied setting restriction."
+            }
+        }
+        for (restriction in plan.clear) {
+            dpm.clearUserRestriction(admin, restriction)
+            updatedOwned -= restriction
+            check(preferences.edit().putStringSet(MANAGED_KEY, updatedOwned.toSet()).commit()) {
+                "Could not persist release of the setting restriction."
+            }
+        }
 
         val verified = enabledRestrictions(dpm.getUserRestrictions(admin))
         check(plan.add.all { it in verified } && plan.clear.none { it in verified }) {
             "Android did not apply the requested setting restriction changes."
-        }
-        val updatedOwned = (owned - plan.clear) + plan.add
-        check(preferences.edit().putStringSet(MANAGED_KEY, updatedOwned).commit()) {
-            "Could not persist owned setting restrictions."
         }
     }
 
