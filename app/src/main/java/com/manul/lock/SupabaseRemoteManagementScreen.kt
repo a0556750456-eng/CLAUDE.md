@@ -525,6 +525,13 @@ internal fun SupabaseRemoteManagementScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
                         Text(if (hebrew) "המתגים מציגים את המצב בפועל במכשיר. הפעולות דורשות הרשאת Device Owner." else "Switches show the effective device state. Changes require Device Owner.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
+                        if (!canApplyDevicePolicy) Text(
+                            if (hebrew) "המכשיר אינו מוגדר כמנהל מכשיר (Device Owner). פעולות מערכת מרחוק נעולות עד שההרשאה תוגדר במכשיר עצמו."
+                            else "This device is not Device Owner. Remote system controls stay disabled until that permission is configured locally.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                         val protectionState = (selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject())
                         val controls = listOf(
                             Triple("wifi_lock", "Wi-Fi", "נעילת Wi-Fi"),
@@ -544,7 +551,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(if (hebrew) titleHe else title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = enabled,
-                                    enabled = !busy,
+                                    enabled = !busy && canApplyDevicePolicy,
                                     onCheckedChange = { stageProtectionToggle(key, it) },
                                 )
                             }
@@ -553,7 +560,7 @@ internal fun SupabaseRemoteManagementScreen(
                         val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
                         Switch(
                             checked = pendingValues.optBoolean("remote:bluetooth", remoteState.optBoolean("bluetooth_blocked")),
-                            enabled = !busy,
+                            enabled = !busy && canApplyDevicePolicy,
                             onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
                         )
                     }
@@ -671,16 +678,16 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
                 Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
-                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "bluetooth:block", "remote:bluetooth", true) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "bluetooth:allow", "remote:bluetooth", false) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("restriction", "bluetooth:block", "remote:bluetooth", true) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("restriction", "bluetooth:allow", "remote:bluetooth", false) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
                 Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
                 Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
+                Button(enabled = !busy && canApplyDevicePolicy, onClick = { stageSimpleCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
                 Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
