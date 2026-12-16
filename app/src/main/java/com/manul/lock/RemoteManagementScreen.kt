@@ -643,10 +643,19 @@ private suspend fun applyManagedCommand(
             require(parts.size == 2 && parts[0] in remoteRestrictions && parts[1] in setOf("block", "allow")) {
                 "Unsupported remote restriction."
             }
-            check(preferences.edit().putBoolean("remote_block_${parts[0]}", parts[1] == "block").commit()) {
+            val stateKey = "remote_block_${parts[0]}"
+            val previousState = preferences.getBoolean(stateKey, false)
+            check(preferences.edit().putBoolean(stateKey, parts[1] == "block").commit()) {
                 "Could not save remote restriction state."
             }
-            applyRemoteRestrictionSource(context, preferences)
+            try {
+                applyRemoteRestrictionSource(context, preferences)
+            } catch (error: Exception) {
+                check(preferences.edit().putBoolean(stateKey, previousState).commit()) {
+                    "Could not restore the previous remote restriction state."
+                }
+                throw error
+            }
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
         }
         "schedule" -> {
@@ -753,7 +762,15 @@ private fun startRemoteMaintenance(
     val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     val pendingIntent = maintenancePendingIntent(context)
     alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
-    applyRemoteRestrictionSource(context, preferences)
+    try {
+        applyRemoteRestrictionSource(context, preferences)
+    } catch (error: Exception) {
+        check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
+            "Could not cancel failed maintenance state."
+        }
+        alarm.cancel(pendingIntent)
+        throw error
+    }
 }
 
 private fun restoreExpiredMaintenance(
