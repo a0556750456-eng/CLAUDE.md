@@ -82,7 +82,7 @@ class SupabaseRemoteManagementService : Service() {
                 if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
                     val appRows = JSONArray()
                     packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-                        .filter { it.packageName != packageName }
+                        .filter { it.packageName != packageName && it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 }
                         .forEach { info ->
                             val appName = runCatching { packageManager.getApplicationLabel(info).toString() }
                                 .getOrDefault(info.packageName)
