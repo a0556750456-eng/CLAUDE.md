@@ -745,7 +745,7 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (hebrew) "תצוגה והעדפות" else "Display and preferences", style = MaterialTheme.typography.titleSmall)
                         val appearanceControls = listOf(
                             Triple("dark_mode", if (hebrew) "ערכת נושא כהה" else "Dark theme", appearance.optBoolean("dark_mode", true)),
-                            Triple("hebrew", if (hebrew) "שפת המכשיר: עברית" else "Device language: Hebrew", appearance.optBoolean("hebrew", true)),
+                            Triple("hebrew", if (hebrew) "שפה עברית" else "Hebrew language", appearance.optBoolean("hebrew", true)),
                             Triple("checkbox_mode", if (hebrew) "מצב תיבות סימון" else "Checkbox mode", appearance.optBoolean("checkbox_mode", false)),
                             Triple("controls_on_right", if (hebrew) "הצגת בקרות בצד ימין" else "Controls on the right", appearance.optBoolean("controls_on_right", true)),
                         )
