@@ -526,7 +526,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
                                     else -> commandStatus
                                 }
-                                Text("\u0024{command.optString("command_type")} · \u0024statusLabel", style = MaterialTheme.typography.bodySmall)
+                                Text("${command.optString("command_type")} · $statusLabel", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
