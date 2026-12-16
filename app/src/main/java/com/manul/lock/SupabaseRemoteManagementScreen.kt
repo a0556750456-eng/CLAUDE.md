@@ -90,6 +90,7 @@ internal fun SupabaseRemoteManagementScreen(
     var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
+    var selectedApps by remember { mutableStateOf(JSONArray()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -109,6 +110,22 @@ internal fun SupabaseRemoteManagementScreen(
             repository.markMessagesRead(selectedDeviceId)
             val stateRows = repository.state(selectedDeviceId)
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+            selectedApps = repository.installedApps(selectedDeviceId)
+        }
+    }
+
+    fun enqueueAppCommand(packageName: String, operation: String) {
+        scope.launch {
+            busy = true
+            try {
+                val payload = JSONObject()
+                    .put("package_name", packageName)
+                    .put("operation", operation)
+                    .put("issuedAt", System.currentTimeMillis())
+                repository.createCommand(selectedDeviceId, "app_control", payload, null)
+                status = if (hebrew) "פעולת האפליקציה נשלחה למכשיר." else "App action sent to device."
+            } catch (error: Exception) { reportError(error) }
+            finally { busy = false }
         }
     }
 
@@ -407,6 +424,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 try {
                                     val rows = repository.state(id)
                                     selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                                    selectedApps = repository.installedApps(id)
                                     messages = repository.messages(id)
                                 } catch (error: Exception) { reportError(error) }
                             }
@@ -466,6 +484,32 @@ internal fun SupabaseRemoteManagementScreen(
                             Text("${schedule.optString("name")} · ${if (schedule.optBoolean("enabled")) (if (hebrew) "פעיל" else "Enabled") else (if (hebrew) "מושהה" else "Paused")}")
                         }
                         Text("${if (hebrew) "דיווח אחרון" else "Last report"}: ${selectedState.optString("reported_at", "—")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${if (hebrew) "אפליקציות במכשיר" else "Apps on device"} · ${selectedApps.length()}", style = MaterialTheme.typography.titleMedium)
+                        if (selectedApps.length() == 0) Text(
+                            if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
+                            else "The app list will appear after the first device sync.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        for (index in 0 until selectedApps.length()) {
+                            val item = selectedApps.optJSONObject(index) ?: continue
+                            val packageName = item.optString("package_name")
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
+                                Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(enabled = !busy, onClick = {
+                                        enqueueAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
+                                    }) { Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide")) }
+                                    TextButton(enabled = !busy, onClick = {
+                                        enqueueAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
+                                    }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
+                                }
+                            }
+                        }
                     }
                 }
                 Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
