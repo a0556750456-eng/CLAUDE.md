@@ -8,6 +8,8 @@ import android.os.UserManager
 internal enum class SettingRestrictionSource(val preferenceKey: String) {
     MANUAL("setting_policy_manual"),
     PRESET("setting_policy_preset"),
+    REMOTE("setting_policy_remote"),
+    HOTSPOT("setting_policy_hotspot"),
 }
 
 internal val presetSettingRestrictionOptions = listOf(
