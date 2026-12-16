@@ -181,7 +181,10 @@ internal fun SupabaseRemoteManagementScreen(
                 check(batch.length() > 0) { "There are no valid changes to save." }
                 // The server validates and inserts the whole draft in one transaction.
                 // Reuse the batch ID if the request must be retried after a network timeout.
-                repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
+                val acceptedCommands = repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
+                check(acceptedCommands.length() == batch.length()) {
+                    "Supabase did not confirm every command in the saved batch."
+                }
                 pendingChanges = JSONObject()
                 pendingValues = JSONObject()
                 pendingBatchId = java.util.UUID.randomUUID().toString()
