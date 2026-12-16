@@ -1089,6 +1089,14 @@ class RemoteManagementService : Service() {
                     val preferences = app.securePreferences
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = manulAdminComponent(this)
+                    val legacyRemoteRestrictions = remoteRestrictions.keys
+                        .filter { preferences.getBoolean("remote_block_$it", false) }
+                        .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
+                    SettingPolicyEnforcementManager.adoptLegacyRestrictions(
+                        this,
+                        "setting_policy_remote_legacy_migrated",
+                        legacyRemoteRestrictions,
+                    )
                     applyRemoteRestrictionSource(this, preferences)
                     var lastHeartbeatAt = 0L
                     var lastErrorText = ""
