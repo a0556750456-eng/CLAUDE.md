@@ -353,7 +353,7 @@ internal val appInstallProtections = listOf(
 internal val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
-internal val categories = listOf(
+private val categories = listOf(
     Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
