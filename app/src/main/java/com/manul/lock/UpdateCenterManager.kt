@@ -5,6 +5,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -84,7 +85,7 @@ object UpdateCenterManager {
         val packageManager = appContext.packageManager
         val installed = packageManager.getInstalledPackages(0)
             .asSequence()
-            .filter { it.packageName != appContext.packageName && it.applicationInfo != null }
+            .filter { it.packageName != appContext.packageName && isUpdatablePackage(it.applicationInfo?.flags) }
             .associateBy { it.packageName }
         coroutineScope {
             val results = kotlinx.coroutines.channels.Channel<ScanEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
@@ -213,6 +214,12 @@ object UpdateCenterManager {
             }
             if (!sessionFolder.delete()) sessionFolder.deleteOnExit()
         }
+    }
+
+    internal fun isUpdatablePackage(applicationFlags: Int?): Boolean {
+        if (applicationFlags == null) return false
+        return applicationFlags and ApplicationInfo.FLAG_SYSTEM == 0 ||
+            applicationFlags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
     }
 
     private fun PackageInfo.versionCodeLong(): Long =
