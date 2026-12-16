@@ -33,6 +33,14 @@ internal object SettingPolicyEnforcementManager {
         setSourceRestrictions(context, SettingRestrictionSource.MANUAL, manual)
     }
 
+    fun setHotspotRestriction(context: Context, enabled: Boolean, netFree: Boolean) {
+        setSourceRestrictions(
+            context,
+            SettingRestrictionSource.HOTSPOT,
+            if (enabled && !netFree) setOf(UserManager.DISALLOW_CONFIG_TETHERING) else emptySet(),
+        )
+    }
+
     @Synchronized
     fun setSourceRestrictions(context: Context, source: SettingRestrictionSource, restrictions: Set<String>) {
         require(restrictions.none(String::isBlank))
