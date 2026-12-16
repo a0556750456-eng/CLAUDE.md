@@ -114,6 +114,11 @@ internal fun SupabaseRemoteManagementScreen(
     var busy by remember { mutableStateOf(false) }
     var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    fun reportError(error: Throwable) {
+        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
+        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
+    }
+
     LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds) {
         val expectedIds = awaitingAcknowledgementIds
         if (selectedDeviceId.isNotBlank() && expectedIds.isNotEmpty()) {
@@ -159,11 +164,6 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
         }
-    }
-
-    fun reportError(error: Throwable) {
-        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
-        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
     }
 
     suspend fun refreshAdmin() {
