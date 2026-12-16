@@ -97,6 +97,21 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 app.recordLog("ERROR", "הפעלת ניהול מרחוק לאחר אתחול נכשלה: ${error.message}")
             }
         }
+
+        if (preferences.getString(SUPABASE_REMOTE_ROLE, null) == "managed") {
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, SupabaseRemoteManagementService::class.java),
+                )
+            } catch (error: IllegalStateException) {
+                Log.e("ManulBoot", "Could not restart Supabase remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול Supabase לאחר אתחול נכשלה: ${error.message}")
+            } catch (error: SecurityException) {
+                Log.e("ManulBoot", "Could not restart Supabase remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול Supabase לאחר אתחול נכשלה: ${error.message}")
+            }
+        }
         if (preferences.getBoolean("boot_message", false)) {
             val message = if (preferences.getBoolean("hebrew", true)) {
                 "מנעול הופעלה לאחר אתחול המכשיר."
