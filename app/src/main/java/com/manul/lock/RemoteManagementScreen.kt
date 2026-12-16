@@ -1102,15 +1102,7 @@ class RemoteManagementService : Service() {
                     val preferences = app.securePreferences
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = manulAdminComponent(this)
-                    val legacyRemoteRestrictions = remoteRestrictions.keys
-                        .filter { preferences.getBoolean("remote_block_$it", false) }
-                        .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
-                    SettingPolicyEnforcementManager.adoptLegacyRestrictions(
-                        this,
-                        "setting_policy_remote_legacy_migrated",
-                        legacyRemoteRestrictions,
-                    )
-                    applyRemoteRestrictionSource(this, preferences)
+                    var policySourceInitialized = false
                     var lastHeartbeatAt = 0L
                     var lastErrorText = ""
                     while (serviceScope.isActive) {
@@ -1122,6 +1114,18 @@ class RemoteManagementService : Service() {
                         val topic = preferences.getString(REMOTE_TOPIC, "").orEmpty()
                         val key = preferences.getString(REMOTE_KEY, "").orEmpty()
                         try {
+                            if (!policySourceInitialized) {
+                                val legacyRemoteRestrictions = remoteRestrictions.keys
+                                    .filter { preferences.getBoolean("remote_block_$it", false) }
+                                    .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
+                                SettingPolicyEnforcementManager.adoptLegacyRestrictions(
+                                    this,
+                                    "setting_policy_remote_legacy_migrated",
+                                    legacyRemoteRestrictions,
+                                )
+                                applyRemoteRestrictionSource(this, preferences)
+                                policySourceInitialized = true
+                            }
                             validateRemoteLink(server, topic, key)
                             val sinceKey = "${REMOTE_SINCE_PREFIX}managed"
                             val events = RemoteTransport.poll(server, topic, preferences.getString(sinceKey, null))
