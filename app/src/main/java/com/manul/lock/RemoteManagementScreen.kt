@@ -98,6 +98,22 @@ private val remoteRestrictions = mapOf(
     "bluetooth" to UserManager.DISALLOW_BLUETOOTH,
 )
 
+private fun applyRemoteRestrictionSource(context: Context, preferences: SharedPreferences) {
+    val maintenanceActive = preferences.getLong(REMOTE_MAINTENANCE_END, 0L) > System.currentTimeMillis()
+    val desired = if (maintenanceActive) {
+        emptySet()
+    } else {
+        remoteRestrictions.keys
+            .filter { preferences.getBoolean("remote_block_$it", false) }
+            .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
+    }
+    SettingPolicyEnforcementManager.setSourceRestrictions(
+        context,
+        SettingRestrictionSource.REMOTE,
+        desired,
+    )
+}
+
 private data class RemoteEvent(val id: String, val message: String)
 
 private data class ManagedDeviceStatus(
@@ -627,12 +643,10 @@ private suspend fun applyManagedCommand(
             require(parts.size == 2 && parts[0] in remoteRestrictions && parts[1] in setOf("block", "allow")) {
                 "Unsupported remote restriction."
             }
-            val restriction = remoteRestrictions.getValue(parts[0])
-            if (parts[1] == "block") dpm.addUserRestriction(admin, restriction)
-            else dpm.clearUserRestriction(admin, restriction)
             check(preferences.edit().putBoolean("remote_block_${parts[0]}", parts[1] == "block").commit()) {
                 "Could not save remote restriction state."
             }
+            applyRemoteRestrictionSource(context, preferences)
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
         }
         "schedule" -> {
@@ -741,7 +755,7 @@ private fun startRemoteMaintenance(
     val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     val pendingIntent = maintenancePendingIntent(context)
     alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
-    restore.forEach { name -> dpm.clearUserRestriction(admin, remoteRestrictions.getValue(name)) }
+    applyRemoteRestrictionSource(context, preferences)
 }
 
 private fun restoreExpiredMaintenance(
@@ -752,13 +766,7 @@ private fun restoreExpiredMaintenance(
 ) {
     val end = preferences.getLong(REMOTE_MAINTENANCE_END, 0L)
     if (end <= 0L || end > System.currentTimeMillis() || !dpm.isDeviceOwnerApp(context.packageName)) return
-    val names = preferences.getStringSet(REMOTE_MAINTENANCE_RESTORE, emptySet()).orEmpty()
-    names.forEach { name ->
-        remoteRestrictions[name]?.let { restriction ->
-            dpm.addUserRestriction(admin, restriction)
-            preferences.edit().putBoolean("remote_block_$name", true).apply()
-        }
-    }
+    applyRemoteRestrictionSource(context, preferences)
     check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
         "Could not clear maintenance mode state."
     }
@@ -1023,12 +1031,7 @@ class RemoteMaintenanceReceiver : BroadcastReceiver() {
         }
         val admin = manulAdminComponent(context)
         try {
-            preferences.getStringSet(REMOTE_MAINTENANCE_RESTORE, emptySet()).orEmpty().forEach { name ->
-                remoteRestrictions[name]?.let { restriction ->
-                    dpm.addUserRestriction(admin, restriction)
-                    preferences.edit().putBoolean("remote_block_$name", true).apply()
-                }
-            }
+            applyRemoteRestrictionSource(context, preferences)
 
             check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
                 "Could not clear maintenance mode state."
@@ -1086,6 +1089,7 @@ class RemoteManagementService : Service() {
                     val preferences = app.securePreferences
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = manulAdminComponent(this)
+                    applyRemoteRestrictionSource(this, preferences)
                     var lastHeartbeatAt = 0L
                     var lastErrorText = ""
                     while (serviceScope.isActive) {
