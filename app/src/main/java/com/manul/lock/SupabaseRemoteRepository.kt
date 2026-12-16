@@ -195,10 +195,8 @@ internal class SupabaseRemoteRepository(
             readTimeout = 20_000
             setRequestProperty("apikey", publishableKey)
             setRequestProperty("Accept", "application/json")
-            if (authenticated && accessToken.isNotBlank()) {
+            if (authenticated) {
                 setRequestProperty("Authorization", "Bearer $accessToken")
-            } else {
-                setRequestProperty("Authorization", "Bearer $publishableKey")
             }
             if (body != null) {
                 doOutput = true
