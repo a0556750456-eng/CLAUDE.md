@@ -456,12 +456,15 @@ private fun ManulApp(
     // Remote appearance changes are committed by the managed-device service. Observe the same
     // preference store so the native Manul UI updates immediately without restarting the app.
     DisposableEffect(preferences) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            when (key) {
-                "dark_mode" -> darkMode = preferences.getBoolean("dark_mode", true)
-                "checkbox_mode" -> checkboxMode = preferences.getBoolean("checkbox_mode", false)
-                "controls_on_right" -> controlsOnRight = preferences.getBoolean("controls_on_right", true)
-                "hebrew" -> hebrew = preferences.getBoolean("hebrew", true)
+            mainHandler.post {
+                when (key) {
+                    "dark_mode" -> darkMode = preferences.getBoolean("dark_mode", true)
+                    "checkbox_mode" -> checkboxMode = preferences.getBoolean("checkbox_mode", false)
+                    "controls_on_right" -> controlsOnRight = preferences.getBoolean("controls_on_right", true)
+                    "hebrew" -> hebrew = preferences.getBoolean("hebrew", true)
+                }
             }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
