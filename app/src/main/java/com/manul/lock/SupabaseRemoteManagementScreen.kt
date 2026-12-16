@@ -112,6 +112,54 @@ internal fun SupabaseRemoteManagementScreen(
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds) {
+        val expectedIds = awaitingAcknowledgementIds
+        if (selectedDeviceId.isNotBlank() && expectedIds.isNotEmpty()) {
+            while (isActive && awaitingAcknowledgementIds == expectedIds) {
+                delay(2_500L)
+                try {
+                    val statuses = repository.commandStatuses(expectedIds)
+                    val statusById = buildMap {
+                        for (index in 0 until statuses.length()) {
+                            val item = statuses.optJSONObject(index) ?: continue
+                            put(item.optString("id"), item.optString("status"))
+                        }
+                    }
+                    if (expectedIds.all { statusById[it] == "ACK" }) {
+                        val rows = repository.state(selectedDeviceId)
+                        selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                        selectedApps = repository.installedApps(selectedDeviceId)
+                        commandHistory = repository.recentCommands(selectedDeviceId)
+                        status = if (hebrew) {
+                            "כל השינויים אושרו במכשיר. חוזר לתפריט שלך."
+                        } else {
+                            "All changes were acknowledged by the device. Returning to your menu."
+                        }
+                        awaitingAcknowledgementIds = emptySet()
+                        onBack()
+                        break
+                    }
+                    val failed = expectedIds.firstOrNull {
+                        statusById[it] in setOf("REJECTED", "FAILED", "EXPIRED")
+                    }
+                    if (failed != null) {
+                        commandHistory = repository.recentCommands(selectedDeviceId)
+                        status = if (hebrew) {
+                            "לפחות שינוי אחד לא בוצע. נשארת במסך הניהול כדי לבדוק את התוצאה."
+                        } else {
+                            "At least one change was not applied. Staying here so you can review the result."
+                        }
+                        awaitingAcknowledgementIds = emptySet()
+                        break
+                    }
+                } catch (error: Exception) {
+                    reportError(error)
+                }
+            }
+        }
+    }
 
     fun reportError(error: Throwable) {
         status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
@@ -198,14 +246,25 @@ internal fun SupabaseRemoteManagementScreen(
                 check(acceptedCommands.length() == batch.length()) {
                     "Supabase did not confirm every command in the saved batch."
                 }
+                val acceptedIds = buildSet {
+                    for (index in 0 until acceptedCommands.length()) {
+                        val item = acceptedCommands.optJSONObject(index) ?: continue
+                        val id = item.optString("command_id").ifBlank { item.optString("id") }
+                        if (id.isNotBlank()) add(id)
+                    }
+                }
+                check(acceptedIds.size == batch.length()) {
+                    "Supabase accepted the batch but did not return every command ID for acknowledgement tracking."
+                }
                 pendingChanges = JSONObject()
                 pendingValues = JSONObject()
                 pendingBatchId = java.util.UUID.randomUUID().toString()
+                awaitingAcknowledgementIds = acceptedIds
                 commandHistory = repository.recentCommands(selectedDeviceId)
                 status = if (hebrew) {
-                    "הטיוטה נשמרה ונשלחה כקבוצה אחת. כל פעולה ממתינה לאישור ביצוע מהמכשיר."
+                    "השינויים נשלחו. לאחר אישור הביצוע מהמכשיר תחזור אוטומטית לתפריט שלך."
                 } else {
-                    "The draft was queued as one batch. Each action is awaiting device acknowledgement."
+                    "Changes sent. You will return to your menu automatically after the device acknowledges them."
                 }
             } catch (error: Exception) {
                 reportError(error)
@@ -479,6 +538,7 @@ internal fun SupabaseRemoteManagementScreen(
                             selectedDeviceId = id
                             pendingChanges = JSONObject()
                             pendingValues = JSONObject()
+                            awaitingAcknowledgementIds = emptySet()
                             scope.launch {
                                 try {
                                     val rows = repository.state(id)
