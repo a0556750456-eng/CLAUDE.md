@@ -150,7 +150,16 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageSimpleCommand(commandType: String, value: String, previewKey: String? = null, previewValue: Boolean? = null) {
-        stageChange(previewKey ?: "$commandType:$value", commandType,
+        // Keep one pending intent per setting. If the admin changes their mind before Save,
+        // the latest value replaces the earlier one instead of queuing contradictory commands.
+        val stableKey = when (commandType) {
+            "restriction" -> "restriction:${value.substringBefore(':')}"
+            "schedule" -> "schedule:state"
+            "mode" -> "mode"
+            "maintenance" -> "maintenance"
+            else -> "$commandType:$value"
+        }
+        stageChange(previewKey ?: stableKey, commandType,
             JSONObject().put("action", commandType).put("value", value).put("issuedAt", System.currentTimeMillis()),
             previewValue)
     }
