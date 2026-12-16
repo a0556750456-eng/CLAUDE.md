@@ -972,7 +972,12 @@ private fun ManulApp(
         if (granted) {
             WirelessAdbGuide.start(context, strings.pairingCodePrompt)
         } else {
-            app.recordLog("INFO", "הרשאת התראות נדחתה; צימוד ADB אלחוטי לא יכול להציג הודעת קוד.")
+            adbStatus = if (hebrew) {
+                "כדי להזין את קוד הצימוד דרך ההודעה, יש לאשר למנעול התראות. אפשר לאשר זאת בהגדרות האפליקציה."
+            } else {
+                "Allow Manul notifications to enter the pairing code from the notification. You can enable this in the app's Android notification settings."
+            }
+            app.recordLog("INFO", "הרשאת התראות נדחתה; לא ניתן להציג את שדה קוד הצימוד בהודעה.")
         }
     }
     LaunchedEffect(Unit) {
@@ -3684,7 +3689,7 @@ private fun OnboardingScreen(
         if (adbStatus.isNotBlank()) Text(adbStatus)
         ManulButton(
             strings.setDeviceOwner,
-            enabled = !adbBusy && !adbConnected.not() && owner.not() && accountPermissionGranted &&
+            enabled = !adbBusy && adbConnected && owner.not() && accountPermissionGranted &&
                 accountCount == 0 && accountsVerified && protectionConsent,
             onClick = onSetDeviceOwner,
         )
