@@ -554,28 +554,48 @@ internal fun SupabaseRemoteManagementScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
-                        val protectionState = (selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject())
-                        val controls = listOf(
-                            Triple("wifi_lock", "Wi-Fi", "נעילת Wi-Fi"),
-                            Triple("camera", "Camera", "מצלמה"),
-                            Triple("screen_capture", "Screen capture", "צילום מסך"),
-                            Triple("safe_boot", "Safe boot", "מצב בטוח"),
-                            Triple("usb_file_transfer", "USB file transfer", "העברת קבצים ב-USB"),
-                            Triple("physical_media", "External storage", "אחסון חיצוני"),
-                            Triple("backup_service", "Backup", "גיבוי"),
-                            Triple("unknown_sources", "Unknown app installs", "התקנה ממקורות לא מוכרים"),
-                            Triple("uninstall_apps", "App uninstall", "הסרת אפליקציות"),
-                            Triple("mobile_networks", "Mobile network settings", "הגדרות רשת סלולרית"),
+                        val protectionState = selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject()
+                        // Reuse the protection catalog from the regular Manul menu so the administrator
+                        // sees the same names, grouping, and reported ON/OFF values as the target device.
+                        val protectionGroups = listOf(
+                            (if (hebrew) "רשת ואינטרנט" else "Network & Internet") to categoryOneProtections,
+                            (if (hebrew) "הגדרות ומערכת" else "System settings") to systemProtections,
+                            (if (hebrew) "תקשורת" else "Communications") to communicationProtections,
+                            (if (hebrew) "אפליקציות והתקנות" else "Apps & installation") to appInstallProtections,
                         )
-                        for ((key, title, titleHe) in controls) {
-                            val enabled = pendingValues.optBoolean("protection:$key", protectionState.optBoolean(key, false))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(if (hebrew) titleHe else title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                Switch(
-                                    checked = enabled,
-                                    enabled = !busy && canApplyDevicePolicy,
-                                    onCheckedChange = { stageProtectionToggle(key, it) },
-                                )
+                        val remotelyEditableProtectionIds = setOf(
+                            "wifi_lock", "camera", "screen_capture", "safe_boot",
+                            "usb_file_transfer", "physical_media", "backup_service",
+                            "unknown_sources", "uninstall_apps", "mobile_networks",
+                        )
+                        for ((groupTitle, protections) in protectionGroups) {
+                            Text(groupTitle, style = MaterialTheme.typography.titleSmall)
+                            for (protection in protections) {
+                                val key = protection.id
+                                val remotelyEditable = key in remotelyEditableProtectionIds
+                                val enabled = pendingValues.optBoolean("protection:$key", protectionState.optBoolean(key, false))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
+                                        if (!remotelyEditable) {
+                                            Text(
+                                                if (hebrew) "מוצג לפי מצב המכשיר; שינוי מרחוק עדיין אינו נתמך."
+                                                else "Mirrored from the device; remote editing is not supported yet.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = enabled,
+                                        enabled = !busy && canApplyDevicePolicy && remotelyEditable,
+                                        onCheckedChange = { stageProtectionToggle(key, it) },
+                                    )
+                                }
                             }
                         }
                         Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
