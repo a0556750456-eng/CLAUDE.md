@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +89,7 @@ internal fun SupabaseRemoteManagementScreen(
     var managedMessages by remember { mutableStateOf(JSONArray()) }
     var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
+    var selectedState by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -102,7 +104,27 @@ internal fun SupabaseRemoteManagementScreen(
         if (selectedDeviceId.isBlank() && devices.length() > 0) {
             selectedDeviceId = devices.getJSONObject(0).optString("device_id")
         }
-        if (selectedDeviceId.isNotBlank()) { messages = repository.messages(selectedDeviceId); repository.markMessagesRead(selectedDeviceId) }
+        if (selectedDeviceId.isNotBlank()) {
+            messages = repository.messages(selectedDeviceId)
+            repository.markMessagesRead(selectedDeviceId)
+            val stateRows = repository.state(selectedDeviceId)
+            selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+        }
+    }
+
+    fun enqueueGuardToggle(preferenceKey: String, enabled: Boolean) {
+        scope.launch {
+            busy = true
+            try {
+                val payload = JSONObject()
+                    .put("key", preferenceKey)
+                    .put("enabled", enabled)
+                    .put("issuedAt", System.currentTimeMillis())
+                repository.createCommand(selectedDeviceId, "guard_toggle", payload, null)
+                status = if (hebrew) "השינוי נשלח למכשיר. הוא יתעדכן לאחר אישור ביצוע." else "Setting change sent; the device will confirm execution."
+            } catch (error: Exception) { reportError(error) }
+            finally { busy = false }
+        }
     }
 
     fun enqueueCommand(action: String, value: String) {
@@ -379,13 +401,73 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                         Text("${if (hebrew) "דיווח אחרון" else "Last seen"}: ${nested.optString("last_seen", "—")}", style = MaterialTheme.typography.bodySmall)
                         Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
-                        Button(onClick = { selectedDeviceId = id }, modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = {
+                            selectedDeviceId = id
+                            scope.launch {
+                                try {
+                                    val rows = repository.state(id)
+                                    selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                                    messages = repository.messages(id)
+                                } catch (error: Exception) { reportError(error) }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (hebrew) "ניהול המכשיר" else "Manage device")
                         }
                     }
                 }
             }
             if (selectedDeviceId.isNotBlank()) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (hebrew) "הגדרות המכשיר כפי שהן אצלו" else "Mirrored device settings", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (hebrew) "הנתונים מגיעים מהמכשיר עצמו. שינויים נשלחים אליו כפקודות וממתינים לאישור ביצוע."
+                            else "Values are reported by the device. Changes are sent as commands and await device acknowledgement.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val settings = selectedState.optJSONObject("settings") ?: JSONObject()
+                        val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
+                        Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
+                        for (rule in stageFiveGuardRules) {
+                            val enabled = guards.optBoolean(rule.preferenceKey, false)
+                            val requiresLocal = rule.id in setOf("status_bar", "settings_owner_hidden", "anti_tamper", "on_screen_keyword")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.bodyMedium)
+                                    if (requiresLocal) Text(
+                                        if (hebrew) "דורש הגדרה או אישור מקומי" else "Requires local setup or confirmation",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    enabled = !busy && !requiresLocal,
+                                    onCheckedChange = { enqueueGuardToggle(rule.preferenceKey, it) },
+                                )
+                            }
+                        }
+                        val appearance = settings.optJSONObject("appearance") ?: JSONObject()
+                        Text(if (hebrew) "תצוגה והעדפות" else "Display and preferences", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "ערכת נושא כהה" else "Dark theme"}: ${if (appearance.optBoolean("dark_mode")) (if (hebrew) "פעיל" else "On") else (if (hebrew) "כבוי" else "Off")}")
+                        Text("${if (hebrew) "שפת המכשיר" else "Device language"}: ${if (appearance.optBoolean("hebrew", true)) "עברית" else "English"}")
+                        val remote = settings.optJSONObject("remote") ?: JSONObject()
+                        Text(if (hebrew) "מצב ניהול" else "Management state", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "חסימת שינוי Wi-Fi" else "Wi-Fi settings blocked"}: ${remote.optBoolean("wifi_blocked")}")
+                        Text("${if (hebrew) "חסימת Bluetooth" else "Bluetooth blocked"}: ${remote.optBoolean("bluetooth_blocked")}")
+                        val schedules = selectedState.optJSONArray("weekly_schedules") ?: JSONArray()
+                        Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
+                        for (index in 0 until schedules.length()) {
+                            val schedule = schedules.optJSONObject(index) ?: continue
+                            Text("${schedule.optString("name")} · ${if (schedule.optBoolean("enabled")) (if (hebrew) "פעיל" else "Enabled") else (if (hebrew) "מושהה" else "Paused")}")
+                        }
+                        Text("${if (hebrew) "דיווח אחרון" else "Last report"}: ${selectedState.optString("reported_at", "—")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
                 Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
                 Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
@@ -441,6 +523,6 @@ internal fun SupabaseRemoteManagementScreen(
             }) { Text(if (hebrew) "רענון" else "Refresh") }
         }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
-        Text(if (hebrew) "הסנכרון מתבצע כשהמסך פתוח. הפעלה ברקע תתווסף בשלב הבא." else "Sync runs while this screen is open. Background sync is a later step.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text(if (hebrew) "המכשיר מדווח מצב והגדרות ברקע. שינויים מוצגים לאחר שהמכשיר קיבל ואישר את הפקודה." else "The device reports status and settings in the background. Changes appear after the device receives and acknowledges the command.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
