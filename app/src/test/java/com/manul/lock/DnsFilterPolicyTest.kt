@@ -138,6 +138,36 @@ class DnsFilterPolicyTest {
         assertTrue(DnsFilterPolicy.evaluate(preferences, emptyList(), "www.google.com", true).blocked)
     }
 
+
+    @Test
+    fun parsesPlainHaGeZiDomainsAndHostsFileEntries() {
+        val parsed = DnsFilterListWorker.parseDomains(
+            """
+            # list header
+            example.com
+            sub.example.org # inline comment
+            0.0.0.0 ads.example.net
+            127.0.0.1 tracker.example.io
+            localhost
+            """.trimIndent(),
+        )
+
+        assertEquals(setOf("example.com", "sub.example.org", "ads.example.net", "tracker.example.io"), parsed)
+    }
+
+    @Test
+    fun parsesOnlyValidDomainTokensFromListFiles() {
+        val parsed = DnsFilterListWorker.parseDomains(
+            """
+            not a domain
+            -invalid.example
+            valid.example.com
+            """.trimIndent(),
+        )
+
+        assertEquals(setOf("valid.example.com"), parsed)
+    }
+
     private fun dnsQuery(domain: String): ByteArray {
         val question = java.io.ByteArrayOutputStream()
         domain.split('.').forEach { label ->
