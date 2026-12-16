@@ -2664,40 +2664,49 @@ private fun PreferencesScreen(
                     val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                         devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
                     Text(
-                        if (hebrew) "הסרת אפליקציית מנעול" else "Uninstall Manul",
+                        if (hebrew) "אפשרות למנוע הסרה של מנעול" else "Prevent Manul from being uninstalled",
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Text(
-                        if (hebrew) "הכפתור משחרר רק את חסימת ההסרה שמנעול עצמה הפעילה על החבילה שלה. הוא לא משנה את חסימת הסרת האפליקציות הכללית ולא יכול לבטל חסימה שמנהל Switch או SecureGuard." else "This only releases the per-app uninstall block that Manul itself set on its own package. It does not change the global uninstall restriction and cannot override a block set by Switch or SecureGuard.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ManulButton(
-                        if (hebrew) {
-                            if (selfUninstallBlocked) "אפשר להסיר את מנעול" else "חסימת ההסרה של מנעול כבויה"
-                        } else {
-                            if (selfUninstallBlocked) "Allow Manul to be uninstalled" else "Manul uninstall block is off"
-                        },
-                        onClick = {
-                            if (selfUninstallBlocked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (hebrew) {
+                                if (selfUninstallBlocked) "חסימת הסרה פעילה" else "אפשר להסיר את מנעול"
+                            } else {
+                                if (selfUninstallBlocked) "Uninstall protection is on" else "Manul can be uninstalled"
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = selfUninstallBlocked,
+                            onCheckedChange = { enabled ->
                                 try {
                                     devicePolicyManager.setUninstallBlocked(
                                         adminComponent,
                                         context.packageName,
-                                        false,
+                                        enabled,
                                     )
-                                    preferences.edit().putBoolean("self_protection_consent", false).apply()
+                                    preferences.edit()
+                                        .putBoolean("self_protection_consent", enabled)
+                                        .commit()
+                                    protectionConsent = enabled
                                     adminStateRevision++
                                 } catch (error: SecurityException) {
                                     android.widget.Toast.makeText(
                                         context,
-                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשחרר את החסימה." else "Android did not allow the uninstall block to be released.",
+                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשנות את הגנת ההסרה." else "Android did not allow changing uninstall protection.",
                                         android.widget.Toast.LENGTH_LONG,
                                     ).show()
                                 }
-                            }
-                        },
-                        enabled = selfUninstallBlocked,
-                        modifier = Modifier.fillMaxWidth(),
+                            },
+                        )
+                    }
+                    Text(
+                        if (hebrew) "כשהאפשרות פתוחה, מנעול חוסמת את הסרת עצמה. כשהיא סגורה, מנעול משחררת את החסימה שלה. ההגדרה משפיעה רק על מנעול ולא על חסימות שמנהל Switch או SecureGuard הפעיל." else "When on, Manul blocks its own uninstall. When off, Manul releases its own block. This affects Manul only, not restrictions set by Switch or SecureGuard.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         if (hebrew) "אם עדיין אי אפשר להסיר את מנעול, ייתכן שמנהל מכשיר אחר חוסם אותה. במקרה כזה רק אותו מנהל או ספק החסימה יכולים לשחרר את ההגבלה." else "If Manul still cannot be uninstalled, another device administrator may be blocking it. Only that administrator or its provider can release that restriction.",
