@@ -47,7 +47,7 @@ internal class SupabaseRemoteRepository(
         return runCatching {
             val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
                 JSONObject().put("refresh_token", refresh), authenticated = false)
-            saveSession(result)
+            saveSession(result as JSONObject)
             true
         }.getOrDefault(false)
     }
