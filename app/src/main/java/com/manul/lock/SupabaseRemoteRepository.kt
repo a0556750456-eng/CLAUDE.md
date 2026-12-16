@@ -81,6 +81,12 @@ internal class SupabaseRemoteRepository(
     suspend fun approvedDevices(): JSONArray =
         getArray("/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen)")
 
+    suspend fun removeApprovedAdmin(deviceId: String, adminUid: String) {
+        rpc("revoke_approved_admin", JSONObject()
+            .put("_device_id", deviceId)
+            .put("_admin_uid", adminUid))
+    }
+
     suspend fun device(deviceId: String): JSONArray =
         getArray("/rest/v1/devices?device_id=eq.${enc(deviceId)}&select=*")
 
