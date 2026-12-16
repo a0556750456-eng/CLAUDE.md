@@ -349,38 +349,16 @@ internal fun SupabaseRemoteManagementScreen(
             }
             if (selectedDeviceId.isNotBlank()) {
                 Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
-                Button(enabled = !busy, onClick = {
-                    scope.launch {
-                        busy = true
-                        try { enqueueCommand("restriction", "wifi:block") }
-                        catch (error: Exception) { reportError(error) }
-                        finally { busy = false }
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = {
-                    scope.launch {
-                        busy = true
-                        try { enqueueCommand("restriction", "wifi:allow") }
-                        catch (error: Exception) { reportError(error) }
-                        finally { busy = false }
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = {
-                    scope.launch {
-                        busy = true
-                        try { enqueueCommand("restriction", "bluetooth:block") }
-                        catch (error: Exception) { reportError(error) }
-                        finally { busy = false }
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
-                Button(enabled = !busy, onClick = {
-                    scope.launch {
-                        busy = true
-                        try { enqueueCommand("restriction", "bluetooth:allow") }
-                        catch (error: Exception) { reportError(error) }
-                        finally { busy = false }
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "bluetooth:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
+                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "bluetooth:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Button(enabled = !busy, onClick = { enqueueCommand("schedule", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
+                Button(enabled = !busy, onClick = { enqueueCommand("schedule", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
+                Button(enabled = !busy, onClick = { enqueueCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
+                Button(enabled = !busy, onClick = { enqueueCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
+                Button(enabled = !busy, onClick = { enqueueCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
+                Button(enabled = !busy, onClick = { enqueueCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
                 Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
