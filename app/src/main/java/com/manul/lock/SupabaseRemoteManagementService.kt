@@ -202,7 +202,8 @@ class SupabaseRemoteManagementService : Service() {
                 for (index in 0 until commands.length()) {
                     val command = commands.optJSONObject(index) ?: continue
                     val commandId = command.optString("id")
-                    val payload = command.optJSONObject("payload") ?: JSONObject()
+                    val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
+                        .put("action", command.optString("command_type"))
                     val result = runCatching {
                         applyManagedCommand(
                             context = this,
