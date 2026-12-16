@@ -26,11 +26,14 @@
 
 אין צורך להפעיל Realtime עבור המימוש הנוכחי: הסנכרון נעשה באמצעות polling מאובטח בזמן שמסך הניהול פתוח.
 
-## מפתח ציבורי לבניית האפליקציה
-יש להעתיק את ה-Publishable key שמתחיל ב-`sb_publishable_` ולהגדיר אותו בשם:
-`MANUL_SUPABASE_PUBLISHABLE_KEY`
+## מפתח ציבורי באפליקציה
+1. ב-Supabase Project Settings → API Keys להעתיק את ה-Publishable key שמתחיל ב-`sb_publishable_`.
+2. במסך הכניסה של Manul להדביק אותו בשדה "מפתח Supabase Publishable".
+3. לאחר מכן להתחבר או ליצור חשבון.
 
-אפשר להגדיר אותו ב-`local.properties` / Gradle properties בסביבת הבנייה, או כמשתנה סביבה. אין להכניס מפתח `secret` או `service_role` לקוד או ל-GitHub.
+המפתח נשמר בהעדפות המאובטחות של Android. אפשר גם להגדיר אותו מראש בבנייה באמצעות `MANUL_SUPABASE_PUBLISHABLE_KEY`, אך אין בכך חובה.
+
+אין להכניס מפתח `secret` או `service_role` לאפליקציה.
 
 ## מגבלות ידועות לפני הפעלה מלאה
 - שירות הרקע מטפל ברישום, heartbeat ובפקודות. בקשות צימוד, הודעות וצפייה ברשימות מתרעננות כאשר מסך הניהול פתוח.
