@@ -33,6 +33,12 @@ internal object SettingPolicyEnforcementManager {
         setSourceRestrictions(context, SettingRestrictionSource.MANUAL, manual)
     }
 
+    fun isManualRestrictionEnabled(context: Context, restriction: String): Boolean {
+        require(restriction.isNotBlank())
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        return restriction in sourceRestrictions(preferences, SettingRestrictionSource.MANUAL)
+    }
+
     fun setHotspotRestriction(context: Context, enabled: Boolean, netFree: Boolean) {
         val preferences = (context.applicationContext as ManulApplication).securePreferences
         adoptLegacyRestrictions(
