@@ -172,6 +172,32 @@ class SupabaseRemoteManagementService : Service() {
                 )
                 preferences.edit().putLong("supabase_remote_state_version", version).apply()
 
+                val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
+                val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
+                for (index in 0 until approvedUnlocks.length()) {
+                    val unlock = approvedUnlocks.optJSONObject(index) ?: continue
+                    val requestId = unlock.optString("id")
+                    if (requestId.isBlank() || requestId in processedUnlocks) continue
+                    applyManagedCommand(
+                        context = this,
+                        app = app,
+                        preferences = preferences,
+                        dpm = dpm,
+                        admin = admin,
+                        payload = JSONObject()
+                            .put("action", "maintenance")
+                            .put("value", "15")
+                            .put("issuedAt", System.currentTimeMillis()),
+                        onUnlinkApproved = {
+                            preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                        },
+                    )
+                    processedUnlocks.add(requestId)
+                    check(preferences.edit().putStringSet("supabase_processed_unlock_requests", processedUnlocks).commit()) {
+                        "Could not mark the approved unlock request as processed."
+                    }
+                }
+
                 val commands = repository.pendingCommands(deviceId)
                 for (index in 0 until commands.length()) {
                     val command = commands.optJSONObject(index) ?: continue
