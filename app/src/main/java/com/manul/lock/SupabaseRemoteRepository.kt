@@ -162,7 +162,10 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun unlockRequests(deviceId: String): JSONArray =
-        getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.PENDING&select=*&order=created_at.asc")
+        getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.PENDING&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=created_at.asc")
+
+    suspend fun approvedUnlockRequests(deviceId: String): JSONArray =
+        getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.APPROVED&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=decided_at.asc")
 
     suspend fun decideUnlock(requestId: String, approve: Boolean) {
         rpc("decide_unlock_request", JSONObject().put("_request_id", requestId).put("_approve", approve))
