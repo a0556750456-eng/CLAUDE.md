@@ -67,11 +67,12 @@ fun QuickProtectionScreen(
     var accessibilityGranted by remember { mutableStateOf(isParentalControlServiceEnabled(context)) }
     var vpnGranted by remember { mutableStateOf(VpnService.prepare(context) == null) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     var adminGranted by remember {
-        mutableStateOf(
-            (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-                .isAdminActive(manulAdminComponent(context)),
-        )
+        mutableStateOf(devicePolicyManager.isAdminActive(manulAdminComponent(context)))
+    }
+    var isManulDeviceOwner by remember {
+        mutableStateOf(devicePolicyManager.isDeviceOwnerApp(context.packageName))
     }
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         status = when {
@@ -110,8 +111,8 @@ fun QuickProtectionScreen(
         accessibilityGranted = isParentalControlServiceEnabled(context)
         vpnGranted = VpnService.prepare(context) == null
         overlayGranted = Settings.canDrawOverlays(context)
-        adminGranted = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-            .isAdminActive(manulAdminComponent(context))
+        adminGranted = devicePolicyManager.isAdminActive(manulAdminComponent(context))
+        isManulDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
 
     Column(
@@ -190,6 +191,45 @@ fun QuickProtectionScreen(
                 )
             },
         )
+        if (adminGranted && !isManulDeviceOwner) {
+            QuickSetupButton(
+                title = if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administrator",
+                description = if (hebrew) {
+                    "מסיר את הרשאת מנהל המכשיר הרגילה של מנעול בלבד. Android יבקש אישור. הדבר אינו מסיר את SecureGuard או את Switch."
+                } else {
+                    "Removes only Manul's standard device-admin permission. Android will ask for confirmation. This does not remove SecureGuard or Switch."
+                },
+                actionLabel = if (hebrew) "ביטול הרשאה" else "Deactivate permission",
+                authorized = false,
+                hebrew = hebrew,
+                action = {
+                    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                        devicePolicyManager.removeActiveAdmin(manulAdminComponent(context))
+                        status = if (hebrew) {
+                            "נשלחה בקשת Android לביטול הרשאת מנהל של מנעול. אשרו במסך המערכת."
+                        } else {
+                            "Android was asked to deactivate Manul's administrator permission. Confirm in the system screen."
+                        }
+                    } else {
+                        isManulDeviceOwner = true
+                        status = if (hebrew) {
+                            "מנעול הוא בעל המכשיר. יש לשחרר אותו דרך תהליך הניהול המורשה."
+                        } else {
+                            "Manul is the device owner. It must be released through the authorized management process."
+                        }
+                    }
+                },
+            )
+        } else if (isManulDeviceOwner) {
+            Text(
+                if (hebrew) {
+                    "מנעול מוגדר כבעל המכשיר. לא ניתן לבטל הרשאה זו מתוך כפתור מנהל רגיל; יש לשחרר את הניהול דרך הגורם שהגדיר אותו."
+                } else {
+                    "Manul is the device owner. This permission cannot be removed with the standard admin button; release it through the administrator that provisioned the device."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         QuickSetupButton(
             title = if (hebrew) "הרשאת מנהל מכשיר רגילה" else "Standard device administrator",
             description = if (hebrew) "הצגת בקשת Android להפעלת מנהל רגיל. זו אינה הרשאת Device Owner." else "Show Android's standard administrator approval. This is not Device Owner.",
