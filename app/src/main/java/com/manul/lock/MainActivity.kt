@@ -2621,10 +2621,65 @@ private fun PreferencesScreen(
 ) {
     val context = LocalContext.current
     val preferences = (context.applicationContext as ManulApplication).securePreferences
+    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val adminComponent = manulAdminComponent(context)
+    var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+    val manulIsDeviceOwner = remember(adminStateRevision) {
+        devicePolicyManager.isDeviceOwnerApp(context.packageName)
+    }
+    val manulIsAdmin = remember(adminStateRevision) {
+        devicePolicyManager.isAdminActive(adminComponent)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) adminStateRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     PageShell(strings.preferences, strings.back, onBack) {
         PasswordSettings(passwordManager, hebrew)
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    when {
+                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור תפקיד זה דורש תהליך ניהול מורשה של Android." else "Manul is the Device Owner. Releasing this role requires the authorized Android management process."
+                        manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
+                        else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (manulIsAdmin && !manulIsDeviceOwner) {
+                    ManulButton(
+                        if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
+                        onClick = {
+                            devicePolicyManager.removeActiveAdmin(adminComponent)
+                            adminStateRevision++
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        if (hebrew) "Android יציג בקשת אישור לביטול הרשאת מנעול בלבד. פעולה זו אינה מסירה את SecureGuard או את Switch." else "Android will ask you to confirm removal of Manul's permission only. This does not remove SecureGuard or Switch.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (manulIsDeviceOwner) {
+                    Text(
+                        if (hebrew) "לא ניתן לבטל בעלות מכשיר באמצעות כפתור מנהל רגיל. לא יבוצע ניסיון להסיר מנהל אחר." else "Device Owner cannot be removed with the standard admin button. No attempt will be made to remove another administrator.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
         ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
