@@ -648,6 +648,39 @@ internal suspend fun applyManagedCommand(
             }
             app.recordLog("INFO", "REMOTE app operation ${payload.optString("operation")} on $packageName.")
         }
+        "protection_toggle" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "Protection commands require Device Owner." }
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            val restriction = when (key) {
+                "wifi_lock" -> UserManager.DISALLOW_CONFIG_WIFI
+                "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
+                "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
+                "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
+                "backup_service" -> UserManager.DISALLOW_BACKUP
+                "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
+                "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
+                "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+                else -> null
+            }
+            when (key) {
+                "camera" -> dpm.setCameraDisabled(admin, enabled)
+                "screen_capture" -> dpm.setScreenCaptureDisabled(admin, enabled)
+                else -> {
+                    require(restriction != null) { "This protection is not available for remote changes." }
+                    if (enabled) dpm.addUserRestriction(admin, restriction)
+                    else dpm.clearUserRestriction(admin, restriction)
+                    if (key == "wifi_lock" && enabled) {
+                        runCatching {
+                            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                                .setWifiEnabled(false)
+                        }
+                    }
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) { "Could not save protection state." }
+            app.recordLog("INFO", "REMOTE protection $key=$enabled.")
+        }
         "guard_toggle" -> {
             val key = payload.optString("key")
             val enabled = payload.optBoolean("enabled")
