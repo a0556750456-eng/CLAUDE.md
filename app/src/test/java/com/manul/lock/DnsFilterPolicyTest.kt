@@ -60,7 +60,13 @@ class DnsFilterPolicyTest {
 
         assertFalse(blocked())
         values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("googleapis.com")
+        values[DnsFilterPolicy.PREF_WHITELIST] = setOf("googleapis.com")
         assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_BLACKLIST)
+        assertFalse(blocked())
+        values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("googleapis.com")
+        assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_WHITELIST)
         values.remove(DnsFilterPolicy.PREF_BLACKLIST)
         values[malware.preferenceKey] = true
         values[malware.listKey] = setOf("googleapis.com")
