@@ -77,7 +77,12 @@ object WirelessAdbGuide {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
-                manager.stopServiceDiscovery(this)
+                runCatching { manager.stopServiceDiscovery(this) }
+                discoveryListeners.remove(serviceType, this)
+                (context.applicationContext as? ManulApplication)?.recordLog(
+                    "ERROR",
+                    "הפעלת גילוי ADB נכשלה ($type), קוד שגיאה $errorCode.",
+                )
             }
             override fun onStopDiscoveryFailed(type: String, errorCode: Int) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
@@ -180,7 +185,7 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
             WirelessAdbGuide.showPairingResult(context, "יש להזין קוד צימוד בן 6 ספרות.")
             return
         }
-        val (pairing, connect) = WirelessAdbGuide.discoveredEndpoints(context)
+        val pairing = WirelessAdbGuide.discoveredEndpoints(context).first
         if (pairing == null) {
             WirelessAdbGuide.showPairingResult(context, "לא נמצאה יציאת צימוד. פתחו שוב את ניפוי האלחוטי ונסו שנית.")
             return
