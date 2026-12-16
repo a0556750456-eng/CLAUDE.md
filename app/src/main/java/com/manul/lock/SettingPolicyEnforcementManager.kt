@@ -17,7 +17,6 @@ internal val presetSettingRestrictionOptions = listOf(
 )
 
 internal object SettingPolicyEnforcementManager {
-    private const val TAG = "ManulSettingPolicy"
     private const val INITIALIZED_KEY = "setting_policy_initialized"
     private const val MANAGED_KEY = "setting_policy_managed"
 
@@ -58,39 +57,34 @@ internal object SettingPolicyEnforcementManager {
         val desired = resolveMostRestrictiveRestrictions(
             SettingRestrictionSource.values().map { sourceRestrictions(preferences, it) },
         )
-        val managed = preferences.getStringSet(MANAGED_KEY, emptySet()).orEmpty().toMutableSet()
-        managed += desired
-        for (restriction in managed) {
-            val enabled = restriction in desired
-            val current = dpm.getUserRestrictions(admin).getBoolean(restriction, false)
-            if (current != enabled) {
-                if (enabled) dpm.addUserRestriction(admin, restriction)
-                else dpm.clearUserRestriction(admin, restriction)
-            }
-            check(dpm.getUserRestrictions(admin).getBoolean(restriction, false) == enabled) {
-                "Android did not apply setting restriction $restriction."
-            }
+        val owned = preferences.getStringSet(MANAGED_KEY, emptySet()).orEmpty().toSet()
+        val currentlyEnabled = enabledRestrictions(dpm.getUserRestrictions(admin))
+        val plan = resolveSettingRestrictionOwnership(desired, owned, currentlyEnabled)
+
+        for (restriction in plan.add) dpm.addUserRestriction(admin, restriction)
+        for (restriction in plan.clear) dpm.clearUserRestriction(admin, restriction)
+
+        val verified = enabledRestrictions(dpm.getUserRestrictions(admin))
+        check(plan.add.all { it in verified } && plan.clear.none { it in verified }) {
+            "Android did not apply the requested setting restriction changes."
         }
-        check(preferences.edit().putStringSet(MANAGED_KEY, managed).commit()) {
-            "Could not persist managed setting restrictions."
+        val updatedOwned = (owned - plan.clear) + plan.add
+        check(preferences.edit().putStringSet(MANAGED_KEY, updatedOwned).commit()) {
+            "Could not persist owned setting restrictions."
         }
     }
 
+    /**
+     * Existing restrictions are deliberately not adopted as Manul-owned during migration.
+     * Only restrictions that this manager successfully adds are entered in MANAGED_KEY.
+     */
     private fun initialize(context: Context, preferences: android.content.SharedPreferences) {
         if (preferences.getBoolean(INITIALIZED_KEY, false)) return
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        val existing = enabledRestrictions(dpm.getUserRestrictions(manulAdminComponent(context)))
-        val manual = existing + sourceRestrictions(preferences, SettingRestrictionSource.MANUAL)
-        val managed = existing + SettingRestrictionSource.values()
-            .flatMap { sourceRestrictions(preferences, it) }
-        check(
-            preferences.edit()
-                .putStringSet(SettingRestrictionSource.MANUAL.preferenceKey, manual)
-                .putStringSet(MANAGED_KEY, managed)
-                .putBoolean(INITIALIZED_KEY, true)
-                .commit(),
-        ) { "Could not initialize setting restriction ownership." }
+        check(preferences.edit().putBoolean(INITIALIZED_KEY, true).commit()) {
+            "Could not initialize setting restriction ownership."
+        }
     }
 
     private fun sourceRestrictions(

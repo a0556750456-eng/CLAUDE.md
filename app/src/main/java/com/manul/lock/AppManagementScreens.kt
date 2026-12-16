@@ -803,7 +803,9 @@ private suspend fun loadManagedApps(
             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
-    val installed = packageManager.getInstalledApplications(0)
+    // MATCH_ALL keeps Device-Owner-hidden packages in Manul's own recovery list.
+    // Hidden apps must remain discoverable here so the user can unhide them.
+    val installed = packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
     installed.chunked(maxOf(1, (installed.size + 7) / 8))
         .map { chunk ->
             async(Dispatchers.IO) {

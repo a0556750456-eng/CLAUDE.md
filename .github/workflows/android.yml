@@ -44,22 +44,8 @@ jobs:
             key_password="$(printf '%s' "$SIGNING_KEY_PASSWORD" | tr -d '\r\n')"
             key_alias="$(printf '%s' "$SIGNING_KEY_ALIAS" | tr -d '\r\n')"
           else
-            echo "persistent-signing=false" >> "$GITHUB_OUTPUT"
-            store_password="$(openssl rand -hex 32)"
-            key_password="$(openssl rand -hex 32)"
-            key_alias="manul"
-            keytool -genkeypair \
-              -alias "$key_alias" \
-              -keyalg RSA \
-              -keysize 3072 \
-              -validity 10000 \
-              -startdate "2026/12/13 00:00:00" \
-              -storetype JKS \
-              -keystore "$keystore" \
-              -storepass "$store_password" \
-              -keypass "$key_password" \
-              -dname "CN=Manul Development Build, OU=Android, O=Manul, C=US" \
-              -noprompt
+            echo "Required persistent signing secrets are missing. Refusing to create or use a temporary signing key." >&2
+            exit 1
           fi
           if ! keytool_out="$(keytool -list -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" 2>&1)"; then
             echo "Keystore validation failed (check MANUL_STORE_BASE64 content, store password, and key alias):" >&2

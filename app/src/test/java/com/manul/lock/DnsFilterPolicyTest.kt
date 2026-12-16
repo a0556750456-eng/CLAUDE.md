@@ -60,7 +60,13 @@ class DnsFilterPolicyTest {
 
         assertFalse(blocked())
         values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("googleapis.com")
+        values[DnsFilterPolicy.PREF_WHITELIST] = setOf("googleapis.com")
         assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_BLACKLIST)
+        assertFalse(blocked())
+        values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("googleapis.com")
+        assertTrue(blocked())
+        values.remove(DnsFilterPolicy.PREF_WHITELIST)
         values.remove(DnsFilterPolicy.PREF_BLACKLIST)
         values[malware.preferenceKey] = true
         values[malware.listKey] = setOf("googleapis.com")
@@ -136,6 +142,36 @@ class DnsFilterPolicyTest {
         assertNotNull(VpnPacketCodec.safeSearchResponse(query, question.questionEnd, question.qtype, decision.forwardedDomain))
         values[DnsFilterPolicy.PREF_BLACKLIST] = setOf("google.com")
         assertTrue(DnsFilterPolicy.evaluate(preferences, emptyList(), "www.google.com", true).blocked)
+    }
+
+
+    @Test
+    fun parsesPlainHaGeZiDomainsAndHostsFileEntries() {
+        val parsed = DnsFilterListWorker.parseDomains(
+            """
+            # list header
+            example.com
+            sub.example.org # inline comment
+            0.0.0.0 ads.example.net
+            127.0.0.1 tracker.example.io
+            localhost
+            """.trimIndent(),
+        )
+
+        assertEquals(setOf("example.com", "sub.example.org", "ads.example.net", "tracker.example.io"), parsed)
+    }
+
+    @Test
+    fun parsesOnlyValidDomainTokensFromListFiles() {
+        val parsed = DnsFilterListWorker.parseDomains(
+            """
+            not a domain
+            -invalid.example
+            valid.example.com
+            """.trimIndent(),
+        )
+
+        assertEquals(setOf("valid.example.com"), parsed)
     }
 
     private fun dnsQuery(domain: String): ByteArray {

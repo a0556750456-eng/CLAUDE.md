@@ -68,10 +68,18 @@ class ManulAdbConnectionManager private constructor(
         runTargetShellCommand(command)
     }
 
-    fun setTargetDeviceOwner(): String = synchronized(targetOperationLock) {
-        require(isConnected()) { "Connect to the target device first." }
-        runTargetShellCommand("dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver")
+    /**
+     * Sets Manul as Device Owner on the currently connected ADB device.
+     * For local setup, the connected endpoint is this phone's own Wireless ADB service.
+     */
+    fun setConnectedDeviceOwner(): String = synchronized(targetOperationLock) {
+        require(isConnected()) {
+            "ADB is not connected. Pair Wireless debugging and wait for the connection-success message first."
+        }
+        runTargetShellCommand("dpm set-device-owner com.manul.lock/.admin.ManulDeviceAdminReceiver")
     }
+
+    fun setTargetDeviceOwner(): String = setConnectedDeviceOwner()
 
     private fun runTargetShellCommand(command: String): String {
         val stream = openStream(LocalServices.SHELL)

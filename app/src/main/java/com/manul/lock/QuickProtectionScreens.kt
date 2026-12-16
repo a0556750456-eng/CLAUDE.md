@@ -51,7 +51,7 @@ import java.security.MessageDigest
 import java.util.Base64 as JavaBase64
 
 private const val QUICK_SETUP_PROVISIONER =
-    "com.manul.lock/.ManulDeviceAdminReceiver"
+    "com.manul.lock/.admin.ManulDeviceAdminReceiver"
 
 @Composable
 fun QuickProtectionScreen(
@@ -67,11 +67,12 @@ fun QuickProtectionScreen(
     var accessibilityGranted by remember { mutableStateOf(isParentalControlServiceEnabled(context)) }
     var vpnGranted by remember { mutableStateOf(VpnService.prepare(context) == null) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     var adminGranted by remember {
-        mutableStateOf(
-            (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-                .isAdminActive(manulAdminComponent(context)),
-        )
+        mutableStateOf(devicePolicyManager.isAdminActive(manulAdminComponent(context)))
+    }
+    var isManulDeviceOwner by remember {
+        mutableStateOf(devicePolicyManager.isDeviceOwnerApp(context.packageName))
     }
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         status = when {
@@ -81,6 +82,19 @@ fun QuickProtectionScreen(
                 "Local VPN approval granted. The service is not started until a feature uses it."
             hebrew -> "הרשאת VPN מקומי לא אושרה."
             else -> "Local VPN permission was not approved."
+        }
+    }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+        } else {
+            status = if (hebrew) {
+                "יש לאשר התראות כדי להזין את קוד הצימוד דרך הודעת מנעול."
+            } else {
+                "Allow notifications to enter the Wireless ADB pairing code from Manul's notification."
+            }
         }
     }
 
@@ -97,8 +111,8 @@ fun QuickProtectionScreen(
         accessibilityGranted = isParentalControlServiceEnabled(context)
         vpnGranted = VpnService.prepare(context) == null
         overlayGranted = Settings.canDrawOverlays(context)
-        adminGranted = (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-            .isAdminActive(manulAdminComponent(context))
+        adminGranted = devicePolicyManager.isAdminActive(manulAdminComponent(context))
+        isManulDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
 
     Column(
@@ -122,12 +136,21 @@ fun QuickProtectionScreen(
             Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
         }
         TextButton(onClick = {
-            WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
-            context.startActivity(
-                Intent(if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    "android.settings.WIRELESS_DEBUGGING_SETTINGS"
-                } else Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-            )
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+            }
+            if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
+                status = if (hebrew) {
+                    "לא ניתן לפתוח את הגדרות ניפוי האלחוטי. פתחו ידנית: הגדרות > אפשרויות למפתחים > ניפוי אלחוטי."
+                } else {
+                    "Could not open Wireless debugging settings. Open Settings > Developer options > Wireless debugging manually."
+                }
+            }
         }) { Text(if (hebrew) "צימוד ADB אלחוטי" else "Wireless ADB pairing") }
         Text(
             if (hebrew) {
@@ -168,6 +191,45 @@ fun QuickProtectionScreen(
                 )
             },
         )
+        if (adminGranted && !isManulDeviceOwner) {
+            QuickSetupButton(
+                title = if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administrator",
+                description = if (hebrew) {
+                    "מסיר את הרשאת מנהל המכשיר הרגילה של מנעול בלבד. Android יבקש אישור. הדבר אינו מסיר את SecureGuard או את Switch."
+                } else {
+                    "Removes only Manul's standard device-admin permission. Android will ask for confirmation. This does not remove SecureGuard or Switch."
+                },
+                actionLabel = if (hebrew) "ביטול הרשאה" else "Deactivate permission",
+                authorized = false,
+                hebrew = hebrew,
+                action = {
+                    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                        devicePolicyManager.removeActiveAdmin(manulAdminComponent(context))
+                        status = if (hebrew) {
+                            "נשלחה בקשת Android לביטול הרשאת מנהל של מנעול. אשרו במסך המערכת."
+                        } else {
+                            "Android was asked to deactivate Manul's administrator permission. Confirm in the system screen."
+                        }
+                    } else {
+                        isManulDeviceOwner = true
+                        status = if (hebrew) {
+                            "מנעול הוא בעל המכשיר. יש לשחרר אותו דרך תהליך הניהול המורשה."
+                        } else {
+                            "Manul is the device owner. It must be released through the authorized management process."
+                        }
+                    }
+                },
+            )
+        } else if (isManulDeviceOwner) {
+            Text(
+                if (hebrew) {
+                    "מנעול מוגדר כבעל המכשיר. לא ניתן לבטל הרשאה זו מתוך כפתור מנהל רגיל; יש לשחרר את הניהול דרך הגורם שהגדיר אותו."
+                } else {
+                    "Manul is the device owner. This permission cannot be removed with the standard admin button; release it through the administrator that provisioned the device."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         QuickSetupButton(
             title = if (hebrew) "הרשאת מנהל מכשיר רגילה" else "Standard device administrator",
             description = if (hebrew) "הצגת בקשת Android להפעלת מנהל רגיל. זו אינה הרשאת Device Owner." else "Show Android's standard administrator approval. This is not Device Owner.",
@@ -179,7 +241,7 @@ fun QuickProtectionScreen(
                     Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                         .putExtra(
                             DevicePolicyManager.EXTRA_DEVICE_ADMIN,
-                            ComponentName(context, ManulDeviceAdminReceiver::class.java),
+                            ComponentName(context, com.manul.lock.admin.ManulDeviceAdminReceiver::class.java),
                         )
                         .putExtra(
                             DevicePolicyManager.EXTRA_ADD_EXPLANATION,

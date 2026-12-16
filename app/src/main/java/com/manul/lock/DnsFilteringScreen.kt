@@ -78,6 +78,8 @@ internal fun DnsFilteringScreen(
         })
     }
     var safeSearch by remember { mutableStateOf(preferences.getBoolean("dns_filter_safe_search", false)) }
+    var incognitoBlocked by remember { mutableStateOf(ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)) }
+    var appSearchQuery by remember { mutableStateOf("") }
     var blacklistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty().joinToString("\n")) }
     var whitelistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
@@ -303,6 +305,27 @@ internal fun DnsFilteringScreen(
                     safeSearch = it
                     preferences.edit().putBoolean("dns_filter_safe_search", it).apply()
                 }
+                DnsSwitchRow(
+                    if (hebrew) "חסימת גלישה בסתר ב-Chrome" else "Block Chrome Incognito",
+                    incognitoBlocked,
+                ) { enabled ->
+                    val result = try {
+                        ChromeIncognitoPolicy.setBlocked(context, devicePolicyManager, adminComponent, enabled)
+                    } catch (error: SecurityException) {
+                        error.localizedMessage ?: if (hebrew) "אין הרשאה לשנות מדיניות Chrome." else "Not authorized to change Chrome policy."
+                    } catch (error: RuntimeException) {
+                        error.localizedMessage ?: if (hebrew) "עדכון מדיניות Chrome נכשל." else "Could not update Chrome policy."
+                    }
+                    status = result
+                    if (enabled && result.startsWith("חסימת גלישה בסתר ב-Chrome הופעלה")) incognitoBlocked = true
+                    if (!enabled && result.startsWith("חסימת הגלישה בסתר שהוגדרה על ידי מנעול הוסרה")) incognitoBlocked = false
+                    if (!enabled && result.startsWith("אין מדיניות גלישה בסתר")) incognitoBlocked = false
+                }
+                Text(
+                    if (hebrew) "ההגדרה נאכפת ב-Chrome בלבד ודורשת Device Owner. בדפדפנים אחרים לא מובטחת חסימה." else
+                        "This policy applies to Chrome only and requires Device Owner. Blocking in other browsers is not guaranteed.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 DomainSetEditor(
                     if (hebrew) "רשימה שחורה אישית" else "Personal blacklist",
                     blacklistText,
@@ -499,7 +522,17 @@ internal fun DnsFilteringScreen(
                     }
                 }
                 Text(if (hebrew) "אפליקציות" else "Applications", style = MaterialTheme.typography.titleLarge)
-                installedApps.forEach { info ->
+                OutlinedTextField(
+                    value = appSearchQuery,
+                    onValueChange = { appSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(if (hebrew) "חיפוש לפי שם או package" else "Search name or package") },
+                )
+                installedApps.filter { info ->
+                    appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
+                        info.packageName.contains(appSearchQuery, ignoreCase = true)
+                }.forEach { info ->
                     DnsAppPolicyCard(
                         app = info,
                         preferences = preferences,

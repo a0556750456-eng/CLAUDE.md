@@ -40,3 +40,21 @@ internal fun resolvePolicyOwnership(
         release = owned - desired,
     )
 }
+
+internal data class SettingRestrictionOwnershipPlan(
+    val add: Set<String>,
+    val clear: Set<String>,
+    val keep: Set<String>,
+)
+
+internal fun resolveSettingRestrictionOwnership(
+    desired: Set<String>,
+    owned: Set<String>,
+    currentlyEnabled: Set<String>,
+): SettingRestrictionOwnershipPlan = SettingRestrictionOwnershipPlan(
+    // Never claim an already-enabled restriction that is absent from our ownership ledger.
+    add = desired - currentlyEnabled,
+    // Only clear restrictions recorded as owned by Manul.
+    clear = owned - desired,
+    keep = owned intersect desired,
+)

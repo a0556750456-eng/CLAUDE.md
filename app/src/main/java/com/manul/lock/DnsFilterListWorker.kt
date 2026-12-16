@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
@@ -19,39 +20,60 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
     override suspend fun doWork(): Result {
         val app = applicationContext as ManulApplication
         val preferences = app.securePreferences
-        val refreshedDomains = try {
-            mapOf(
-                "nsfw" to fetchDomains(NSFW_HOSTS_URL),
-                "phishing_malware" to fetchDomains(URLHAUS_HOSTS_URL),
-            )
-        } catch (error: java.io.IOException) {
-            Log.e(TAG, "Could not refresh DNS blocklists; bundled lists remain available.", error)
-            app.recordLog("WARN", "עדכון רשימות DNS נכשל: ${error.message}")
-            return Result.retry()
-        } catch (error: IllegalStateException) {
-            Log.e(TAG, "Could not refresh DNS blocklists; bundled lists remain available.", error)
-            app.recordLog("WARN", "עדכון רשימות DNS נכשל: ${error.message}")
-            return Result.retry()
+        val refreshedDomains = mutableMapOf<String, Set<String>>()
+        val failures = mutableListOf<String>()
+
+        LIST_SOURCES.forEach { (categoryId, source) ->
+            try {
+                refreshedDomains[categoryId] = fetchWithFallback(source.primary, source.fallback)
+            } catch (error: IOException) {
+                failures += categoryId
+                Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
+                app.recordLog("WARN", "עדכון רשימת DNS ($categoryId) נכשל: ${error.message}")
+            } catch (error: IllegalStateException) {
+                failures += categoryId
+                Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
+                app.recordLog("WARN", "עדכון רשימת DNS ($categoryId) נכשל: ${error.message}")
+            }
         }
 
+        if (refreshedDomains.isEmpty()) return Result.retry()
+
         val editor = preferences.edit()
-        for (category in DnsFilterPolicy.categories) {
-            val domains = category.domains + (refreshedDomains[category.id] ?: emptySet())
-            editor.putStringSet(category.listKey, domains)
+        for ((categoryId, domains) in refreshedDomains) {
+            val category = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId } ?: continue
+            editor.putStringSet(category.listKey, category.domains + domains)
         }
-        editor.putLong(DnsFilterPolicy.PREF_LIST_UPDATED, System.currentTimeMillis())
+        if (failures.isEmpty()) {
+            editor.putLong(DnsFilterPolicy.PREF_LIST_UPDATED, System.currentTimeMillis())
+        }
         check(editor.commit()) { "Could not save refreshed DNS filter lists." }
 
         app.database.dnsTrafficLogDao().deleteOlderThan(
             System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30),
         )
-        return Result.success()
+        return if (failures.isEmpty()) Result.success() else Result.retry()
+    }
+
+    private fun fetchWithFallback(primary: String, fallback: String): Set<String> {
+        return try {
+            fetchDomains(primary).also { check(it.isNotEmpty()) { "Primary DNS list was empty." } }
+        } catch (primaryError: Exception) {
+            try {
+                fetchDomains(fallback).also { check(it.isNotEmpty()) { "Fallback DNS list was empty." } }
+            } catch (fallbackError: Exception) {
+                throw IOException(
+                    "Both DNS list sources failed. Primary: ${primaryError.message}; fallback: ${fallbackError.message}",
+                    fallbackError,
+                )
+            }
+        }
     }
 
     private fun fetchDomains(url: String): Set<String> {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 12_000
-        connection.readTimeout = 20_000
+        connection.readTimeout = 25_000
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "text/plain")
         try {
@@ -68,18 +90,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                 }
                 output.toByteArray()
             }
-            val text = bytes.toString(Charsets.UTF_8)
-            return text.lineSequence()
-                .map { it.substringBefore('#').trim() }
-                .flatMap { line ->
-                    val fields = line.split(Regex("\\s+"))
-                    fields.drop(1).asSequence()
-                        .filter { it.matches(DOMAIN_PATTERN) && it != "localhost" && it != "0.0.0.0" }
-                        .map { it.lowercase() }
-                }
-                .distinct()
-                .take(MAX_DOMAIN_COUNT)
-                .toSet()
+            return parseDomains(bytes.toString(Charsets.UTF_8))
         } finally {
             connection.disconnect()
         }
@@ -87,12 +98,70 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
     companion object {
         private const val TAG = "DnsFilterLists"
-        private const val NSFW_HOSTS_URL =
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts"
-        private const val URLHAUS_HOSTS_URL = "https://urlhaus.abuse.ch/downloads/hostfile/"
-        private const val MAX_LIST_BYTES = 5 * 1024 * 1024
-        private const val MAX_DOMAIN_COUNT = 100_000
-        private val DOMAIN_PATTERN = Regex("(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}")
+        private const val MAX_LIST_BYTES = 15 * 1024 * 1024
+        private const val MAX_DOMAIN_COUNT = 250_000
+        private val DOMAIN_PATTERN = Regex(
+            "(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}",
+        )
+
+        internal data class ListSource(val primary: String, val fallback: String)
+
+        internal val LIST_SOURCES = mapOf(
+            "nsfw" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/nsfw.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/nsfw.txt",
+            ),
+            "gambling" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/gambling.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/gambling.txt",
+            ),
+            "social_video" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/social.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/social.txt",
+            ),
+            "anti_bypass" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/doh-vpn-proxy-bypass.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/doh-vpn-proxy-bypass.txt",
+            ),
+            "phishing_malware" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/tif.medium.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/tif.medium.txt",
+            ),
+            "ads_trackers" to ListSource(
+                "https://hagezi-mirror.dnsbunker.org/domains/pro.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/pro.txt",
+            ),
+        )
+
+        internal fun parseDomains(text: String): Set<String> {
+            val result = LinkedHashSet<String>()
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.substringBefore('#').trim()
+                if (line.isEmpty()) continue
+                val fields = line.split(Regex("\\s+"))
+                val candidates = if (fields.size > 1 && isAddressToken(fields.first())) {
+                    fields.drop(1)
+                } else {
+                    fields
+                }
+                for (candidate in candidates) {
+                    val domain = candidate.trim().trimEnd('.').lowercase()
+                    if (domain.matches(DOMAIN_PATTERN) &&
+                        domain != "localhost" &&
+                        !domain.endsWith(".localhost") &&
+                        domain != "local"
+                    ) {
+                        result += domain
+                        if (result.size >= MAX_DOMAIN_COUNT) return result
+                    }
+                }
+            }
+            return result
+        }
+
+        private fun isAddressToken(value: String): Boolean =
+            value == "0.0.0.0" || value == "127.0.0.1" || value == "::1" ||
+                value.matches(Regex("[0-9]{1,3}(?:\\.[0-9]{1,3}){3}"))
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS)

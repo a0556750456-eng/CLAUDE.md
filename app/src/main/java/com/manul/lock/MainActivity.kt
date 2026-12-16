@@ -526,6 +526,9 @@ private fun ManulApp(
     var accountCount by remember { mutableStateOf<Int?>(null) }
     var adbStatus by remember { mutableStateOf("") }
     var adbBusy by remember { mutableStateOf(false) }
+    var adbConnected by remember {
+        mutableStateOf(ManulAdbConnectionManager.get(context).isConnected())
+    }
     var protectionStates by remember {
         mutableStateOf(
             devicePolicyProtections.associate {
@@ -918,7 +921,8 @@ private fun ManulApp(
     fun applySelfProtection() {
         if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        if (protectionConsent && !isUserAppFlags(context.applicationInfo.flags)) {
+        val shouldProtectSelf = preferences.getBoolean("self_protection_consent", false)
+        if (shouldProtectSelf && !isUserAppFlags(context.applicationInfo.flags)) {
             protectionError = if (hebrew) "לא ניתן לחסום הסרה של אפליקציית מערכת." else "A system app cannot be blocked from uninstall."
             app.recordLog("ERROR", protectionError.orEmpty())
             return
@@ -927,7 +931,7 @@ private fun ManulApp(
             devicePolicyManager.setUninstallBlocked(
                 adminComponent,
                 context.packageName,
-                protectionConsent,
+                shouldProtectSelf,
             )
             protectionError = null
         } catch (error: SecurityException) {
@@ -969,10 +973,16 @@ private fun ManulApp(
         if (granted) {
             WirelessAdbGuide.start(context, strings.pairingCodePrompt)
         } else {
-            app.recordLog("INFO", "הרשאת התראות נדחתה; צימוד ADB אלחוטי לא יכול להציג הודעת קוד.")
+            adbStatus = if (hebrew) {
+                "כדי להזין את קוד הצימוד דרך ההודעה, יש לאשר למנעול התראות. אפשר לאשר זאת בהגדרות האפליקציה."
+            } else {
+                "Allow Manul notifications to enter the pairing code from the notification. You can enable this in the app's Android notification settings."
+            }
+            app.recordLog("INFO", "הרשאת התראות נדחתה; לא ניתן להציג את שדה קוד הצימוד בהודעה.")
         }
     }
     LaunchedEffect(Unit) {
+        adbConnected = ManulAdbConnectionManager.get(context).isConnected()
         refreshAccounts()
         applySelfProtection()
         refreshProtections()
@@ -985,6 +995,7 @@ private fun ManulApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 adminComponent = manulAdminComponent(context)
+                adbConnected = ManulAdbConnectionManager.get(context).isConnected()
                 refreshAccounts()
                 applySelfProtection()
                 refreshProtections()
@@ -1262,41 +1273,72 @@ private fun ManulApp(
                     protectionError = protectionError,
                     adbStatus = adbStatus,
                     adbBusy = adbBusy,
+                    adbConnected = adbConnected,
                     onRequestAccounts = {
                         accountsPermissionLauncher.launch(android.Manifest.permission.GET_ACCOUNTS)
                     },
                     onRefreshAccounts = { refreshAccounts() },
                     onOpenSettings = { intent ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.POST_NOTIFICATIONS,
-                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        val isWirelessDebuggingSettings =
+                            intent.action == "android.settings.WIRELESS_DEBUGGING_SETTINGS" ||
+                                intent.action == Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                        if (isWirelessDebuggingSettings) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.POST_NOTIFICATIONS,
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+                            }
+                            if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
+                                adbStatus = if (hebrew) {
+                                    "לא ניתן לפתוח את מסך ניפוי האלחוטי. פתחו ידנית דרך הגדרות > אפשרויות למפתחים."
+                                } else {
+                                    "Could not open Wireless debugging settings. Open Settings > Developer options manually."
+                                }
+                            }
                         } else {
-                            WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+                            context.startActivity(intent)
                         }
-                        context.startActivity(intent)
                     },
                     onSetDeviceOwner = {
                         adbBusy = true
                         adbStatus = strings.settingDeviceOwner
                         app.recordLog("INFO", "התחיל ניסיון להגדיר את מנעול כבעל המכשיר.")
                         scope.launch {
-                            adbStatus = runAdbOperation(strings) {
-                                withContext(Dispatchers.IO) {
-                                    runDeviceOwnerCommand(context)
+                            val commandOutput = try {
+                                runAdbOperation(strings) {
+                                    withContext(Dispatchers.IO) {
+                                        runDeviceOwnerCommand(context)
+                                    }
                                 }
+                            } finally {
+                                adbBusy = false
                             }
-                            adbBusy = false
+                            adbConnected = ManulAdbConnectionManager.get(context).isConnected()
                             val ownerIsActive = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                            adminComponent = manulAdminComponent(context)
+                            adbStatus = if (ownerIsActive) {
+                                if (hebrew) "מנעול הוגדרה בהצלחה כבעלת המכשיר." else "Manul is now the Device Owner."
+                            } else {
+                                val verification = if (hebrew) {
+                                    "Android עדיין לא אישר שמנעול היא בעלת המכשיר. בדקו את הודעת ADB, הסירו חשבונות Google אם קיימים, וודאו שהצימוד האלחוטי מחובר."
+                                } else {
+                                    "Android has not confirmed Device Owner. Check the ADB output, remove Google accounts if present, and verify Wireless debugging is connected."
+                                }
+                                listOf(commandOutput, verification).filter(String::isNotBlank).joinToString("\n")
+                            }
                             app.recordLog(
                                 if (ownerIsActive) "INFO" else "ERROR",
                                 "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else adbStatus}",
                             )
                             refreshAccounts()
                             applySelfProtection()
+                            refreshProtections()
+                            refreshSetupChecks()
                         }
                     },
                     onFinish = {
@@ -1951,20 +1993,8 @@ private fun setRestriction(
     SettingPolicyEnforcementManager.setManualRestriction(context, restriction, enabled)
 }
 
-private fun runDeviceOwnerCommand(context: Context): String {
-    val manager = ManulAdbConnectionManager.get(context)
-    val stream = manager.openStream(LocalServices.SHELL)
-    return try {
-        stream.openOutputStream().apply {
-            write("dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver\nexit\n".toByteArray())
-            flush()
-        }
-        stream.openInputStream().bufferedReader().use { it.readText() }
-            .ifBlank { "No output was returned. Reopen Manul to check Device Owner status." }
-    } finally {
-        stream.close()
-    }
-}
+private fun runDeviceOwnerCommand(context: Context): String =
+    ManulAdbConnectionManager.get(context).setConnectedDeviceOwner()
 
 private suspend fun runAdbOperation(
     strings: UiStrings,
@@ -1981,6 +2011,8 @@ private suspend fun runAdbOperation(
     strings.adbFailure(error.localizedMessage)
 } catch (error: IllegalStateException) {
     strings.adbFailure(error.localizedMessage)
+} catch (error: Exception) {
+    strings.adbFailure(error.localizedMessage ?: error.javaClass.simpleName)
 }
 
 @Composable
@@ -2590,10 +2622,111 @@ private fun PreferencesScreen(
 ) {
     val context = LocalContext.current
     val preferences = (context.applicationContext as ManulApplication).securePreferences
+    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val adminComponent = manulAdminComponent(context)
+    var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+    val manulIsDeviceOwner = remember(adminStateRevision) {
+        devicePolicyManager.isDeviceOwnerApp(context.packageName)
+    }
+    val manulIsAdmin = remember(adminStateRevision) {
+        devicePolicyManager.isAdminActive(adminComponent)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) adminStateRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     PageShell(strings.preferences, strings.back, onBack) {
         PasswordSettings(passwordManager, hebrew)
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    when {
+                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור תפקיד זה דורש תהליך ניהול מורשה של Android." else "Manul is the Device Owner. Releasing this role requires the authorized Android management process."
+                        manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
+                        else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (manulIsDeviceOwner) {
+                    val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
+                    Text(
+                        if (hebrew) "אפשרות למנוע הסרה של מנעול" else "Prevent Manul from being uninstalled",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (hebrew) {
+                                if (selfUninstallBlocked) "חסימת הסרה פעילה" else "אפשר להסיר את מנעול"
+                            } else {
+                                if (selfUninstallBlocked) "Uninstall protection is on" else "Manul can be uninstalled"
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = selfUninstallBlocked,
+                            onCheckedChange = { enabled ->
+                                try {
+                                    onProtectionConsent(enabled)
+                                    adminStateRevision++
+                                } catch (error: SecurityException) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשנות את הגנת ההסרה." else "Android did not allow changing uninstall protection.",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
+                    Text(
+                        if (hebrew) "כשהאפשרות פתוחה, מנעול חוסמת את הסרת עצמה. כשהיא סגורה, מנעול משחררת את החסימה שלה. ההגדרה משפיעה רק על מנעול ולא על חסימות שמנהל Switch או SecureGuard הפעיל." else "When on, Manul blocks its own uninstall. When off, Manul releases its own block. This affects Manul only, not restrictions set by Switch or SecureGuard.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (hebrew) "אם עדיין אי אפשר להסיר את מנעול, ייתכן שמנהל מכשיר אחר חוסם אותה. במקרה כזה רק אותו מנהל או ספק החסימה יכולים לשחרר את ההגבלה." else "If Manul still cannot be uninstalled, another device administrator may be blocking it. Only that administrator or its provider can release that restriction.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HorizontalDivider()
+                }
+                if (manulIsAdmin && !manulIsDeviceOwner) {
+                    ManulButton(
+                        if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
+                        onClick = {
+                            devicePolicyManager.removeActiveAdmin(adminComponent)
+                            adminStateRevision++
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        if (hebrew) "Android יציג בקשת אישור לביטול הרשאת מנעול בלבד. פעולה זו אינה מסירה את SecureGuard או את Switch." else "Android will ask you to confirm removal of Manul's permission only. This does not remove SecureGuard or Switch.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (manulIsDeviceOwner) {
+                    Text(
+                        if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
@@ -3477,6 +3610,7 @@ private fun OnboardingScreen(
     protectionError: String?,
     adbStatus: String,
     adbBusy: Boolean,
+    adbConnected: Boolean,
     onRequestAccounts: () -> Unit,
     onRefreshAccounts: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
@@ -3624,6 +3758,15 @@ private fun OnboardingScreen(
 
         Text(strings.wirelessAdb, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(strings.wirelessAdbSteps)
+        Text(
+            if (adbConnected) {
+                if (strings == HebrewStrings) "ADB מחובר למכשיר הזה." else "ADB is connected to this phone."
+            } else {
+                if (strings == HebrewStrings) "ADB עדיין לא מחובר. בצעו צימוד וחזרו לכאן לפני הפעלת בעל המכשיר." else "ADB is not connected yet. Pair Wireless debugging and return here before setting Device Owner."
+            },
+            color = if (adbConnected) ManulGreen else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
         ManulButton(strings.openWirelessSettings, onClick = {
             onOpenSettings(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -3651,7 +3794,7 @@ private fun OnboardingScreen(
         if (adbStatus.isNotBlank()) Text(adbStatus)
         ManulButton(
             strings.setDeviceOwner,
-            enabled = !adbBusy && owner.not() && accountPermissionGranted &&
+            enabled = !adbBusy && adbConnected && owner.not() && accountPermissionGranted &&
                 accountCount == 0 && accountsVerified && protectionConsent,
             onClick = onSetDeviceOwner,
         )

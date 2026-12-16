@@ -3,12 +3,15 @@ package com.manul.lock
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.nsd.NsdManager
+import android.provider.Settings
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import java.io.IOException
@@ -17,6 +20,36 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 object WirelessAdbGuide {
+    /**
+     * OEMs do not always expose the dedicated Wireless debugging settings activity.
+     * Try the dedicated page first, then Developer options, then the main Settings app.
+     */
+    fun openWirelessDebuggingSettings(context: Context): Boolean {
+        val intents = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            listOf(
+                Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
+        } else {
+            listOf(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
+        }
+        for (intent in intents) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next Android settings entry point.
+            } catch (_: SecurityException) {
+                // Some OEM settings activities are not exported; try a broader screen.
+            }
+        }
+        return false
+    }
+
     private const val CHANNEL_ID = "wireless_adb_pairing"
     private const val NOTIFICATION_ID = 6201
     private const val PREFS = "wireless_adb_discovery"
@@ -28,6 +61,12 @@ object WirelessAdbGuide {
 
     fun start(context: Context, pairingCodeLabel: String) {
         val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("pairing_host")
+            .remove("pairing_port")
+            .remove("connect_host")
+            .remove("connect_port")
+            .apply()
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         discover(manager, appContext, PAIRING_TYPE)
         discover(manager, appContext, CONNECT_TYPE)
@@ -38,28 +77,46 @@ object WirelessAdbGuide {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
-                manager.stopServiceDiscovery(this)
+                runCatching { manager.stopServiceDiscovery(this) }
+                discoveryListeners.remove(serviceType, this)
+                (context.applicationContext as? ManulApplication)?.recordLog(
+                    "ERROR",
+                    "הפעלת גילוי ADB נכשלה ($type), קוד שגיאה $errorCode.",
+                )
             }
             override fun onStopDiscoveryFailed(type: String, errorCode: Int) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.contains(serviceType.removeSuffix("."))) return
-                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                    override fun onServiceResolved(info: NsdServiceInfo) {
-                        val address = info.host?.hostAddress ?: return
-                        val key = if (serviceType == PAIRING_TYPE) "pairing" else "connect"
-                        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                            .putString("${key}_host", address)
-                            .putInt("${key}_port", info.port)
-                            .apply()
-                    }
-                })
+                try {
+                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val address = info.host?.hostAddress ?: return
+                            val key = if (serviceType == PAIRING_TYPE) "pairing" else "connect"
+                            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .putString("${key}_host", address)
+                                .putInt("${key}_port", info.port)
+                                .apply()
+                        }
+                    })
+                } catch (_: RuntimeException) {
+                    // Discovery can race with service shutdown; the next announcement will retry.
+                }
             }
         }
-        discoveryListeners.put(serviceType, listener)?.let(manager::stopServiceDiscovery)
-        manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        discoveryListeners.put(serviceType, listener)?.let { previous ->
+            runCatching { manager.stopServiceDiscovery(previous) }
+        }
+        try {
+            manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (error: RuntimeException) {
+            (context.applicationContext as? ManulApplication)?.recordLog(
+                "ERROR",
+                "גילוי שירות ADB נכשל ($serviceType): ${error.localizedMessage ?: error.javaClass.simpleName}",
+            )
+        }
     }
 
     private fun showPairingNotification(context: Context, pairingCodeLabel: String, text: String) {
@@ -130,7 +187,7 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
             WirelessAdbGuide.showPairingResult(context, "יש להזין קוד צימוד בן 6 ספרות.")
             return
         }
-        val (pairing, connect) = WirelessAdbGuide.discoveredEndpoints(context)
+        val pairing = WirelessAdbGuide.discoveredEndpoints(context).first
         if (pairing == null) {
             WirelessAdbGuide.showPairingResult(context, "לא נמצאה יציאת צימוד. פתחו שוב את ניפוי האלחוטי ונסו שנית.")
             return
@@ -139,12 +196,26 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
         thread(name = "manul-adb-pair") {
             try {
                 val adb = ManulAdbConnectionManager.get(context)
-                val message = if (!adb.pair(pairing.first, pairing.second, pairingCode)) {
-                    "הצימוד נכשל. בדקו את קוד הצימוד ונסו שוב."
-                } else if (connect != null && adb.connect(connect.first, connect.second)) {
-                    "הצימוד והחיבור הצליחו. חזרו למנעול להמשך ההגדרה."
-                } else {
-                    "הצימוד הצליח. חזרו למנעול; החיבור האלחוטי עדיין לא זמין."
+                val paired = adb.pairWithTarget(pairing.first, pairing.second, pairingCode)
+                var connected = false
+                if (paired) {
+                    // Android may publish the TLS connect endpoint only after pairing completes.
+                    // Keep discovery alive and wait briefly instead of failing on the first lookup.
+                    val deadline = SystemClock.elapsedRealtime() + 10_000L
+                    while (!connected && SystemClock.elapsedRealtime() < deadline) {
+                        val latestConnect = WirelessAdbGuide.discoveredEndpoints(context).second
+                        if (latestConnect != null) {
+                            connected = runCatching {
+                                adb.connectToTarget(latestConnect.first, latestConnect.second)
+                            }.getOrDefault(false)
+                        }
+                        if (!connected) SystemClock.sleep(250L)
+                    }
+                }
+                val message = when {
+                    !paired -> "הצימוד נכשל. בדקו את קוד הצימוד ונסו שוב."
+                    connected -> "הצימוד והחיבור הצליחו. חזרו למנעול להמשך ההגדרה."
+                    else -> "הצימוד הצליח, אך לא נמצא חיבור ADB. ודאו שניפוי אלחוטי פעיל ונסו שוב."
                 }
                 (context.applicationContext as ManulApplication).recordLog("INFO", message)
                 WirelessAdbGuide.showPairingResult(context, message)
