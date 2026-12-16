@@ -174,8 +174,12 @@ internal class SupabaseRemoteRepository(
         body: Any?,
         authenticated: Boolean = true,
         prefer: String? = null,
+        retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(SupabaseRemoteConfig.isConfigured) { "Supabase חסר מפתח Publishable. יש להגדיר אותו לפני התחברות." }
+        if (authenticated && accessToken.isBlank()) {
+            throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
+        }
         val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
@@ -202,8 +206,16 @@ internal class SupabaseRemoteRepository(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && authenticated && refreshSession()) {
-                    throw IllegalStateException("החיבור חודש. נסה שוב את הפעולה.")
+                if (code == 401 && authenticated && retryAfterRefresh && refreshSession()) {
+                    connection.disconnect()
+                    return@withContext request(
+                        method = method,
+                        path = path,
+                        body = body,
+                        authenticated = true,
+                        prefer = prefer,
+                        retryAfterRefresh = false,
+                    )
                 }
                 val detail = runCatching { JSONObject(raw).optString("message").ifBlank { JSONObject(raw).optString("msg") } }.getOrDefault("")
                 throw IllegalStateException(detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" })
