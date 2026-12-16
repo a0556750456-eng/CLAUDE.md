@@ -822,10 +822,16 @@ private fun clearManagedLink(
     dpm: DevicePolicyManager,
     admin: ComponentName,
 ) {
+    SettingPolicyEnforcementManager.setSourceRestrictions(
+        context,
+        SettingRestrictionSource.REMOTE,
+        emptySet(),
+    )
     if (dpm.isDeviceOwnerApp(context.packageName) && preferences.contains(REMOTE_WIFI_SLEEP_PREVIOUS)) {
         val previous = preferences.getInt(REMOTE_WIFI_SLEEP_PREVIOUS, Settings.Global.WIFI_SLEEP_POLICY_DEFAULT)
         dpm.setGlobalSetting(admin, Settings.Global.WIFI_SLEEP_POLICY, previous.toString())
     }
+    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(maintenancePendingIntent(context))
     check(preferences.edit()
         .remove(REMOTE_ROLE)
         .remove(REMOTE_SERVER)
@@ -833,6 +839,10 @@ private fun clearManagedLink(
         .remove(REMOTE_KEY)
         .remove(REMOTE_DEVICE_ID)
         .remove(REMOTE_WIFI_SLEEP_PREVIOUS)
+        .remove(REMOTE_MAINTENANCE_END)
+        .remove(REMOTE_MAINTENANCE_RESTORE)
+        .remove("remote_block_wifi")
+        .remove("remote_block_bluetooth")
         .remove("${REMOTE_SINCE_PREFIX}managed")
         .commit()) { "Could not remove the managed-device pairing." }
     context.stopService(Intent(context, RemoteManagementService::class.java))
