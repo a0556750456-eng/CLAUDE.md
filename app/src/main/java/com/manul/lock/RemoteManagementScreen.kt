@@ -635,6 +635,19 @@ internal suspend fun applyManagedCommand(
             }
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
         }
+        "app_control" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "App management commands require Device Owner." }
+            val packageName = payload.optString("package_name")
+            require(packageName.isNotBlank() && packageName != context.packageName) { "Invalid app package." }
+            when (payload.optString("operation")) {
+                "hide" -> check(dpm.setApplicationHidden(admin, packageName, true)) { "Android could not hide this app." }
+                "unhide" -> check(dpm.setApplicationHidden(admin, packageName, false)) { "Android could not show this app." }
+                "suspend" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), true).isEmpty()) { "Android could not suspend this app." }
+                "resume" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) { "Android could not resume this app." }
+                else -> error("Unsupported app management operation.")
+            }
+            app.recordLog("INFO", "REMOTE app operation ${payload.optString("operation")} on $packageName.")
+        }
         "guard_toggle" -> {
             val key = payload.optString("key")
             val enabled = payload.optBoolean("enabled")
