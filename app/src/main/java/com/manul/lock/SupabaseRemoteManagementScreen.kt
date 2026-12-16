@@ -93,6 +93,21 @@ internal fun SupabaseRemoteManagementScreen(
         if (selectedDeviceId.isNotBlank()) { messages = repository.messages(selectedDeviceId); repository.markMessagesRead(selectedDeviceId) }
     }
 
+    fun enqueueCommand(action: String, value: String) {
+        scope.launch {
+            busy = true
+            try {
+                val payload = JSONObject()
+                    .put("action", action)
+                    .put("value", value)
+                    .put("issuedAt", System.currentTimeMillis())
+                repository.createCommand(selectedDeviceId, action, payload, null)
+                status = if (hebrew) "הפקודה נשלחה למכשיר." else "Command sent to device."
+            } catch (error: Exception) { reportError(error) }
+            finally { busy = false }
+        }
+    }
+
     if (!signedIn) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -166,19 +181,19 @@ internal fun SupabaseRemoteManagementScreen(
                         val command = commands.getJSONObject(index)
                         val id = command.optString("id")
                         val payload = command.optJSONObject("payload") ?: JSONObject()
-                        val action = payload.optString("action")
-                        val enabled = payload.optBoolean("enabled")
                         val accepted = runCatching {
-                            check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                                "Device Owner is required for device-policy commands."
-                            }
-                            when (action) {
-                                "wifi" -> if (enabled) devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
-                                    else devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
-                                "bluetooth" -> if (enabled) devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
-                                    else devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
-                                else -> error("Unsupported command.")
-                            }
+                            applyManagedCommand(
+                                context = context,
+                                app = app,
+                                preferences = preferences,
+                                dpm = devicePolicyManager,
+                                admin = adminComponent,
+                                payload = payload,
+                                onUnlinkApproved = {
+                                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                                    role = ""
+                                },
+                            )
                         }
                         repository.acknowledgeCommand(id, if (accepted.isSuccess) "ACK" else "REJECTED")
                         accepted.exceptionOrNull()?.let(::reportError)
@@ -337,7 +352,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy, onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "wifi").put("enabled", true), null); status = if (hebrew) "פקודת חסימת Wi-Fi נשלחה." else "Wi-Fi restriction command sent." }
+                        try { enqueueCommand("restriction", "wifi:block") }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }
@@ -345,7 +360,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy, onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "wifi").put("enabled", false), null); status = if (hebrew) "פקודת פתיחת Wi-Fi נשלחה." else "Wi-Fi restriction removal sent." }
+                        try { enqueueCommand("restriction", "wifi:allow") }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }
@@ -353,7 +368,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy, onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "bluetooth").put("enabled", true), null); status = if (hebrew) "פקודת חסימת Bluetooth נשלחה." else "Bluetooth restriction command sent." }
+                        try { enqueueCommand("restriction", "bluetooth:block") }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }
@@ -361,7 +376,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy, onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.createCommand(selectedDeviceId, "restriction", JSONObject().put("action", "bluetooth").put("enabled", false), null); status = if (hebrew) "פקודת פתיחת Bluetooth נשלחה." else "Bluetooth restriction removal sent." }
+                        try { enqueueCommand("restriction", "bluetooth:allow") }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }
