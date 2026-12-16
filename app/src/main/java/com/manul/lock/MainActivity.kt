@@ -1267,17 +1267,65 @@ private fun ManulApp(
                     },
                     onRefreshAccounts = { refreshAccounts() },
                     onOpenSettings = { intent ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.POST_NOTIFICATIONS,
-                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        val isWirelessAdbSettings = intent.action == "android.settings.WIRELESS_DEBUGGING_SETTINGS"
+                        if (isWirelessAdbSettings) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.POST_NOTIFICATIONS,
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+                            }
+
+                            // The wireless-debugging settings action is OEM-dependent and is
+                            // missing on some Android builds. Fall back to the standard
+                            // Developer options screen instead of crashing the onboarding flow.
+                            val settingsIntents = listOf(
+                                intent,
+                                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                                Intent(Settings.ACTION_SETTINGS),
+                            ).distinctBy { it.action }
+                            var opened = false
+                            for (settingsIntent in settingsIntents) {
+                                try {
+                                    context.startActivity(settingsIntent)
+                                    opened = true
+                                    if (settingsIntent.action != intent.action) {
+                                        adbStatus = if (hebrew) {
+                                            "לא ניתן לפתוח ישירות את ניפוי הבאגים האלחוטי. נפתחו אפשרויות למפתחים; הפעילו שם את האפשרות."
+                                        } else {
+                                            "Wireless debugging cannot be opened directly on this device. Developer options were opened; enable it there."
+                                        }
+                                    }
+                                    break
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    // Try the next supported Settings entry point.
+                                } catch (_: SecurityException) {
+                                    // Some OEM Settings activities may reject external launches.
+                                }
+                            }
+                            if (!opened) {
+                                adbStatus = if (hebrew) {
+                                    "לא ניתן לפתוח את הגדרות המפתחים במכשיר הזה. פתחו אותן ידנית דרך הגדרות Android."
+                                } else {
+                                    "Developer settings could not be opened. Open them manually in Android Settings."
+                                }
+                                app.recordLog("WARN", adbStatus)
+                            }
                         } else {
-                            WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+                            try {
+                                context.startActivity(intent)
+                            } catch (error: android.content.ActivityNotFoundException) {
+                                adbStatus = error.localizedMessage ?: "המסך המבוקש אינו זמין במכשיר."
+                                app.recordLog("WARN", "פתיחת מסך הגדרות נכשלה: ${adbStatus}")
+                            } catch (error: SecurityException) {
+                                adbStatus = error.localizedMessage ?: "אין הרשאה לפתוח את מסך ההגדרות."
+                                app.recordLog("WARN", "פתיחת מסך הגדרות נחסמה: ${adbStatus}")
+                            }
                         }
-                        context.startActivity(intent)
                     },
                     onSetDeviceOwner = {
                         adbBusy = true
@@ -3626,11 +3674,7 @@ private fun OnboardingScreen(
         Text(strings.wirelessAdbSteps)
         ManulButton(strings.openWirelessSettings, onClick = {
             onOpenSettings(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS")
-                } else {
-                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-                },
+                Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
             )
         })
         Text(strings.legacyAdbTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
