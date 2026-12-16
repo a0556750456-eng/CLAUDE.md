@@ -7,11 +7,21 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Firebase config is supplied after the project is created in Firebase Console.
-// Keep local builds working before app/google-services.json is added.
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
-}
+// Supabase values are supplied through Gradle properties or environment variables.
+// The publishable key is a client key; never put a service_role/secret key here.
+fun configValue(name: String, defaultValue: String = ""): String =
+    providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: defaultValue
+
+fun quotedBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val supabaseUrl = configValue(
+    "MANUL_SUPABASE_URL",
+    "https://mmfqznmdortogcbayrdd.supabase.co"
+)
+val supabasePublishableKey = configValue("MANUL_SUPABASE_PUBLISHABLE_KEY")
 
 val signingProperties = Properties().apply {
     val propertiesFile = rootProject.file("keystore.properties")
@@ -48,6 +58,9 @@ android {
         targetSdk = 35
         versionCode = 39
         versionName = "1.2.5"
+
+        buildConfigField("String", "SUPABASE_URL", quotedBuildConfig(supabaseUrl))
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", quotedBuildConfig(supabasePublishableKey))
     }
 
     signingConfigs {
@@ -94,11 +107,6 @@ android {
 }
 
 dependencies {
-    // Firebase SDKs are version-aligned through the BoM.
-    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-database")
-
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
