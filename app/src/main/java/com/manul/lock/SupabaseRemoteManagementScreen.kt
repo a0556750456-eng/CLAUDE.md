@@ -205,6 +205,11 @@ internal fun SupabaseRemoteManagementScreen(
             JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
     }
 
+    fun stagePreferenceToggle(key: String, enabled: Boolean) {
+        stageChange("preference:$key", "preference_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
     fun stageAppCommand(packageName: String, operation: String) {
         stageChange("app:$packageName", "app_control",
             JSONObject().put("package_name", packageName).put("operation", operation).put("issuedAt", System.currentTimeMillis()))
@@ -738,8 +743,27 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                         val appearance = settings.optJSONObject("appearance") ?: JSONObject()
                         Text(if (hebrew) "תצוגה והעדפות" else "Display and preferences", style = MaterialTheme.typography.titleSmall)
-                        Text("${if (hebrew) "ערכת נושא כהה" else "Dark theme"}: ${if (appearance.optBoolean("dark_mode")) (if (hebrew) "פעיל" else "On") else (if (hebrew) "כבוי" else "Off")}")
-                        Text("${if (hebrew) "שפת המכשיר" else "Device language"}: ${if (appearance.optBoolean("hebrew", true)) "עברית" else "English"}")
+                        val appearanceControls = listOf(
+                            Triple("dark_mode", if (hebrew) "ערכת נושא כהה" else "Dark theme", appearance.optBoolean("dark_mode", true)),
+                            Triple("hebrew", if (hebrew) "שפת המכשיר: עברית" else "Device language: Hebrew", appearance.optBoolean("hebrew", true)),
+                            Triple("checkbox_mode", if (hebrew) "מצב תיבות סימון" else "Checkbox mode", appearance.optBoolean("checkbox_mode", false)),
+                            Triple("controls_on_right", if (hebrew) "הצגת בקרות בצד ימין" else "Controls on the right", appearance.optBoolean("controls_on_right", true)),
+                        )
+                        for ((key, title, actualValue) in appearanceControls) {
+                            val checked = pendingValues.optBoolean("preference:$key", actualValue)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = checked,
+                                    enabled = !busy,
+                                    onCheckedChange = { stagePreferenceToggle(key, it) },
+                                )
+                            }
+                        }
                         val remote = settings.optJSONObject("remote") ?: JSONObject()
                         Text(if (hebrew) "מצב ניהול" else "Management state", style = MaterialTheme.typography.titleSmall)
                         Text("${if (hebrew) "חסימת שינוי Wi-Fi" else "Wi-Fi settings blocked"}: ${remote.optBoolean("wifi_blocked")}")
