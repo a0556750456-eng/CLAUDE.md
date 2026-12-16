@@ -106,7 +106,9 @@ object WirelessAdbGuide {
                 }
             }
         }
-        discoveryListeners.put(serviceType, listener)?.let(manager::stopServiceDiscovery)
+        discoveryListeners.put(serviceType, listener)?.let { previous ->
+            runCatching { manager.stopServiceDiscovery(previous) }
+        }
         try {
             manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (error: RuntimeException) {
