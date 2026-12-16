@@ -105,26 +105,23 @@ class SupabaseRemoteManagementService : Service() {
                 stageFiveGuardRules.forEach { rule ->
                     guardRules.put(rule.preferenceKey, preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled))
                 }
+                // Report the same effective protection values used by Manul's native settings screens.
+                // The administrator UI renders this target-device snapshot, never local admin preferences.
                 val protections = JSONObject()
-                listOf(
-                    "wifi_lock", "wifi_allowlist", "mobile_data", "physical_media", "usb_file_transfer",
-                    "debugging", "safe_boot", "auto_time", "auto_timezone", "third_party_capture",
-                    "keyguard", "camera", "screen_capture", "backup_service", "frp", "watermark",
-                    "incoming_calls", "unknown_sources", "uninstall_apps", "disable_archive",
-                    "force_stop_clear", "open_app",
-                ).forEach { key -> protections.put(key, preferences.getBoolean(key, false)) }
+                devicePolicyProtections.forEach { protection ->
+                    protections.put(
+                        protection.id,
+                        runCatching { protectionIsActive(this, dpm, protection) }.getOrDefault(false),
+                    )
+                }
                 val userManager = getSystemService(USER_SERVICE) as android.os.UserManager
-                protections.put("camera", dpm.getCameraDisabled(null))
-                protections.put("screen_capture", dpm.getScreenCaptureDisabled(null))
-                mapOf(
-                    "wifi_lock" to android.os.UserManager.DISALLOW_CONFIG_WIFI,
-                    "safe_boot" to android.os.UserManager.DISALLOW_SAFE_BOOT,
-                    "usb_file_transfer" to android.os.UserManager.DISALLOW_USB_FILE_TRANSFER,
-                    "physical_media" to android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
-                    "unknown_sources" to android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-                    "uninstall_apps" to android.os.UserManager.DISALLOW_UNINSTALL_APPS,
-                    "mobile_networks" to android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                ).forEach { (key, restriction) -> protections.put(key, userManager.hasUserRestriction(restriction)) }
+                protections.put("wifi_lock", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_WIFI))
+                protections.put("safe_boot", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_SAFE_BOOT))
+                protections.put("usb_file_transfer", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_USB_FILE_TRANSFER))
+                protections.put("physical_media", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA))
+                protections.put("unknown_sources", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES))
+                protections.put("uninstall_apps", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_UNINSTALL_APPS))
+                protections.put("mobile_networks", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS))
                 val settingsSnapshot = JSONObject()
                     .put("guard_rules", guardRules)
                     .put("protections", protections)
