@@ -526,6 +526,9 @@ private fun ManulApp(
     var accountCount by remember { mutableStateOf<Int?>(null) }
     var adbStatus by remember { mutableStateOf("") }
     var adbBusy by remember { mutableStateOf(false) }
+    var adbConnected by remember {
+        mutableStateOf(ManulAdbConnectionManager.get(context).isConnected())
+    }
     var protectionStates by remember {
         mutableStateOf(
             devicePolicyProtections.associate {
@@ -973,6 +976,7 @@ private fun ManulApp(
         }
     }
     LaunchedEffect(Unit) {
+        adbConnected = ManulAdbConnectionManager.get(context).isConnected()
         refreshAccounts()
         applySelfProtection()
         refreshProtections()
@@ -985,6 +989,7 @@ private fun ManulApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 adminComponent = manulAdminComponent(context)
+                adbConnected = ManulAdbConnectionManager.get(context).isConnected()
                 refreshAccounts()
                 applySelfProtection()
                 refreshProtections()
@@ -1262,6 +1267,7 @@ private fun ManulApp(
                     protectionError = protectionError,
                     adbStatus = adbStatus,
                     adbBusy = adbBusy,
+                    adbConnected = adbConnected,
                     onRequestAccounts = {
                         accountsPermissionLauncher.launch(android.Manifest.permission.GET_ACCOUNTS)
                     },
@@ -1277,7 +1283,17 @@ private fun ManulApp(
                         } else {
                             WirelessAdbGuide.start(context, strings.pairingCodePrompt)
                         }
-                        context.startActivity(intent)
+                        if (intent.action == "android.settings.WIRELESS_DEBUGGING_SETTINGS") {
+                            if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
+                                adbStatus = if (hebrew) {
+                                    "לא ניתן לפתוח את מסך ניפוי האלחוטי. פתחו ידנית דרך הגדרות > אפשרויות למפתחים."
+                                } else {
+                                    "Could not open Wireless debugging settings. Open Settings > Developer options manually."
+                                }
+                            }
+                        } else {
+                            context.startActivity(intent)
+                        }
                     },
                     onSetDeviceOwner = {
                         adbBusy = true
@@ -1293,6 +1309,7 @@ private fun ManulApp(
                             } finally {
                                 adbBusy = false
                             }
+                            adbConnected = ManulAdbConnectionManager.get(context).isConnected()
                             val ownerIsActive = devicePolicyManager.isDeviceOwnerApp(context.packageName)
                             adminComponent = manulAdminComponent(context)
                             adbStatus = if (ownerIsActive) {
@@ -3483,6 +3500,7 @@ private fun OnboardingScreen(
     protectionError: String?,
     adbStatus: String,
     adbBusy: Boolean,
+    adbConnected: Boolean,
     onRequestAccounts: () -> Unit,
     onRefreshAccounts: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
@@ -3630,6 +3648,15 @@ private fun OnboardingScreen(
 
         Text(strings.wirelessAdb, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(strings.wirelessAdbSteps)
+        Text(
+            if (adbConnected) {
+                if (strings == HebrewStrings) "ADB מחובר למכשיר הזה." else "ADB is connected to this phone."
+            } else {
+                if (strings == HebrewStrings) "ADB עדיין לא מחובר. בצעו צימוד וחזרו לכאן לפני הפעלת בעל המכשיר." else "ADB is not connected yet. Pair Wireless debugging and return here before setting Device Owner."
+            },
+            color = if (adbConnected) ManulGreen else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
         ManulButton(strings.openWirelessSettings, onClick = {
             onOpenSettings(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -3657,7 +3684,7 @@ private fun OnboardingScreen(
         if (adbStatus.isNotBlank()) Text(adbStatus)
         ManulButton(
             strings.setDeviceOwner,
-            enabled = !adbBusy && owner.not() && accountPermissionGranted &&
+            enabled = !adbBusy && !adbConnected.not() && owner.not() && accountPermissionGranted &&
                 accountCount == 0 && accountsVerified && protectionConsent,
             onClick = onSetDeviceOwner,
         )
