@@ -250,35 +250,10 @@ internal fun SupabaseRemoteManagementScreen(
         while (isActive) {
             try {
                 if (role == "managed") {
-                    repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
-                    repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     managedMessages = repository.messages(deviceId)
                     repository.markMessagesRead(deviceId)
-                    val commands = repository.pendingCommands(deviceId)
-                    for (index in 0 until commands.length()) {
-                        val command = commands.getJSONObject(index)
-                        val id = command.optString("id")
-                        val payload = command.optJSONObject("payload") ?: JSONObject()
-                        val accepted = runCatching {
-                            applyManagedCommand(
-                                context = context,
-                                app = app,
-                                preferences = preferences,
-                                dpm = devicePolicyManager,
-                                admin = adminComponent,
-                                payload = payload,
-                                onUnlinkApproved = {
-                                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
-                                    role = ""
-                                },
-                            )
-                        }
-                        repository.acknowledgeCommand(id, if (accepted.isSuccess) "ACK" else "REJECTED")
-                        accepted.exceptionOrNull()?.let(::reportError)
-                    }
                 } else if (role == "admin") {
                     refreshAdmin()
                 }
