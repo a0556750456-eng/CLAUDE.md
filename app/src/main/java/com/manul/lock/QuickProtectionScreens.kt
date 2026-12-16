@@ -83,6 +83,19 @@ fun QuickProtectionScreen(
             else -> "Local VPN permission was not approved."
         }
     }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+        } else {
+            status = if (hebrew) {
+                "יש לאשר התראות כדי להזין את קוד הצימוד דרך הודעת מנעול."
+            } else {
+                "Allow notifications to enter the Wireless ADB pairing code from Manul's notification."
+            }
+        }
+    }
 
     fun requestVpnPermission() {
         val intent = VpnService.prepare(context)
@@ -122,7 +135,14 @@ fun QuickProtectionScreen(
             Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
         }
         TextButton(onClick = {
-            WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+            }
             if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
                 status = if (hebrew) {
                     "לא ניתן לפתוח את הגדרות ניפוי האלחוטי. פתחו ידנית: הגדרות > אפשרויות למפתחים > ניפוי אלחוטי."
