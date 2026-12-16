@@ -1278,17 +1278,20 @@ private fun ManulApp(
                     },
                     onRefreshAccounts = { refreshAccounts() },
                     onOpenSettings = { intent ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.POST_NOTIFICATIONS,
-                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            WirelessAdbGuide.start(context, strings.pairingCodePrompt)
-                        }
-                        if (intent.action == "android.settings.WIRELESS_DEBUGGING_SETTINGS") {
+                        val isWirelessDebuggingSettings =
+                            intent.action == "android.settings.WIRELESS_DEBUGGING_SETTINGS" ||
+                                intent.action == Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                        if (isWirelessDebuggingSettings) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.POST_NOTIFICATIONS,
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                WirelessAdbGuide.start(context, strings.pairingCodePrompt)
+                            }
                             if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
                                 adbStatus = if (hebrew) {
                                     "לא ניתן לפתוח את מסך ניפוי האלחוטי. פתחו ידנית דרך הגדרות > אפשרויות למפתחים."
