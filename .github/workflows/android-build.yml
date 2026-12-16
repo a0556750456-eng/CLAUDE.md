@@ -19,8 +19,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
+      # Use the pinned Gradle distribution installed by the action rather
+      # than executing the repository's currently unverified wrapper JAR.
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          validate-wrappers: false
 
       - name: Build debug APK and run unit tests
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+        run: gradle --no-daemon assembleDebug testDebugUnitTest
