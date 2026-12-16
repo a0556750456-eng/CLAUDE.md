@@ -30,6 +30,8 @@ declare
   item_type text;
   item_payload jsonb;
   item_id uuid;
+  existing_type text;
+  existing_payload jsonb;
 begin
   if auth.uid() is null then
     raise exception 'Authentication required';
@@ -75,9 +77,16 @@ begin
     end if;
   end loop;
 
+  if (
+    select count(distinct value ->> 'key')
+    from jsonb_array_elements(_commands)
+  ) <> jsonb_array_length(_commands) then
+    raise exception 'Command keys must be unique within a batch';
+  end if;
+
   -- Insert only after every item passed validation. Repeating the same
   -- batch_id/key is safe and returns the original command rather than
-  -- enqueuing a duplicate.
+  -- enqueuing a duplicate. Reusing a key with different content is rejected.
   for item in select value from jsonb_array_elements(_commands)
   loop
     item_key := item ->> 'key';
@@ -103,7 +112,8 @@ begin
     on conflict (idempotency_key) where idempotency_key is not null
     do nothing;
 
-    select rc.id into item_id
+    select rc.id, rc.command_type, rc.payload
+      into item_id, existing_type, existing_payload
     from public.remote_commands rc
     where rc.idempotency_key = _batch_id::text || ':' || item_key
       and rc.device_id = _device_id
@@ -111,6 +121,9 @@ begin
 
     if item_id is null then
       raise exception 'Could not resolve idempotent command';
+    end if;
+    if existing_type <> item_type or existing_payload <> item_payload then
+      raise exception 'A batch ID cannot be reused with different command content';
     end if;
   end loop;
 
