@@ -23,7 +23,6 @@ class RemoteSettingsMirrorSessionTest {
         )
 
         assertEquals(false, source.getJSONObject("appearance").getBoolean("dark_mode"))
-        assertEquals(false, session.previewSnapshot().getJSONObject("appearance").getBoolean("dark_mode"))
         assertEquals(true, session.previewSnapshot().getJSONObject("appearance").getBoolean("dark_mode"))
     }
 
