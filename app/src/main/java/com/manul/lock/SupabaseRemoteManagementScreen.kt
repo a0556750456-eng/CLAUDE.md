@@ -42,6 +42,18 @@ import java.util.Base64
 internal const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
 internal const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
 
+/** A draft keeps only the latest intent for each setting, not contradictory commands. */
+internal fun remoteDraftKey(commandType: String, value: String, previewKey: String? = null): String {
+    if (!previewKey.isNullOrBlank()) return previewKey
+    return when (commandType) {
+        "restriction" -> "restriction:${value.substringBefore(':')}"
+        "schedule" -> "schedule:state"
+        "mode" -> "mode"
+        "maintenance" -> "maintenance"
+        else -> "$commandType:$value"
+    }
+}
+
 /**
  * Supabase-backed remote management. This screen deliberately uses the authenticated
  * user's JWT for every database operation; the publishable key is never treated as a user.
@@ -150,16 +162,7 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageSimpleCommand(commandType: String, value: String, previewKey: String? = null, previewValue: Boolean? = null) {
-        // Keep one pending intent per setting. If the admin changes their mind before Save,
-        // the latest value replaces the earlier one instead of queuing contradictory commands.
-        val stableKey = when (commandType) {
-            "restriction" -> "restriction:${value.substringBefore(':')}"
-            "schedule" -> "schedule:state"
-            "mode" -> "mode"
-            "maintenance" -> "maintenance"
-            else -> "$commandType:$value"
-        }
-        stageChange(previewKey ?: stableKey, commandType,
+        stageChange(remoteDraftKey(commandType, value, previewKey), commandType,
             JSONObject().put("action", commandType).put("value", value).put("issuedAt", System.currentTimeMillis()),
             previewValue)
     }
