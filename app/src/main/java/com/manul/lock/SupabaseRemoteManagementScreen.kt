@@ -58,8 +58,14 @@ internal fun SupabaseRemoteManagementScreen(
     val scope = rememberCoroutineScope()
     val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
     LaunchedEffect(Unit) {
-        // Stop the retired ntfy transport when the new Supabase screen is opened.
+        // Retire the previous ntfy link so it cannot restart on the next device boot.
         context.stopService(Intent(context, RemoteManagementService::class.java))
+        preferences.edit()
+            .remove("remote_management_role")
+            .remove("remote_management_server")
+            .remove("remote_management_topic")
+            .remove("remote_management_key")
+            .apply()
     }
     val deviceId = remember {
         preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: Base64.getUrlEncoder().withoutPadding()
