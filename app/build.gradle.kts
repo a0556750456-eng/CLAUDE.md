@@ -19,9 +19,12 @@ fun quotedBuildConfig(value: String): String =
 
 val supabaseUrl = configValue(
     "MANUL_SUPABASE_URL",
-    "https://mmfqznmdortogcbayrdd.supabase.co"
+    "https://gzhtftejgothblhahkqo.supabase.co"
 )
-val supabasePublishableKey = configValue("MANUL_SUPABASE_PUBLISHABLE_KEY")
+val supabasePublishableKey = configValue(
+    "MANUL_SUPABASE_PUBLISHABLE_KEY",
+    "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq"
+)
 
 val signingProperties = Properties().apply {
     val propertiesFile = rootProject.file("keystore.properties")
