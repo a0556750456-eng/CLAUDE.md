@@ -563,6 +563,7 @@ internal fun SupabaseRemoteManagementScreen(
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${if (hebrew) "אפליקציות במכשיר" else "Apps on device"} · ${selectedApps.length()}", style = MaterialTheme.typography.titleMedium)
+                        if (!selectedState.optBoolean("device_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device Owner במכשיר." else "Hide and suspend actions require Device Owner on the device.", style = MaterialTheme.typography.bodySmall)
                         if (selectedApps.length() == 0) Text(
                             if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
                             else "The app list will appear after the first device sync.",
@@ -575,10 +576,10 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(enabled = !busy, onClick = {
+                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
                                         enqueueAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
                                     }) { Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide")) }
-                                    TextButton(enabled = !busy, onClick = {
+                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
                                         enqueueAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
                                     }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
                                 }
