@@ -59,7 +59,7 @@ begin
     if item_key is null or length(item_key) < 1 or length(item_key) > 128 then
       raise exception 'Invalid command key';
     end if;
-    if item_type not in (
+    if item_type is null or item_type not in (
       'protection_toggle',
       'guard_toggle',
       'app_control',
@@ -70,7 +70,7 @@ begin
     ) then
       raise exception 'Unsupported command type';
     end if;
-    if jsonb_typeof(item_payload) <> 'object' then
+    if jsonb_typeof(item_payload) is distinct from 'object' then
       raise exception 'Command payload must be an object';
     end if;
   end loop;
