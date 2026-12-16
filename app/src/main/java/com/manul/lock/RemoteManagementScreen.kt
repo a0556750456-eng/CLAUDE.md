@@ -653,6 +653,17 @@ internal suspend fun applyManagedCommand(
             preferences.edit().putLong("supabase_remote_apps_sync_at", 0L).apply()
             app.recordLog("INFO", "REMOTE app operation ${payload.optString("operation")} on $packageName.")
         }
+        "preference_toggle" -> {
+            val key = payload.optString("key")
+            require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
+                "This preference is not available for remote editing."
+            }
+            val enabled = payload.optBoolean("enabled")
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the remote display preference."
+            }
+            app.recordLog("INFO", "REMOTE preference $key=$enabled.")
+        }
         "protection_toggle" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Protection commands require Device Owner." }
             val key = payload.optString("key")
