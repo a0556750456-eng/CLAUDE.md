@@ -77,6 +77,25 @@ class SupabaseRemoteManagementService : Service() {
                 val deviceName = preferences.getString("supabase_remote_device_name", Build.MODEL).orEmpty()
                 repository.registerDevice(deviceId, deviceName, BuildConfig.VERSION_NAME)
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
+                if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
+                    val appRows = JSONArray()
+                    packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+                        .filter { it.packageName != packageName }
+                        .forEach { info ->
+                            val appName = runCatching { packageManager.getApplicationLabel(info).toString() }
+                                .getOrDefault(info.packageName)
+                            val hidden = runCatching { dpm.isApplicationHidden(admin, info.packageName) }.getOrDefault(false)
+                            val suspended = runCatching { dpm.isPackageSuspended(admin, info.packageName) }.getOrDefault(false)
+                            appRows.put(JSONObject()
+                                .put("package_name", info.packageName)
+                                .put("app_name", appName)
+                                .put("is_hidden", hidden)
+                                .put("is_disabled", suspended))
+                        }
+                    repository.replaceInstalledApps(deviceId, appRows)
+                    preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).apply()
+                }
 
                 val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -180,5 +199,6 @@ class SupabaseRemoteManagementService : Service() {
         private const val CHANNEL_ID = "manul_supabase_remote_management"
         private const val NOTIFICATION_ID = 7632
         private const val SYNC_INTERVAL_MS = 15_000L
+        private const val APPS_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }
