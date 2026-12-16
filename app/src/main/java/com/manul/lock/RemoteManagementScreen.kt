@@ -639,6 +639,10 @@ internal suspend fun applyManagedCommand(
             check(dpm.isDeviceOwnerApp(context.packageName)) { "App management commands require Device Owner." }
             val packageName = payload.optString("package_name")
             require(packageName.isNotBlank() && packageName != context.packageName) { "Invalid app package." }
+            val targetApp = context.packageManager.getApplicationInfo(packageName, 0)
+            require(targetApp.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
+                "System apps cannot be hidden or suspended remotely."
+            }
             when (payload.optString("operation")) {
                 "hide" -> check(dpm.setApplicationHidden(admin, packageName, true)) { "Android could not hide this app." }
                 "unhide" -> check(dpm.setApplicationHidden(admin, packageName, false)) { "Android could not show this app." }
