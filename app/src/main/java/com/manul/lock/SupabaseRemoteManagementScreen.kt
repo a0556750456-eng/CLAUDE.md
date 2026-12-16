@@ -176,6 +176,17 @@ internal fun SupabaseRemoteManagementScreen(
         return
     }
 
+    LaunchedEffect(signedIn, role) {
+        if (signedIn && role == "managed") {
+            androidx.core.content.ContextCompat.startForegroundService(
+                context,
+                Intent(context, SupabaseRemoteManagementService::class.java),
+            )
+        } else {
+            context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+        }
+    }
+
     LaunchedEffect(signedIn, role, deviceId) {
         if (!signedIn) return@LaunchedEffect
         while (isActive) {
