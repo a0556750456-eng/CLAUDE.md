@@ -121,7 +121,6 @@ class SupabaseRemoteManagementService : Service() {
                     "safe_boot" to android.os.UserManager.DISALLOW_SAFE_BOOT,
                     "usb_file_transfer" to android.os.UserManager.DISALLOW_USB_FILE_TRANSFER,
                     "physical_media" to android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
-                    "backup_service" to android.os.UserManager.DISALLOW_BACKUP,
                     "unknown_sources" to android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
                     "uninstall_apps" to android.os.UserManager.DISALLOW_UNINSTALL_APPS,
                     "mobile_networks" to android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
