@@ -2684,15 +2684,7 @@ private fun PreferencesScreen(
                             checked = selfUninstallBlocked,
                             onCheckedChange = { enabled ->
                                 try {
-                                    devicePolicyManager.setUninstallBlocked(
-                                        adminComponent,
-                                        context.packageName,
-                                        enabled,
-                                    )
-                                    preferences.edit()
-                                        .putBoolean("self_protection_consent", enabled)
-                                        .commit()
-                                    protectionConsent = enabled
+                                    onProtectionConsent(enabled)
                                     adminStateRevision++
                                 } catch (error: SecurityException) {
                                     android.widget.Toast.makeText(
