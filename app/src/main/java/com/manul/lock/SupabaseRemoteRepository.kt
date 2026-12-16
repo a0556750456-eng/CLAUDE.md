@@ -131,7 +131,10 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun pendingCommands(deviceId: String): JSONArray =
-        getArray("/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=eq.PENDING&select=*&order=created_at.asc")
+        getArray(
+            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=eq.PENDING" +
+                "&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=created_at.asc",
+        )
 
     suspend fun acknowledgeCommand(commandId: String, result: String) {
         rpc("acknowledge_remote_command", JSONObject().put("_command_id", commandId).put("_result", result))
