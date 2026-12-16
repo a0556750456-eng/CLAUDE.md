@@ -35,6 +35,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
 
             // New apps may optionally be suspended. A package with a remembered state must
             // return to that state instead of being assigned a new-app default.
+            // Package updates are reconciled without replaying remembered user choices.
             if (!isReplacing && !restored &&
                 preferences.getBoolean("auto_disable_new_apps", false)
             ) {
