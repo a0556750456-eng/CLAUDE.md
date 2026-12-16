@@ -635,6 +635,24 @@ internal suspend fun applyManagedCommand(
             }
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
         }
+        "guard_toggle" -> {
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+                ?: error("Unsupported remote setting.")
+            require(rule.id !in setOf("status_bar", "settings_owner_hidden", "anti_tamper")) {
+                "This setting requires local confirmation on the managed device."
+            }
+            if (rule.id == "on_screen_keyword" && enabled) {
+                require(preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()) {
+                    "Add at least one keyword on the managed device before enabling this guard."
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the remote setting."
+            }
+            app.recordLog("INFO", "REMOTE guard $key=$enabled.")
+        }
         "schedule" -> {
             val pause = payload.optString("value") == "pause"
             val dao = app.database.weeklyScheduleDao()
