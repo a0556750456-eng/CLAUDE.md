@@ -18,6 +18,12 @@ internal val presetSettingRestrictionOptions = listOf(
     UserManager.DISALLOW_CONFIG_DATE_TIME to "Date and time settings",
 )
 
+internal fun isManualRestrictionApplied(
+    manualSelected: Boolean,
+    isDeviceOwner: Boolean,
+    enforcedByManul: Boolean,
+): Boolean = manualSelected && isDeviceOwner && enforcedByManul
+
 internal object SettingPolicyEnforcementManager {
     private const val INITIALIZED_KEY = "setting_policy_initialized"
     private const val MANAGED_KEY = "setting_policy_managed"
@@ -40,14 +46,16 @@ internal object SettingPolicyEnforcementManager {
         if (!selected) return false
 
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return false
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName)
+        if (!isOwner) return isManualRestrictionApplied(selected, false, false)
 
-        return try {
+        val enforced = try {
             dpm.getUserRestrictions(manulAdminComponent(context)).getBoolean(restriction, false)
         } catch (error: SecurityException) {
             app.recordLog("ERROR", "לא ניתן לאמת את אכיפת ההגבלה $restriction: ${error.message}")
             false
         }
+        return isManualRestrictionApplied(selected, isOwner, enforced)
     }
 
     @Synchronized
