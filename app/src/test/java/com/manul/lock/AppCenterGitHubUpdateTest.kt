@@ -43,7 +43,7 @@ class AppCenterGitHubUpdateTest {
 
         assertFalse(UpdateCenterManager.isUpdatablePackage(null))
         assertFalse(UpdateCenterManager.isUpdatablePackage(system))
-        assertFalse(UpdateCenterManager.isUpdatablePackage(system or 0x80))
+        assertFalse(UpdateCenterManager.isUpdatablePackage(system or android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE))
         assertEquals(true, UpdateCenterManager.isUpdatablePackage(0))
         assertEquals(true, UpdateCenterManager.isUpdatablePackage(system or updatedSystem))
     }
