@@ -650,6 +650,7 @@ internal suspend fun applyManagedCommand(
                 "resume" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) { "Android could not resume this app." }
                 else -> error("Unsupported app management operation.")
             }
+            preferences.edit().putLong("supabase_remote_apps_sync_at", 0L).apply()
             app.recordLog("INFO", "REMOTE app operation ${payload.optString("operation")} on $packageName.")
         }
         "protection_toggle" -> {
