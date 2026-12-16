@@ -31,19 +31,25 @@ class PolicyOwnershipRulesTest {
     @Test
     fun independentRestrictionSourcesDoNotClearEachOther() {
         val manual = setOf("bluetooth")
+        val preset = setOf("bluetooth", "date_time")
         val remote = setOf("bluetooth", "wifi")
+        val hotspot = setOf("tethering")
 
         assertEquals(
-            setOf("bluetooth", "wifi"),
-            resolveMostRestrictiveRestrictions(listOf(manual, remote)),
+            setOf("bluetooth", "date_time", "wifi", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(manual, preset, remote, hotspot)),
         )
         assertEquals(
-            setOf("bluetooth"),
-            resolveMostRestrictiveRestrictions(listOf(manual, emptySet())),
+            setOf("bluetooth", "date_time", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(manual, preset, emptySet(), hotspot)),
+        )
+        assertEquals(
+            setOf("date_time", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(emptySet(), preset - "bluetooth", emptySet(), hotspot)),
         )
         assertEquals(
             emptySet<String>(),
-            resolveMostRestrictiveRestrictions(listOf(emptySet(), emptySet())),
+            resolveMostRestrictiveRestrictions(listOf(emptySet(), emptySet(), emptySet(), emptySet())),
         )
 
         val stillOwned = resolveSettingRestrictionOwnership(
