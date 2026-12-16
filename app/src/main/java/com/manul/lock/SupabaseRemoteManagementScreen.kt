@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
@@ -56,6 +57,10 @@ internal fun SupabaseRemoteManagementScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
+    LaunchedEffect(Unit) {
+        // Stop the retired ntfy transport when the new Supabase screen is opened.
+        context.stopService(Intent(context, RemoteManagementService::class.java))
+    }
     val deviceId = remember {
         preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: Base64.getUrlEncoder().withoutPadding()
             .encodeToString(ByteArray(18).also(SecureRandom()::nextBytes)).also {
