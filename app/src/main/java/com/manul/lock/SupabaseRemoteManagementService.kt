@@ -1,0 +1,138 @@
+package com.manul.lock
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.Intent
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** Keeps the managed device registered and processes signed-in Supabase commands while in background. */
+class SupabaseRemoteManagementService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Supabase remote management", NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+        val hebrew = (application as ManulApplication).securePreferences.getBoolean("hebrew", true)
+        startForeground(
+            NOTIFICATION_ID,
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_manul)
+                .setContentTitle(if (hebrew) "ניהול מרחוק פעיל" else "Remote management active")
+                .setContentText(if (hebrew) "המכשיר מסונכרן עם Supabase." else "Device is syncing with Supabase.")
+                .setOngoing(true)
+                .build(),
+        )
+        serviceScope.launch { syncLoop() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun syncLoop() {
+        val app = application as ManulApplication
+        val preferences = app.securePreferences
+        val repository = SupabaseRemoteRepository(preferences)
+        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = manulAdminComponent(this)
+        var lastError = ""
+        while (serviceScope.isActive) {
+            if (preferences.getString(SUPABASE_REMOTE_ROLE, "") != "managed" || !repository.isSignedIn) {
+                stopSelf()
+                return
+            }
+            try {
+                val deviceId = preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
+                check(deviceId.isNotBlank()) { "Managed device ID is missing." }
+                val deviceName = preferences.getString("supabase_remote_device_name", Build.MODEL).orEmpty()
+                repository.registerDevice(deviceId, deviceName, BuildConfig.VERSION_NAME)
+                repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+
+                val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
+                val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val version = preferences.getLong("supabase_remote_state_version", 0L) + 1L
+                repository.saveState(
+                    deviceId,
+                    JSONObject()
+                        .put("device_model", Build.MODEL)
+                        .put("app_version", BuildConfig.VERSION_NAME)
+                        .put("battery_percent", battery.takeIf { it in 0..100 } ?: JSONObject.NULL)
+                        .put("device_owner", dpm.isDeviceOwnerApp(packageName))
+                        .put("reported_at", java.time.Instant.now().toString()),
+                    version,
+                )
+                preferences.edit().putLong("supabase_remote_state_version", version).apply()
+
+                val commands = repository.pendingCommands(deviceId)
+                for (index in 0 until commands.length()) {
+                    val command = commands.optJSONObject(index) ?: continue
+                    val commandId = command.optString("id")
+                    val payload = command.optJSONObject("payload") ?: JSONObject()
+                    val result = runCatching {
+                        applyManagedCommand(
+                            context = this,
+                            app = app,
+                            preferences = preferences,
+                            dpm = dpm,
+                            admin = admin,
+                            payload = payload,
+                            onUnlinkApproved = {
+                                preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                            },
+                        )
+                    }
+                    repository.acknowledgeCommand(commandId, if (result.isSuccess) "ACK" else "REJECTED")
+                    result.exceptionOrNull()?.let {
+                        app.recordLog("WARN", "SUPABASE remote command rejected (${it.javaClass.simpleName}).")
+                    }
+                }
+                lastError = ""
+            } catch (error: Exception) {
+                val message = error.localizedMessage ?: error.javaClass.simpleName
+                if (message != lastError) {
+                    Log.w("ManulSupabaseRemote", "Remote sync failed", error)
+                    app.recordLog("WARN", "SUPABASE remote sync failed (${error.javaClass.simpleName}).")
+                    lastError = message
+                }
+            }
+            delay(SYNC_INTERVAL_MS)
+        }
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.manul.lock.action.STOP_SUPABASE_REMOTE"
+        private const val CHANNEL_ID = "manul_supabase_remote_management"
+        private const val NOTIFICATION_ID = 7632
+        private const val SYNC_INTERVAL_MS = 15_000L
+    }
+}
