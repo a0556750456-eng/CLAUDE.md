@@ -51,7 +51,7 @@ import java.security.MessageDigest
 import java.util.Base64 as JavaBase64
 
 private const val QUICK_SETUP_PROVISIONER =
-    "com.manul.lock/.ManulDeviceAdminReceiver"
+    "com.manul.lock/.admin.ManulDeviceAdminReceiver"
 
 @Composable
 fun QuickProtectionScreen(
@@ -123,11 +123,13 @@ fun QuickProtectionScreen(
         }
         TextButton(onClick = {
             WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
-            context.startActivity(
-                Intent(if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    "android.settings.WIRELESS_DEBUGGING_SETTINGS"
-                } else Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-            )
+            if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
+                status = if (hebrew) {
+                    "לא ניתן לפתוח את הגדרות ניפוי האלחוטי. פתחו ידנית: הגדרות > אפשרויות למפתחים > ניפוי אלחוטי."
+                } else {
+                    "Could not open Wireless debugging settings. Open Settings > Developer options > Wireless debugging manually."
+                }
+            }
         }) { Text(if (hebrew) "צימוד ADB אלחוטי" else "Wireless ADB pairing") }
         Text(
             if (hebrew) {
@@ -179,7 +181,7 @@ fun QuickProtectionScreen(
                     Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                         .putExtra(
                             DevicePolicyManager.EXTRA_DEVICE_ADMIN,
-                            ComponentName(context, ManulDeviceAdminReceiver::class.java),
+                            ComponentName(context, com.manul.lock.admin.ManulDeviceAdminReceiver::class.java),
                         )
                         .putExtra(
                             DevicePolicyManager.EXTRA_ADD_EXPLANATION,
