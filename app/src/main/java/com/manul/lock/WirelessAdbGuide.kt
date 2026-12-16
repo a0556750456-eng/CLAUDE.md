@@ -11,6 +11,7 @@ import android.net.nsd.NsdManager
 import android.provider.Settings
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import java.io.IOException
@@ -60,6 +61,12 @@ object WirelessAdbGuide {
 
     fun start(context: Context, pairingCodeLabel: String) {
         val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("pairing_host")
+            .remove("pairing_port")
+            .remove("connect_host")
+            .remove("connect_port")
+            .apply()
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         discover(manager, appContext, PAIRING_TYPE)
         discover(manager, appContext, CONNECT_TYPE)
@@ -77,21 +84,32 @@ object WirelessAdbGuide {
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.contains(serviceType.removeSuffix("."))) return
-                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                    override fun onServiceResolved(info: NsdServiceInfo) {
-                        val address = info.host?.hostAddress ?: return
-                        val key = if (serviceType == PAIRING_TYPE) "pairing" else "connect"
-                        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                            .putString("${key}_host", address)
-                            .putInt("${key}_port", info.port)
-                            .apply()
-                    }
-                })
+                try {
+                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val address = info.host?.hostAddress ?: return
+                            val key = if (serviceType == PAIRING_TYPE) "pairing" else "connect"
+                            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .putString("${key}_host", address)
+                                .putInt("${key}_port", info.port)
+                                .apply()
+                        }
+                    })
+                } catch (_: RuntimeException) {
+                    // Discovery can race with service shutdown; the next announcement will retry.
+                }
             }
         }
         discoveryListeners.put(serviceType, listener)?.let(manager::stopServiceDiscovery)
-        manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        try {
+            manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (error: RuntimeException) {
+            (context.applicationContext as? ManulApplication)?.recordLog(
+                "ERROR",
+                "גילוי שירות ADB נכשל ($serviceType): ${error.localizedMessage ?: error.javaClass.simpleName}",
+            )
+        }
     }
 
     private fun showPairingNotification(context: Context, pairingCodeLabel: String, text: String) {
