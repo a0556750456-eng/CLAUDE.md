@@ -203,7 +203,7 @@ class WirelessAdbPairReceiver : BroadcastReceiver() {
                     // Keep discovery alive and wait briefly instead of failing on the first lookup.
                     val deadline = SystemClock.elapsedRealtime() + 10_000L
                     while (!connected && SystemClock.elapsedRealtime() < deadline) {
-                        val latestConnect = discoveredEndpoints(context).second
+                        val latestConnect = WirelessAdbGuide.discoveredEndpoints(context).second
                         if (latestConnect != null) {
                             connected = runCatching {
                                 adb.connectToTarget(latestConnect.first, latestConnect.second)
