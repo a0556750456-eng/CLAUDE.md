@@ -35,4 +35,16 @@ class AppCenterGitHubUpdateTest {
     fun currentReleaseDoesNotBecomeAppUpdate() {
         assertNull(release.copy(hasUpdate = false).toAppCenterUpdate("com.manul.lock", "Manul"))
     }
+
+    @Test
+    fun appUpdateScanIncludesUserAppsAndUpdatedSystemAppsOnly() {
+        val system = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+        val updatedSystem = android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+
+        assertFalse(UpdateCenterManager.isUpdatablePackage(null))
+        assertFalse(UpdateCenterManager.isUpdatablePackage(system))
+        assertFalse(UpdateCenterManager.isUpdatablePackage(system or 0x80))
+        assertEquals(true, UpdateCenterManager.isUpdatablePackage(0))
+        assertEquals(true, UpdateCenterManager.isUpdatablePackage(system or updatedSystem))
+    }
 }
