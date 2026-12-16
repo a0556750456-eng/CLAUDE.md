@@ -313,7 +313,7 @@ internal fun RemoteManagementScreen(
                     }
                     lastHeartbeatAt = SystemClock.elapsedRealtime()
                 }
-                if (mode == "managed") restoreExpiredMaintenance(context, preferences, devicePolicyManager, adminComponent)
+                if (mode == "managed") restoreExpiredMaintenance(context, preferences, devicePolicyManager)
                 lastErrorText = ""
             } catch (error: Exception) {
                 val message = error.localizedMessage ?: error.javaClass.simpleName
@@ -700,7 +700,7 @@ private suspend fun applyManagedCommand(
         "maintenance" -> {
             check(payload.optString("value") == "15") { "Unsupported maintenance duration." }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
-            startRemoteMaintenance(context, preferences, dpm, admin)
+            startRemoteMaintenance(context, preferences)
             app.recordLog("INFO", "REMOTE 15-minute maintenance mode started.")
         }
         "unlink_approve" -> {
@@ -743,8 +743,6 @@ private fun createHeartbeat(
 private fun startRemoteMaintenance(
     context: Context,
     preferences: SharedPreferences,
-    dpm: DevicePolicyManager,
-    admin: ComponentName,
 ) {
     val restore = remoteRestrictions.keys.filter { preferences.getBoolean("remote_block_$it", false) }.toSet()
     val end = System.currentTimeMillis() + 15 * 60_000L
@@ -762,7 +760,6 @@ private fun restoreExpiredMaintenance(
     context: Context,
     preferences: SharedPreferences,
     dpm: DevicePolicyManager,
-    admin: ComponentName,
 ) {
     val end = preferences.getLong(REMOTE_MAINTENANCE_END, 0L)
     if (end <= 0L || end > System.currentTimeMillis() || !dpm.isDeviceOwnerApp(context.packageName)) return
@@ -1029,7 +1026,6 @@ class RemoteMaintenanceReceiver : BroadcastReceiver() {
             app.recordLog("ERROR", "REMOTE maintenance could not restore restrictions: Device Owner is unavailable.")
             return
         }
-        val admin = manulAdminComponent(context)
         try {
             applyRemoteRestrictionSource(context, preferences)
 
@@ -1158,7 +1154,7 @@ class RemoteManagementService : Service() {
                                 )
                                 lastHeartbeatAt = now
                             }
-                            restoreExpiredMaintenance(this, preferences, dpm, admin)
+                            restoreExpiredMaintenance(this, preferences, dpm)
                             lastErrorText = ""
                         } catch (error: Exception) {
                             val message = error.localizedMessage ?: error.javaClass.simpleName
