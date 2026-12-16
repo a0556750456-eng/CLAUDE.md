@@ -72,6 +72,8 @@ internal fun SupabaseRemoteManagementScreen(
     var devices by remember { mutableStateOf(JSONArray()) }
     var pairingRequests by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
+    var managedMessages by remember { mutableStateOf(JSONArray()) }
+    var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -87,7 +89,7 @@ internal fun SupabaseRemoteManagementScreen(
         if (selectedDeviceId.isBlank() && devices.length() > 0) {
             selectedDeviceId = devices.getJSONObject(0).optString("device_id")
         }
-        if (selectedDeviceId.isNotBlank()) messages = repository.messages(selectedDeviceId)
+        if (selectedDeviceId.isNotBlank()) { messages = repository.messages(selectedDeviceId); repository.markMessagesRead(selectedDeviceId) }
     }
 
     if (!signedIn) {
@@ -155,6 +157,8 @@ internal fun SupabaseRemoteManagementScreen(
                     repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
                     repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                     pairingRequests = repository.pairingRequests(deviceId)
+                    managedMessages = repository.messages(deviceId)
+                    repository.markMessagesRead(deviceId)
                     val commands = repository.pendingCommands(deviceId)
                     for (index in 0 until commands.length()) {
                         val command = commands.getJSONObject(index)
@@ -253,6 +257,23 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
+            Text(if (hebrew) "הודעות מהמנהל" else "Messages from administrator", style = MaterialTheme.typography.titleMedium)
+            for (index in 0 until managedMessages.length()) {
+                val item = managedMessages.optJSONObject(index) ?: continue
+                Text("${item.optString("sender_role")}: ${item.optString("message")}", style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedTextField(managedMessageDraft, { managedMessageDraft = it }, label = { Text(if (hebrew) "הודעה למנהל" else "Message administrator") }, modifier = Modifier.fillMaxWidth())
+            Button(enabled = !busy && managedMessageDraft.isNotBlank(), onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        repository.sendMessage(deviceId, "MANAGED", managedMessageDraft)
+                        managedMessageDraft = ""
+                        managedMessages = repository.messages(deviceId)
+                    } catch (error: Exception) { reportError(error) }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת הודעה" else "Send message") }
             Text(if (hebrew) "פקודות נתמכות כרגע: חסימה או פתיחה של שינוי הגדרות Wi-Fi ו-Bluetooth. נדרש Device Owner." else "Currently supported commands: block or allow Wi-Fi and Bluetooth settings. Device Owner is required.")
         } else if (role == "admin") {
             Card(Modifier.fillMaxWidth()) {
