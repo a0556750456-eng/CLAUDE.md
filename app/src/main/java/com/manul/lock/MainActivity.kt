@@ -1284,19 +1284,27 @@ private fun ManulApp(
                         adbStatus = strings.settingDeviceOwner
                         app.recordLog("INFO", "התחיל ניסיון להגדיר את מנעול כבעל המכשיר.")
                         scope.launch {
-                            adbStatus = runAdbOperation(strings) {
+                            val commandOutput = runAdbOperation(strings) {
                                 withContext(Dispatchers.IO) {
                                     runDeviceOwnerCommand(context)
                                 }
                             }
-                            adbBusy = false
                             val ownerIsActive = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                            adminComponent = manulAdminComponent(context)
+                            adbStatus = if (ownerIsActive) {
+                                if (hebrew) "מנעול הוגדרה בהצלחה כבעלת המכשיר." else "Manul is now the Device Owner."
+                            } else {
+                                commandOutput
+                            }
+                            adbBusy = false
                             app.recordLog(
                                 if (ownerIsActive) "INFO" else "ERROR",
-                                "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else adbStatus}",
+                                "אירוע הגדרת בעל מכשיר: ${if (ownerIsActive) "מנעול הוגדר כבעל המכשיר" else commandOutput}",
                             )
                             refreshAccounts()
                             applySelfProtection()
+                            refreshProtections()
+                            refreshSetupChecks()
                         }
                     },
                     onFinish = {
@@ -1956,7 +1964,7 @@ private fun runDeviceOwnerCommand(context: Context): String {
     val stream = manager.openStream(LocalServices.SHELL)
     return try {
         stream.openOutputStream().apply {
-            write("dpm set-device-owner com.manul.lock/.ManulDeviceAdminReceiver\nexit\n".toByteArray())
+            write("dpm set-device-owner com.manul.lock/.admin.ManulDeviceAdminReceiver\nexit\n".toByteArray())
             flush()
         }
         stream.openInputStream().bufferedReader().use { it.readText() }
