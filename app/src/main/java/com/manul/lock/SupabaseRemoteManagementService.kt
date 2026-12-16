@@ -112,6 +112,19 @@ class SupabaseRemoteManagementService : Service() {
                     "incoming_calls", "unknown_sources", "uninstall_apps", "disable_archive",
                     "force_stop_clear", "open_app",
                 ).forEach { key -> protections.put(key, preferences.getBoolean(key, false)) }
+                val userManager = getSystemService(USER_SERVICE) as android.os.UserManager
+                protections.put("camera", dpm.getCameraDisabled(null))
+                protections.put("screen_capture", dpm.getScreenCaptureDisabled(null))
+                mapOf(
+                    "wifi_lock" to android.os.UserManager.DISALLOW_CONFIG_WIFI,
+                    "safe_boot" to android.os.UserManager.DISALLOW_SAFE_BOOT,
+                    "usb_file_transfer" to android.os.UserManager.DISALLOW_USB_FILE_TRANSFER,
+                    "physical_media" to android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+                    "backup_service" to android.os.UserManager.DISALLOW_BACKUP,
+                    "unknown_sources" to android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                    "uninstall_apps" to android.os.UserManager.DISALLOW_UNINSTALL_APPS,
+                    "mobile_networks" to android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                ).forEach { (key, restriction) -> protections.put(key, userManager.hasUserRestriction(restriction)) }
                 val settingsSnapshot = JSONObject()
                     .put("guard_rules", guardRules)
                     .put("protections", protections)
