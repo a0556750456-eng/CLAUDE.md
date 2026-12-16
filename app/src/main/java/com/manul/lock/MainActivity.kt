@@ -1328,7 +1328,7 @@ private fun ManulApp(
                                 } else {
                                     "Android has not confirmed Device Owner. Check the ADB output, remove Google accounts if present, and verify Wireless debugging is connected."
                                 }
-                                listOf(commandOutput, verification).filter(String::isNotBlank).joinToString("\\n")
+                                listOf(commandOutput, verification).filter(String::isNotBlank).joinToString("\n")
                             }
                             app.recordLog(
                                 if (ownerIsActive) "INFO" else "ERROR",
