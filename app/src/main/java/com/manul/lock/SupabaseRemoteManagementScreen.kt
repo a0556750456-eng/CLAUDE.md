@@ -71,6 +71,7 @@ internal fun SupabaseRemoteManagementScreen(
     var adminDeviceId by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(JSONArray()) }
     var pairingRequests by remember { mutableStateOf(JSONArray()) }
+    var approvedAdmins by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
     var managedMessageDraft by remember { mutableStateOf("") }
@@ -157,6 +158,7 @@ internal fun SupabaseRemoteManagementScreen(
                     repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
                     repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                     pairingRequests = repository.pairingRequests(deviceId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
                     managedMessages = repository.messages(deviceId)
                     repository.markMessagesRead(deviceId)
                     val commands = repository.pendingCommands(deviceId)
@@ -229,6 +231,26 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Text(if (hebrew) "רישום / עדכון מכשיר" else "Register / update device")
+                    }
+                }
+            }
+            Text(if (hebrew) "מנהלים שאושרו" else "Approved administrators", style = MaterialTheme.typography.titleMedium)
+            if (approvedAdmins.length() == 0) Text(if (hebrew) "אין מנהלים מאושרים." else "No approved administrators.")
+            for (index in 0 until approvedAdmins.length()) {
+                val admin = approvedAdmins.optJSONObject(index) ?: continue
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(admin.optString("admin_name"))
+                        Text(admin.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    repository.removeApprovedAdmin(deviceId, admin.optString("admin_uid"))
+                                    approvedAdmins = repository.approvedAdmins(deviceId)
+                                    status = if (hebrew) "הרשאת המנהל בוטלה." else "Administrator access revoked."
+                                } catch (error: Exception) { reportError(error) }
+                            }
+                        }) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
                     }
                 }
             }
@@ -378,6 +400,7 @@ internal fun SupabaseRemoteManagementScreen(
                         if (role == "admin") refreshAdmin()
                         else if (role == "managed") {
                             pairingRequests = repository.pairingRequests(deviceId)
+                            approvedAdmins = repository.approvedAdmins(deviceId)
                             repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                         }
                         status = if (hebrew) "הנתונים עודכנו." else "Data refreshed."
