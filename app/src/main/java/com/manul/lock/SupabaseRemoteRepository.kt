@@ -1,0 +1,240 @@
+package com.manul.lock
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * Small first-party Supabase Auth + PostgREST client.
+ * Uses only the publishable key and the signed-in user's access token.
+ * No service_role/secret key is ever accepted by this class.
+ */
+internal class SupabaseRemoteRepository(
+    private val preferences: SharedPreferences,
+) {
+    private val baseUrl get() = SupabaseRemoteConfig.projectUrl
+    private val publishableKey get() = SupabaseRemoteConfig.publishableKey
+    val userId get() = preferences.getString(KEY_USER_ID, "").orEmpty()
+    val accessToken get() = preferences.getString(KEY_ACCESS_TOKEN, "").orEmpty()
+    val isSignedIn get() = userId.isNotBlank() && accessToken.isNotBlank()
+
+    suspend fun signIn(email: String, password: String): JSONObject =
+        request("POST", "/auth/v1/token?grant_type=password",
+            JSONObject().put("email", email.trim()).put("password", password), authenticated = false)
+            .also(::saveSession)
+
+    suspend fun signUp(email: String, password: String, displayName: String): JSONObject {
+        val result = request("POST", "/auth/v1/signup",
+            JSONObject().put("email", email.trim()).put("password", password)
+                .put("data", JSONObject().put("display_name", displayName.trim())),
+            authenticated = false)
+        if (result.has("access_token")) saveSession(result)
+        return result
+    }
+
+    suspend fun signOut() {
+        runCatching { request("POST", "/auth/v1/logout", JSONObject(), authenticated = true) }
+        preferences.edit().remove(KEY_ACCESS_TOKEN).remove(KEY_REFRESH_TOKEN).remove(KEY_USER_ID).apply()
+    }
+
+    suspend fun refreshSession(): Boolean {
+        val refresh = preferences.getString(KEY_REFRESH_TOKEN, "").orEmpty()
+        if (refresh.isBlank()) return false
+        return runCatching {
+            val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
+                JSONObject().put("refresh_token", refresh), authenticated = false)
+            saveSession(result)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun registerDevice(deviceId: String, displayName: String, appVersion: String) {
+        val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
+            .put("display_name", displayName).put("app_version", appVersion)
+        request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+    }
+
+    suspend fun updateDeviceHeartbeat(deviceId: String, appVersion: String) {
+        request("PATCH", "/rest/v1/devices?device_id=eq.${enc(deviceId)}",
+            JSONObject().put("last_seen", "now()").put("app_version", appVersion),
+            prefer = "return=minimal")
+    }
+
+    suspend fun createPairingRequest(deviceId: String, adminName: String) {
+        request("POST", "/rest/v1/pairing_requests",
+            JSONObject().put("device_id", deviceId).put("admin_uid", userId)
+                .put("admin_name", adminName).put("status", "PENDING"),
+            prefer = "return=minimal")
+    }
+
+    suspend fun pairingRequests(deviceId: String): JSONArray =
+        getArray("/rest/v1/pairing_requests?device_id=eq.${enc(deviceId)}&status=eq.PENDING&select=*")
+
+    suspend fun decidePairing(requestId: String, approve: Boolean) {
+        rpc("approve_pairing_request", JSONObject().put("_request_id", requestId).put("_approve", approve))
+    }
+
+    suspend fun approvedDevices(): JSONArray =
+        getArray("/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen)")
+
+    suspend fun device(deviceId: String): JSONArray =
+        getArray("/rest/v1/devices?device_id=eq.${enc(deviceId)}&select=*")
+
+    suspend fun state(deviceId: String): JSONArray =
+        getArray("/rest/v1/device_state?device_id=eq.${enc(deviceId)}&select=*")
+
+    suspend fun saveState(deviceId: String, state: JSONObject, version: Long) {
+        request("POST", "/rest/v1/device_state?on_conflict=device_id",
+            JSONObject().put("device_id", deviceId).put("state", state).put("state_version", version)
+                .put("updated_at", "now()"),
+            prefer = "resolution=merge-duplicates,return=minimal")
+    }
+
+    suspend fun installedApps(deviceId: String): JSONArray =
+        getArray("/rest/v1/installed_apps?device_id=eq.${enc(deviceId)}&select=*&order=app_name.asc")
+
+    suspend fun replaceInstalledApps(deviceId: String, apps: JSONArray) {
+        request("DELETE", "/rest/v1/installed_apps?device_id=eq.${enc(deviceId)}",
+            null, prefer = "return=minimal")
+        if (apps.length() > 0) {
+            val rows = JSONArray()
+            for (i in 0 until apps.length()) {
+                val app = apps.getJSONObject(i)
+                rows.put(JSONObject().put("device_id", deviceId)
+                    .put("package_name", app.getString("package_name"))
+                    .put("app_name", app.getString("app_name"))
+                    .put("is_hidden", app.optBoolean("is_hidden"))
+                    .put("is_disabled", app.optBoolean("is_disabled")))
+            }
+            request("POST", "/rest/v1/installed_apps", rows, prefer = "return=minimal")
+        }
+    }
+
+    suspend fun createCommand(deviceId: String, commandType: String, payload: JSONObject, expectedVersion: Long?) {
+        val row = JSONObject().put("device_id", deviceId).put("admin_uid", userId)
+            .put("command_type", commandType).put("payload", payload)
+        if (expectedVersion != null) row.put("expected_state_version", expectedVersion)
+        request("POST", "/rest/v1/remote_commands", row, prefer = "return=minimal")
+    }
+
+    suspend fun pendingCommands(deviceId: String): JSONArray =
+        getArray("/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=eq.PENDING&select=*&order=created_at.asc")
+
+    suspend fun acknowledgeCommand(commandId: String, result: String) {
+        rpc("acknowledge_remote_command", JSONObject().put("_command_id", commandId).put("_result", result))
+    }
+
+    suspend fun sendMessage(deviceId: String, role: String, message: String) {
+        request("POST", "/rest/v1/chat_messages",
+            JSONObject().put("device_id", deviceId).put("sender_uid", userId)
+                .put("sender_role", role).put("message", message.trim()),
+            prefer = "return=minimal")
+    }
+
+    suspend fun messages(deviceId: String): JSONArray =
+        getArray("/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&select=*&order=created_at.asc&limit=200")
+
+    suspend fun markMessagesRead(deviceId: String) {
+        rpc("mark_chat_messages_read", JSONObject().put("_device_id", deviceId))
+    }
+
+    suspend fun createUnlockRequest(deviceId: String) {
+        request("POST", "/rest/v1/unlock_requests",
+            JSONObject().put("device_id", deviceId).put("status", "PENDING")
+                .put("duration_minutes", 15), prefer = "return=minimal")
+    }
+
+    suspend fun unlockRequests(deviceId: String): JSONArray =
+        getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.PENDING&select=*&order=created_at.asc")
+
+    suspend fun decideUnlock(requestId: String, approve: Boolean) {
+        rpc("decide_unlock_request", JSONObject().put("_request_id", requestId).put("_approve", approve))
+    }
+
+    private suspend fun rpc(name: String, body: JSONObject) {
+        request("POST", "/rest/v1/rpc/$name", body, prefer = "return=minimal")
+    }
+
+    private suspend fun getArray(path: String): JSONArray {
+        val response = request("GET", path, null)
+        return when (response) {
+            is JSONArray -> response
+            is JSONObject -> JSONArray().put(response)
+            else -> JSONArray()
+        }
+    }
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        body: Any?,
+        authenticated: Boolean = true,
+        prefer: String? = null,
+    ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        check(SupabaseRemoteConfig.isConfigured) { "Supabase חסר מפתח Publishable. יש להגדיר אותו לפני התחברות." }
+        val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("apikey", publishableKey)
+            setRequestProperty("Accept", "application/json")
+            if (authenticated && accessToken.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $accessToken")
+            } else {
+                setRequestProperty("Authorization", "Bearer $publishableKey")
+            }
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            if (!prefer.isNullOrBlank()) setRequestProperty("Prefer", prefer)
+        }
+        try {
+            if (body != null) {
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                connection.outputStream.use { it.write(bytes) }
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                if (code == 401 && authenticated && refreshSession()) {
+                    throw IllegalStateException("החיבור חודש. נסה שוב את הפעולה.")
+                }
+                val detail = runCatching { JSONObject(raw).optString("message").ifBlank { JSONObject(raw).optString("msg") } }.getOrDefault("")
+                throw IllegalStateException(detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" })
+            }
+            when {
+                raw.isBlank() -> JSONObject()
+                raw.trimStart().startsWith("[") -> JSONArray(raw)
+                raw.trimStart().startsWith("{") -> JSONObject(raw)
+                else -> raw
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun saveSession(result: JSONObject) {
+        val access = result.optString("access_token")
+        val refresh = result.optString("refresh_token")
+        val user = result.optJSONObject("user")
+        check(access.isNotBlank() && user != null && user.optString("id").isNotBlank()) {
+            "Supabase לא החזיר session פעיל. ייתכן שנדרש אימות דוא״ל."
+        }
+        preferences.edit().putString(KEY_ACCESS_TOKEN, access)
+            .putString(KEY_REFRESH_TOKEN, refresh)
+            .putString(KEY_USER_ID, user.getString("id")).apply()
+    }
+
+    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    companion object {
+        private const val KEY_ACCESS_TOKEN = "supabase_access_token"
+        private const val KEY_REFRESH_TOKEN = "supabase_refresh_token"
+        private const val KEY_USER_ID = "supabase_user_id"
+    }
+}
