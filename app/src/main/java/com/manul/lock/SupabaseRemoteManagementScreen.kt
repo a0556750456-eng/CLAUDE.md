@@ -92,6 +92,8 @@ internal fun SupabaseRemoteManagementScreen(
     var selectedDeviceId by remember { mutableStateOf("") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
     var selectedApps by remember { mutableStateOf(JSONArray()) }
+    var pendingChanges by remember { mutableStateOf(JSONObject()) }
+    var pendingValues by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -116,48 +118,67 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    fun enqueueProtectionToggle(key: String, enabled: Boolean) {
-        scope.launch {
-            busy = true
-            try {
-                val payload = JSONObject()
-                    .put("key", key)
-                    .put("enabled", enabled)
-                    .put("issuedAt", System.currentTimeMillis())
-                repository.createCommand(selectedDeviceId, "protection_toggle", payload, null)
-                status = if (hebrew) "שינוי ההגנה נשלח למכשיר." else "Protection change sent to device."
-            } catch (error: Exception) { reportError(error) }
-            finally { busy = false }
+    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
+        val changes = JSONObject(pendingChanges.toString())
+        changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
+        pendingChanges = changes
+        if (previewValue != null) {
+            val values = JSONObject(pendingValues.toString())
+            values.put(key, previewValue)
+            pendingValues = values
         }
+        status = if (hebrew) "יש שינויים שטרם נשמרו." else "You have unsaved changes."
     }
 
-    fun enqueueAppCommand(packageName: String, operation: String) {
-        scope.launch {
-            busy = true
-            try {
-                val payload = JSONObject()
-                    .put("package_name", packageName)
-                    .put("operation", operation)
-                    .put("issuedAt", System.currentTimeMillis())
-                repository.createCommand(selectedDeviceId, "app_control", payload, null)
-                status = if (hebrew) "פעולת האפליקציה נשלחה למכשיר." else "App action sent to device."
-            } catch (error: Exception) { reportError(error) }
-            finally { busy = false }
-        }
+    fun stageProtectionToggle(key: String, enabled: Boolean) {
+        stageChange("protection:$key", "protection_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
     }
 
-    fun enqueueGuardToggle(preferenceKey: String, enabled: Boolean) {
+    fun stageGuardToggle(key: String, enabled: Boolean) {
+        stageChange("guard:$key", "guard_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
+    fun stageAppCommand(packageName: String, operation: String) {
+        stageChange("app:$packageName", "app_control",
+            JSONObject().put("package_name", packageName).put("operation", operation).put("issuedAt", System.currentTimeMillis()))
+    }
+
+    fun stageSimpleCommand(commandType: String, action: String, value: String) {
+        stageChange("$commandType:$action", commandType,
+            JSONObject().put("action", action).put("value", value).put("issuedAt", System.currentTimeMillis()))
+    }
+
+    fun discardChanges() {
+        pendingChanges = JSONObject()
+        pendingValues = JSONObject()
+        status = if (hebrew) "השינויים בוטלו." else "Changes discarded."
+    }
+
+    fun saveChanges() {
+        if (pendingChanges.length() == 0) return
         scope.launch {
             busy = true
             try {
-                val payload = JSONObject()
-                    .put("key", preferenceKey)
-                    .put("enabled", enabled)
-                    .put("issuedAt", System.currentTimeMillis())
-                repository.createCommand(selectedDeviceId, "guard_toggle", payload, null)
-                status = if (hebrew) "השינוי נשלח למכשיר. הוא יתעדכן לאחר אישור ביצוע." else "Setting change sent; the device will confirm execution."
-            } catch (error: Exception) { reportError(error) }
-            finally { busy = false }
+                val keys = pendingChanges.keys().asSequence().toList()
+                for (key in keys) {
+                    val item = pendingChanges.optJSONObject(key) ?: continue
+                    repository.createCommand(
+                        selectedDeviceId,
+                        item.optString("type"),
+                        item.optJSONObject("payload") ?: JSONObject(),
+                        null,
+                    )
+                }
+                pendingChanges = JSONObject()
+                pendingValues = JSONObject()
+                status = if (hebrew) "כל השינויים נשמרו ונשלחו למכשיר. ההגדרות יתעדכנו לאחר אישור המכשיר." else "Changes saved and sent to the device. Settings update after device acknowledgement."
+            } catch (error: Exception) {
+                reportError(error)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -422,6 +443,8 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
                         Button(onClick = {
                             selectedDeviceId = id
+                            pendingChanges = JSONObject()
+                            pendingValues = JSONObject()
                             scope.launch {
                                 try {
                                     val rows = repository.state(id)
@@ -438,6 +461,32 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
             if (selectedDeviceId.isNotBlank()) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (hebrew) "שינויים במכשיר הנבחר" else "Changes for selected device",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (hebrew) "השינויים נשארים בטיוטה עד ללחיצה על שמירה. ביטול מוחק את כל השינויים שטרם נשלחו."
+                            else "Changes stay in a draft until Save. Cancel discards all changes not yet sent.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text("${if (hebrew) "שינויים ממתינים" else "Pending changes"}: ${pendingChanges.length()}")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busy && pendingChanges.length() > 0,
+                                onClick = { saveChanges() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (hebrew) "שמירה ושליחה" else "Save and send") }
+                            TextButton(
+                                enabled = !busy && pendingChanges.length() > 0,
+                                onClick = { discardChanges() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (hebrew) "ביטול" else "Cancel") }
+                        }
+                    }
+                }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
@@ -456,22 +505,22 @@ internal fun SupabaseRemoteManagementScreen(
                             Triple("mobile_networks", "Mobile network settings", "הגדרות רשת סלולרית"),
                         )
                         for ((key, title, titleHe) in controls) {
-                            val enabled = protectionState.optBoolean(key, false)
+                            val enabled = pendingValues.optBoolean("protection:$key", protectionState.optBoolean(key, false))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(if (hebrew) titleHe else title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = enabled,
                                     enabled = !busy,
-                                    onCheckedChange = { enqueueProtectionToggle(key, it) },
+                                    onCheckedChange = { stageProtectionToggle(key, it) },
                                 )
                             }
                         }
                         Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
                         val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
                         Switch(
-                            checked = remoteState.optBoolean("bluetooth_blocked"),
+                            checked = pendingValues.optBoolean("remote:bluetooth", remoteState.optBoolean("bluetooth_blocked")),
                             enabled = !busy,
-                            onCheckedChange = { enqueueCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow") },
+                            onCheckedChange = { stageSimpleCommand("restriction", "bluetooth", if (it) "block" else "allow") },
                         )
                     }
                 }
@@ -522,7 +571,7 @@ internal fun SupabaseRemoteManagementScreen(
                         val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
                         Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
                         for (rule in stageFiveGuardRules) {
-                            val enabled = guards.optBoolean(rule.preferenceKey, false)
+                            val enabled = pendingValues.optBoolean("guard:${rule.preferenceKey}", guards.optBoolean(rule.preferenceKey, false))
                             val requiresLocal = rule.id in setOf("status_bar", "settings_owner_hidden", "anti_tamper", "on_screen_keyword")
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -539,7 +588,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 Switch(
                                     checked = enabled,
                                     enabled = !busy && !requiresLocal,
-                                    onCheckedChange = { enqueueGuardToggle(rule.preferenceKey, it) },
+                                    onCheckedChange = { stageGuardToggle(rule.preferenceKey, it) },
                                 )
                             }
                         }
@@ -577,10 +626,10 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
-                                        enqueueAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
+                                        stageAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
                                     }) { Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide")) }
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
-                                        enqueueAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
+                                        stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
                                     }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
                                 }
                             }
@@ -588,16 +637,16 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
                 Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
-                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
-                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "bluetooth:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
-                Button(enabled = !busy, onClick = { enqueueCommand("restriction", "bluetooth:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
-                Button(enabled = !busy, onClick = { enqueueCommand("schedule", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
-                Button(enabled = !busy, onClick = { enqueueCommand("schedule", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
-                Button(enabled = !busy, onClick = { enqueueCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
-                Button(enabled = !busy, onClick = { enqueueCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
-                Button(enabled = !busy, onClick = { enqueueCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
-                Button(enabled = !busy, onClick = { enqueueCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "wifi", "block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "wifi", "allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "bluetooth", "block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("restriction", "bluetooth", "allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "schedules", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "schedules", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("mode", "mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("maintenance", "maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
                 Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
