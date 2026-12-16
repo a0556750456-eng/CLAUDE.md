@@ -38,8 +38,8 @@ import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.Base64
 
-private const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
-private const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
+internal const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
+internal const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
 
 /**
  * Supabase-backed remote management. This screen deliberately uses the authenticated
@@ -196,6 +196,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 payload = payload,
                                 onUnlinkApproved = {
                                     preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
                                     role = ""
                                 },
                             )
@@ -223,12 +224,14 @@ internal fun SupabaseRemoteManagementScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 role = "managed"
-                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).putString("supabase_remote_device_name", displayName).apply()
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
             Button(onClick = {
                 role = "admin"
                 preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
         }
@@ -243,6 +246,7 @@ internal fun SupabaseRemoteManagementScreen(
                         scope.launch {
                             busy = true
                             try {
+                                preferences.edit().putString("supabase_remote_device_name", displayName).apply()
                                 repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
                                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                                 status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
@@ -390,6 +394,7 @@ internal fun SupabaseRemoteManagementScreen(
                     signedIn = false
                     role = ""
                     preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
                 }
             }) { Text(if (hebrew) "התנתקות" else "Sign out") }
             TextButton(onClick = {
