@@ -355,6 +355,14 @@ internal fun SupabaseRemoteManagementScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(nested.optString("display_name", id), style = MaterialTheme.typography.titleMedium)
                         Text(id, style = MaterialTheme.typography.bodySmall)
+                        val state = nested.optJSONObject("device_state")?.optJSONObject("state") ?: JSONObject()
+                        val battery = state.opt("battery_percent")
+                        if (battery != null && battery != JSONObject.NULL) {
+                            Text("${if (hebrew) "סוללה" else "Battery"}: $battery% · ${if (hebrew) "גרסה" else "Version"}: ${state.optString("app_version", nested.optString("app_version"))}")
+                        } else {
+                            Text("${if (hebrew) "גרסת אפליקציה" else "App version"}: ${nested.optString("app_version", "—")}")
+                        }
+                        Text("${if (hebrew) "דיווח אחרון" else "Last seen"}: ${nested.optString("last_seen", "—")}", style = MaterialTheme.typography.bodySmall)
                         Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
                         Button(onClick = { selectedDeviceId = id }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (hebrew) "ניהול המכשיר" else "Manage device")
