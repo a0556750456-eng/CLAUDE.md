@@ -34,11 +34,43 @@ internal object SettingPolicyEnforcementManager {
     }
 
     fun setHotspotRestriction(context: Context, enabled: Boolean, netFree: Boolean) {
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        adoptLegacyRestrictions(
+            context,
+            "setting_policy_hotspot_legacy_migrated",
+            if (preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) {
+                setOf(UserManager.DISALLOW_CONFIG_TETHERING)
+            } else {
+                emptySet()
+            },
+        )
         setSourceRestrictions(
             context,
             SettingRestrictionSource.HOTSPOT,
             if (enabled && !netFree) setOf(UserManager.DISALLOW_CONFIG_TETHERING) else emptySet(),
         )
+    }
+
+    @Synchronized
+    fun adoptLegacyRestrictions(context: Context, migrationKey: String, restrictions: Set<String>) {
+        require(migrationKey.isNotBlank())
+        require(restrictions.none(String::isBlank))
+        val app = context.applicationContext as ManulApplication
+        val preferences = app.securePreferences
+        if (preferences.getBoolean(migrationKey, false)) return
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        initialize(context, preferences)
+        val admin = manulAdminComponent(context)
+        val currentlyEnabled = enabledRestrictions(dpm.getUserRestrictions(admin))
+        val legacyOwned = restrictions intersect currentlyEnabled
+        val owned = preferences.getStringSet(MANAGED_KEY, emptySet()).orEmpty().toSet()
+        check(
+            preferences.edit()
+                .putStringSet(MANAGED_KEY, owned + legacyOwned)
+                .putBoolean(migrationKey, true)
+                .commit(),
+        ) { "Could not migrate legacy setting restriction ownership." }
     }
 
     @Synchronized
