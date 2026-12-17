@@ -101,7 +101,20 @@ internal suspend fun applyManagedCommand(
                 "resume" -> false
                 else -> error("Unsupported remote app operation.")
             }
-            if (isRemotelySuspended) remotePackages += packageName else remotePackages -= packageName
+            val targetRemoteState = if (isRemotelySuspended) {
+                AppStateMemory.rememberOriginalValue(
+                    preferences,
+                    packageName,
+                    "remote_suspended",
+                    wasRemotelySuspended.toString(),
+                )
+                true
+            } else {
+                (AppStateMemory.originalValue(preferences, packageName, "remote_suspended")
+                    ?: error("No original remote-suspension state was saved; refusing to change ownership."))
+                    .toBooleanStrict()
+            }
+            if (targetRemoteState) remotePackages += packageName else remotePackages -= packageName
             PolicyEnforcementManager.setSourcePackages(
                 context,
                 RestrictionSource.REMOTE,
@@ -110,9 +123,12 @@ internal suspend fun applyManagedCommand(
             AppStateMemory.setRemoteSuspended(
                 preferences,
                 packageName,
-                isRemotelySuspended,
+                targetRemoteState,
                 wasRemotelySuspended,
             )
+            if (!isRemotelySuspended) {
+                AppStateMemory.clearOriginalValue(preferences, packageName, "remote_suspended")
+            }
             app.recordLog("INFO", "SUPABASE app suspension updated for $packageName.")
         }
         "restriction" -> {
