@@ -96,7 +96,12 @@ internal fun DnsFilteringScreen(
         })
     }
     var safeSearch by remember { mutableStateOf(preferences.getBoolean("dns_filter_safe_search", false)) }
-    var incognitoBlocked by remember { mutableStateOf(ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)) }
+    var incognitoBlocked by remember { mutableStateOf(false) }
+    LaunchedEffect(context, devicePolicyManager, adminComponent) {
+        incognitoBlocked = withContext(Dispatchers.IO) {
+            ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
+        }
+    }
     var appSearchQuery by remember { mutableStateOf("") }
     var blacklistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty().joinToString("\n")) }
     var whitelistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
@@ -218,7 +223,9 @@ internal fun DnsFilteringScreen(
     }
 
     LaunchedEffect(Unit) {
-        DnsFilterListWorker.schedule(context)
+        withContext(Dispatchers.IO) {
+            DnsFilterListWorker.schedule(context)
+        }
         val vpnNeeded = masterEnabled || strictNetFree || alwaysOn || blockHotspot
         if (vpnNeeded && VpnService.prepare(context) == null) startVpn()
     }
