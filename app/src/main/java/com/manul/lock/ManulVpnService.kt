@@ -16,6 +16,7 @@ import android.os.ParcelFileDescriptor
 import android.app.admin.DevicePolicyManager
 import android.os.UserManager
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -272,6 +273,10 @@ class ManulVpnService : VpnService() {
                         // Keep disk I/O off the service main thread, but establish the VPN only
                         // after the current blocklist snapshot is ready.
                         startFiltering(startId)
+                    } catch (cancelled: CancellationException) {
+                        // A newer start/reconfigure request owns the service now. Never let an
+                        // obsolete job tear down the replacement tunnel.
+                        throw cancelled
                     } catch (error: SecurityException) {
                         (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
                         stopFiltering()
