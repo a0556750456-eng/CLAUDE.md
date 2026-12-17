@@ -82,6 +82,7 @@ fun ParentalControlScreen(
     var selectedApp by remember { mutableStateOf<ParentalApp?>(null) }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf("") }
+    var actionSucceeded by remember { mutableStateOf(false) }
     var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
     var mediaPackages by remember {
         mutableStateOf(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet())
@@ -148,7 +149,10 @@ fun ParentalControlScreen(
             }
         }
         item {
-            if (actionError.isNotBlank()) Text(actionError, color = MaterialTheme.colorScheme.error)
+            if (actionError.isNotBlank()) Text(
+                actionError,
+                color = if (actionSucceeded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
             Text(
                 if (hebrew) {
                     "שירותים — הגדרות: ${if (settingsServiceEnabled) "פעיל" else "כבוי"} · WhatsApp: ${if (whatsappServiceEnabled) "פעיל" else "כבוי"} · מדיה: ${if (mediaServiceEnabled) "פעיל" else "כבוי"}"
@@ -210,6 +214,7 @@ fun ParentalControlScreen(
                     )
                     Button(
                         onClick = {
+                            actionSucceeded = false
                             try {
                                 val nextRules = enabledSettings.mapValues { (_, actions) ->
                                     actions - setOf("uninstall", "clear_data", "force_stop")
@@ -223,17 +228,23 @@ fun ParentalControlScreen(
                                     context, UserManager.DISALLOW_UNINSTALL_APPS, false,
                                 )
                                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-                                val stillBlocked = dpm.isDeviceOwnerApp(context.packageName) &&
+                                val restrictions = if (dpm.isDeviceOwnerApp(context.packageName)) {
                                     dpm.getUserRestrictions(manulAdminComponent(context))
-                                        .getBoolean(UserManager.DISALLOW_UNINSTALL_APPS, false)
+                                } else null
+                                val stillBlocked = restrictions?.let {
+                                    it.getBoolean(UserManager.DISALLOW_UNINSTALL_APPS, false) ||
+                                        it.getBoolean(UserManager.DISALLOW_APPS_CONTROL, false)
+                                } == true
+                                actionSucceeded = !stillBlocked
                                 actionError = if (stillBlocked) {
-                                    if (hebrew) "החסימה עדיין פעילה ממקור ניהול אחר. מנעול לא הסיר אותה." else
-                                        "The uninstall restriction remains active from another management source. Manul did not remove it."
+                                    if (hebrew) "עדיין קיימת הגבלה על הסרה או ניהול אפליקציות ממקור אחר. מנעול לא הסיר אותה." else
+                                        "An uninstall or app-control restriction remains from another management source. Manul did not remove it."
                                 } else {
                                     if (hebrew) "חסימות ההסרה וניקוי הנתונים של מנעול כובו." else
                                         "Manul's uninstall and clear-data blocks were turned off."
                                 }
                             } catch (failure: Exception) {
+                                actionSucceeded = false
                                 actionError = failure.localizedMessage ?: if (hebrew) "לא ניתן לשחזר את אפשרויות הניהול." else
                                     "Could not restore app-management actions."
                             }
