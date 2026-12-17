@@ -135,6 +135,17 @@ internal object ManulHomeLauncher {
         check(context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(BOOT_ACTIVE, active).commit()) { "Could not save boot Home state." }
         applyHomeState(context, active)
+        val scheduledHomeMode = preferences.getString(SCHEDULED_HOME_MODE, null)
+        val consoleProfileActive = if (scheduledHomeMode != null) {
+            scheduledHomeMode == "CONSOLE"
+        } else {
+            preferences.getBoolean(CONSOLE_ENABLED, false)
+        }
+        if (active && consoleProfileActive) {
+            GlobalLandscapePolicy.apply(context, preferences)
+        } else {
+            GlobalLandscapePolicy.restore(context, preferences)
+        }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
             val admin = manulAdminComponent(context)
