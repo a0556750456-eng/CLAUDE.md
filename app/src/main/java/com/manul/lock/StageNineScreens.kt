@@ -706,7 +706,6 @@ internal fun StageNineScreen(
                 "multi_home" -> {
                     val exitKiosk = {
                         try {
-                            activity?.stopLockTask()
                             ManulHomeLauncher.setMode(
                                 context,
                                 preferences,
@@ -728,7 +727,7 @@ internal fun StageNineScreen(
                             onClick = exitKiosk,
                             modifier = Modifier.controllerActivation(exitKiosk).stageNineFocusRing().focusable(),
                         ) {
-                            Text(if (hebrew) "יציאה ממצב קיוסק" else "Exit kiosk mode")
+                            Text(if (hebrew) "יציאה מהלאונצ'ר המינימלי" else "Exit minimal launcher")
                         }
                         Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
