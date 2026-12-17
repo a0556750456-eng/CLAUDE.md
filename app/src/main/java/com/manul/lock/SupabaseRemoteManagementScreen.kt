@@ -483,6 +483,8 @@ internal fun SupabaseRemoteManagementScreen(
                             isDisabled = devicePolicyManager.isPackageSuspended(adminComponent, packageName),
                         )
                     }
+                    command.put("app_state_reported", true)
+                    SupabaseLocalCommandQueue.update(preferences, command)
                 }
                 if (source == "remote_command") repository.acknowledgeCommand(commandId, "ACK")
                 if (source == "unlock_request") {
