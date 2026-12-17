@@ -18,10 +18,12 @@ import com.manul.lock.launcher.ManulHomeActivity
 internal fun planManulLockTaskEnable(
     currentPackages: Set<String>,
     previouslyOwnedPackages: Set<String>,
-    originalPackages: Set<String>,
     requiredPackages: Set<String>,
 ): Pair<Set<String>, Set<String>> {
-    val ownedPackages = requiredPackages - originalPackages
+    // Keep ownership only for entries Manul already added and still needs. A required
+    // package that already exists in Android's list is not claimed as Manul-owned.
+    val ownedPackages = previouslyOwnedPackages.intersect(requiredPackages) +
+        (requiredPackages - currentPackages)
     val desiredPackages = (currentPackages - previouslyOwnedPackages) + requiredPackages
     return desiredPackages to ownedPackages
 }
@@ -42,7 +44,6 @@ internal object ManulHomeLauncher {
     const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
-    private const val LOCK_TASK_ORIGINAL_PACKAGES = "stage9_lock_task_original_packages"
     private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
 
     @Synchronized
@@ -182,8 +183,6 @@ internal object ManulHomeLauncher {
         val singleKioskActive = homeActive && isSingleMode(preferences)
 
         if (singleKioskActive) {
-            val originalPackages = preferences.getStringSet(LOCK_TASK_ORIGINAL_PACKAGES, null)
-                ?.toSet() ?: currentPackages
             val targetPackage = preferences.getString(SINGLE_KIOSK_TARGET, null).orEmpty()
             val requiredPackages = buildSet {
                 add(context.packageName)
@@ -192,11 +191,9 @@ internal object ManulHomeLauncher {
             val (desiredPackages, ownedPackages) = planManulLockTaskEnable(
                 currentPackages = currentPackages,
                 previouslyOwnedPackages = previouslyOwned,
-                originalPackages = originalPackages,
                 requiredPackages = requiredPackages,
             )
             check(preferences.edit()
-                .putStringSet(LOCK_TASK_ORIGINAL_PACKAGES, originalPackages)
                 .putStringSet(LOCK_TASK_OWNED_PACKAGES, ownedPackages)
                 .commit()) { "Could not persist Manul Lock Task ownership before applying policy." }
 
@@ -214,11 +211,8 @@ internal object ManulHomeLauncher {
             check(dpm.getLockTaskPackages(admin).toSet() == desiredPackages) {
                 "Android did not restore the Lock Task package list."
             }
-            if (preferences.contains(LOCK_TASK_ORIGINAL_PACKAGES) ||
-                preferences.contains(LOCK_TASK_OWNED_PACKAGES)
-            ) {
+            if (preferences.contains(LOCK_TASK_OWNED_PACKAGES)) {
                 check(preferences.edit()
-                    .remove(LOCK_TASK_ORIGINAL_PACKAGES)
                     .remove(LOCK_TASK_OWNED_PACKAGES)
                     .commit()) { "Could not clear Manul Lock Task ownership state." }
             }
