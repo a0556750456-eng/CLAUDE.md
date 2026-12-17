@@ -1,6 +1,7 @@
 package com.manul.lock
 
 import android.accounts.AccountManager
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -2757,12 +2758,12 @@ private fun PreferencesScreen(
                             val activeAdmin = activeManulAdminComponent(context)
                             if (activeAdmin == null) {
                                 adminStateRevision++
-                                app.recordLog("INFO", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
+                                android.util.Log.i("ManulAdmin", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
                             } else {
                                 try {
                                     devicePolicyManager.removeActiveAdmin(activeAdmin)
                                 } catch (error: SecurityException) {
-                                    app.recordLog("ERROR", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}")
+                                    android.util.Log.e("ManulAdmin", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}", error)
                                 } finally {
                                     adminStateRevision++
                                 }
