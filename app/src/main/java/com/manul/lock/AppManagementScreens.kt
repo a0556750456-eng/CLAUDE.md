@@ -75,7 +75,7 @@ private data class ManagedApp(
     val disabled: Boolean,
 )
 
-private enum class AppFilter { LAUNCHER, USER, SYSTEM, BLOCKED, DISABLED, ALL, PROTECTED }
+private enum class AppFilter { LAUNCHER, USER, SYSTEM, BLOCKED, DISABLED, ALL, PROTECTED, HIDDEN }
 
 @Composable
 internal fun UninstallProtectionScreen(
@@ -283,15 +283,17 @@ fun AppCatalogScreen(
 
     val filteredApps = apps.filter { app ->
         val matchesFilter = when (filter) {
-            AppFilter.LAUNCHER -> app.launcher
-            AppFilter.ALL -> true
-            AppFilter.USER -> app.userInstalled
-            AppFilter.SYSTEM -> app.system
-            AppFilter.BLOCKED -> app.uninstallBlocked == true
-            AppFilter.DISABLED -> app.disabled || app.suspended == true
+            // Hidden apps stay out of ordinary views and remain recoverable in Hidden.
+            AppFilter.LAUNCHER -> app.launcher && !app.hidden
+            AppFilter.ALL -> !app.hidden
+            AppFilter.USER -> app.userInstalled && !app.hidden
+            AppFilter.SYSTEM -> app.system && !app.hidden
+            AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
+            AppFilter.DISABLED -> (app.disabled || app.suspended == true) && !app.hidden
             AppFilter.PROTECTED ->
                 app.suspended == true || app.uninstallBlocked == true || app.hidden ||
                     app.packageName in parentalProtectedPackages
+            AppFilter.HIDDEN -> app.hidden
         }
         matchesFilter && (
             app.label.contains(query, ignoreCase = true) ||
@@ -449,6 +451,7 @@ fun AppCatalogScreen(
                                         AppFilter.BLOCKED -> if (hebrew) "חסומות להסרה" else "Blocked"
                                         AppFilter.DISABLED -> if (hebrew) "מושבתות" else "Disabled"
                                         AppFilter.PROTECTED -> if (hebrew) "מוגנות" else "Protected"
+                                        AppFilter.HIDDEN -> if (hebrew) "מוסתרות" else "Hidden"
                                     },
                                 )
                             },
@@ -508,7 +511,7 @@ fun AppCatalogScreen(
                                     }
                                 }
                             },
-                        ) { Text(if (hebrew) "הסתרה" else "Hide") }
+                        ) { Text(if (app.hidden) { if (hebrew) "הצגה" else "Unhide" } else { if (hebrew) "הסתרה" else "Hide" }) }
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
