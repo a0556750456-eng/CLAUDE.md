@@ -475,6 +475,7 @@ private fun ManulApp(
                 openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
+                devicePolicyManager.isDeviceOwnerApp(context.packageName) -> "home"
                 else -> "wizard"
             },
         )
@@ -1246,15 +1247,12 @@ private fun ManulApp(
             screen == "manul_browser" -> screen = "category"
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "device_health" -> screen = "preferences"
+            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
-            screen == "wizard" -> {
-                preferences.edit().putBoolean("onboarding_done", true).apply()
-                screen = "home"
-            }
+            screen == "wizard" -> screen = "home"
             else -> screen = "home"
         }
     }
@@ -1412,6 +1410,7 @@ private fun ManulApp(
                             refreshSetupChecks()
                         }
                     },
+                    onSkip = { screen = "home" },
                     onFinish = {
                         preferences.edit().putBoolean("onboarding_done", true).apply()
                         screen = "home"
@@ -1428,6 +1427,7 @@ private fun ManulApp(
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
                     onDeviceHealth = { screen = "device_health" },
+                    onInstallationManagement = { screen = "installation_management" },
                     onControlsOnRight = {
                         controlsOnRight = it
                         preferences.edit().putBoolean("controls_on_right", it).apply()
@@ -1450,6 +1450,19 @@ private fun ManulApp(
                         applySelfProtection()
                     },
                     onBack = { screen = "home" },
+                )
+
+                "installation_management" -> InstallationManagementScreen(
+                    hebrew = hebrew,
+                    selfProtectionEnabled = protectionConsent,
+                    protectionError = protectionError,
+                    onSelfProtectionChange = { enabled ->
+                        protectionConsent = enabled
+                        preferences.edit().putBoolean("self_protection_consent", enabled).apply()
+                        applySelfProtection()
+                    },
+                    onOpenWizard = { screen = "wizard" },
+                    onBack = { screen = "preferences" },
                 )
 
                 "device_health" -> DeviceHealthScreen(
@@ -2735,6 +2748,7 @@ private fun PreferencesScreen(
     protectionConsent: Boolean,
     protectionError: String?,
     onDeviceHealth: () -> Unit,
+    onInstallationManagement: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
@@ -2783,6 +2797,23 @@ private fun PreferencesScreen(
     }
     PageShell(strings.preferences, strings.back, onBack) {
         PasswordSettings(passwordManager, preferences, hebrew)
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    if (hebrew) "ניהול התקנה, הרשאות והגנת מנעול" else "Installation, permissions & Manul protection",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) "בדיקת הרשאות מערכת, ניהול הגנת הסרה ופתיחת אשף התקנה." else "Review system permissions, manage uninstall protection and open the setup wizard.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -3828,6 +3859,7 @@ private fun OnboardingScreen(
     onRefreshAccounts: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
     onSetDeviceOwner: () -> Unit,
+    onSkip: () -> Unit,
     onFinish: () -> Unit,
 ) {
     var adbCommandCopied by remember { mutableStateOf(false) }
@@ -4008,13 +4040,13 @@ private fun OnboardingScreen(
         ManulButton(
             strings.setDeviceOwner,
             enabled = !adbBusy && adbConnected && owner.not() && accountPermissionGranted &&
-                accountCount == 0 && accountsVerified && protectionConsent,
+                accountCount == 0 && accountsVerified,
             onClick = onSetDeviceOwner,
         )
         Text(strings.ownerConsentHint, style = MaterialTheme.typography.bodySmall)
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ManulButton(strings.skip, onClick = onFinish, modifier = Modifier.weight(1f))
+            ManulButton(strings.skip, onClick = onSkip, modifier = Modifier.weight(1f))
             ManulButton(strings.finish, onClick = onFinish, modifier = Modifier.weight(1f))
         }
     }
