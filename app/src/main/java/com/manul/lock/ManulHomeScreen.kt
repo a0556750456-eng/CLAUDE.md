@@ -485,7 +485,7 @@ private fun ConsoleHome(
     }
     val pinnedApps = allApps.filter { it.packageName in pinned }
     LaunchedEffect(pinnedApps, selectedPackage) {
-        if (selectedPackage != null && pinnedApps.none { it.packageName == selectedPackage }) {
+        if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
             val fallbackPackage = pinnedApps.firstOrNull()?.packageName
             selectedPackage = fallbackPackage
             preferences.edit().putString("stage9_console_selected_package", fallbackPackage).apply()
@@ -508,6 +508,7 @@ private fun ConsoleHome(
                     android.view.KeyEvent.KEYCODE_DPAD_CENTER,
                     android.view.KeyEvent.KEYCODE_ENTER -> {
                         (apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull())?.let {
+                            selectConsoleApp(it.packageName)
                             launchApp(context, it.packageName, androidTv, strings)
                         }
                         true
