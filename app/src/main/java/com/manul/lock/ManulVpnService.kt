@@ -18,9 +18,11 @@ import android.os.UserManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -238,6 +240,9 @@ class ManulVpnService : VpnService() {
     private val networkLock = Any()
     private val dnsByNetwork = mutableMapOf<Network, List<InetAddress>>()
     @Volatile private var activeBlocklists: Map<String, Set<String>> = emptyMap()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val blocklistRevision = AtomicLong()
+    private var startJob: Job? = null
     private var blocklistPreferences: android.content.SharedPreferences? = null
     private var blocklistPreferencesListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     @Volatile private var session: TunnelSession? = null
@@ -249,6 +254,8 @@ class ManulVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            startJob?.cancel()
+            startJob = null
             stopFiltering()
             stopSelf(startId)
             return START_NOT_STICKY
@@ -258,7 +265,27 @@ class ManulVpnService : VpnService() {
             val shouldReconfigure = intent?.action == ACTION_RECONFIGURE
             val alreadyRunning = session?.active?.get() == true
             if (shouldReconfigure || !alreadyRunning) {
-                startFiltering(startId)
+                startJob?.cancel()
+                startJob = serviceScope.launch {
+                    try {
+                        reloadBlocklists((application as ManulApplication).securePreferences)
+                        // Keep disk I/O off the service main thread, but establish the VPN only
+                        // after the current blocklist snapshot is ready.
+                        startFiltering(startId)
+                    } catch (error: SecurityException) {
+                        (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
+                        stopFiltering()
+                        stopSelf(startId)
+                    } catch (error: IllegalStateException) {
+                        (application as ManulApplication).recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
+                        stopFiltering()
+                        stopSelf(startId)
+                    } catch (error: Exception) {
+                        (application as ManulApplication).recordLog("ERROR", "טעינת רשימות DNS או הפעלת VPN נכשלה: ${error.message}")
+                        stopFiltering()
+                        stopSelf(startId)
+                    }
+                }
             }
         } catch (error: SecurityException) {
             (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
@@ -276,12 +303,21 @@ class ManulVpnService : VpnService() {
         super.onCreate()
         val preferences = (application as ManulApplication).securePreferences
         blocklistPreferences = preferences
-        activeBlocklists = DnsBlocklistStore.loadEnabled(this, preferences)
         blocklistPreferencesListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { shared, key ->
             if (key == null || key.startsWith("dns_filter_category_") || key.startsWith("dns_filter_list_")) {
-                activeBlocklists = DnsBlocklistStore.loadEnabled(this, shared)
+                serviceScope.launch { reloadBlocklists(shared) }
             }
         }.also(preferences::registerOnSharedPreferenceChangeListener)
+    }
+
+    private suspend fun reloadBlocklists(preferences: android.content.SharedPreferences) {
+        val revision = blocklistRevision.incrementAndGet()
+        val loaded = withContext(Dispatchers.IO) {
+            DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences)
+        }
+        if (blocklistRevision.get() == revision) {
+            activeBlocklists = loaded
+        }
     }
 
     override fun onDestroy() {
@@ -291,6 +327,9 @@ class ManulVpnService : VpnService() {
         blocklistPreferencesListener = null
         blocklistPreferences = null
         activeBlocklists = emptyMap()
+        startJob?.cancel()
+        startJob = null
+        serviceScope.cancel()
         stopFiltering()
         super.onDestroy()
     }
