@@ -13,10 +13,12 @@ import org.json.JSONObject
  */
 internal class RemoteSettingsMirrorSession(
     val deviceId: String,
-    val baseStateVersion: Long,
+    baseStateVersion: Long,
     snapshot: JSONObject,
 ) {
     private val reportedSnapshot = JSONObject(snapshot.toString())
+    var baseStateVersion: Long = baseStateVersion
+        private set
     private val draft = linkedMapOf<String, DraftChange>()
 
     val pendingCount: Int
@@ -104,6 +106,7 @@ internal class RemoteSettingsMirrorSession(
     /** Call only after the device reports its newly acknowledged snapshot. */
     fun acknowledge(newSnapshot: JSONObject) {
         draft.clear()
+        baseStateVersion = newSnapshot.optLong("state_version", baseStateVersion)
         reportedSnapshot.keys().asSequence().toList().forEach(reportedSnapshot::remove)
         newSnapshot.keys().forEach { key ->
             reportedSnapshot.put(key, newSnapshot.opt(key))
