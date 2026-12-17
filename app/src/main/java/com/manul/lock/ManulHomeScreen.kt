@@ -587,7 +587,7 @@ private fun ConsoleHome(
             onBluetooth = { onRadio("bluetooth") },
             consoleMode = true,
             onSettings = onSettings,
-            onExit = onOpenSettings,
+            onExit = onSettings,
         )
         if (drawer) {
             OutlinedTextField(
