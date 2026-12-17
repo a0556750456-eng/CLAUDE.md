@@ -56,6 +56,7 @@ internal object StageTenAutomation {
     const val PREF_CANDLE_MINUTES = "stage10_candle_minutes"
     const val PREF_HAVDALAH = "stage10_havdalah"
     const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
+    const val PREF_ACTIVE_QUICK_CONTROLS = "stage10_active_quick_controls"
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
 
     suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
@@ -64,6 +65,12 @@ internal object StageTenAutomation {
         val preferences = app.securePreferences
         val schedules = app.database.weeklyScheduleDao().getAll().map { it.toWeeklyScheduleRule() }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
+        val activeControls = schedule.quickControls
+        if (preferences.getStringSet(PREF_ACTIVE_QUICK_CONTROLS, emptySet()).orEmpty() != activeControls) {
+            check(preferences.edit().putStringSet(PREF_ACTIVE_QUICK_CONTROLS, activeControls).commit()) {
+                "Could not save active scheduled launcher controls."
+            }
+        }
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val activeZoneIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
         val activeZones = zones.filter { it.id in activeZoneIds }
