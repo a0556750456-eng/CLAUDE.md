@@ -291,9 +291,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             return@Button
                         }
                         require(days.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
+                        require(ranges.all { it.first.isNotBlank() && it.second.isNotBlank() }) {
+                            if (hebrew) "יש למלא שעת התחלה ושעת סיום בכל טווח." else "Enter both a start and end time for every range."
+                        }
                         val parsed = ranges.mapIndexed { i, range ->
-                            WeeklyTimeRange(LocalTime.parse(range.first), LocalTime.parse(range.second))
-                            WeeklyScheduleRangeEntity(0, i, LocalTime.parse(range.first).toSecondOfDay() / 60, LocalTime.parse(range.second).toSecondOfDay() / 60)
+                            val start = LocalTime.parse(range.first)
+                            val end = LocalTime.parse(range.second)
+                            WeeklyTimeRange(start, end)
+                            WeeklyScheduleRangeEntity(0, i, start.toSecondOfDay() / 60, end.toSecondOfDay() / 60)
                         }
                         scope.launch {
                             try {
