@@ -2660,7 +2660,7 @@ private fun PreferencesScreen(
             preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
                 .mapNotNull { entry ->
                     val separator = entry.indexOf('|')
-                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator)
+                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
                 }.toMap()
         )
     }
@@ -2830,7 +2830,7 @@ private fun PreferencesScreen(
                                 listOf(
                                     "all" to if (hebrew) "הכול" else "All",
                                     "games" to if (hebrew) "משחקים" else "Games",
-                                    "media" to if (hebrew) "מדיה" else "Media",
+                                    "tools" to if (hebrew) "כלים" else "Tools",
                                 ).forEach { (value, label) ->
                                     Button(
                                         onClick = {
