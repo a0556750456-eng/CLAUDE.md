@@ -549,27 +549,62 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
-            Text(if (hebrew) "בקשות הצטרפות של מנהלים" else "Administrator pairing requests", style = MaterialTheme.typography.titleMedium)
-            if (pairingRequests.length() == 0) Text(if (hebrew) "אין בקשות ממתינות." else "No pending requests.")
+            Text(
+                if (hebrew) "בקשות הרשאה לניהול המכשיר" else "Requests for permission to manage this device",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                if (hebrew) "רק לאחר אישור מפורש כאן האדם יקבל הרשאת מנהל למכשיר."
+                else "A requester becomes an approved administrator only after you approve here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (pairingRequests.length() == 0) {
+                Text(if (hebrew) "אין בקשות הרשאה ממתינות." else "No pending permission requests.")
+            }
             for (index in 0 until pairingRequests.length()) {
                 val request = pairingRequests.optJSONObject(index) ?: continue
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(request.optString("admin_name"))
+                        Text(request.optString("admin_name"), style = MaterialTheme.typography.titleSmall)
                         Text(request.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                scope.launch {
-                                    try { repository.decidePairing(request.optString("id"), true); pairingRequests = repository.pairingRequests(deviceId); status = if (hebrew) "המנהל אושר." else "Administrator approved." }
-                                    catch (error: Exception) { reportError(error) }
-                                }
-                            }) { Text(if (hebrew) "אישור" else "Approve") }
-                            TextButton(onClick = {
-                                scope.launch {
-                                    try { repository.decidePairing(request.optString("id"), false); pairingRequests = repository.pairingRequests(deviceId) }
-                                    catch (error: Exception) { reportError(error) }
-                                }
-                            }) { Text(if (hebrew) "דחייה" else "Reject") }
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decidePairing(request.optString("id"), true)
+                                            pairingRequests = repository.pairingRequests(deviceId)
+                                            approvedAdmins = repository.approvedAdmins(deviceId)
+                                            status = if (hebrew) "הרשאת הניהול אושרה." else "Management permission approved."
+                                        } catch (error: Exception) {
+                                            reportError(error)
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (hebrew) "אישור הרשאת ניהול" else "Approve management access") }
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decidePairing(request.optString("id"), false)
+                                            pairingRequests = repository.pairingRequests(deviceId)
+                                            status = if (hebrew) "בקשת ההרשאה נדחתה." else "Permission request rejected."
+                                        } catch (error: Exception) {
+                                            reportError(error)
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) { Text(if (hebrew) "דחייה" else "Reject") }
                         }
                     }
                 }
