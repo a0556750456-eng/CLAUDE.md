@@ -1629,7 +1629,7 @@ private fun ManulApp(
                         favoriteStates = favoriteStates + (key to favorite)
                     },
                     onToggle = ::applyStageFiveGuard,
-                    onBack = { screen = "category" },
+                    onBack = { screen = categoryReturnScreen },
                 )
 
                 "app_center" -> AppCenterScreen(
