@@ -1208,7 +1208,7 @@ private fun ManulApp(
             screen == "manul_browser" -> screen = "category"
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "device_health" -> screen = "preferences"
+            screen == "device_health" -> screen = "initial_setup"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
