@@ -519,9 +519,6 @@ private fun ManulApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    var protectionConsent by remember {
-        mutableStateOf(true)
-    }
     var categoryProtectionError by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf(emptyList<SetupCheck>()) }
     var accountCount by remember { mutableStateOf<Int?>(null) }
@@ -1068,7 +1065,7 @@ private fun ManulApp(
         refreshSetupChecks()
     }
 
-    DisposableEffect(lifecycleOwner, protectionConsent, accountCount, hebrew) {
+    DisposableEffect(lifecycleOwner, accountCount, hebrew) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 adminComponent = manulAdminComponent(context)
@@ -1351,7 +1348,6 @@ private fun ManulApp(
                     accountCount = accountCount,
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
-                    protectionConsent = protectionConsent,
                     protectionError = protectionError,
                     adbStatus = adbStatus,
                     adbBusy = adbBusy,
@@ -1436,7 +1432,6 @@ private fun ManulApp(
                     checkboxMode = checkboxMode,
                     hebrew = hebrew,
                     controlsOnRight = controlsOnRight,
-                    protectionConsent = protectionConsent,
                     protectionError = protectionError,
                     onDeviceHealth = { screen = "device_health" },
                     onControlsOnRight = {
@@ -3726,8 +3721,6 @@ private fun OnboardingScreen(
     accountCount: Int?,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
-    protectionConsent: Boolean,
-    onProtectionConsent: (Boolean) -> Unit,
     protectionError: String?,
     adbStatus: String,
     adbBusy: Boolean,
@@ -3865,14 +3858,6 @@ private fun OnboardingScreen(
             }
         }
 
-        ToggleRow(
-            strings.selfProtectionConsent,
-            strings.selfProtectionDescription,
-            protectionConsent,
-            checkboxMode,
-            controlsOnRight,
-            onProtectionConsent,
-        )
         if (protectionError != null) {
             Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
@@ -3916,7 +3901,7 @@ private fun OnboardingScreen(
         ManulButton(
             strings.setDeviceOwner,
             enabled = !adbBusy && adbConnected && owner.not() && accountPermissionGranted &&
-                accountCount == 0 && accountsVerified && protectionConsent,
+                accountCount == 0 && accountsVerified,
             onClick = onSetDeviceOwner,
         )
         Text(strings.ownerConsentHint, style = MaterialTheme.typography.bodySmall)
