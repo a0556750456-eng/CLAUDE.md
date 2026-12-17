@@ -289,46 +289,29 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(page, consoleEnabled, activity) {
+    val globalLandscapeRequested = preferences.getBoolean(GLOBAL_LANDSCAPE, false)
+    DisposableEffect(page, consoleEnabled, activity, globalLandscapeRequested) {
         val previousOrientation = activity?.requestedOrientation
-        val globalLandscapeRequested = preferences.getBoolean(GLOBAL_LANDSCAPE, false)
         var globalLandscapeApplied = false
-        if (page != "console" && preferences.contains("stage9_original_auto_rotate")) {
-            restoreGlobalLandscape(context, preferences, strings)
-        }
         if (page == "console" && consoleEnabled && activity != null) {
             activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            if (globalLandscapeRequested && Settings.System.canWrite(context)) {
-                val oldAutoRotate = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
-                val oldRotation = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, android.view.Surface.ROTATION_0)
-                preferences.edit()
-                    .putInt("stage9_original_auto_rotate", oldAutoRotate)
-                    .putInt("stage9_original_user_rotation", oldRotation)
-                    .apply()
-                try {
-                    val autoRotateSaved = Settings.System.putInt(
-                        context.contentResolver,
-                        Settings.System.ACCELEROMETER_ROTATION,
-                        0,
-                    )
-                    val rotationSaved = Settings.System.putInt(
-                        context.contentResolver,
-                        Settings.System.USER_ROTATION,
-                        android.view.Surface.ROTATION_90,
-                    )
-                    check(autoRotateSaved && rotationSaved) { strings.rotationNotApplied }
-                    globalLandscapeApplied = true
-                } catch (security: SecurityException) {
-                    restoreGlobalLandscape(context, preferences, strings)
-                    android.widget.Toast.makeText(context, security.localizedMessage ?: strings.ownerRequired, android.widget.Toast.LENGTH_LONG).show()
-                } catch (failure: IllegalStateException) {
-                    restoreGlobalLandscape(context, preferences, strings)
-                    android.widget.Toast.makeText(context, failure.localizedMessage ?: strings.rotationNotApplied, android.widget.Toast.LENGTH_LONG).show()
+            if (globalLandscapeRequested) {
+                globalLandscapeApplied = GlobalLandscapePolicy.apply(context, preferences)
+                if (!globalLandscapeApplied) {
+                    android.widget.Toast.makeText(
+                        context,
+                        strings.rotationNotApplied,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
+        } else {
+            GlobalLandscapePolicy.restore(context, preferences)
         }
         onDispose {
-            if (globalLandscapeApplied) restoreGlobalLandscape(context, preferences, strings)
+            if (globalLandscapeApplied) {
+                GlobalLandscapePolicy.restore(context, preferences)
+            }
             if (activity != null && previousOrientation != null) {
                 activity.requestedOrientation = previousOrientation
             }
