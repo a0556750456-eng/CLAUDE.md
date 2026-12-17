@@ -107,4 +107,39 @@ class PolicyOwnershipRulesTest {
         assertEquals(setOf("bluetooth"), stillOwned.keep)
     }
 
+    @Test
+    fun manualAndRemoteSuspensionRemainIndependentWhenEitherSourceIsReleased() {
+        val bothSources = resolvePolicyOwnership(
+            sources = listOf(setOf("app"), setOf("app")),
+            owned = setOf("app"),
+            alreadySuspended = setOf("app"),
+        )
+        assertEquals(setOf("app"), bothSources.desired)
+        assertEquals(emptySet<String>(), bothSources.release)
+
+        val remoteReleased = resolvePolicyOwnership(
+            sources = listOf(setOf("app"), emptySet()),
+            owned = setOf("app"),
+            alreadySuspended = setOf("app"),
+        )
+        assertEquals(setOf("app"), remoteReleased.desired)
+        assertEquals(emptySet<String>(), remoteReleased.release)
+
+        val manualReleased = resolvePolicyOwnership(
+            sources = listOf(emptySet(), setOf("app")),
+            owned = setOf("app"),
+            alreadySuspended = setOf("app"),
+        )
+        assertEquals(setOf("app"), manualReleased.desired)
+        assertEquals(emptySet<String>(), manualReleased.release)
+
+        val bothReleased = resolvePolicyOwnership(
+            sources = listOf(emptySet(), emptySet()),
+            owned = setOf("app"),
+            alreadySuspended = setOf("app"),
+        )
+        assertEquals(emptySet<String>(), bothReleased.desired)
+        assertEquals(setOf("app"), bothReleased.release)
+    }
+
 }
