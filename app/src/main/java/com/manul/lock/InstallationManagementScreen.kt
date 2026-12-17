@@ -125,8 +125,8 @@ internal fun InstallationManagementScreen(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    if (hebrew) "כל ההגנות כבויות כברירת מחדל. חסימת הסרה היא ההגנה היחידה שמופעלת בפועל כאן, ורק לאחר אישור מפורש וכאשר מנעול היא בעלת המכשיר. שאר המתגים שומרים העדפת ניטור בלבד ואינם חוסמים מסכי מערכת." else
-                        "All protections start off. Uninstall blocking is the only enforcement offered here, and requires explicit consent while Manul is Device Owner. Other switches save monitoring preferences only and do not block system settings.",
+                    if (hebrew) "כל ההגנות כבויות כברירת מחדל. חסימת הסרה היא ההגנה היחידה שמופעלת בפועל כאן, ורק לאחר אישור מפורש וכאשר מנעול היא בעלת המכשיר. שאר המתגים שומרים העדפה לניטור עתידי; כרגע הם אינם מנטרים בפועל ואינם חוסמים מסכי מערכת." else
+                        "All protections start off. Uninstall blocking is the only enforcement offered here, and requires explicit consent while Manul is Device Owner. Other switches save preferences for possible future monitoring; they do not currently monitor activity or block system settings.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
@@ -197,20 +197,20 @@ internal fun InstallationManagementScreen(
                     Text(protectionError, color = MaterialTheme.colorScheme.error)
                 }
                 Text(
-                    if (hebrew) "המתגים הבאים הם ניטור/העדפה בלבד. הם אינם מונעים Force Stop, ניקוי נתונים, כיבוי נגישות או ביטול מנהל מכשיר, כדי להשאיר למשתמש דרך בטוחה לחזור להגדרות Android." else
-                        "The following are monitoring preferences only. They do not prevent Force Stop, data clearing, disabling Accessibility, or changing device-admin settings, so the user retains a safe route to Android settings.",
+                    if (hebrew) "המתגים הבאים שומרים העדפות בלבד. כרגע אין ניטור פעיל, והם אינם מונעים Force Stop, ניקוי נתונים, כיבוי נגישות או ביטול מנהל מכשיר." else
+                        "The following switches only save preferences; no monitoring is currently active. They do not prevent Force Stop, data clearing, disabling Accessibility, or changing device-admin settings.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MonitorSwitchRow(if (hebrew) "ניטור עצירה בכוח" else "Monitor Force Stop", monitorForceStop) {
+                MonitorSwitchRow(if (hebrew) "העדפת ניטור עצירה בכוח" else "Force Stop monitoring preference", monitorForceStop) {
                     monitorForceStop = it; saveMonitor(SELF_GUARD_MONITOR_FORCE_STOP, it)
                 }
-                MonitorSwitchRow(if (hebrew) "ניטור ניקוי נתונים" else "Monitor clear data", monitorClearData) {
+                MonitorSwitchRow(if (hebrew) "העדפת ניטור ניקוי נתונים" else "Clear-data monitoring preference", monitorClearData) {
                     monitorClearData = it; saveMonitor(SELF_GUARD_MONITOR_CLEAR_DATA, it)
                 }
-                MonitorSwitchRow(if (hebrew) "ניטור שירות נגישות" else "Monitor Accessibility service", monitorAccessibility) {
+                MonitorSwitchRow(if (hebrew) "העדפת ניטור שירות נגישות" else "Accessibility monitoring preference", monitorAccessibility) {
                     monitorAccessibility = it; saveMonitor(SELF_GUARD_MONITOR_ACCESSIBILITY, it)
                 }
-                MonitorSwitchRow(if (hebrew) "ניטור הרשאת מנהל מכשיר" else "Monitor device-admin status", monitorDeviceAdmin) {
+                MonitorSwitchRow(if (hebrew) "העדפת ניטור הרשאת מנהל מכשיר" else "Device-admin monitoring preference", monitorDeviceAdmin) {
                     monitorDeviceAdmin = it; saveMonitor(SELF_GUARD_MONITOR_DEVICE_ADMIN, it)
                 }
             }
