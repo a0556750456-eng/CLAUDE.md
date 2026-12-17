@@ -13,7 +13,6 @@ class LockTaskPolicyOwnershipTest {
         val (desired, owned) = planManulLockTaskEnable(
             currentPackages = current,
             previouslyOwnedPackages = emptySet(),
-            originalPackages = original,
             requiredPackages = required,
         )
 
@@ -42,7 +41,6 @@ class LockTaskPolicyOwnershipTest {
     fun changingTargetRemovesPreviousManulEntriesButPreservesExternalEntries() {
         val current = setOf("system.admin", "com.manul.lock", "com.old.target", "external.addition")
         val previouslyOwned = setOf("com.manul.lock", "com.old.target")
-        val original = setOf("system.admin")
         val required = setOf("com.manul.lock", "com.new.target")
 
         val (desired, owned) = planManulLockTaskEnable(
