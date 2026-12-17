@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+private const val SELF_GUARD_MASTER = "self_guard_master_enabled"
 private const val SELF_GUARD_MONITOR_FORCE_STOP = "self_guard_monitor_force_stop"
 private const val SELF_GUARD_MONITOR_CLEAR_DATA = "self_guard_monitor_clear_data"
 private const val SELF_GUARD_MONITOR_ACCESSIBILITY = "self_guard_monitor_accessibility"
@@ -65,6 +66,7 @@ internal fun InstallationManagementScreen(
     val admin = manulAdminComponent(context)
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableStateOf(0) }
+    var masterEnabled by remember { mutableStateOf(preferences.getBoolean(SELF_GUARD_MASTER, false)) }
     var monitorForceStop by remember { mutableStateOf(preferences.getBoolean(SELF_GUARD_MONITOR_FORCE_STOP, false)) }
     var monitorClearData by remember { mutableStateOf(preferences.getBoolean(SELF_GUARD_MONITOR_CLEAR_DATA, false)) }
     var monitorAccessibility by remember { mutableStateOf(preferences.getBoolean(SELF_GUARD_MONITOR_ACCESSIBILITY, false)) }
@@ -132,7 +134,40 @@ internal fun InstallationManagementScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (hebrew) "מנע הסרת התקנה של מנעול" else "Block Manul uninstall")
+                        Text(if (hebrew) "הפעל הגנה מלאה על מנעול" else "Enable full Manul protection")
+                        Text(
+                            if (hebrew) "מתג ראשי — מפעיל או מכבה את כל תתי-ההגנות יחד." else "Master switch — enables or disables all sub-protections together.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = masterEnabled,
+                        enabled = owner,
+                        onCheckedChange = { enabled ->
+                            masterEnabled = enabled
+                            preferences.edit().putBoolean(SELF_GUARD_MASTER, enabled).apply()
+                            monitorForceStop = enabled
+                            monitorClearData = enabled
+                            monitorAccessibility = enabled
+                            monitorDeviceAdmin = enabled
+                            preferences.edit()
+                                .putBoolean(SELF_GUARD_MONITOR_FORCE_STOP, enabled)
+                                .putBoolean(SELF_GUARD_MONITOR_CLEAR_DATA, enabled)
+                                .putBoolean(SELF_GUARD_MONITOR_ACCESSIBILITY, enabled)
+                                .putBoolean(SELF_GUARD_MONITOR_DEVICE_ADMIN, enabled)
+                                .apply()
+                            onSelfProtectionChange(enabled)
+                        },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (hebrew) "מניעת הסרת התקנה" else "Prevent uninstall")
                         Text(
                             if (uninstallBlocked) {
                                 if (hebrew) "חסימת הסרה פעילה" else "Uninstall block is active"
@@ -148,7 +183,13 @@ internal fun InstallationManagementScreen(
                     Switch(
                         checked = selfProtectionEnabled,
                         enabled = owner,
-                        onCheckedChange = onSelfProtectionChange,
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                masterEnabled = false
+                                preferences.edit().putBoolean(SELF_GUARD_MASTER, false).apply()
+                            }
+                            onSelfProtectionChange(enabled)
+                        },
                     )
                 }
                 if (protectionError != null) {
