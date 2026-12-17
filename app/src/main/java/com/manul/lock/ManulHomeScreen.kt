@@ -483,6 +483,14 @@ private fun ConsoleHome(
             } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
+    val pinnedApps = allApps.filter { it.packageName in pinned }
+    LaunchedEffect(pinnedApps, selectedPackage) {
+        if (selectedPackage != null && pinnedApps.none { it.packageName == selectedPackage }) {
+            val fallbackPackage = pinnedApps.firstOrNull()?.packageName
+            selectedPackage = fallbackPackage
+            preferences.edit().putString("stage9_console_selected_package", fallbackPackage).apply()
+        }
+    }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
     Column(
@@ -559,14 +567,18 @@ private fun ConsoleHome(
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(apps, key = { it.packageName }) { app ->
+                        val isSelected = app.packageName == selected?.packageName
                         Card(
                             Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
                                 .clickable { selectConsoleApp(app.packageName) }
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                            colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
+                            border = BorderStroke(if (isSelected) 2.dp else 1.dp,
+                                if (isSelected) Color(0xFF22D3EE) else Color(0xFF1E293B)),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) Color(0xFF183344) else ManulPalette.surface
+                            ),
                         ) {
                             Column(
                                 Modifier.fillMaxSize().padding(8.dp),
