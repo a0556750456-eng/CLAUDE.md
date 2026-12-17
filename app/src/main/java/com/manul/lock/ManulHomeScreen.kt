@@ -551,17 +551,65 @@ private fun ConsoleHome(
         } else {
             Card(
                 Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
+                shape = RoundedCornerShape(26.dp),
+                border = BorderStroke(1.dp, Color(0xFF334155)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF101B2B)),
             ) {
-                Row(Modifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 64.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                        Text(selected.label, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Button(onClick = { launchApp(context, selected.packageName, androidTv, strings) },
-                            modifier = Modifier.stageNineFocusRing()) {
-                            Text(if (hebrew) "הפעל" else "Launch")
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF193B55), Color(0xFF111827), Color(0xFF17152D))
+                        )
+                    )
+                ) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).size(220.dp)
+                            .background(Color(0x2222D3EE), RoundedCornerShape(110.dp))
+                    )
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        Box(
+                            Modifier.size(if (large) 116.dp else 92.dp)
+                                .background(Color(0x553B82F6), RoundedCornerShape(24.dp))
+                                .border(1.dp, Color(0x6657D3F3), RoundedCornerShape(24.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 68.dp))
+                        }
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (hebrew) "מוכן להפעלה" else "READY TO PLAY",
+                                color = Color(0xFF67E8F9),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                selected.label,
+                                color = Color.White,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (hebrew) "לחץ להפעלה · בחר משחק אחר מהשורה למטה" else "Press launch · Choose another title below",
+                                color = Color(0xFFCBD5E1),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Button(
+                                onClick = { launchApp(context, selected.packageName, androidTv, strings) },
+                                modifier = Modifier.stageNineFocusRing(),
+                            ) {
+                                Text(if (hebrew) "▶  הפעל עכשיו" else "▶  PLAY NOW")
+                            }
                         }
                     }
                 }
@@ -594,8 +642,14 @@ private fun ConsoleHome(
                                         LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
                                     }
                                 }
-                                Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    app.label,
+                                    color = if (isSelected) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                )
                         }
                     }
                 }
