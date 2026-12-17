@@ -1738,7 +1738,7 @@ private fun ManulApp(
 
                 "remote_management" -> SupabaseRemoteManagementScreen(
                     app = app,
-                    preferences = preferences,
+                    preferences = app.securePreferences,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
