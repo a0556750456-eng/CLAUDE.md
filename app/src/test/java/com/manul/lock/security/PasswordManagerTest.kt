@@ -55,6 +55,22 @@ class PasswordManagerTest {
         assertFalse(manager.verifyKioskPin("master"))
     }
 
+    @Test fun legacySha256CredentialMigratesAfterSuccessfulVerification() {
+        val salt = ByteArray(32) { it.toByte() }
+        val legacyHash = java.security.MessageDigest.getInstance("SHA-256").run {
+            update(salt)
+            digest("old-secret".toByteArray(Charsets.UTF_8))
+        }.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        store.values["master_salt"] = salt.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        store.values["master_hash"] = legacyHash
+
+        assertTrue(manager.verifyMasterPassword("old-secret"))
+        assertEquals("2", store.values["master_kdf_version"])
+        assertNotEquals(legacyHash, store.values["master_hash"])
+        assertTrue(manager.verifyMasterPassword("old-secret"))
+        assertFalse(manager.verifyMasterPassword("wrong"))
+    }
+
     @Test fun invalidStoredCredentialFailsClosed() {
         manager.setMasterPassword("secret", "secret")
         store.values["master_hash"] = "not-hex"
