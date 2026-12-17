@@ -675,7 +675,12 @@ private fun ManulApp(
                         setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, false)
                         val shouldRestoreWifi = preferences.getBoolean(restoreWifiKey, false)
                         preferences.edit().remove(restoreWifiKey).apply()
-                        if (shouldRestoreWifi && !wifi.isWifiEnabled && !wifi.setWifiEnabled(true)) {
+                        val anotherPolicyStillLocksWifiSettings =
+                            devicePolicyManager.getUserRestrictions(adminComponent)
+                                .getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
+                        if (shouldRestoreWifi && !anotherPolicyStillLocksWifiSettings &&
+                            !wifi.isWifiEnabled && !wifi.setWifiEnabled(true)
+                        ) {
                             throw IllegalStateException(strings.wifiDisableFailed)
                         }
                     }
