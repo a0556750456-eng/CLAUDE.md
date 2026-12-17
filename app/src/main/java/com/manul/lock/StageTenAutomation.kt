@@ -41,6 +41,12 @@ internal object StageTenAutomation {
             check(
                 preferences.edit()
                     .putBoolean(PREF_SHABBAT_ENABLED, false)
+                    .remove(PREF_SHABBAT_CITY)
+                    .remove(PREF_SHABBAT_LAT)
+                    .remove(PREF_SHABBAT_LON)
+                    .remove("stage10_shabbat_zone")
+                    .remove(PREF_CANDLE_MINUTES)
+                    .remove(PREF_HAVDALAH)
                     .remove("stage10_shabbat_packages")
                     .remove("stage10_shabbat_home_mode")
                     .remove(PREF_SHABBAT_PRESET_ID)
