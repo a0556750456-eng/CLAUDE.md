@@ -630,7 +630,7 @@ internal fun SupabaseRemoteManagementScreen(
                             (if (hebrew) "אפליקציות והתקנות" else "Apps & installation") to appInstallProtections,
                         )
                         val remotelyEditableProtectionIds = setOf(
-                            "wifi_lock", "camera", "screen_capture", "safe_boot",
+                            "camera", "screen_capture", "safe_boot",
                             "usb_file_transfer", "physical_media", "backup_service",
                             "unknown_sources", "uninstall_apps", "mobile_networks",
                         )
