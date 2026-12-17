@@ -118,6 +118,25 @@ internal class SupabaseRemoteRepository(
         )
     }
 
+    suspend fun updateInstalledAppState(
+        deviceId: String,
+        packageName: String,
+        appName: String,
+        isHidden: Boolean,
+        isDisabled: Boolean,
+    ) {
+        request(
+            "PATCH",
+            "/rest/v1/installed_apps?device_id=eq.${enc(deviceId)}&package_name=eq.${enc(packageName)}",
+            JSONObject()
+                .put("app_name", appName)
+                .put("is_hidden", isHidden)
+                .put("is_disabled", isDisabled)
+                .put("updated_at", java.time.Instant.now().toString()),
+            prefer = "return=minimal",
+        )
+    }
+
     suspend fun createCommandBatch(deviceId: String, batchId: String, commands: JSONArray): JSONArray {
         val result = request(
             "POST",
