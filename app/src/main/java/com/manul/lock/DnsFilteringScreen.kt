@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.os.UserManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,8 +27,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
@@ -54,7 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class DnsAppInfo(val packageName: String, val label: String)
+private data class DnsAppInfo(val packageName: String, val label: String, val icon: Drawable)
 
 @Composable
 internal fun DnsFilteringScreen(
@@ -97,8 +106,14 @@ internal fun DnsFilteringScreen(
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
             context.packageManager.getInstalledApplications(0)
-                .filter { context.packageManager.getLaunchIntentForPackage(it.packageName) != null }
-                .map { DnsAppInfo(it.packageName, appLabel(context, it)) }
+                .filter { it.packageName != context.packageName && context.packageManager.getLaunchIntentForPackage(it.packageName) != null }
+                .map { info ->
+                    DnsAppInfo(
+                        info.packageName,
+                        appLabel(context, info),
+                        context.packageManager.getApplicationIcon(info),
+                    )
+                }
                 .sortedBy { it.label.lowercase() }
         }
     }
@@ -263,24 +278,6 @@ internal fun DnsFilteringScreen(
             }
 
             if (activeTab == 0) {
-                val activeDomains = remember(preferencesRevision, masterEnabled, categoryStates) {
-                    if (masterEnabled) {
-                        DnsFilterPolicy.categories
-                            .filter { preferences.getBoolean(it.preferenceKey, false) }
-                            .flatMapTo(mutableSetOf<String>()) { DnsFilterPolicy.domainsForCategory(preferences, it) } +
-                            preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty() +
-                            preferences.all.entries
-                                .filter { it.key.startsWith("dns_filter_app_domains_") }
-                                .flatMap { (it.value as? Set<*>)?.filterIsInstance<String>().orEmpty() }
-                    } else {
-                        emptySet()
-                    }
-                }
-                val domainCount = activeDomains.size
-                Text(
-                    if (hebrew) "תחומים פעילים: $domainCount" else "Active domains: $domainCount",
-                    style = MaterialTheme.typography.titleMedium,
-                )
                 val updatedAt = remember(preferencesRevision) {
                     preferences.getLong(DnsFilterPolicy.PREF_LIST_UPDATED, 0)
                 }
@@ -319,6 +316,15 @@ internal fun DnsFilteringScreen(
                         },
                     )
                 }
+                Text(
+                    if (hebrew) {
+                        "עדכון אוטומטי מתוזמן בכל לילה בסביבות 03:00, כשיש חיבור לאינטרנט."
+                    } else {
+                        "Automatic refresh is scheduled nightly around 03:00 when internet is available."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (refreshState == "success") {
                     Text(if (hebrew) "הרענון הושלם בהצלחה." else "Refresh completed successfully.")
                 } else if (refreshState == "partial" || refreshState == "failed") {
@@ -329,24 +335,45 @@ internal fun DnsFilteringScreen(
                     )
                 }
 
-                DnsFilterPolicy.categories.forEach { category ->
-                    val categoryEnabled = categoryStates[category.preferenceKey] ?: false
-                    val categoryDomainCount = DnsFilterPolicy.domainsForCategory(preferences, category).size
-                    val blockedCount = if (masterEnabled && categoryEnabled) categoryDomainCount else 0
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        DnsSwitchRow(
-                            if (hebrew) category.titleHe else category.titleEn,
-                            categoryEnabled,
-                        ) { value ->
-                        categoryStates = categoryStates + (category.preferenceKey to value)
-                        preferences.edit().putBoolean(category.preferenceKey, value).apply()
-                    }
+                val totalActiveUniqueDomains = remember(preferencesRevision, masterEnabled, categoryStates) {
+                    DnsBlocklistStore.countUniqueEnabled(context, preferences, masterEnabled)
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(if (hebrew) "סה״כ דומיינים חסומים" else "Total blocked domains", style = MaterialTheme.typography.titleMedium)
+                        Text(totalActiveUniqueDomains.toString(), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
                         Text(
-                            if (hebrew) "חסומים ברשימה: $blockedCount מתוך $categoryDomainCount דומיינים" else
-                                "Blocked in list: $blockedCount of $categoryDomainCount domains",
+                            if (hebrew) "דומיינים ייחודיים בקטגוריות הפעילות" else "Unique domains across enabled categories",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+                DnsFilterPolicy.categories.forEach { category ->
+                    val categoryEnabled = categoryStates[category.preferenceKey] ?: false
+                    val categoryDomainCount = remember(preferencesRevision, category.id) {
+                        DnsBlocklistStore.count(
+                            context,
+                            category.id,
+                            DnsFilterPolicy.domainsForCategory(preferences, category),
+                        )
+                    }
+                    val activeCount = if (masterEnabled && categoryEnabled) categoryDomainCount else 0
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            DnsSwitchRow(
+                                if (hebrew) category.titleHe else category.titleEn,
+                                categoryEnabled,
+                            ) { enabled ->
+                                categoryStates = categoryStates + (category.preferenceKey to enabled)
+                                preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
+                            }
+                            Text(
+                                if (hebrew) "בתוקף: $activeCount אתרים" else "Active: $activeCount sites",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch) {
@@ -573,19 +600,41 @@ internal fun DnsFilteringScreen(
                     singleLine = true,
                     label = { Text(if (hebrew) "חיפוש לפי שם או package" else "Search name or package") },
                 )
-                installedApps.filter { info ->
+                val filteredApps = installedApps.filter { info ->
                     appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
                         info.packageName.contains(appSearchQuery, ignoreCase = true)
-                }.forEach { info ->
-                    DnsAppPolicyCard(
-                        app = info,
-                        preferences = preferences,
-                        hebrew = hebrew,
-                        onModeChanged = {
-                            preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), it.name).apply()
-                            restartVpnIfActive(reconfigure = true)
-                        },
-                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredApps, key = { it.packageName }) { info ->
+                        DnsAppPolicyCard(
+                            app = info,
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            strictNetFree = strictNetFree,
+                            onModeChanged = { nextMode ->
+                                if (nextMode == DnsAppMode.BLOCKED) {
+                                    status = if (hebrew) {
+                                        "חסימת אינטרנט בלבד עדיין לא מוכנה. לא שיניתי את מצב האפליקציה."
+                                    } else {
+                                        "Internet-only blocking is not ready yet. The app state was not changed."
+                                    }
+                                    false
+                                } else if (nextMode == DnsAppMode.EXCLUDED && strictNetFree) {
+                                    status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
+                                        "App bypass is disabled while Strict NetFree is active."
+                                    false
+                                } else {
+                                    preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name).apply()
+                                    restartVpnIfActive(reconfigure = true)
+                                    status = ""
+                                    true
+                                }
+                            },
+                        )
+                    }
                 }
             }
             if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Start)
@@ -632,47 +681,50 @@ private fun DnsAppPolicyCard(
     app: DnsAppInfo,
     preferences: android.content.SharedPreferences,
     hebrew: Boolean,
-    onModeChanged: (DnsAppMode) -> Unit,
+    strictNetFree: Boolean,
+    onModeChanged: (DnsAppMode) -> Boolean,
 ) {
     var mode by remember(app.packageName) { mutableStateOf(DnsFilterPolicy.appMode(preferences, app.packageName)) }
-    var blockedDomains by remember(app.packageName) {
-        mutableStateOf(
-            preferences.getStringSet(DnsFilterPolicy.appBlockedDomainsKey(app.packageName), emptySet())
-                .orEmpty().joinToString("\n"),
-        )
-    }
+    val iconBitmap = remember(app.packageName) { app.icon.toBitmap().asImageBitmap() }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(app.label, style = MaterialTheme.typography.titleMedium)
-            Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-            listOf(
-                DnsAppMode.EXCLUDED to if (hebrew) "מוחרג מסינון (Split Tunneling)" else "Excluded (split tunneling)",
-                DnsAppMode.FILTERED to if (hebrew) "מסונן (רגיל)" else "Filtered (standard)",
-                DnsAppMode.BLOCKED to if (hebrew) "חסום מאינטרנט" else "Block app",
-            ).forEach { (value, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = mode == value,
-                        onClick = {
-                            mode = value
-                            onModeChanged(value)
-                        },
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(bitmap = iconBitmap, contentDescription = app.label, modifier = Modifier.size(40.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(app.label, style = MaterialTheme.typography.titleMedium)
+                Text(app.packageName, style = MaterialTheme.typography.bodySmall)
+                listOf(
+                    DnsAppMode.BLOCKED to if (hebrew) "חסום אינטרנט בלבד (עדיין בפיתוח)" else "Block internet only (not implemented yet)",
+                    DnsAppMode.EXCLUDED to if (hebrew) "פתוח – ללא סינון VPN" else "Open – bypass VPN filtering",
+                    DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
+                ).forEach { (value, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = mode == value,
+                            enabled = value != DnsAppMode.BLOCKED && !(strictNetFree && value == DnsAppMode.EXCLUDED),
+                            onClick = {
+                                if (mode != value && onModeChanged(value)) mode = value
+                            },
+                        )
+                        Text(label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (strictNetFree && mode == DnsAppMode.EXCLUDED) {
+                    Text(
+                        if (hebrew) "מצב Strict NetFree עוקף את הגדרת ההחרגה וממשיך לסנן את האפליקציה." else
+                            "Strict NetFree overrides this bypass and keeps the app filtered.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(label)
+                }
+                if (mode == DnsAppMode.BLOCKED) {
+                    Text(
+                        if (hebrew) "המצב הזה עדיין לא פעיל. צריך מנוע חסימת תעבורת רשת מלא כדי לחסום רק את האינטרנט בלי להשבית את האפליקציה." else
+                            "This mode is not active yet. A full traffic-filtering engine is required to block internet without suspending the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
-            OutlinedTextField(
-                value = blockedDomains,
-                onValueChange = { blockedDomains = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(if (hebrew) "דומיינים חסומים לאפליקציה" else "App-specific blocked domains") },
-                minLines = 1,
-            )
-            TextButton(onClick = {
-                preferences.edit()
-                    .putStringSet(DnsFilterPolicy.appBlockedDomainsKey(app.packageName), blockedDomains.toDomainSet())
-                    .apply()
-            }) { Text(if (hebrew) "שמירת דומיינים" else "Save domains") }
         }
     }
 }

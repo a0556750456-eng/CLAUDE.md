@@ -29,7 +29,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
         LIST_SOURCES.forEach { (categoryId, source) ->
             try {
-                refreshedDomains[categoryId] = fetchWithFallback(source.primary, source.fallback)
+                val domains = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId }?.domains.orEmpty() +
+                    fetchWithFallback(source.primary, source.fallback)
+                DnsBlocklistStore.save(applicationContext, categoryId, domains)
+                refreshedDomains[categoryId] = domains
             } catch (error: IOException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
@@ -179,18 +182,37 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                 value.matches(Regex("[0-9]{1,3}(?:\\.[0-9]{1,3}){3}"))
 
         fun schedule(context: Context) {
+            val now = System.currentTimeMillis()
+            val nextNightlyRun = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, NIGHTLY_REFRESH_HOUR)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+                if (timeInMillis <= now) add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+            val initialDelayMillis = (nextNightlyRun.timeInMillis - now).coerceAtLeast(0L)
+            val workManager = WorkManager.getInstance(context)
+
+            // Remove the previous rolling 24-hour schedule when upgrading to the nightly schedule.
+            workManager.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
+
             val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS)
+                .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
                         .build(),
                 )
                 .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "manul-dns-filter-lists",
+            workManager.enqueueUniquePeriodicWork(
+                NIGHTLY_PERIODIC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
                 request,
             )
         }
+
+        private const val NIGHTLY_REFRESH_HOUR = 3
+        private const val LEGACY_PERIODIC_WORK_NAME = "manul-dns-filter-lists"
+        private const val NIGHTLY_PERIODIC_WORK_NAME = "manul-dns-filter-lists-nightly"
     }
 }

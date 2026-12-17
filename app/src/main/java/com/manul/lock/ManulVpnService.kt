@@ -116,6 +116,7 @@ internal object DnsFilterPolicy {
         packageNames: List<String>,
         domain: String,
         netFreeDetected: Boolean,
+        activeBlocklists: Map<String, Set<String>>? = null,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
         val appModes = packageNames.map { appMode(preferences, it) }
@@ -157,7 +158,8 @@ internal object DnsFilterPolicy {
 
         val enabledCategories = categories.filter { preferences.getBoolean(it.preferenceKey, false) }
         if (enabledCategories.any { category ->
-                categoryBlocksDomain(category, normalized, domainsForCategory(preferences, category))
+                val rules = activeBlocklists?.get(category.id) ?: domainsForCategory(preferences, category)
+                categoryBlocksDomain(category, normalized, rules)
             }
         ) {
             return DnsDecision(true, normalized, "חסום")
@@ -235,6 +237,9 @@ class ManulVpnService : VpnService() {
 
     private val networkLock = Any()
     private val dnsByNetwork = mutableMapOf<Network, List<InetAddress>>()
+    @Volatile private var activeBlocklists: Map<String, Set<String>> = emptyMap()
+    private var blocklistPreferences: android.content.SharedPreferences? = null
+    private var blocklistPreferencesListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     @Volatile private var session: TunnelSession? = null
     @Volatile private var upstream = Upstream(null, emptyList())
     @Volatile private var lastNetFreeCheckMillis = 0L
@@ -267,7 +272,25 @@ class ManulVpnService : VpnService() {
         return START_STICKY
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        val preferences = (application as ManulApplication).securePreferences
+        blocklistPreferences = preferences
+        activeBlocklists = DnsBlocklistStore.loadEnabled(this, preferences)
+        blocklistPreferencesListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { shared, key ->
+            if (key == null || key.startsWith("dns_filter_category_") || key.startsWith("dns_filter_list_")) {
+                activeBlocklists = DnsBlocklistStore.loadEnabled(this, shared)
+            }
+        }.also(preferences::registerOnSharedPreferenceChangeListener)
+    }
+
     override fun onDestroy() {
+        blocklistPreferencesListener?.let { listener ->
+            blocklistPreferences?.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        blocklistPreferencesListener = null
+        blocklistPreferences = null
+        activeBlocklists = emptyMap()
         stopFiltering()
         super.onDestroy()
     }
@@ -374,7 +397,13 @@ class ManulVpnService : VpnService() {
         val destinationAddress = InetAddress.getByAddress(query.destination)
         val packageNames = connectionPackages(sourceAddress, query.sourcePort, destinationAddress, query.destinationPort)
         val netFreeDetected = isNetFreeDetected(current)
-        val decision = DnsFilterPolicy.evaluate(preferences, packageNames, question.domain, netFreeDetected)
+        val decision = DnsFilterPolicy.evaluate(
+            preferences,
+            packageNames,
+            question.domain,
+            netFreeDetected,
+            activeBlocklists,
+        )
         val dnsResponse = if (decision.blocked) {
             DnsFilterPolicy.nxDomain(query.dns, question)
         } else if (decision.forwardedDomain != question.domain) {
