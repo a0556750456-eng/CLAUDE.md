@@ -1021,6 +1021,42 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (hebrew) "מצב ניהול" else "Management state", style = MaterialTheme.typography.titleSmall)
                         Text("${if (hebrew) "חסימת שינוי Wi-Fi" else "Wi-Fi settings blocked"}: ${remote.optBoolean("wifi_blocked")}")
                         Text("${if (hebrew) "חסימת Bluetooth" else "Bluetooth blocked"}: ${remote.optBoolean("bluetooth_blocked")}")
+                        val keywords = settings.optJSONArray("guard_keywords") ?: JSONArray()
+                        Text(if (hebrew) "מילות מפתח חסומות" else "Blocked keywords", style = MaterialTheme.typography.titleSmall)
+                        if (keywords.length() == 0) {
+                            Text(if (hebrew) "לא נשמרו מילות מפתח." else "No blocked keywords saved.")
+                        } else {
+                            for (index in 0 until keywords.length()) {
+                                Text("• ${keywords.optString(index)}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        val parental = settings.optJSONObject("parental_controls") ?: JSONObject()
+                        Text(if (hebrew) "בקרות תוכן ונגישות" else "Content and Accessibility controls", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "סינון WhatsApp" else "WhatsApp filter"}: ${parental.optBoolean("whatsapp_filter")}")
+                        Text("${if (hebrew) "שירות נגישות הגדרות" else "Settings Accessibility service"}: ${parental.optBoolean("settings_service_enabled")}")
+                        Text("${if (hebrew) "שירות נגישות WhatsApp" else "WhatsApp Accessibility service"}: ${parental.optBoolean("whatsapp_service_enabled")}")
+                        Text("${if (hebrew) "שירות נגישות מדיה" else "Media Accessibility service"}: ${parental.optBoolean("media_service_enabled")}")
+                        val mediaPackages = parental.optJSONArray("media_packages") ?: JSONArray()
+                        Text("${if (hebrew) "אפליקציות מדיה שנבחרו" else "Selected media apps"}: ${mediaPackages.length()}")
+                        for (index in 0 until mediaPackages.length()) {
+                            Text("• ${mediaPackages.optString(index)}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        val settingsRules = parental.optJSONObject("settings_rules") ?: JSONObject()
+                        Text(if (hebrew) "כללי הגבלת פעולות באפליקציות" else "Per-app action restrictions", style = MaterialTheme.typography.titleSmall)
+                        for (action in ParentalControlPreferences.settingsActions) {
+                            val packages = settingsRules.optJSONArray(action) ?: JSONArray()
+                            Text("${action}: ${packages.length()} ${if (hebrew) "אפליקציות" else "apps"}")
+                        }
+                        val launcher = settings.optJSONObject("launcher") ?: JSONObject()
+                        Text(if (hebrew) "הגדרות לאונצ'ר וקיוסק" else "Launcher and kiosk settings", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "אפליקציה יחידה" else "Single app"}: ${launcher.optString("selected_app").ifBlank { "—" }}")
+                        Text("${if (hebrew) "אתר קיוסק" else "Kiosk website"}: ${launcher.optString("website_url").ifBlank { "—" }}")
+                        val kioskApps = launcher.optJSONArray("multi_apps") ?: JSONArray()
+                        val consoleApps = launcher.optJSONArray("pinned_apps") ?: JSONArray()
+                        Text("${if (hebrew) "אפליקציות קיוסק" else "Kiosk apps"}: ${kioskApps.length()}")
+                        Text("${if (hebrew) "אפליקציות Console" else "Console apps"}: ${consoleApps.length()}")
+                        Text("${if (hebrew) "הפעלה מחדש אוטומטית" else "Auto relaunch"}: ${launcher.optBoolean("auto_relaunch")}")
+                        Text("${if (hebrew) "הסתרת שורת מצב" else "Hide status bar"}: ${launcher.optBoolean("status_bar_disabled")}")
                         val schedules = selectedState.optJSONArray("weekly_schedules") ?: JSONArray()
                         Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
                         for (index in 0 until schedules.length()) {
