@@ -857,6 +857,12 @@ internal fun SupabaseRemoteManagementScreen(
                                 "camera", "screen_capture", "safe_boot",
                                 "usb_file_transfer", "physical_media", "backup_service",
                                 "unknown_sources", "uninstall_apps", "mobile_networks",
+                                "debugging", "config_location", "bluetooth", "microphone",
+                                "bluetooth_sharing", "tethering", "cell_broadcasts", "printing",
+                                "autofill", "wallpaper", "user_icon", "volume", "add_user",
+                                "remove_user", "modify_accounts", "outgoing_calls", "sms",
+                                "airplane", "assist", "vpn", "private_dns", "password_change",
+                                "remove_work_profile", "lockscreen_notifications", "system_errors",
                             ))
                             if (parentalCapabilities.optBoolean("whatsapp_service_enabled")) {
                                 add(ParentalControlPreferences.WHATSAPP_CHANNELS)
@@ -928,10 +934,21 @@ internal fun SupabaseRemoteManagementScreen(
                                             )
                                         }
                                     }
+                                    val localServiceProtection = key in setOf(
+                                        ParentalControlPreferences.WHATSAPP_CHANNELS,
+                                        ParentalControlPreferences.WHATSAPP_STATUS,
+                                        ParentalControlPreferences.WEBVIEW,
+                                        ParentalControlPreferences.VIDEO,
+                                        ParentalControlPreferences.EXTERNAL_VIDEO,
+                                        ParentalControlPreferences.SHORTS,
+                                        ParentalControlPreferences.REELS,
+                                    )
+                                    val androidSupportsProtection = key != "bluetooth_sharing" ||
+                                        selectedState.optInt("android_api", 0) >= Build.VERSION_CODES.S
                                     Switch(
                                         checked = enabled,
-                                        enabled = !busy && remotelyEditable &&
-                                            (key !in setOf("camera", "screen_capture", "safe_boot", "usb_file_transfer", "physical_media", "backup_service", "unknown_sources", "uninstall_apps", "mobile_networks") || canApplyDevicePolicy),
+                                        enabled = !busy && remotelyEditable && androidSupportsProtection &&
+                                            (localServiceProtection || canApplyDevicePolicy),
                                         onCheckedChange = { stageProtectionToggle(key, it) },
                                     )
                                 }
