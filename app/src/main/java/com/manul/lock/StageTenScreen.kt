@@ -482,26 +482,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         }
-        ScheduleSection(if (hebrew) "מסלולים מוכנים ואישיים" else "Built-in and custom presets", builtInAutomationPresets.size + presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
-        builtInAutomationPresets.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(preset.name)
-                    Text(
-                        "${preset.packages.size} ${if (preset.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) if (hebrew) "אפליקציות מותרות" else "allowed apps" else if (hebrew) "חסימות מובנות" else "built-in restrictions"}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                TextButton(onClick = {
-                    preferences.edit().putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id).apply()
-                    refreshAutomation()
-                }) { Text(if (hebrew) "החל" else "Apply") }
-            }
-        }
-        TextButton(onClick = {
-            preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
-            refreshAutomation()
-        }) { Text(if (hebrew) "הסר מסלול פעיל" else "Clear active preset") }
+        ScheduleSection(if (hebrew) "מסלולים אישיים" else "Your custom presets", presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
         presets.forEach { preset ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -651,82 +632,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 status = error.localizedMessage ?: "Invalid quota."
             }
         }) { Text(if (hebrew) "הוסף מכסת זמן" else "Add time quota") }
-        }
-
-        ScheduleSection(if (hebrew) "שבת וחגים באופליין" else "Shabbat and holidays offline", holidayPreview.getOrNull()?.second?.size ?: 0, expandedSection == "holiday", { expandedSection = if (expandedSection == "holiday") null else "holiday" }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הפעלה אוטומטית (כבויה כברירת מחדל)" else "Automation (off by default)", modifier = Modifier.weight(1f))
-            Switch(
-                checked = holidayEnabled,
-                onCheckedChange = { saveHolidaySettings(it) },
-            )
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            israeliHolidayCities.forEachIndexed { index, city ->
-                FilterChip(
-                    selected = holidayCity == index,
-                    onClick = { holidayCity = index; saveHolidaySettings(holidayEnabled) },
-                    label = { Text(if (hebrew) city.name else englishCityNames[city.name] ?: city.name) },
-                )
-            }
-            FilterChip(
-                selected = customLocation,
-                onClick = { holidayCity = israeliHolidayCities.size; saveHolidaySettings(holidayEnabled) },
-                label = { Text(if (hebrew) "קואורדינטות" else "Coordinates") },
-            )
-        }
-        if (customLocation) {
-            OutlinedTextField(holidayLatitude, { holidayLatitude = it }, label = { Text(if (hebrew) "קו רוחב" else "Latitude") })
-            OutlinedTextField(holidayLongitude, { holidayLongitude = it }, label = { Text(if (hebrew) "קו אורך" else "Longitude") })
-            OutlinedTextField(holidayZone, { holidayZone = it }, label = { Text(if (hebrew) "אזור זמן (למשל Asia/Jerusalem)" else "Time zone (for example Asia/Jerusalem)") })
-        }
-        Text(if (hebrew) "הדלקת נרות לפני השקיעה" else "Candle lighting before sunset")
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(20, 30, 40).forEach { minutes ->
-                FilterChip(selected = candleMinutes == minutes, onClick = { candleMinutes = minutes; saveHolidaySettings(holidayEnabled) }, label = { Text("$minutes min") })
-            }
-        }
-        Text(if (hebrew) "צאת שבת וחג" else "Havdalah")
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                HavdalahOption.MINUTES_42 to "42m",
-                HavdalahOption.MINUTES_50 to "50m",
-                HavdalahOption.MINUTES_72 to "72m",
-                HavdalahOption.DEGREES_8_5 to "8.5°",
-            ).forEach { (option, label) ->
-                FilterChip(selected = havdalah == option, onClick = { havdalah = option; saveHolidaySettings(holidayEnabled) }, label = { Text(label) })
-            }
-        }
-        TextButton(onClick = { now = Instant.now() }) { Text(if (hebrew) "רענון חישוב" else "Refresh calculation") }
-        AppPickerButton(holidayPackages.parsePackageList().size, hebrew) { picker = "holiday" }
-        OutlinedTextField(
-            holidayPresetId,
-            { holidayPresetId = it.filter { char -> char == '-' || char.isDigit() } },
-            label = { Text(if (hebrew) "מזהה מסלול שבת (אופציונלי)" else "Shabbat preset ID (optional)") },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                null to if (hebrew) "ללא שינוי" else "No change",
-                ScheduledHomeMode.NORMAL.name to if (hebrew) "רגיל" else "Normal",
-                ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
-                ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
-                ScheduledHomeMode.SINGLE_KIOSK.name to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-            ).forEach { (mode, label) ->
-                FilterChip(
-                    selected = holidayHomeMode == mode,
-                    onClick = { holidayHomeMode = mode; saveHolidaySettings(holidayEnabled) },
-                    label = { Text(label) },
-                )
-            }
-        }
-        holidayPreview.fold(
-            onSuccess = { (location, windows) ->
-                windows.take(6).forEach { Text(formatHolidayWindow(it, location.zone, hebrew)) }
-            },
-            onFailure = { Text(it.localizedMessage ?: "Could not calculate holiday times.", color = MaterialTheme.colorScheme.error) },
-        )
-        Text(if (hebrew) "החישוב לפי לוח ישראל ואינו תחליף להנחיה הלכתית מקומית." else "Israeli calendar calculation; consult local rabbinic guidance.")
         }
 
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zones.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
