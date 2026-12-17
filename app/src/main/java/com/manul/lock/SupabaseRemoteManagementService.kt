@@ -341,6 +341,13 @@ class SupabaseRemoteManagementService : Service() {
                             }
                             app.recordLog("INFO", "SUPABASE app inventory refreshed (${appRows.length()} apps).")
                         } else {
+                            val expectedVersion = command.optLong("expected_state_version", -1L)
+                            if (expectedVersion >= 0L) {
+                                val currentVersion = preferences.getLong("supabase_remote_state_version", 0L)
+                                require(expectedVersion == currentVersion) {
+                                    "The device settings changed after this draft was opened. Refresh the device and save the changes again."
+                                }
+                            }
                             applyManagedCommand(
                                 context = this,
                                 app = app,
