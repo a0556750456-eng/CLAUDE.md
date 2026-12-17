@@ -1389,7 +1389,6 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
-                    onDeviceHealth = { screen = "device_health" },
                     onControlsOnRight = {
                         controlsOnRight = it
                         preferences.edit().putBoolean("controls_on_right", it).apply()
@@ -1672,6 +1671,13 @@ private fun ManulApp(
                     onProvisioner = { screen = "provisioner" },
                     onFactoryQr = { screen = "factory_qr" },
                     onOpenWizard = { screen = "wizard" },
+                    protectionConsent = protectionConsent,
+                    protectionError = protectionError,
+                    onProtectionConsent = {
+                        protectionConsent = it
+                        preferences.edit().putBoolean("self_protection_consent", it).apply()
+                        applySelfProtection()
+                    },
                     onDeviceHealth = { screen = "device_health" },
                 )
 
@@ -2640,7 +2646,6 @@ private fun PreferencesScreen(
     controlsOnRight: Boolean,
     protectionConsent: Boolean,
     protectionError: String?,
-    onDeviceHealth: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
@@ -2677,18 +2682,6 @@ private fun PreferencesScreen(
         ) {
             bootMessage = it
             preferences.edit().putBoolean("boot_message", it).apply()
-        }
-        ToggleRow(
-            strings.selfProtectionConsent,
-            strings.selfProtectionDescription,
-            protectionConsent,
-            checkboxMode,
-            controlsOnRight,
-            onProtectionConsent,
-        )
-        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (protectionError != null) {
-            Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
         Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
