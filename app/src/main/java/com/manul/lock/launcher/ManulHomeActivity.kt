@@ -80,8 +80,34 @@ class ManulHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
-        if (mode == "console") {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        requestedOrientation = when (mode) {
+            "console" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "multi_home" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "single" -> when (preferences.getString(ManulHomeLauncher.SINGLE_ORIENTATION, "auto")) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (mode == "console" &&
+            preferences.getBoolean(GlobalLandscapePolicy.ENABLED, false) &&
+            !GlobalLandscapePolicy.apply(this, preferences)
+        ) {
+            android.widget.Toast.makeText(
+                this,
+                if (preferences.getBoolean("hebrew", true)) {
+                    "לא ניתן לאכוף סיבוב מערכת: יש לאפשר למנעול שינוי הגדרות מערכת."
+                } else {
+                    "System-wide rotation could not be applied. Allow Manul to modify system settings."
+                },
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+        if (mode == "single" && preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false)) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
