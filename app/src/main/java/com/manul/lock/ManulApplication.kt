@@ -181,11 +181,13 @@ class ManulApplication : Application() {
         }
         if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
 
-        try {
-            DnsFilterListWorker.schedule(this)
-        } catch (error: RuntimeException) {
-            Log.e("DnsFilterLists", "Could not schedule nightly DNS list refresh", error)
-            recordLog("WARN", "לא ניתן לתזמן עדכון לילי לרשימות חסימת האתרים: ${error.message}")
+        loggingScope.launch {
+            try {
+                DnsFilterListWorker.schedule(this@ManulApplication)
+            } catch (error: RuntimeException) {
+                Log.e("DnsFilterLists", "Could not schedule nightly DNS list refresh", error)
+                recordLog("WARN", "לא ניתן לתזמן עדכון לילי לרשימות חסימת האתרים: ${error.message}")
+            }
         }
 
         loggingScope.launch {
