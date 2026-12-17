@@ -271,8 +271,14 @@ private fun MultiHome(
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val approved = remember(preferences) {
-        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+    val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val approved = remember(preferences, scheduledPackages, scheduledMode) {
+        if (scheduledMode == "MULTI_KIOSK" && scheduledPackages != null) {
+            scheduledPackages
+        } else {
+            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+        }
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
@@ -461,7 +467,15 @@ private fun ConsoleHome(
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedPackage by remember { mutableStateOf<String?>(null) }
-    val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
+    val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val pinned = remember(preferences, scheduledPackages, scheduledMode) {
+        if (scheduledMode == "CONSOLE" && scheduledPackages != null) {
+            scheduledPackages
+        } else {
+            preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
+        }
+    }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }

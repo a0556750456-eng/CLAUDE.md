@@ -24,6 +24,14 @@ internal data class AutomationPreset(
 
 internal object StageTenAutomation {
     private const val TAG = "ManulAutomation"
+    // Legacy preference keys are kept for migration/cleanup only. Automatic Shabbat mode is retired.
+    const val PREF_SHABBAT_ENABLED = "stage10_shabbat_enabled"
+    const val PREF_SHABBAT_CITY = "stage10_shabbat_city"
+    const val PREF_SHABBAT_LAT = "stage10_shabbat_latitude"
+    const val PREF_SHABBAT_LON = "stage10_shabbat_longitude"
+    const val PREF_CANDLE_MINUTES = "stage10_candle_minutes"
+    const val PREF_HAVDALAH = "stage10_havdalah"
+    const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
     const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
     const val PREF_ACTIVE_SCHEDULE_CONTROLS = "stage10_active_schedule_controls"
     const val PREF_ACTIVE_HOME_PACKAGES = "stage10_active_home_packages"
@@ -76,7 +84,12 @@ internal object StageTenAutomation {
         } else null
         // Previously enabled automatic Shabbat rules are retired; clearing this source releases
         // only restrictions owned by that old feature and does not touch manual protections.
-        preferences.edit().putBoolean("stage10_shabbat_enabled", false).apply()
+        preferences.edit()
+            .putBoolean(PREF_SHABBAT_ENABLED, false)
+            .remove("stage10_shabbat_packages")
+            .remove("stage10_shabbat_home_mode")
+            .remove(PREF_SHABBAT_PRESET_ID)
+            .apply()
 
         val quotaDecision = try {
             evaluateQuotas(app, now, zone)
@@ -113,14 +126,14 @@ internal object StageTenAutomation {
         val zonePackages = activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zonePackages)
 
-        val enabledUserSchedules = schedules.any { it.enabled }
+        val hasUserScheduleRules = schedules.isNotEmpty()
         val zoneHome = activeZones.asSequence()
             .mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }
             .firstOrNull()
             ?: activeZones.asSequence().mapNotNull { it.presetId?.let { id -> presetById[id]?.homeMode } }.firstOrNull()
         val chosenHome = when {
             schedule.activeRuleId != null -> linkedHome ?: schedule.homeMode ?: ScheduledHomeMode.NORMAL
-            enabledUserSchedules -> ScheduledHomeMode.NORMAL
+            hasUserScheduleRules -> ScheduledHomeMode.NORMAL
             else -> zoneHome ?: manualPresetHome
         }
         val homeModeName = chosenHome?.name

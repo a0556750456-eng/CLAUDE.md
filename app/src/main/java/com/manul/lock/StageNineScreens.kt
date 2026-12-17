@@ -1865,6 +1865,7 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
+            "media" to if (strings.hebrew) "פקדי מדיה" else "Media controls",
             "ram" to strings.ramCleaner,
         ).forEach { (tile, label) ->
             KioskToggle(
@@ -2167,6 +2168,17 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
     }
 }
 
+private fun isQuickControlVisible(preferences: SharedPreferences, tile: String): Boolean {
+    val permanent = preferences.getBoolean("stage9_qs_tile_$tile", true)
+    val scheduled = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_SCHEDULE_CONTROLS, emptySet()).orEmpty()
+    return permanent || tile.uppercase() in scheduled
+}
+
+private fun dispatchScheduledMediaKey(audio: android.media.AudioManager, keyCode: Int) {
+    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+}
+
 @Composable
 internal fun ControlShade(
     strings: StageNineStrings,
@@ -2218,13 +2230,39 @@ internal fun ControlShade(
                     onClick = onKioskSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                if (isQuickControlVisible(preferences, "media")) {
+                    Text(if (strings.hebrew) "פקדי מדיה" else "Media controls")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏮") }
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏯") }
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏭") }
+                    }
+                }
+                if (isQuickControlVisible(preferences, "flashlight")) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
+                if (isQuickControlVisible(preferences, "ram")) {
                     OutlinedButton(
                         onClick = {},
                         enabled = false,
@@ -2237,7 +2275,7 @@ internal fun ControlShade(
                     Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
                     Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
                     Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
+                ).filter { (tile, _, _) -> isQuickControlVisible(preferences, tile) }
                     .forEach { (tile, label, action) ->
                     val open = {
                         when {
@@ -2252,7 +2290,7 @@ internal fun ControlShade(
                             .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                if (isQuickControlVisible(preferences, "volume")) {
                     Text(strings.volume)
                     Slider(
                         value = volume,
@@ -2268,7 +2306,7 @@ internal fun ControlShade(
                         modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                if (isQuickControlVisible(preferences, "brightness")) {
                     Text(strings.brightness)
                     if (!Settings.System.canWrite(context)) {
                         OutlinedButton(
