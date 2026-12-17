@@ -27,6 +27,8 @@ internal object ManulHomeLauncher {
     const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
+    private const val LOCK_TASK_ORIGINAL_PACKAGES = "stage9_lock_task_original_packages"
+    private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
 
     @Synchronized
     fun setMode(
@@ -150,15 +152,56 @@ internal object ManulHomeLauncher {
         }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
-            val admin = manulAdminComponent(context)
-            if (dpm.getLockTaskPackages(admin).isNotEmpty()) {
-                dpm.setLockTaskPackages(admin, emptyArray())
-            }
+            reconcileLockTaskPolicy(context, preferences, dpm, manulAdminComponent(context), active)
         }
         if (!active) {
             context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
         }
         return active
+    }
+
+    private fun reconcileLockTaskPolicy(
+        context: Context,
+        preferences: SharedPreferences,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        homeActive: Boolean,
+    ) {
+        val singleKioskActive = homeActive && isSingleMode(preferences)
+        val currentPackages = dpm.getLockTaskPackages(admin).toSet()
+        if (singleKioskActive) {
+            val originalPackages = preferences.getStringSet(LOCK_TASK_ORIGINAL_PACKAGES, null)
+                ?.toSet() ?: currentPackages
+            val previouslyOwned = preferences.getStringSet(LOCK_TASK_OWNED_PACKAGES, emptySet()).orEmpty()
+            val target = preferences.getString(SINGLE_KIOSK_TARGET, null).orEmpty()
+            val requiredPackages = buildSet {
+                add(context.packageName)
+                if (target.isNotBlank()) add(target)
+            }
+            val ownedPackages = requiredPackages - originalPackages
+            val desiredPackages = (currentPackages - previouslyOwned) + requiredPackages
+            val editor = preferences.edit()
+                .putStringSet(LOCK_TASK_ORIGINAL_PACKAGES, originalPackages)
+                .putStringSet(LOCK_TASK_OWNED_PACKAGES, ownedPackages)
+            check(editor.commit()) { "Could not persist Lock Task ownership before applying policy." }
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+        } else {
+            val ownedPackages = preferences.getStringSet(LOCK_TASK_OWNED_PACKAGES, emptySet()).orEmpty()
+            val desiredPackages = currentPackages - ownedPackages
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+            if (preferences.contains(LOCK_TASK_ORIGINAL_PACKAGES) ||
+                preferences.contains(LOCK_TASK_OWNED_PACKAGES)
+            ) {
+                check(preferences.edit()
+                    .remove(LOCK_TASK_ORIGINAL_PACKAGES)
+                    .remove(LOCK_TASK_OWNED_PACKAGES)
+                    .commit()) { "Could not clear Manul Lock Task ownership state." }
+            }
+        }
     }
 
     fun reconcileLockedBoot(context: Context) {
