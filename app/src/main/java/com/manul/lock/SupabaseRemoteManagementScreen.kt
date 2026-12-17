@@ -112,6 +112,7 @@ internal fun SupabaseRemoteManagementScreen(
     var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
     var adminPanel by remember { mutableStateOf("settings") }
+    var managedPanel by remember { mutableStateOf("management") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
     val mirrorSession = remember(selectedDeviceId) {
         RemoteSettingsMirrorSession(
@@ -536,6 +537,15 @@ internal fun SupabaseRemoteManagementScreen(
         }
 
         if (role == "managed") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { managedPanel = "management" }, modifier = Modifier.weight(1f)) {
+                    Text((if (managedPanel == "management") "✓ " else "") + if (hebrew) "ניהול והרשאות" else "Management")
+                }
+                Button(onClick = { managedPanel = "chat" }, modifier = Modifier.weight(1f)) {
+                    Text((if (managedPanel == "chat") "✓ " else "") + if (hebrew) "צ׳אט (${managedMessages.length()})" else "Chat (${managedMessages.length()})")
+                }
+            }
+            if (managedPanel == "management") {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "פרטי המכשיר" else "Device details", style = MaterialTheme.typography.titleMedium)
@@ -647,7 +657,12 @@ internal fun SupabaseRemoteManagementScreen(
                     finally { busy = false }
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "בקשת פתיחה ל-15 דקות" else "Request 15-minute unlock") }
-            Text(if (hebrew) "הודעות מהמנהל" else "Messages from administrator", style = MaterialTheme.typography.titleMedium)
+            }
+            if (managedPanel == "chat") {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (hebrew) "צ׳אט עם המנהל" else "Chat with administrator", style = MaterialTheme.typography.titleMedium)
+                        Text(if (hebrew) "הודעות ועדכונים במקום אחד, בנפרד מהגדרות הניהול." else "Messages and updates in one place, separate from management settings.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (index in 0 until managedMessages.length()) {
                 val item = managedMessages.optJSONObject(index) ?: continue
                 val rawMessage = item.optString("message")
@@ -691,6 +706,9 @@ internal fun SupabaseRemoteManagementScreen(
                     finally { busy = false }
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת הודעה" else "Send message") }
+                    }
+                }
+            }
             Text(if (hebrew) "המכשיר מדווח את ההגדרות, ההגנות, האפליקציות ולוחות הזמנים שלו. מנהל מאושר יכול לשנות רק פעולות שנתמכות ומאושרות במכשיר." else "The device reports its settings, protections, apps and schedules. Approved administrators can change only supported actions authorized on the device.")
         } else if (role == "admin") {
             Card(Modifier.fillMaxWidth()) {
