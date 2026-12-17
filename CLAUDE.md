@@ -629,3 +629,10 @@ Before any release: save and maintain this file, audit every source file and TOD
 5. לאחר כל קטגוריה: להריץ בדיקות רלוונטיות ו-build, לבדוק תוצאות GitHub Actions בפועל, לעדכן מסמך זה ואת סטטוס האימות, ולהמתין לאישור בדיקת מכשיר של המשתמש לפני מעבר לשלב/קטגוריה הבאה.
 6. כל שינוי קוד ותיעוד יישאר ב-`fix/kingkong-mini4-device-owner` וב-PR #10. אין לבצע merge או לשנות main ללא בקשה מפורשת.
 7. לא להעלות מפתחות חתימה, סיסמאות, טוקנים או מידע אישי. אין לשנות את מנגנון החתימה הקיים.
+
+
+## Chat retention policy — 17.12.2026
+
+- Every chat message is deleted completely once it is older than 48 hours. Pinning never extends retention.
+- Supabase runs a scheduled cleanup every 15 minutes, and the insert/prune paths also remove expired rows. This bounds cleanup delay to approximately 15 minutes after the 48-hour expiry.
+- Do not retain message bodies or attachments as an archive. Keep only separate minimal operational/audit status where required; audit metadata must not copy message content.
