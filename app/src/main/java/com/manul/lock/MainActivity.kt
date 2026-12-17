@@ -2790,7 +2790,8 @@ private fun PreferencesScreen(
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
-        categories.forEach { category ->
+        // The Updates Center is already a dedicated Home destination; keep it out of Settings.
+        categories.filterNot { it.id == "updates" }.forEach { category ->
             ManulCard(
                 title = category.title,
                 subtitle = category.subtitle,
