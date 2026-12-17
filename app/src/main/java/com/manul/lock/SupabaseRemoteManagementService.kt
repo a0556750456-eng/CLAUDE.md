@@ -212,6 +212,10 @@ class SupabaseRemoteManagementService : Service() {
                         .put("status_bar_disabled", preferences.getBoolean("stage9_status_bar_disabled", false))
                         .put("button_symbols", preferences.getBoolean("stage9_button_symbols", false))
                         .put("israel_calendar", preferences.getBoolean("stage9_israel_calendar", true)))
+                    .put("application", JSONObject()
+                        .put("update_channel", preferences.getString("update_channel", "STABLE").orEmpty())
+                        .put("updates_disabled", preferences.getBoolean("updates_disabled", false))
+                        .put("version_name", BuildConfig.VERSION_NAME))
                 val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
                 if (previousSettingsJson.isNotBlank()) {
                     val changed = RemoteManagementNotifications.changedSections(
@@ -255,6 +259,14 @@ class SupabaseRemoteManagementService : Service() {
                     .put("settings_accessibility", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
                     .put("whatsapp_accessibility", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
                     .put("media_accessibility", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                    .put("write_settings", android.provider.Settings.System.canWrite(this))
+                    .put("overlay_permission", android.provider.Settings.canDrawOverlays(this))
+                    .put("call_screening_role", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        getSystemService(android.app.role.RoleManager::class.java)
+                            .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING))
+                    .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
                 val stateFingerprint = JSONObject()
                     .put("device_model", Build.MODEL)
                     .put("android_api", Build.VERSION.SDK_INT)
