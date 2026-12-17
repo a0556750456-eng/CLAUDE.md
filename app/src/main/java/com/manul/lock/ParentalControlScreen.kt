@@ -240,7 +240,7 @@ fun ParentalControlScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (hebrew) "הפעל מחדש הסרה וניקוי נתונים" else "Allow uninstall and clear data")
+                        Text(if (hebrew) "אפשר הסרה וניקוי נתונים" else "Allow uninstall and clear data")
                     }
                 }
             }
