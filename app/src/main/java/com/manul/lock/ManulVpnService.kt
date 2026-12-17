@@ -59,6 +59,8 @@ internal object DnsFilterPolicy {
     const val PREF_WHITELIST = "dns_filter_whitelist"
     const val PREF_KEYWORDS = "dns_filter_keywords"
     const val PREF_LIST_UPDATED = "dns_filter_lists_updated"
+    const val PREF_LIST_REFRESH_STATE = "dns_filter_lists_refresh_state"
+    const val PREF_LIST_REFRESH_FAILED = "dns_filter_lists_refresh_failed"
 
     data class Category(val id: String, val titleHe: String, val titleEn: String, val domains: Set<String>) {
         val preferenceKey: String get() = "dns_filter_category_$id"
@@ -248,7 +250,11 @@ class ManulVpnService : VpnService() {
         }
         try {
             startForeground(NOTIFICATION_ID, notification())
-            startFiltering(startId)
+            val shouldReconfigure = intent?.action == ACTION_RECONFIGURE
+            val alreadyRunning = session?.active?.get() == true
+            if (shouldReconfigure || !alreadyRunning) {
+                startFiltering(startId)
+            }
         } catch (error: SecurityException) {
             (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
             stopFiltering()
@@ -750,6 +756,7 @@ class ManulVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.manul.lock.action.START_DNS_VPN"
+        const val ACTION_RECONFIGURE = "com.manul.lock.action.RECONFIGURE_DNS_VPN"
         const val ACTION_STOP = "com.manul.lock.action.STOP_DNS_VPN"
         private const val CHANNEL_ID = "manul_dns_filter"
         private const val NOTIFICATION_ID = 1110
