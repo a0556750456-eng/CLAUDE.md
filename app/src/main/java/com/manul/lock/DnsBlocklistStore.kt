@@ -55,6 +55,20 @@ internal object DnsBlocklistStore {
                 category.id to read(context, category.id, DnsFilterPolicy.domainsForCategory(preferences, category))
             }
 
+    fun domains(context: Context, categoryId: String, fallback: Set<String>): List<String> =
+        read(context, categoryId, fallback).sorted()
+
     fun count(context: Context, categoryId: String, fallback: Set<String>): Int =
         read(context, categoryId, fallback).size
+
+    fun countUniqueEnabled(context: Context, preferences: SharedPreferences, masterEnabled: Boolean): Int {
+        if (!masterEnabled) return 0
+        return DnsFilterPolicy.categories.asSequence()
+            .filter { preferences.getBoolean(it.preferenceKey, false) }
+            .flatMap { category ->
+                read(context, category.id, DnsFilterPolicy.domainsForCategory(preferences, category)).asSequence()
+            }
+            .toSet()
+            .size
+    }
 }
