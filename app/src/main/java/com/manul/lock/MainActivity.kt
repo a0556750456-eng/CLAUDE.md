@@ -472,7 +472,7 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(
             when {
-                openStageNine && !passwordManager.settingsLocked -> "stage_nine"
+                openStageNine && !passwordManager.settingsLocked && !passwordManager.hasKioskPin -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
                 devicePolicyManager.isDeviceOwnerApp(context.packageName) -> "home"
@@ -488,6 +488,9 @@ private fun ManulApp(
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingKioskAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showKioskPinDialog by remember { mutableStateOf(false) }
+    var kioskSessionUnlocked by remember { mutableStateOf(false) }
     var isAdminSessionUnlocked by remember { mutableStateOf(false) }
     var protectionListUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
@@ -496,6 +499,17 @@ private fun ManulApp(
     }
     fun openSettings(action: () -> Unit) {
         if (passwordManager.settingsLocked) requireMaster(action) else action()
+    }
+    fun requireKioskPin(action: () -> Unit) {
+        if (!passwordManager.hasKioskPin || kioskSessionUnlocked) {
+            action()
+        } else {
+            pendingKioskAction = action
+            showKioskPinDialog = true
+        }
+    }
+    fun openKioskManagement(action: () -> Unit) {
+        if (passwordManager.hasKioskPin) requireKioskPin(action) else openSettings(action)
     }
     fun openAppCenter() {
         when (passwordManager.appCenterAccess) {
@@ -506,13 +520,23 @@ private fun ManulApp(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
-                requireMaster { if (openStageNine) screen = "stage_nine" }
+            if (event == Lifecycle.Event.ON_START) {
+                if (openStageNine && screen == "home" && passwordManager.hasKioskPin && !kioskSessionUnlocked && !showKioskPinDialog) {
+                    requireKioskPin { screen = "stage_nine" }
+                } else if (openStageNine && screen == "home" && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+                    requireMaster { if (openStageNine) screen = "stage_nine" }
+                }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
+                kioskSessionUnlocked = false
                 protectionListUnlocked = false
                 pendingPasswordAction = null
-                if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
+                pendingKioskAction = null
+                showKioskPinDialog = false
+                if ((screen == "stage_nine" && passwordManager.hasKioskPin) ||
+                    passwordManager.settingsLocked ||
+                    passwordManager.appCenterAccess != AppCenterAccess.OPEN
+                ) {
                     screen = "home"
                     showInfo = false
                 }
@@ -1435,9 +1459,7 @@ private fun ManulApp(
                     protectionError = protectionError,
                     categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
                     onCategory = { category ->
-                        if (category.id == "updates") {
-                            openAppCenter()
-                        } else openSettings {
+                        val openCategory = {
                             categoryReturnScreen = "preferences"
                             selectedCategory = category
                             screen = when (category.id) {
@@ -1446,6 +1468,11 @@ private fun ManulApp(
                                 "apps" -> "app_management"
                                 else -> "category"
                             }
+                        }
+                        when (category.id) {
+                            "updates" -> openAppCenter()
+                            "kiosk" -> openKioskManagement(openCategory)
+                            else -> openSettings(openCategory)
                         }
                     },
                     onSetup = { openSettings { screen = "initial_setup" } },
@@ -1688,6 +1715,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = {
+                        kioskSessionUnlocked = false
                         if (openStageNine) (context as? Activity)?.finish() else screen = "home"
                     },
                     onOpenSettings = { openSettings { screen = "preferences" } },
@@ -1853,6 +1881,32 @@ private fun ManulApp(
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onInfo = { openSettings { showInfo = true } },
+                )
+            }
+
+            if (showKioskPinDialog) {
+                PasswordModal(
+                    title = if (hebrew) "קוד קיוסק" else "Kiosk PIN",
+                    hebrew = hebrew,
+                    initialNumeric = true,
+                    onDismiss = {
+                        showKioskPinDialog = false
+                        pendingKioskAction = null
+                    },
+                    onSubmit = { secret, _ ->
+                        if (passwordManager.verifyKioskPin(secret)) {
+                            val action = pendingKioskAction
+                            pendingKioskAction = null
+                            showKioskPinDialog = false
+                            kioskSessionUnlocked = true
+                            action?.invoke()
+                            null
+                        } else if (hebrew) {
+                            "קוד קיוסק שגוי."
+                        } else {
+                            "Incorrect kiosk PIN."
+                        }
+                    },
                 )
             }
 
