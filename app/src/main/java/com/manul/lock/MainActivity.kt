@@ -1264,7 +1264,6 @@ private fun ManulApp(
                                 selectedCategory = null
                             }
                             screen == "wizard" -> {
-                                preferences.edit().putBoolean("onboarding_done", true).apply()
                                 screen = "home"
                             }
                         }
