@@ -1494,6 +1494,12 @@ private fun ManulApp(
                     onBack = { screen = "home" },
                 ) {
                     ManulButton(strings.manageApps, onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" }, modifier = Modifier.fillMaxWidth())
+                    ManulCard(
+                        title = strings.parentalControls,
+                        subtitle = strings.parentalControlsDescription,
+                        icon = "▣",
+                        onClick = { screen = "parental_controls" },
+                    )
                     ManulButton(
                         if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
                         onClick = {
@@ -1794,7 +1800,6 @@ private fun ManulApp(
                     },
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onFavorites = { openSettings { screen = "favorites" } },
-                    onParentalControls = { openSettings { screen = "parental_controls" } },
                     onPreferences = { openSettings { screen = "preferences" } },
                     onEmergency = { showEmergency = true },
                     onInfo = { openSettings { showInfo = true } },
@@ -2056,7 +2061,6 @@ private fun HomeScreen(
     onCategory: (Category) -> Unit,
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
-    onParentalControls: () -> Unit,
     onPreferences: () -> Unit,
     onEmergency: () -> Unit,
     onInfo: () -> Unit,
@@ -2204,13 +2208,6 @@ private fun HomeScreen(
                 subtitle = strings.favoritesDescription,
                 icon = "★",
                 onClick = onFavorites,
-            )
-
-            ManulCard(
-                title = strings.parentalControls,
-                subtitle = strings.parentalControlsDescription,
-                icon = "▣",
-                onClick = onParentalControls,
             )
 
             ManulButton(
@@ -3448,8 +3445,8 @@ private fun AppCenterScreen(
                         when {
                             accountMode == UpdateCenterManager.MODE_GOOGLE && accountEmail.isNotBlank() ->
                                 if (hebrew) "חשבון Google: $accountEmail" else "Google account: $accountEmail"
-                            hebrew -> "חיבור אנונימי"
-                            else -> "Anonymous connection"
+                            hebrew -> "לא מחובר — נדרש חשבון Google לסריקת Google Play"
+                            else -> "Not connected — Google account required for Google Play scans"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -3475,14 +3472,6 @@ private fun AppCenterScreen(
                                 },
                             )
                         }
-                        OutlinedButton(
-                            onClick = { removeAccountConfirmStep = true },
-                            modifier = Modifier.focusRing().focusable().controllerActivation {
-                                if (accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy) removeAccountConfirmStep = true
-                            },
-                            enabled = accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
-                        ) { Text(if (hebrew) "אנונימי" else "Anonymous") }
                         if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
                             OutlinedButton(
                                 onClick = { removeAccountConfirmStep = true },
