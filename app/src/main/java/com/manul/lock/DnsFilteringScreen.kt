@@ -130,8 +130,8 @@ internal fun DnsFilteringScreen(
             domainCounts = counts.first
             totalActiveUniqueDomains = counts.second
         } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
+            throw cancelled
+        } catch (error: Exception) {
             status = error.localizedMessage ?: if (hebrew) "חישוב רשימות DNS נכשל." else "Could not calculate DNS list counts."
             app.recordLog("ERROR", "חישוב רשימות DNS נכשל: ${error.message}")
         } finally {
@@ -157,8 +157,8 @@ internal fun DnsFilteringScreen(
                 }
                 appsLoaded = true
             } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
+                throw cancelled
+            } catch (error: Exception) {
                 status = error.localizedMessage ?: if (hebrew) "טעינת רשימת האפליקציות נכשלה." else "Could not load the app list."
                 app.recordLog("ERROR", "טעינת אפליקציות למסך DNS נכשלה: ${error.message}")
                 appsLoaded = true
@@ -527,8 +527,8 @@ internal fun DnsFilteringScreen(
                                             app.database.dnsTrafficLogDao().deleteById(entry.id)
                                         }
                                     } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
                                         status = error.localizedMessage ?: if (hebrew) "מחיקת היעד נכשלה." else "Could not delete the destination."
                                         app.recordLog("ERROR", "מחיקת יעד מהיסטוריית DNS נכשלה: ${error.message}")
                                     }
