@@ -123,6 +123,45 @@ internal fun PasswordModal(
 }
 
 @Composable
+internal fun rememberMasterPasswordAction(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    onAuthorized: () -> Unit,
+): () -> Unit {
+    val manager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
+    var showDialog by remember { mutableStateOf(false) }
+    if (showDialog) {
+        PasswordModal(
+            title = if (manager.hasMasterPassword) {
+                if (hebrew) "סיסמת מנהל" else "Master password"
+            } else {
+                if (hebrew) "הגדרת סיסמת מנהל" else "Set master password"
+            },
+            hebrew = hebrew,
+            setup = !manager.hasMasterPassword,
+            onDismiss = { showDialog = false },
+            onSubmit = { secret, confirmation ->
+                if (manager.hasMasterPassword && !manager.verifyMasterPassword(secret)) {
+                    if (hebrew) "סיסמה שגויה." else "Incorrect password."
+                } else {
+                    try {
+                        if (!manager.hasMasterPassword) manager.setMasterPassword(secret, confirmation)
+                        onAuthorized()
+                        showDialog = false
+                        null
+                    } catch (failure: IllegalArgumentException) {
+                        failure.localizedMessage ?: if (hebrew) "הסיסמה אינה תקינה." else "The password is invalid."
+                    } catch (failure: RuntimeException) {
+                        failure.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "The action failed."
+                    }
+                }
+            },
+        )
+    }
+    return remember(manager, onAuthorized) { { showDialog = true } }
+}
+
+@Composable
 internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
     var revision by remember { mutableStateOf(0) }
     var authorized by remember { mutableStateOf(!manager.hasMasterPassword) }
