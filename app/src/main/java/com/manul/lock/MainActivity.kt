@@ -2782,7 +2782,7 @@ private fun PreferencesScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     PageShell(strings.preferences, strings.back, onBack) {
-        PasswordSettings(passwordManager, hebrew)
+        PasswordSettings(passwordManager, preferences, hebrew)
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

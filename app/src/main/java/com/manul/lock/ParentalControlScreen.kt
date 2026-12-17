@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.app.admin.DevicePolicyManager
+import android.os.UserManager
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -79,6 +82,7 @@ fun ParentalControlScreen(
     var selectedApp by remember { mutableStateOf<ParentalApp?>(null) }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf("") }
+    var actionSucceeded by remember { mutableStateOf(false) }
     var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
     var mediaPackages by remember {
         mutableStateOf(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet())
@@ -145,7 +149,10 @@ fun ParentalControlScreen(
             }
         }
         item {
-            if (actionError.isNotBlank()) Text(actionError, color = MaterialTheme.colorScheme.error)
+            if (actionError.isNotBlank()) Text(
+                actionError,
+                color = if (actionSucceeded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
             Text(
                 if (hebrew) {
                     "שירותים — הגדרות: ${if (settingsServiceEnabled) "פעיל" else "כבוי"} · WhatsApp: ${if (whatsappServiceEnabled) "פעיל" else "כבוי"} · מדיה: ${if (mediaServiceEnabled) "פעיל" else "כבוי"}"
@@ -189,6 +196,67 @@ fun ParentalControlScreen(
                 }
             }
         }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hebrew) "שחזור אפשרות הסרה וניקוי נתונים" else "Restore uninstall and clear-data actions",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (hebrew) "מכבה את חסימות מנעול המקומיות להסרת אפליקציות, ניקוי נתונים ואילוץ עצירה. הגבלות ממקור שליטה מרחוק או מנהל אחר לא יימחקו." else
+                            "Turns off Manul's local uninstall, clear-data, and force-stop blocks. Restrictions from remote management or another administrator are not removed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            actionSucceeded = false
+                            try {
+                                val nextRules = enabledSettings.mapValues { (_, actions) ->
+                                    actions - setOf("uninstall", "clear_data", "force_stop")
+                                }.filterValues { it.isNotEmpty() }
+                                saveSettingsRules(preferences, nextRules)
+                                enabledSettings = nextRules
+                                check(preferences.edit().putBoolean("force_stop_clear", false).commit()) {
+                                    "Could not turn off the clear-data protection."
+                                }
+                                SettingPolicyEnforcementManager.setManualRestriction(
+                                    context, UserManager.DISALLOW_UNINSTALL_APPS, false,
+                                )
+                                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                                val restrictions = if (dpm.isDeviceOwnerApp(context.packageName)) {
+                                    dpm.getUserRestrictions(manulAdminComponent(context))
+                                } else null
+                                val stillBlocked = restrictions?.let {
+                                    it.getBoolean(UserManager.DISALLOW_UNINSTALL_APPS, false) ||
+                                        it.getBoolean(UserManager.DISALLOW_APPS_CONTROL, false)
+                                } == true
+                                actionSucceeded = !stillBlocked
+                                actionError = if (stillBlocked) {
+                                    if (hebrew) "עדיין קיימת הגבלה על הסרה או ניהול אפליקציות ממקור אחר. מנעול לא הסיר אותה." else
+                                        "An uninstall or app-control restriction remains from another management source. Manul did not remove it."
+                                } else {
+                                    if (hebrew) "חסימות ההסרה וניקוי הנתונים של מנעול כובו." else
+                                        "Manul's uninstall and clear-data blocks were turned off."
+                                }
+                            } catch (failure: Exception) {
+                                actionSucceeded = false
+                                actionError = failure.localizedMessage ?: if (hebrew) "לא ניתן לשחזר את אפשרויות הניהול." else
+                                    "Could not restore app-management actions."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (hebrew) "אפשר הסרה וניקוי נתונים" else "Allow uninstall and clear data")
+                    }
+                }
+            }
+        }
+
         item {
             ParentalSwitch(
                 title = if (hebrew) "חסימת עדכונים וערוצים ב-WhatsApp" else "Block WhatsApp Updates and Channels",
