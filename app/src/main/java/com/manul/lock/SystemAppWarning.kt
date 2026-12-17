@@ -22,6 +22,8 @@ internal fun hideSystemApp(context: Context, packageName: String) {
     check(dpm.isDeviceOwnerApp(context.packageName)) { "Device Owner is required to hide an app." }
     val admin = manulAdminComponent(context)
     if (!dpm.isApplicationHidden(admin, packageName)) {
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        AppStateMemory.rememberOriginalValue(preferences, packageName, "hidden", "false")
         check(dpm.setApplicationHidden(admin, packageName, true)) { "Android did not hide the app." }
     }
 }
