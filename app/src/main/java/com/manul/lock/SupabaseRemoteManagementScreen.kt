@@ -283,7 +283,7 @@ internal fun SupabaseRemoteManagementScreen(
                 }
                 // The server validates and inserts the whole draft in one transaction.
                 // Reuse the batch ID if the request must be retried after a network timeout.
-                val acceptedCommands = repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
+                val acceptedCommands = repository.createCommandBatch(selectedDeviceId, pendingBatchId, mirrorSession.baseStateVersion, batch)
                 check(acceptedCommands.length() == batch.length()) {
                     "Supabase did not confirm every command in the saved batch."
                 }
