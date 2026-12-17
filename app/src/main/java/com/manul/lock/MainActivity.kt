@@ -2070,7 +2070,8 @@ internal fun protectionIsActive(
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean("mobile_data", false)
-        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager)
+        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager) ||
+            SettingPolicyEnforcementManager.isRestrictionEnabled(context, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
         "auto_rotate",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
         "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
