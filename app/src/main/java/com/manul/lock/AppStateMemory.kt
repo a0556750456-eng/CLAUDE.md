@@ -189,15 +189,17 @@ internal object AppStateMemory {
             }
         }
         state.disabled?.let { disabled ->
-            context.packageManager.setApplicationEnabledSetting(
-                packageName,
-                if (disabled) {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                },
-                0,
-            )
+            // Reapply Manul's active choice after reinstall. The original Android
+            // value is restored only by the explicit switch-off path in AppManagementScreens.
+            val targetEnabledSetting = if (disabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            }
+            context.packageManager.setApplicationEnabledSetting(packageName, targetEnabledSetting, 0)
+            check(context.packageManager.getApplicationEnabledSetting(packageName) == targetEnabledSetting) {
+                "Android rejected restoring enabled state for $packageName."
+            }
         }
         state.uninstallBlocked?.let { blocked ->
             dpm.setUninstallBlocked(admin, packageName, blocked)
