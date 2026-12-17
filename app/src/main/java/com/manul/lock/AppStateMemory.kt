@@ -12,6 +12,8 @@ import org.json.JSONObject
  */
 internal object AppStateMemory {
     private const val KEY = "app_state_memory_v1"
+    private const val HISTORY_KEY = "app_action_history_v1"
+    private const val MAX_HISTORY = 100
 
     data class State(
         val hidden: Boolean?,
@@ -34,25 +36,28 @@ internal object AppStateMemory {
     }
 
     @Synchronized
-    fun setHidden(preferences: SharedPreferences, packageName: String, value: Boolean) =
-        update(preferences, packageName) { it.put("hidden", value) }
+    fun setHidden(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
+        update(preferences, packageName, "hidden", previousValue, value) { it.put("hidden", value) }
 
     @Synchronized
-    fun setDisabled(preferences: SharedPreferences, packageName: String, value: Boolean) =
-        update(preferences, packageName) { it.put("disabled", value) }
+    fun setDisabled(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
+        update(preferences, packageName, "disabled", previousValue, value) { it.put("disabled", value) }
 
     @Synchronized
-    fun setUninstallBlocked(preferences: SharedPreferences, packageName: String, value: Boolean) =
-        update(preferences, packageName) { it.put("uninstallBlocked", value) }
+    fun setUninstallBlocked(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
+        update(preferences, packageName, "uninstallBlocked", previousValue, value) { it.put("uninstallBlocked", value) }
 
     @Synchronized
-    fun setManuallySuspended(preferences: SharedPreferences, packageName: String, value: Boolean) =
-        update(preferences, packageName) { it.put("manuallySuspended", value) }
+    fun setManuallySuspended(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
+        update(preferences, packageName, "manuallySuspended", previousValue, value) { it.put("manuallySuspended", value) }
 
     @Synchronized
     private fun update(
         preferences: SharedPreferences,
         packageName: String,
+        action: String,
+        before: Boolean?,
+        after: Boolean,
         change: (JSONObject) -> Unit,
     ) {
         require(packageName.isNotBlank())
@@ -62,10 +67,39 @@ internal object AppStateMemory {
         val entry = root.optJSONObject(packageName) ?: JSONObject()
         change(entry)
         root.put(packageName, entry)
-        check(preferences.edit().putString(KEY, root.toString()).commit()) {
-            "Could not save app state for $packageName."
+
+        val history = runCatching {
+            org.json.JSONArray(preferences.getString(HISTORY_KEY, "[]") ?: "[]")
+        }.getOrElse { org.json.JSONArray() }
+        if (before != null && before != after) {
+            history.put(
+                JSONObject()
+                    .put("id", java.util.UUID.randomUUID().toString())
+                    .put("package_name", packageName)
+                    .put("action", action)
+                    .put("before", before)
+                    .put("after", after)
+                    .put("created_at", System.currentTimeMillis()),
+            )
+        }
+        val boundedHistory = org.json.JSONArray()
+        for (index in (history.length() - MAX_HISTORY).coerceAtLeast(0) until history.length()) {
+            boundedHistory.put(history.getJSONObject(index))
+        }
+        check(
+            preferences.edit()
+                .putString(KEY, root.toString())
+                .putString(HISTORY_KEY, boundedHistory.toString())
+                .commit(),
+        ) {
+            "Could not save app state and action history for $packageName."
         }
     }
+
+    @Synchronized
+    fun recentActions(preferences: SharedPreferences): org.json.JSONArray =
+        runCatching { org.json.JSONArray(preferences.getString(HISTORY_KEY, "[]") ?: "[]") }
+            .getOrElse { org.json.JSONArray() }
 
     /**
      * Reapply only the four app-management settings explicitly remembered by Manul.
