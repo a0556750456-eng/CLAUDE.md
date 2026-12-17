@@ -1187,8 +1187,6 @@ private fun ManulApp(
             onBackground = Color(0xFF0F172A),
             onSurface = Color(0xFF0F172A),
             onSurfaceVariant = Color(0xFF475569),
-            outline = Color(0xFFCBD5E1),
-            outlineVariant = Color(0xFFE2E8F0),
         )
     }
 
