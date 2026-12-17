@@ -7,7 +7,6 @@ class LockTaskPolicyOwnershipTest {
     @Test
     fun enablingAddsOnlyRequiredPackagesAndTracksOnlyNewEntries() {
         val current = setOf("system.admin", "other.kiosk")
-        val original = current
         val required = setOf("com.manul.lock", "com.example.target")
 
         val (desired, owned) = planManulLockTaskEnable(
@@ -46,7 +45,6 @@ class LockTaskPolicyOwnershipTest {
         val (desired, owned) = planManulLockTaskEnable(
             currentPackages = current,
             previouslyOwnedPackages = previouslyOwned,
-            originalPackages = original,
             requiredPackages = required,
         )
 
