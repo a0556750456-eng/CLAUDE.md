@@ -180,6 +180,14 @@ class ManulApplication : Application() {
             kotlin.system.exitProcess(10)
         }
         if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
+
+        try {
+            DnsFilterListWorker.schedule(this)
+        } catch (error: RuntimeException) {
+            Log.e("DnsFilterLists", "Could not schedule nightly DNS list refresh", error)
+            recordLog("WARN", "לא ניתן לתזמן עדכון לילי לרשימות חסימת האתרים: ${error.message}")
+        }
+
         loggingScope.launch {
             try {
                 PolicyEnforcementManager.releaseOwnedSystemSuspensions(this@ManulApplication)
