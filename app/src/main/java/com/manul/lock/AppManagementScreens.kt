@@ -579,7 +579,7 @@ fun AppCatalogScreen(
                                                 targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
                                                 targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
                                             app.disabled,
-                                        context.packageManager.getApplicationEnabledSetting(app.packageName),
+                                            context.packageManager.getApplicationEnabledSetting(app.packageName),
                                         )
                                         if (app.disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
                                     }
@@ -752,7 +752,7 @@ fun AppCatalogScreen(
                                             targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
                                             targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
                                         app.disabled,
-                                    context.packageManager.getApplicationEnabledSetting(app.packageName),
+                                        context.packageManager.getApplicationEnabledSetting(app.packageName),
                                     )
                                     if (!disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
                                 }
