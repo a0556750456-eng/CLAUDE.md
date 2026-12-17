@@ -213,6 +213,29 @@ class SupabaseRemoteManagementService : Service() {
                             },
                         )
                     }
+                    if (result.isSuccess && command.optString("command_type") == "app_control") {
+                        val packageName = payload.optString("package_name")
+                        if (packageName.isNotBlank()) {
+                            runCatching {
+                                val appInfo = packageManager.getApplicationInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                                )
+                                val appName = runCatching {
+                                    packageManager.getApplicationLabel(appInfo).toString()
+                                }.getOrDefault(packageName)
+                                repository.updateInstalledAppState(
+                                    deviceId = deviceId,
+                                    packageName = packageName,
+                                    appName = appName,
+                                    isHidden = dpm.isApplicationHidden(admin, packageName),
+                                    isDisabled = dpm.isPackageSuspended(admin, packageName),
+                                )
+                            }.onFailure {
+                                app.recordLog("WARN", "SUPABASE app inventory refresh failed (${it.javaClass.simpleName}).")
+                            }
+                        }
+                    }
                     repository.acknowledgeCommand(commandId, if (result.isSuccess) "ACK" else "REJECTED")
                     result.exceptionOrNull()?.let {
                         app.recordLog("WARN", "SUPABASE remote command rejected (${it.javaClass.simpleName}).")
