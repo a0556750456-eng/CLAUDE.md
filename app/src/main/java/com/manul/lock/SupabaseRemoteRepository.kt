@@ -171,10 +171,12 @@ internal class SupabaseRemoteRepository(
             ?: error("Supabase created a command without returning its ID.")
     }
 
-    suspend fun recentCommands(deviceId: String): JSONArray =
-        getArray(
+    suspend fun recentCommands(deviceId: String): JSONArray {
+        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        return getArray(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
         )
+    }
 
     suspend fun commandStatuses(commandIds: Set<String>): JSONArray {
         require(commandIds.isNotEmpty() && commandIds.all { it.matches(Regex("[0-9a-fA-F-]{36}")) }) {
