@@ -63,7 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class DnsAppInfo(val packageName: String, val label: String, val icon: Drawable)
+private data class DnsAppInfo(val packageName: String, val label: String)
 
 @Composable
 internal fun DnsFilteringScreen(
@@ -107,19 +107,31 @@ internal fun DnsFilteringScreen(
     var whitelistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
-    val installedApps by androidx.compose.runtime.produceState(initialValue = emptyList<DnsAppInfo>(), context) {
-        value = withContext(Dispatchers.IO) {
-            @Suppress("DEPRECATION")
-            context.packageManager.getInstalledApplications(0)
-                .filter { it.packageName != context.packageName && context.packageManager.getLaunchIntentForPackage(it.packageName) != null }
-                .map { info ->
-                    DnsAppInfo(
-                        info.packageName,
-                        appLabel(context, info),
-                        context.packageManager.getApplicationIcon(info),
-                    )
+    var installedApps by remember { mutableStateOf(emptyList<DnsAppInfo>()) }
+    var appsLoading by remember { mutableStateOf(false) }
+    var appsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTab, context) {
+        if (activeTab == 1 && !appsLoaded) {
+            appsLoading = true
+            try {
+                installedApps = withContext(Dispatchers.IO) {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getInstalledApplications(0)
+                        .filter { info ->
+                            info.packageName != context.packageName &&
+                                context.packageManager.getLaunchIntentForPackage(info.packageName) != null
+                        }
+                        .map { info -> DnsAppInfo(info.packageName, appLabel(context, info)) }
+                        .sortedBy { it.label.lowercase() }
                 }
-                .sortedBy { it.label.lowercase() }
+                appsLoaded = true
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: if (hebrew) "טעינת רשימת האפליקציות נכשלה." else "Could not load the app list."
+                app.recordLog("ERROR", "טעינת אפליקציות למסך DNS נכשלה: ${error.message}")
+                appsLoaded = true
+            } finally {
+                appsLoading = false
+            }
         }
     }
     DisposableEffect(preferences) {
@@ -607,18 +619,22 @@ internal fun DnsFilteringScreen(
                     singleLine = true,
                     label = { Text(if (hebrew) "חיפוש לפי שם או package" else "Search name or package") },
                 )
-                val filteredApps = installedApps.filter { info ->
-                    appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
-                        info.packageName.contains(appSearchQuery, ignoreCase = true)
-                }
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(filteredApps, key = { it.packageName }) { info ->
-                        DnsAppPolicyCard(
-                            app = info,
-                            preferences = preferences,
+                if (appsLoading) {
+                    Text(if (hebrew) "טוען רשימת אפליקציות…" else "Loading app list…")
+                } else {
+                    val filteredApps = installedApps.filter { info ->
+                        appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
+                            info.packageName.contains(appSearchQuery, ignoreCase = true)
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(filteredApps, key = { it.packageName }) { info ->
+                            DnsAppPolicyCard(
+                                context = context,
+                                app = info,
+                                preferences = preferences,
                             hebrew = hebrew,
                             strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
@@ -640,7 +656,8 @@ internal fun DnsFilteringScreen(
                                     true
                                 }
                             },
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -685,6 +702,7 @@ private fun DomainSetEditor(
 
 @Composable
 private fun DnsAppPolicyCard(
+    context: Context,
     app: DnsAppInfo,
     preferences: android.content.SharedPreferences,
     hebrew: Boolean,
@@ -692,10 +710,22 @@ private fun DnsAppPolicyCard(
     onModeChanged: (DnsAppMode) -> Boolean,
 ) {
     var mode by remember(app.packageName) { mutableStateOf(DnsFilterPolicy.appMode(preferences, app.packageName)) }
-    val iconBitmap = remember(app.packageName) { app.icon.toBitmap().asImageBitmap() }
+    val icon by androidx.compose.runtime.produceState<Drawable?>(
+        initialValue = null,
+        app.packageName,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
+        }
+    }
+    val iconBitmap = remember(icon) { icon?.toBitmap()?.asImageBitmap() }
     Card(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(bitmap = iconBitmap, contentDescription = app.label, modifier = Modifier.size(40.dp))
+            if (iconBitmap != null) {
+                Image(bitmap = iconBitmap, contentDescription = app.label, modifier = Modifier.size(40.dp))
+            } else {
+                Text(app.label.take(1).uppercase(), modifier = Modifier.size(40.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(app.label, style = MaterialTheme.typography.titleMedium)
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall)
