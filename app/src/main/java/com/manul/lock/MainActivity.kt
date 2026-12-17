@@ -1629,7 +1629,7 @@ private fun ManulApp(
                         favoriteStates = favoriteStates + (key to favorite)
                     },
                     onToggle = ::applyStageFiveGuard,
-                    onBack = { screen = categoryReturnScreen },
+                    onBack = { screen = "category" },
                 )
 
                 "app_center" -> AppCenterScreen(
@@ -1731,7 +1731,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = "category" },
+                    onBack = { screen = categoryReturnScreen },
                 )
 
                 "watermark" -> WatermarkDesignerScreen(
