@@ -111,24 +111,6 @@ internal object PolicyEnforcementManager {
         }
     }
 
-    @Synchronized
-    fun releaseSystemUninstallBlocks(context: Context) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        val admin = manulAdminComponent(context)
-        @Suppress("DEPRECATION")
-        val systemApps = context.packageManager.getInstalledApplications(0)
-            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
-        systemApps.forEach { app ->
-            if (dpm.isUninstallBlocked(admin, app.packageName)) {
-                dpm.setUninstallBlocked(admin, app.packageName, false)
-                check(!dpm.isUninstallBlocked(admin, app.packageName)) {
-                    "Android did not release uninstall protection for ${app.packageName}."
-                }
-            }
-        }
-    }
-
     private fun isSuspended(dpm: DevicePolicyManager, admin: android.content.ComponentName, packageName: String): Boolean =
         try {
             dpm.isPackageSuspended(admin, packageName)
