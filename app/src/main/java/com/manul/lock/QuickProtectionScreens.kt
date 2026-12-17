@@ -60,6 +60,7 @@ fun QuickProtectionScreen(
     onProvisioner: () -> Unit,
     onFactoryQr: () -> Unit,
     onOpenWizard: () -> Unit,
+    onDeviceHealth: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -131,6 +132,9 @@ fun QuickProtectionScreen(
         }
         TextButton(onClick = onOpenWizard) {
             Text(if (hebrew) "אשף הגדרה ראשונית והפעלת בעל מכשיר" else "Initial setup & Device Owner wizard")
+        }
+        TextButton(onClick = onDeviceHealth) {
+            Text(if (hebrew) "תקינות המכשיר וסטטוס ההרשאות" else "Device health & permission status")
         }
         TextButton(onClick = onFactoryQr) {
             Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
