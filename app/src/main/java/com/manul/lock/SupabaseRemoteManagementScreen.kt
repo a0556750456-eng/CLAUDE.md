@@ -811,11 +811,26 @@ internal fun SupabaseRemoteManagementScreen(
                             (if (hebrew) "תקשורת" else "Communications") to communicationProtections,
                             (if (hebrew) "אפליקציות והתקנות" else "Apps & installation") to appInstallProtections,
                         )
-                        val remotelyEditableProtectionIds = setOf(
-                            "camera", "screen_capture", "safe_boot",
-                            "usb_file_transfer", "physical_media", "backup_service",
-                            "unknown_sources", "uninstall_apps", "mobile_networks",
-                        )
+                        val parentalCapabilities = selectedState.optJSONObject("settings")
+                            ?.optJSONObject("parental_controls") ?: JSONObject()
+                        val remotelyEditableProtectionIds = buildSet {
+                            addAll(setOf(
+                                "camera", "screen_capture", "safe_boot",
+                                "usb_file_transfer", "physical_media", "backup_service",
+                                "unknown_sources", "uninstall_apps", "mobile_networks",
+                            ))
+                            if (parentalCapabilities.optBoolean("whatsapp_service_enabled")) {
+                                add(ParentalControlPreferences.WHATSAPP_CHANNELS)
+                                add(ParentalControlPreferences.WHATSAPP_STATUS)
+                            }
+                            if (parentalCapabilities.optBoolean("media_service_enabled")) {
+                                add(ParentalControlPreferences.WEBVIEW)
+                                add(ParentalControlPreferences.VIDEO)
+                                add(ParentalControlPreferences.EXTERNAL_VIDEO)
+                                add(ParentalControlPreferences.SHORTS)
+                                add(ParentalControlPreferences.REELS)
+                            }
+                        }
                         for ((groupTitle, protections) in protectionGroups) {
                             Text(groupTitle, style = MaterialTheme.typography.titleSmall)
                             for (protection in protections) {
@@ -830,9 +845,45 @@ internal fun SupabaseRemoteManagementScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
                                         if (!remotelyEditable) {
+                                            val needsService = when (key) {
+                                                ParentalControlPreferences.WHATSAPP_CHANNELS,
+                                                ParentalControlPreferences.WHATSAPP_STATUS -> true
+                                                ParentalControlPreferences.WEBVIEW,
+                                                ParentalControlPreferences.VIDEO,
+                                                ParentalControlPreferences.EXTERNAL_VIDEO,
+                                                ParentalControlPreferences.SHORTS,
+                                                ParentalControlPreferences.REELS -> true
+                                                else -> false
+                                            }
+                                            val serviceAvailable = if (key in setOf(
+                                                    ParentalControlPreferences.WHATSAPP_CHANNELS,
+                                                    ParentalControlPreferences.WHATSAPP_STATUS,
+                                                )
+                                            ) parentalCapabilities.optBoolean("whatsapp_service_enabled")
+                                            else parentalCapabilities.optBoolean("media_service_enabled")
+                                            val message = if (needsService && !serviceAvailable) {
+                                                if (hebrew) "נדרש להפעיל את שירות הנגישות המתאים במכשיר עצמו."
+                                                else "The required Accessibility service must be enabled on the device."
+                                            } else if (hebrew) {
+                                                "מוצג לפי מצב המכשיר; עריכה מרחוק אינה נתמכת להגדרה זו."
+                                            } else {
+                                                "Mirrored from the device; remote editing is not supported for this setting."
+                                            }
+                                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (remotelyEditable && key in setOf(
+                                                ParentalControlPreferences.WHATSAPP_CHANNELS,
+                                                ParentalControlPreferences.WHATSAPP_STATUS,
+                                                ParentalControlPreferences.WEBVIEW,
+                                                ParentalControlPreferences.VIDEO,
+                                                ParentalControlPreferences.EXTERNAL_VIDEO,
+                                                ParentalControlPreferences.SHORTS,
+                                                ParentalControlPreferences.REELS,
+                                            )
+                                        ) {
                                             Text(
-                                                if (hebrew) "מוצג לפי מצב המכשיר; שינוי מרחוק עדיין אינו נתמך."
-                                                else "Mirrored from the device; remote editing is not supported yet.",
+                                                if (hebrew) "הפעולה זמינה כי שירות הנגישות המתאים פעיל במכשיר."
+                                                else "Available because the required Accessibility service is active on the device.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -840,7 +891,8 @@ internal fun SupabaseRemoteManagementScreen(
                                     }
                                     Switch(
                                         checked = enabled,
-                                        enabled = !busy && canApplyDevicePolicy && remotelyEditable,
+                                        enabled = !busy && remotelyEditable &&
+                                            (key !in setOf("camera", "screen_capture", "safe_boot", "usb_file_transfer", "physical_media", "backup_service", "unknown_sources", "uninstall_apps", "mobile_networks") || canApplyDevicePolicy),
                                         onCheckedChange = { stageProtectionToggle(key, it) },
                                     )
                                 }
