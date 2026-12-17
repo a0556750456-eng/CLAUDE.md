@@ -268,6 +268,28 @@ internal object SupabaseLocalCommandQueue {
     }
 
     @Synchronized
+    fun update(preferences: SharedPreferences, command: JSONObject) {
+        val id = command.optString("id")
+        if (id.isBlank()) return
+        val current = read(preferences)
+        val updated = JSONArray()
+        var replaced = false
+        for (index in 0 until current.length()) {
+            val item = current.optJSONObject(index) ?: continue
+            if (item.optString("id") == id) {
+                updated.put(JSONObject(command.toString()))
+                replaced = true
+            } else {
+                updated.put(item)
+            }
+        }
+        if (!replaced) updated.put(JSONObject(command.toString()))
+        check(preferences.edit().putString(PREF_KEY, updated.toString()).commit()) {
+            "Could not update the local command approval state."
+        }
+    }
+
+    @Synchronized
     fun remove(preferences: SharedPreferences, commandId: String) {
         val current = read(preferences)
         val updated = JSONArray()
