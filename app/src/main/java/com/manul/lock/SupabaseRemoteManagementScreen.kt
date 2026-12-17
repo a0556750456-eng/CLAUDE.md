@@ -821,6 +821,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 val statusLabel = when (commandStatus) {
                                     "ACK" -> if (hebrew) "בוצע ואושר" else "Applied and acknowledged"
                                     "PENDING" -> if (hebrew) "ממתין למכשיר" else "Waiting for device"
+                                    "PROCESSING" -> if (hebrew) "המכשיר מבצע" else "Device is applying"
                                     "FAILED" -> if (hebrew) "נכשל" else "Failed"
                                     "REJECTED" -> if (hebrew) "נדחה" else "Rejected"
                                     "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
