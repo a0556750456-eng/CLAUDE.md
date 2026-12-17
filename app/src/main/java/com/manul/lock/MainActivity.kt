@@ -1731,7 +1731,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = "category" },
+                    onBack = { screen = categoryReturnScreen },
                 )
 
                 "watermark" -> WatermarkDesignerScreen(
