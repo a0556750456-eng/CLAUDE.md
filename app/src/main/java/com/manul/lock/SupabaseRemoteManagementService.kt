@@ -266,6 +266,10 @@ class SupabaseRemoteManagementService : Service() {
                         .put("action", command.optString("command_type"))
                     val result = runCatching {
                         if (command.optString("command_type") == "inventory_refresh") {
+                            val issuedAt = payload.optLong("issuedAt", 0L)
+                            require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+                                "Expired or invalid inventory refresh request."
+                            }
                             val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
                             repository.replaceInstalledApps(deviceId, appRows)
                             check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
