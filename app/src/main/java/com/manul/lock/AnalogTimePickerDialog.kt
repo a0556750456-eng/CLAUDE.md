@@ -149,7 +149,7 @@ internal fun AnalogTimePickerDialog(
                 }
                 Text(
                     if (step == AnalogTimeStep.HOUR) {
-                        if (hebrew) "בחר שעה בלוח; הטבעת הפנימית מציגה 00–11." else "Choose an hour; the inner ring shows 00–11."
+                        if (hebrew) "בחר שעה בלוח; הטבעת הפנימית מציגה 13–23 ו־00." else "Choose an hour; the inner ring shows 13–23 and 00."
                     } else {
                         if (hebrew) "בחר דקות בלוח. אפשר לגעת או לגרור." else "Choose minutes. Tap or drag on the clock."
                     },
@@ -159,18 +159,14 @@ internal fun AnalogTimePickerDialog(
             }
         },
         confirmButton = {
-            Row {
-                if (step == AnalogTimeStep.HOUR) {
-                    TextButton(onClick = { step = AnalogTimeStep.MINUTE }) {
-                        Text(if (hebrew) "המשך לדקות" else "Continue to minutes")
-                    }
-                } else {
+            if (step == AnalogTimeStep.MINUTE) {
+                Row {
                     TextButton(onClick = { step = AnalogTimeStep.HOUR }) {
                         Text(if (hebrew) "חזרה לשעה" else "Back to hour")
                     }
-                }
-                TextButton(onClick = { onConfirm("%02d:%02d".format(hour, minute)) }) {
-                    Text(if (hebrew) "אישור" else "Confirm")
+                    TextButton(onClick = { onConfirm("%02d:%02d".format(hour, minute)) }) {
+                        Text(if (hebrew) "אישור" else "Confirm")
+                    }
                 }
             }
         },
