@@ -651,6 +651,24 @@ private fun ManulApp(
             categoryProtectionError = null
             return
         }
+        // Accessibility-only App Info guards must remain switchable even without Device Owner.
+        // Disabling them is always allowed; enabling requires the corresponding approved service.
+        if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
+            if (enabled && !isAccessibilityServiceEnabled(context, ParentalControlAccessibilityService::class.java)) {
+                categoryProtectionError = if (hebrew) {
+                    "יש להפעיל את שירות הנגישות של בקרת האפליקציות לפני הפעלת החסימה."
+                } else {
+                    "Enable the App Control Accessibility service before enabling this guard."
+                }
+                return
+            }
+            check(preferences.edit().putBoolean(protection.id, enabled).commit()) {
+                "Could not save App Info guard state."
+            }
+            protectionStates = protectionStates + (protection.id to enabled)
+            categoryProtectionError = null
+            return
+        }
         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             categoryProtectionError = strings.deviceOwnerRequired
             return
@@ -2720,7 +2738,7 @@ private fun PreferencesScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     PageShell(strings.preferences, strings.back, onBack) {
-        PasswordSettings(passwordManager, hebrew)
+        PasswordSettings(passwordManager, preferences, hebrew)
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
