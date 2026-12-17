@@ -64,6 +64,9 @@ internal fun AnalogTimePickerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val clockPrimary = MaterialTheme.colorScheme.primary
+                val clockOutline = MaterialTheme.colorScheme.outline
+                val clockOnSurface = MaterialTheme.colorScheme.onSurface
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     Text("%02d:%02d".format(hour, minute), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
                 }
@@ -94,9 +97,9 @@ internal fun AnalogTimePickerDialog(
                 ) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val radius = size.minDimension * 0.46f
-                    val primary = MaterialTheme.colorScheme.primary
-                    val outline = MaterialTheme.colorScheme.outline
-                    val onSurface = MaterialTheme.colorScheme.onSurface
+                    val primary = clockPrimary
+                    val outline = clockOutline
+                    val onSurface = clockOnSurface
                     drawCircle(outline, radius = radius, center = center, style = Stroke(width = 1.5.dp.toPx()))
                     val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         textAlign = Paint.Align.CENTER
