@@ -395,6 +395,9 @@ fun AppCatalogScreen(
                                                     ?: error("לא נשמר מצב ההפעלה המקורי של החנות.")).toInt()
                                             }
                                             context.packageManager.setApplicationEnabledSetting("com.android.vending", targetState, 0)
+                                            check(context.packageManager.getApplicationEnabledSetting("com.android.vending") == targetState) {
+                                                strings.actionFailed
+                                            }
                                             targetState
                                         }
                                         if (result.isSuccess) {
@@ -552,11 +555,15 @@ fun AppCatalogScreen(
                                                 ?: error("לא נשמר מצב ההפעלה המקורי; לא שיניתי את האפליקציה.")).toInt()
                                         }
                                         context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
+                                        check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
+                                            strings.actionFailed
+                                        }
                                         AppStateMemory.setDisabled(
                                             statePreferences,
                                             app.packageName,
                                             targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
                                             app.disabled,
                                         )
                                         if (app.disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
@@ -724,7 +731,8 @@ fun AppCatalogScreen(
                                         statePreferences,
                                         app.packageName,
                                         targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
                                         app.disabled,
                                     )
                                     if (!disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
@@ -907,7 +915,8 @@ private suspend fun loadManagedApps(
                         val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
                         val disabled = enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
                         ManagedApp(
                             packageName = packageName,
                             label = packageManager.getApplicationLabel(info).toString(),
