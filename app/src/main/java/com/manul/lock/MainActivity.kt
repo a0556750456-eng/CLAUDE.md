@@ -1197,7 +1197,9 @@ private fun ManulApp(
                 screen = categoryReturnScreen
                 selectedCategory = null
             }
-            screen == "stage_nine" -> screen = "home"
+            screen == "stage_nine" -> {
+                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+            }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "uninstall_picker" -> screen = "category"
@@ -1267,7 +1269,9 @@ private fun ManulApp(
                                 screen = categoryReturnScreen
                                 selectedCategory = null
                             }
-                            screen == "stage_nine" -> screen = "home"
+                            screen == "stage_nine" -> {
+                                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                            }
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -1598,7 +1602,9 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
-                    onBack = { screen = "home" },
+                    onBack = {
+                        if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                    },
                     onOpenSettings = { openSettings { screen = "preferences" } },
                 )
 
