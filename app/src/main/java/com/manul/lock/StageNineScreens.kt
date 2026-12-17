@@ -2059,7 +2059,10 @@ private fun KioskSettingsPanel(
                 } else {
                     globalLandscape = enabled
                     preferences.edit().putBoolean(GLOBAL_LANDSCAPE, enabled).apply()
-                    if (consoleEnabled && enabled && !GlobalLandscapePolicy.apply(context, preferences)) {
+                    if (ManulHomeLauncher.isActive(preferences) &&
+                        ManulHomeLauncher.isConsoleMode(preferences) &&
+                        enabled && !GlobalLandscapePolicy.apply(context, preferences)
+                    ) {
                         onError(strings.rotationNotApplied)
                     } else if (!enabled && !GlobalLandscapePolicy.restore(context, preferences)) {
                         onError(strings.rotationRestoreFailed)
