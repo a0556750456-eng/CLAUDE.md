@@ -62,6 +62,24 @@ internal object ManulHomeLauncher {
         }
     }
 
+    /**
+     * Opens Manul's launcher UI immediately. It is intentionally separate from becoming
+     * Android's persistent default HOME app, which may require a system role prompt.
+     */
+    @Synchronized
+    fun enter(context: Context, preferences: SharedPreferences) {
+        if (!isActive(preferences)) {
+            check(preferences.edit()
+                .putBoolean(HOME_EXIT_OVERRIDE, false)
+                .putBoolean(CONSOLE_ENABLED, true)
+                .putBoolean(SINGLE_KIOSK_ACTIVE, false)
+                .putBoolean(MULTI_KIOSK_ACTIVE, false)
+                .commit()) { "Could not enable Manul Console." }
+        }
+        check(reconcile(context, preferences)) { "Manul launcher mode is not enabled." }
+        context.startActivity(launcherIntent(context))
+    }
+
     @Synchronized
     fun exitAll(context: Context, preferences: SharedPreferences) {
         check(preferences.edit()
