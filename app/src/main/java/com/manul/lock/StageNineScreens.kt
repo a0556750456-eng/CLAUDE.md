@@ -2577,7 +2577,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
 private fun hasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
     val enabled = Settings.Secure.getString(
         context.contentResolver,
-        Settings.Secure.ENABLED_NOTIFICATION_LISTENERS,
+        "enabled_notification_listeners",
     ).orEmpty()
     return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
 }
