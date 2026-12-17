@@ -139,7 +139,7 @@ internal fun ManulHomeScreen(
                 }
             },
     ) {
-        HomeWallpaper(preferences)
+        HomeWallpaper(preferences, amoledBlack)
         val url = openUrl
         when {
             url != null -> LockedWebTile(
@@ -280,18 +280,19 @@ private fun MultiHome(
     val showClock = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_clock", true) }
     val showDate = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_date", true) }
     val showBattery = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_battery", true) }
-    val approved = remember(preferences) {
+    val amoledBlack = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
+    val approved = remember(settingsRevision) {
         preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
     }
-    val tiles = remember(preferences) {
+    val tiles = remember(settingsRevision) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
     }
     val grid = preferences.getBoolean("stage9_multi_grid", true)
     val columns = preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4)
-    val folders = remember(preferences) { loadKioskFolders(preferences) }
+    val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
     val entries = apps.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map { HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it) }
     val open: (HomeEntry) -> Unit = { entry ->
@@ -346,9 +347,15 @@ private fun MultiHome(
 }
 
 @Composable
-private fun HomeWallpaper(preferences: SharedPreferences) {
+private fun HomeWallpaper(preferences: SharedPreferences, amoledBlack: Boolean) {
     val context = LocalContext.current
-    val uri = remember(preferences) { preferences.getString("stage9_custom_wallpaper_uri", null) }
+    var wallpaperRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> wallpaperRevision++ }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val uri = remember(wallpaperRevision) { preferences.getString("stage9_custom_wallpaper_uri", null) }
     val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
         value = if (uri == null) null else withContext(Dispatchers.IO) {
             try {
@@ -368,9 +375,10 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
             }
         }
     }
-    val wallpaper = preferences.getInt("stage9_wallpaper", 0)
+    val wallpaper = remember(wallpaperRevision) { preferences.getInt("stage9_wallpaper", 0) }
     Box(Modifier.fillMaxSize()) {
-        ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
+        if (amoledBlack) Box(Modifier.fillMaxSize().background(Color.Black))
+        else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
         bitmap?.let {
             Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
@@ -389,7 +397,7 @@ private fun HomeHeader(
 ) {
     val context = LocalContext.current
     var status by remember { mutableStateOf("") }
-    DisposableEffect(context) {
+    DisposableEffect(context, showBattery) {
         fun update() {
             val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
