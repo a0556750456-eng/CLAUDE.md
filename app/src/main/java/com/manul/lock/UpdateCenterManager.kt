@@ -138,17 +138,16 @@ object UpdateCenterManager {
         onBatch: suspend (List<AppUpdate>) -> Unit,
     ): UpdateScanResult {
         return try {
-            val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
-                val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
-                    ?.takeIf(String::isNotBlank)
-                    ?: throw IllegalStateException("Google account email is missing.")
-                val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
-                    ?.takeIf(String::isNotBlank)
-                    ?: throw IllegalStateException("Google AAS token is missing.")
-                buildGoogleAuthData(appContext, email, aasToken)
-            } else {
-                buildAnonymousAuthData(appContext)
+            if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) != MODE_GOOGLE) {
+                throw IllegalStateException("Connect a Google account to scan Google Play updates.")
             }
+            val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
+                ?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Google account email is missing.")
+            val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
+                ?.takeIf(String::isNotBlank)
+                ?: throw IllegalStateException("Google account credentials are missing.")
+            val authData = buildGoogleAuthData(appContext, email, aasToken)
             val batches = installed.keys.toList().chunked(25)
             val limiter = Semaphore(4)
             val batchResults = coroutineScope {
@@ -502,17 +501,16 @@ object UpdateCenterManager {
         folder: File,
         onProgress: (Int?) -> Unit,
     ): List<File> {
-        val email = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
-        val authData = if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) == MODE_GOOGLE) {
-            val accountEmail = email?.takeIf(String::isNotBlank)
-                ?: throw IllegalStateException("Google account email is missing.")
-            val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
-                ?.takeIf(String::isNotBlank)
-                ?: throw IllegalStateException("Google AAS token is missing.")
-            buildGoogleAuthData(context, accountEmail, aasToken)
-        } else {
-            buildAnonymousAuthData(context)
+        if (preferences.getString(GOOGLE_ACCOUNT_MODE, MODE_ANONYMOUS) != MODE_GOOGLE) {
+            throw IllegalStateException("Connect a Google account before downloading Google Play updates.")
         }
+        val accountEmail = preferences.getString(GOOGLE_ACCOUNT_EMAIL, null)
+            ?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("Google account email is missing.")
+        val aasToken = preferences.getString(GOOGLE_ACCOUNT_AAS_TOKEN, null)
+            ?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("Google account credentials are missing.")
+        val authData = buildGoogleAuthData(context, accountEmail, aasToken)
         val files = PurchaseHelper(authData)
             .purchase(update.packageName, update.availableVersionCode.toInt(), update.playOfferType)
             .filter { it.type == com.aurora.gplayapi.data.models.File.FileType.BASE ||
