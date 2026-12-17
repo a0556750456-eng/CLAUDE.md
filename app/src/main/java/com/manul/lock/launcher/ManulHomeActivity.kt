@@ -42,6 +42,7 @@ class ManulHomeActivity : ComponentActivity() {
         }
     }
     private var stopReceiverRegistered = false
+    private var initialResumeHandled = false
     private var activeMode: String? = null
     private var activeLaunchConfig: String? = null
 
@@ -145,6 +146,28 @@ class ManulHomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         applyProfileWindowSettings()
+        if (!initialResumeHandled) {
+            initialResumeHandled = true
+            return
+        }
+        val preferences = (application as ManulApplication).securePreferences
+        if (activeMode != "single" ||
+            !preferences.getBoolean("stage9_auto_relaunch_kiosk", true) ||
+            MainActivity.settingsVisible
+        ) return
+        val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        if (target.isBlank()) return
+        window.decorView.postDelayed({
+            if (isFinishing || MainActivity.settingsVisible) return@postDelayed
+            val intent = packageManager.getLaunchIntentForPackage(target) ?: return@postDelayed
+            try {
+                startActivity(
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                )
+            } catch (failure: RuntimeException) {
+                android.util.Log.e("ManulHome", "Could not relaunch the single-app kiosk target.", failure)
+            }
+        }, 350L)
     }
 
     private fun applyProfileWindowSettings() {
