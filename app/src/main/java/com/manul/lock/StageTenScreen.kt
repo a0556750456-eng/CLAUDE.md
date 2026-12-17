@@ -315,8 +315,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 selectedPackages = emptySet()
                                 editingScheduleId = null
                                 editingScheduleEnabled = false
-                                ranges = listOf("09:00" to "17:00")
-                                presetId = ""
+                                ranges = listOf("" to "")
                                 showScheduleEditor = false
                                 status = if (hebrew) "לוח הזמנים נשמר." else "Schedule saved."
                                 refreshAutomation()
@@ -334,9 +333,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     editingScheduleEnabled = false
                     name = ""
                     days = emptySet()
-                    ranges = listOf("09:00" to "17:00")
+                    ranges = listOf("" to "")
                     selectedPackages = emptySet()
-                    presetId = ""
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
             }
             }
