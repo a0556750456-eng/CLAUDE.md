@@ -132,5 +132,7 @@ class ManulHomeActivity : ComponentActivity() {
 
     private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
         "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
-            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
+            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty() + ":" +
+            preferences.getStringSet(com.manul.lock.StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, emptySet()).orEmpty().sorted().joinToString(",") + ":" +
+            preferences.getStringSet(com.manul.lock.StageTenAutomation.PREF_ACTIVE_SCHEDULE_CONTROLS, emptySet()).orEmpty().sorted().joinToString(",")
 }

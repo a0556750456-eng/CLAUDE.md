@@ -101,6 +101,7 @@ import java.text.DateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import com.manul.lock.security.PasswordManager
 
 private const val CONSOLE_ENABLED = "stage9_console_enabled"
 private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
@@ -1190,31 +1191,10 @@ internal fun ConsoleHud(
         Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         if (consoleMode) {
             TextButton(
-                onClick = onWifi,
-                modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable(),
+                onClick = onQuickSettings,
+                modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
             ) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
-            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
-                Text(strings.bluetooth)
-            }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            onSettings?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.deviceSettings)
-                }
-            }
-            onExit?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.exitKiosk)
-                }
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
+                Text("⚙")
             }
         } else {
             listOf(strings.all, strings.games, strings.apps, strings.tools).forEachIndexed { index, label ->
@@ -1865,6 +1845,7 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
+            "media" to if (strings.hebrew) "פקדי מדיה" else "Media controls",
             "ram" to strings.ramCleaner,
         ).forEach { (tile, label) ->
             KioskToggle(
@@ -2167,6 +2148,17 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
     }
 }
 
+private fun isQuickControlVisible(preferences: SharedPreferences, tile: String): Boolean {
+    val permanent = preferences.getBoolean("stage9_qs_tile_$tile", true)
+    val scheduled = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_SCHEDULE_CONTROLS, emptySet()).orEmpty()
+    return permanent || tile.uppercase() in scheduled
+}
+
+private fun dispatchScheduledMediaKey(audio: android.media.AudioManager, keyCode: Int) {
+    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+}
+
 @Composable
 internal fun ControlShade(
     strings: StageNineStrings,
@@ -2181,6 +2173,8 @@ internal fun ControlShade(
     onBluetooth: () -> Unit,
 ) {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val passwordManager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
+    var pendingProtectedAction by remember { mutableStateOf<String?>(null) }
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
         mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
@@ -2207,24 +2201,51 @@ internal fun ControlShade(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                ExitKioskButton(context, preferences, strings.hebrew)
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
+                OutlinedButton(
+                    onClick = { pendingProtectedAction = "edit" },
+                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
                 ) {
-                    Text(strings.manulSettings)
+                    Text(if (strings.hebrew) "עריכת הגדרות הלאונצ'ר" else "Edit launcher settings")
                 }
                 OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                    onClick = { pendingProtectedAction = "exit" },
+                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+                ) {
+                    Text(if (strings.hebrew) "יציאה למסך הבית של Android" else "Exit to Android Home")
+                }
+                if (isQuickControlVisible(preferences, "media")) {
+                    Text(if (strings.hebrew) "פקדי מדיה" else "Media controls")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏮") }
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏯") }
+                        OutlinedButton(
+                            onClick = {
+                                dispatchScheduledMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT)
+                            },
+                            modifier = Modifier.weight(1f).stageNineFocusRing().focusable(),
+                        ) { Text("⏭") }
+                    }
+                }
+                if (isQuickControlVisible(preferences, "flashlight")) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
+                if (isQuickControlVisible(preferences, "ram")) {
                     OutlinedButton(
                         onClick = {},
                         enabled = false,
@@ -2237,7 +2258,7 @@ internal fun ControlShade(
                     Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
                     Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
                     Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
+                ).filter { (tile, _, _) -> isQuickControlVisible(preferences, tile) }
                     .forEach { (tile, label, action) ->
                     val open = {
                         when {
@@ -2252,7 +2273,7 @@ internal fun ControlShade(
                             .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                if (isQuickControlVisible(preferences, "volume")) {
                     Text(strings.volume)
                     Slider(
                         value = volume,
@@ -2268,7 +2289,7 @@ internal fun ControlShade(
                         modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                if (isQuickControlVisible(preferences, "brightness")) {
                     Text(strings.brightness)
                     if (!Settings.System.canWrite(context)) {
                         OutlinedButton(
@@ -2322,6 +2343,56 @@ internal fun ControlShade(
                 Text(strings.brightnessDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+    pendingProtectedAction?.let { action ->
+        val useKioskPin = action == "edit" && passwordManager.hasKioskPin
+        val hasMasterPassword = passwordManager.hasMasterPassword
+        PasswordModal(
+            title = when {
+                !hasMasterPassword -> if (strings.hebrew) "הגדרת סיסמת מנהל" else "Set master password"
+                useKioskPin -> if (strings.hebrew) "קוד לאונצ'ר" else "Launcher PIN"
+                else -> if (strings.hebrew) "סיסמת מנהל" else "Master password"
+            },
+            hebrew = strings.hebrew,
+            setup = !hasMasterPassword,
+            initialNumeric = useKioskPin,
+            onDismiss = { pendingProtectedAction = null },
+            onSubmit = { secret, confirmation ->
+                try {
+                    val valid = if (!hasMasterPassword) {
+                        passwordManager.setMasterPassword(secret, confirmation)
+                        true
+                    } else if (useKioskPin) {
+                        passwordManager.verifyKioskPin(secret)
+                    } else {
+                        passwordManager.verifyMasterPassword(secret)
+                    }
+                    if (!valid) {
+                        if (strings.hebrew) "הסיסמה שגויה." else "Incorrect password."
+                    } else {
+                        pendingProtectedAction = null
+                        when (action) {
+                            "edit" -> onKioskSettings()
+                            "exit" -> {
+                                try {
+                                    ManulHomeLauncher.exitAll(context, preferences)
+                                } catch (failure: Exception) {
+                                    android.util.Log.e("ManulControlShade", "Could not exit launcher", failure)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        failure.localizedMessage ?: if (strings.hebrew) "היציאה נכשלה." else "Could not exit.",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                        null
+                    }
+                } catch (error: Exception) {
+                    error.localizedMessage ?: if (strings.hebrew) "שמירת הסיסמה נכשלה." else "Could not save password."
+                }
+            },
+        )
     }
 }
 

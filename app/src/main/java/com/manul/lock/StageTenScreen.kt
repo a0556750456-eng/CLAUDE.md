@@ -131,9 +131,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
     var ranges by remember { mutableStateOf(listOf("09:00" to "17:00")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
-    var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
-    var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
-    var presetId by remember { mutableStateOf("") }
+    var selectedAppActions by remember { mutableStateOf(emptyMap<String, ScheduledAppAction>()) }
+    var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(ScheduledHomeMode.NORMAL) }
+    var schedulePriority by remember { mutableStateOf("0") }
+    var quickControls by remember { mutableStateOf(emptySet<String>()) }
     var picker by remember { mutableStateOf<String?>(null) }
     var presetName by remember { mutableStateOf("") }
     var presetPackages by remember { mutableStateOf("") }
@@ -266,9 +267,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             days = emptySet()
             ranges = listOf("09:00" to "17:00")
             selectedPackages = emptySet()
-            appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
-            homeMode = null
-            presetId = ""
+            selectedAppActions = emptyMap()
+            homeMode = ScheduledHomeMode.NORMAL
+            schedulePriority = "0"
+            quickControls = emptySet()
             status = ""
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח זמנים חדש" else "+ Add new schedule") }
@@ -330,55 +332,66 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 TextButton(onClick = { ranges = ranges + ("09:00" to "17:00") }) {
                     Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-                        onCheckedChange = {
-                            val protected = if (!it) apps.firstOrNull { app -> app.system && app.packageName in selectedPackages } else null
-                            if (protected != null) {
-                                protectedSystemPackage = protected.packageName
-                            } else {
-                                appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                            }
-                        },
-                    )
-                    Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
-                }
-                Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
+                Text(if (hebrew) "מצב מסך הבית בזמן הכלל" else "Home screen while this rule is active")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
-                        null to if (hebrew) "ללא שינוי" else "No change",
-                        ScheduledHomeMode.NORMAL to if (hebrew) "רגיל" else "Normal",
-                        ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
-                        ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
-                        ScheduledHomeMode.SINGLE_KIOSK to if (hebrew) "קיוסק יחיד" else "Single kiosk",
+                        ScheduledHomeMode.NORMAL to if (hebrew) "מסך בית רגיל" else "Android Home",
+                        ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "לאונצ'ר מיוחד" else "Special launcher",
+                        ScheduledHomeMode.CONSOLE to if (hebrew) "לאונצ'ר PS5" else "PS5 launcher",
                     ).forEach { (mode, label) ->
-                        FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
+                        FilterChip(selected = homeMode == mode, onClick = {
+                            homeMode = mode
+                            if (mode == ScheduledHomeMode.NORMAL) quickControls = emptySet()
+                        }, label = { Text(label) })
                     }
                 }
+                if (homeMode == ScheduledHomeMode.NORMAL) {
+                    Text(if (hebrew) "לכל אפליקציה בוחרים: רגיל, הסתרה מלאה או הקפאה." else "Choose normal, full hide, or suspension for each app.")
+                } else {
+                    Text(if (hebrew) "האפליקציות שנבחרו יוצגו בלאונצ'ר רק בזמן הכלל." else "Selected apps appear in this launcher only while this rule is active.")
+                }
+                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 OutlinedTextField(
-                    presetId,
-                    { presetId = it },
-                    label = { Text(if (hebrew) "מזהה מסלול (אופציונלי)" else "Preset ID (optional)") },
+                    schedulePriority,
+                    { schedulePriority = it.filter { character -> character == '-' || character.isDigit() }.take(5) },
+                    label = { Text(if (hebrew) "עדיפות (‎-1000 עד 1000)" else "Priority (-1000 to 1000)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
+                if (homeMode != ScheduledHomeMode.NORMAL) {
+                    Text(if (hebrew) "פקדים שיופיעו בחלונית ההגדרות" else "Quick controls shown in the launcher shade")
+                    val controlOptions = listOf(
+                        "MEDIA" to if (hebrew) "פקדי מדיה" else "Media",
+                        "BRIGHTNESS" to if (hebrew) "בהירות" else "Brightness",
+                        "VOLUME" to if (hebrew) "ווליום" else "Volume",
+                        "WIFI" to "Wi-Fi",
+                        "BLUETOOTH" to "Bluetooth",
+                        "FLASHLIGHT" to if (hebrew) "פנס" else "Flashlight",
+                        "LOCATION" to if (hebrew) "מיקום" else "Location",
+                        "RAM" to if (hebrew) "זיכרון" else "Memory",
+                    )
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        controlOptions.forEach { (key, label) ->
+                            FilterChip(
+                                selected = key in quickControls,
+                                onClick = { quickControls = if (key in quickControls) quickControls - key else quickControls + key },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
                 Button(onClick = {
                     try {
-                        val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
-                            apps.firstOrNull { it.system && it.packageName in selectedPackages }
-                        } else null
-                        if (protected != null) {
-                            protectedSystemPackage = protected.packageName
-                            return@Button
-                        }
                         require(days.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
+                        require(homeMode != null) { if (hebrew) "בחרו מצב מסך בית." else "Choose a home screen mode." }
+                        val priorityValue = schedulePriority.toIntOrNull()
+                        require(priorityValue != null && priorityValue in -1000..1000) {
+                            if (hebrew) "העדיפות חייבת להיות בין ‎-1000 ל-1000." else "Priority must be between -1000 and 1000."
+                        }
                         val parsed = ranges.mapIndexed { i, range ->
                             WeeklyTimeRange(LocalTime.parse(range.first), LocalTime.parse(range.second))
                             WeeklyScheduleRangeEntity(0, i, LocalTime.parse(range.first).toSecondOfDay() / 60, LocalTime.parse(range.second).toSecondOfDay() / 60)
                         }
-                        val selectedPreset = presetId.toLongOrNull()
                         scope.launch {
                             try {
                                 val scheduleEntity = WeeklyScheduleEntity(
@@ -386,22 +399,33 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     name = name.trim(),
                                     enabled = editingScheduleEnabled,
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
-                                    appPolicy = appPolicy.name,
+                                    appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE.name,
                                     homeMode = homeMode?.name,
-                                    presetId = selectedPreset,
+                                    presetId = null,
+                                    priority = priorityValue,
+                                    updatedAtMillis = System.currentTimeMillis(),
+                                    quickControls = if (homeMode == ScheduledHomeMode.NORMAL) "" else quickControls.sorted().joinToString(","),
                                 )
                                 app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
                                     parsed,
-                                    selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
+                                    selectedPackages.map { packageName ->
+                                        val action = if (homeMode == ScheduledHomeMode.NORMAL) {
+                                            selectedAppActions[packageName] ?: ScheduledAppAction.SUSPEND
+                                        } else ScheduledAppAction.NORMAL
+                                        WeeklyScheduleAppEntity(0, packageName, action.name)
+                                    },
                                 )
                                 name = ""
                                 days = emptySet()
                                 selectedPackages = emptySet()
+                                selectedAppActions = emptyMap()
                                 editingScheduleId = null
                                 editingScheduleEnabled = false
                                 ranges = listOf("09:00" to "17:00")
-                                presetId = ""
+                                homeMode = ScheduledHomeMode.NORMAL
+                                schedulePriority = "0"
+                                quickControls = emptySet()
                                 showScheduleEditor = false
                                 status = if (hebrew) "לוח הזמנים נשמר." else "Schedule saved."
                                 refreshAutomation()
@@ -421,7 +445,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     days = emptySet()
                     ranges = listOf("09:00" to "17:00")
                     selectedPackages = emptySet()
-                    presetId = ""
+                    selectedAppActions = emptyMap()
+                    homeMode = ScheduledHomeMode.NORMAL
+                    schedulePriority = "0"
+                    quickControls = emptySet()
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
             }
             }
@@ -437,14 +464,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
                                 .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
                             val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
-                            Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
+                            Text("$dayText · $rangeText · ${if (hebrew) "עדיפות" else "Priority"} ${stored.schedule.priority}", style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(
                             checked = stored.schedule.enabled,
                             onCheckedChange = { enabled ->
                                 scope.launch {
                                     try {
-                                        app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
+                                        app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled, updatedAtMillis = System.currentTimeMillis()), stored.ranges, stored.apps)
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage ?: "Could not update schedule."
@@ -462,9 +489,13 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             days = rule.days
                             ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
                             selectedPackages = rule.packages
-                            appPolicy = rule.appPolicy
-                            homeMode = rule.homeMode
-                            presetId = stored.schedule.presetId?.toString().orEmpty()
+                            selectedAppActions = stored.apps.associate { appEntity ->
+                                appEntity.packageName to runCatching { ScheduledAppAction.valueOf(appEntity.action) }
+                                    .getOrDefault(ScheduledAppAction.SUSPEND)
+                            }
+                            homeMode = rule.homeMode ?: ScheduledHomeMode.NORMAL
+                            schedulePriority = stored.schedule.priority.toString()
+                            quickControls = rule.quickControls
                             showScheduleEditor = true
                             status = if (hebrew) "עריכת לוח ${stored.schedule.id}" else "Editing schedule ${stored.schedule.id}"
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
@@ -482,22 +513,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         }
-        ScheduleSection(if (hebrew) "מסלולים מוכנים ואישיים" else "Built-in and custom presets", builtInAutomationPresets.size + presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
-        builtInAutomationPresets.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(preset.name)
-                    Text(
-                        "${preset.packages.size} ${if (preset.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) if (hebrew) "אפליקציות מותרות" else "allowed apps" else if (hebrew) "חסימות מובנות" else "built-in restrictions"}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                TextButton(onClick = {
-                    preferences.edit().putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id).apply()
-                    refreshAutomation()
-                }) { Text(if (hebrew) "החל" else "Apply") }
-            }
-        }
+        ScheduleSection(if (hebrew) "מסלולים אישיים" else "Custom user presets", presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
         TextButton(onClick = {
             preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
             refreshAutomation()
@@ -653,82 +669,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }) { Text(if (hebrew) "הוסף מכסת זמן" else "Add time quota") }
         }
 
-        ScheduleSection(if (hebrew) "שבת וחגים באופליין" else "Shabbat and holidays offline", holidayPreview.getOrNull()?.second?.size ?: 0, expandedSection == "holiday", { expandedSection = if (expandedSection == "holiday") null else "holiday" }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הפעלה אוטומטית (כבויה כברירת מחדל)" else "Automation (off by default)", modifier = Modifier.weight(1f))
-            Switch(
-                checked = holidayEnabled,
-                onCheckedChange = { saveHolidaySettings(it) },
-            )
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            israeliHolidayCities.forEachIndexed { index, city ->
-                FilterChip(
-                    selected = holidayCity == index,
-                    onClick = { holidayCity = index; saveHolidaySettings(holidayEnabled) },
-                    label = { Text(if (hebrew) city.name else englishCityNames[city.name] ?: city.name) },
-                )
-            }
-            FilterChip(
-                selected = customLocation,
-                onClick = { holidayCity = israeliHolidayCities.size; saveHolidaySettings(holidayEnabled) },
-                label = { Text(if (hebrew) "קואורדינטות" else "Coordinates") },
-            )
-        }
-        if (customLocation) {
-            OutlinedTextField(holidayLatitude, { holidayLatitude = it }, label = { Text(if (hebrew) "קו רוחב" else "Latitude") })
-            OutlinedTextField(holidayLongitude, { holidayLongitude = it }, label = { Text(if (hebrew) "קו אורך" else "Longitude") })
-            OutlinedTextField(holidayZone, { holidayZone = it }, label = { Text(if (hebrew) "אזור זמן (למשל Asia/Jerusalem)" else "Time zone (for example Asia/Jerusalem)") })
-        }
-        Text(if (hebrew) "הדלקת נרות לפני השקיעה" else "Candle lighting before sunset")
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(20, 30, 40).forEach { minutes ->
-                FilterChip(selected = candleMinutes == minutes, onClick = { candleMinutes = minutes; saveHolidaySettings(holidayEnabled) }, label = { Text("$minutes min") })
-            }
-        }
-        Text(if (hebrew) "צאת שבת וחג" else "Havdalah")
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                HavdalahOption.MINUTES_42 to "42m",
-                HavdalahOption.MINUTES_50 to "50m",
-                HavdalahOption.MINUTES_72 to "72m",
-                HavdalahOption.DEGREES_8_5 to "8.5°",
-            ).forEach { (option, label) ->
-                FilterChip(selected = havdalah == option, onClick = { havdalah = option; saveHolidaySettings(holidayEnabled) }, label = { Text(label) })
-            }
-        }
-        TextButton(onClick = { now = Instant.now() }) { Text(if (hebrew) "רענון חישוב" else "Refresh calculation") }
-        AppPickerButton(holidayPackages.parsePackageList().size, hebrew) { picker = "holiday" }
-        OutlinedTextField(
-            holidayPresetId,
-            { holidayPresetId = it.filter { char -> char == '-' || char.isDigit() } },
-            label = { Text(if (hebrew) "מזהה מסלול שבת (אופציונלי)" else "Shabbat preset ID (optional)") },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                null to if (hebrew) "ללא שינוי" else "No change",
-                ScheduledHomeMode.NORMAL.name to if (hebrew) "רגיל" else "Normal",
-                ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
-                ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
-                ScheduledHomeMode.SINGLE_KIOSK.name to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-            ).forEach { (mode, label) ->
-                FilterChip(
-                    selected = holidayHomeMode == mode,
-                    onClick = { holidayHomeMode = mode; saveHolidaySettings(holidayEnabled) },
-                    label = { Text(label) },
-                )
-            }
-        }
-        holidayPreview.fold(
-            onSuccess = { (location, windows) ->
-                windows.take(6).forEach { Text(formatHolidayWindow(it, location.zone, hebrew)) }
-            },
-            onFailure = { Text(it.localizedMessage ?: "Could not calculate holiday times.", color = MaterialTheme.colorScheme.error) },
-        )
-        Text(if (hebrew) "החישוב לפי לוח ישראל ואינו תחליף להנחיה הלכתית מקומית." else "Israeli calendar calculation; consult local rabbinic guidance.")
-        }
-
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zones.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "הרשאות מיקום ברקע נדרשות; עשויות להשפיע על הסוללה." else "Background location permission is required and may affect battery life.", modifier = Modifier.weight(1f))
@@ -848,25 +788,37 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
     }
     picker?.let { target ->
-        val selected = when (target) {
-            "weekly" -> selectedPackages
-            "preset" -> presetPackages.parsePackageList()
-            "quota" -> quotaPackages.parsePackageList()
-            "holiday" -> holidayPackages.parsePackageList()
-            else -> zonePackages.parsePackageList()
-        }
-        AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
-            when (target) {
-                "weekly" -> selectedPackages = updated
-                "preset" -> presetPackages = updated.encodePackageList()
-                "quota" -> quotaPackages = updated.encodePackageList()
-                "holiday" -> {
-                    holidayPackages = updated.encodePackageList()
-                    saveHolidaySettings(holidayEnabled)
-                }
-                else -> zonePackages = updated.encodePackageList()
+        if (target == "weekly") {
+            ScheduleAppPickerDialog(
+                apps = apps,
+                selectedActions = selectedAppActions,
+                launcherMode = homeMode != ScheduledHomeMode.NORMAL,
+                hebrew = hebrew,
+                onDismiss = { picker = null },
+            ) { updated ->
+                selectedAppActions = updated
+                selectedPackages = updated.keys
+                picker = null
             }
-            picker = null
+        } else {
+            val selected = when (target) {
+                "preset" -> presetPackages.parsePackageList()
+                "quota" -> quotaPackages.parsePackageList()
+                "holiday" -> holidayPackages.parsePackageList()
+                else -> zonePackages.parsePackageList()
+            }
+            AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+                when (target) {
+                    "preset" -> presetPackages = updated.encodePackageList()
+                    "quota" -> quotaPackages = updated.encodePackageList()
+                    "holiday" -> {
+                        holidayPackages = updated.encodePackageList()
+                        saveHolidaySettings(holidayEnabled)
+                    }
+                    else -> zonePackages = updated.encodePackageList()
+                }
+                picker = null
+            }
         }
     }
     protectedSystemPackage?.let { packageName ->
@@ -960,6 +912,108 @@ private fun AppPickerDialog(
         },
         confirmButton = { TextButton(onClick = { onConfirm(checked) }) { Text(if (hebrew) "אישור" else "Confirm") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") } },
+    )
+}
+
+@Composable
+private fun ScheduleAppPickerDialog(
+    apps: List<LauncherApp>,
+    selectedActions: Map<String, ScheduledAppAction>,
+    launcherMode: Boolean,
+    hebrew: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Map<String, ScheduledAppAction>) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var checked by remember { mutableStateOf(selectedActions) }
+    val matching = remember(apps, query) {
+        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (hebrew) "בחירת אפליקציות" else "Choose apps") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                if (!launcherMode) {
+                    Text(
+                        if (hebrew) "בחר פעולה לכל אפליקציה שסימנת." else "Choose an action for every selected app.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(matching, key = { it.packageName }) { item ->
+                        val action = checked[item.packageName]
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LauncherAppIcon(item, Modifier.size(40.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                    Text(item.label)
+                                    Text(item.packageName, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Checkbox(
+                                    checked = action != null,
+                                    onCheckedChange = { selected ->
+                                        checked = if (!selected) {
+                                            checked - item.packageName
+                                        } else {
+                                            checked + (item.packageName to if (launcherMode || item.system) {
+                                                ScheduledAppAction.NORMAL
+                                            } else {
+                                                ScheduledAppAction.SUSPEND
+                                            })
+                                        }
+                                    },
+                                )
+                            }
+                            if (action != null && !launcherMode) {
+                                if (item.system) {
+                                    Text(
+                                        if (hebrew) "אפליקציית מערכת: נבחר מצב רגיל בלבד." else "System app: normal mode only.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                } else {
+                                    FlowRow(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        listOf(
+                                            ScheduledAppAction.NORMAL to if (hebrew) "רגיל" else "Normal",
+                                            ScheduledAppAction.HIDE to if (hebrew) "הסתרה מלאה" else "Hide",
+                                            ScheduledAppAction.SUSPEND to if (hebrew) "הקפאה" else "Suspend",
+                                        ).forEach { (option, label) ->
+                                            FilterChip(
+                                                selected = action == option,
+                                                onClick = { checked = checked + (item.packageName to option) },
+                                                label = { Text(label) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(checked) }) {
+                Text(if (hebrew) "אישור" else "Confirm")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") }
+        },
     )
 }
 

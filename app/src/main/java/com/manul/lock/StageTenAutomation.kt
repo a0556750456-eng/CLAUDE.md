@@ -22,41 +22,20 @@ internal data class AutomationPreset(
     val userRestrictions: Set<String> = emptySet(),
 )
 
-internal val builtInAutomationPresets = listOf(
-    AutomationPreset(
-        -1,
-        "מצב ניווט ורכב",
-        setOf("com.waze", "com.android.dialer", "com.google.android.dialer"),
-        ScheduledHomeMode.SINGLE_KIOSK,
-        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-    ),
-    AutomationPreset(
-        -2,
-        "מצב לימודים/עבודה",
-        setOf("com.instagram.android", "com.facebook.katana", "com.zhiliaoapp.musically", "com.google.android.youtube"),
-        ScheduledHomeMode.CONSOLE,
-    ),
-    AutomationPreset(
-        -3,
-        "מצב בסיסי/כשר",
-        setOf(
-            "com.instagram.android", "com.facebook.katana", "com.zhiliaoapp.musically",
-            "com.snapchat.android", "com.twitter.android", "com.google.android.youtube",
-        ),
-        ScheduledHomeMode.NORMAL,
-    ),
-)
-
 internal object StageTenAutomation {
     private const val TAG = "ManulAutomation"
+    // Legacy preference keys are kept for migration/cleanup only. Automatic Shabbat mode is retired.
     const val PREF_SHABBAT_ENABLED = "stage10_shabbat_enabled"
     const val PREF_SHABBAT_CITY = "stage10_shabbat_city"
     const val PREF_SHABBAT_LAT = "stage10_shabbat_latitude"
     const val PREF_SHABBAT_LON = "stage10_shabbat_longitude"
     const val PREF_CANDLE_MINUTES = "stage10_candle_minutes"
     const val PREF_HAVDALAH = "stage10_havdalah"
-    const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
+    const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
+    const val PREF_ACTIVE_SCHEDULE_CONTROLS = "stage10_active_schedule_controls"
+    const val PREF_ACTIVE_HOME_PACKAGES = "stage10_active_home_packages"
+    const val PREF_ACTIVE_SCHEDULE_ID = "stage10_active_schedule_id"
 
     suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
         val now = Instant.now()
@@ -67,15 +46,8 @@ internal object StageTenAutomation {
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val activeZoneIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
         val activeZones = zones.filter { it.id in activeZoneIds }
-        val holidayWindows = upcomingHolidayWindows(preferences, zone, now)
-        val activeHoliday = holidayWindows.firstOrNull { now >= it.start && now < it.end }
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
-        if (activeHoliday != null) {
-            preferences.getLong(PREF_SHABBAT_PRESET_ID, Long.MIN_VALUE)
-                .takeIf { it != Long.MIN_VALUE }
-                ?.let(activePresetIds::add)
-        }
         preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)
             .takeIf { it != Long.MIN_VALUE }
             ?.let(activePresetIds::add)
@@ -90,7 +62,8 @@ internal object StageTenAutomation {
                 entity.userRestrictions.parsePackageList(),
             )
         }
-        val presetById = (builtInAutomationPresets + customPresets).associateBy { it.id }
+        // Only user-created presets are supported. Built-in preset modes are intentionally removed.
+        val presetById = customPresets.associateBy { it.id }
         val presetPackages = activePresetIds.flatMapTo(mutableSetOf()) { id ->
             val preset = presetById[id] ?: return@flatMapTo emptySet()
             when (preset.appPolicy) {
@@ -109,11 +82,14 @@ internal object StageTenAutomation {
         val manualPresetHome = if (preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE) != Long.MIN_VALUE) {
             presetById[preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)]?.homeMode
         } else null
-        val shabbatPackages = if (activeHoliday != null) {
-            preferences.getString("stage10_shabbat_packages", "").parsePackageList()
-        } else emptySet()
-        val holidayNext = holidayWindows.asSequence().flatMap { sequenceOf(it.start, it.end) }
-            .filter { it > now }.minOrNull()
+        // Previously enabled automatic Shabbat rules are retired; clearing this source releases
+        // only restrictions owned by that old feature and does not touch manual protections.
+        preferences.edit()
+            .putBoolean(PREF_SHABBAT_ENABLED, false)
+            .remove("stage10_shabbat_packages")
+            .remove("stage10_shabbat_home_mode")
+            .remove(PREF_SHABBAT_PRESET_ID)
+            .apply()
 
         val quotaDecision = try {
             evaluateQuotas(app, now, zone)
@@ -131,9 +107,10 @@ internal object StageTenAutomation {
             RestrictionSource.SCHEDULE,
             schedule.blockedPackages,
         )
+        ScheduledApplicationPolicyManager.apply(app, schedule.hiddenPackages)
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
-        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, shabbatPackages)
+        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
         SettingPolicyEnforcementManager.setSourceRestrictions(
             app,
             SettingRestrictionSource.PRESET,
@@ -149,27 +126,43 @@ internal object StageTenAutomation {
         val zonePackages = activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zonePackages)
 
-        val chosenHome = linkedHome
-            ?: schedule.homeMode
-            ?: if (activeHoliday != null) preferences.getString("stage10_shabbat_home_mode", null)?.let {
-                runCatching { ScheduledHomeMode.valueOf(it) }.getOrNull()
-            } else null
-            ?: activeZones.asSequence().mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }.firstOrNull()
+        val hasUserScheduleRules = schedules.isNotEmpty()
+        val zoneHome = activeZones.asSequence()
+            .mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }
+            .firstOrNull()
             ?: activeZones.asSequence().mapNotNull { it.presetId?.let { id -> presetById[id]?.homeMode } }.firstOrNull()
-            ?: manualPresetHome
+        val chosenHome = when {
+            schedule.activeRuleId != null -> linkedHome ?: schedule.homeMode ?: ScheduledHomeMode.NORMAL
+            hasUserScheduleRules -> ScheduledHomeMode.NORMAL
+            else -> zoneHome ?: manualPresetHome
+        }
+        val homeModeName = chosenHome?.name
         synchronized(ManulHomeLauncher) {
             val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+            val oldScheduleApps = preferences.getStringSet(PREF_ACTIVE_HOME_PACKAGES, emptySet()).orEmpty()
+            val oldControls = preferences.getStringSet(PREF_ACTIVE_SCHEDULE_CONTROLS, emptySet()).orEmpty()
+            val oldScheduleId = preferences.getString(PREF_ACTIVE_SCHEDULE_ID, null)
             val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
-            val scheduledMode = chosenHome?.name
+            val scheduledMode = homeModeName
             val newHome = ManulHomeLauncher.scheduledHomeAfterExit(scheduledMode, exitingHome)
             if (exitingHome && (scheduledMode == null || scheduledMode == "NORMAL")) {
                 check(preferences.edit().putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false).commit()) {
                     "Could not clear the Home exit override."
                 }
             }
-            if (oldHome != newHome) {
-                check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {
-                    "Could not save scheduled Home mode."
+            if (
+                oldHome != newHome ||
+                oldScheduleApps != schedule.launcherPackages ||
+                oldControls != schedule.quickControls ||
+                oldScheduleId != schedule.activeRuleId?.toString()
+            ) {
+                val editor = preferences.edit()
+                    .putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome)
+                    .putStringSet(PREF_ACTIVE_SCHEDULE_CONTROLS, schedule.quickControls)
+                    .putStringSet(PREF_ACTIVE_HOME_PACKAGES, schedule.launcherPackages)
+                    .putString(PREF_ACTIVE_SCHEDULE_ID, schedule.activeRuleId?.toString())
+                check(editor.commit()) {
+                    "Could not save scheduled Home mode and active schedule settings."
                 }
                 val active = ManulHomeLauncher.reconcile(app, preferences)
                 if (!MainActivity.settingsVisible) {
@@ -177,32 +170,7 @@ internal object StageTenAutomation {
                 }
             }
         }
-        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, holidayNext).minOrNull()
-    }
-
-    private fun upcomingHolidayWindows(
-        preferences: android.content.SharedPreferences,
-        zone: ZoneId,
-        now: Instant,
-    ): List<HolidayWindow> {
-        if (!preferences.getBoolean(PREF_SHABBAT_ENABLED, false)) return emptyList()
-        val cityIndex = preferences.getInt(PREF_SHABBAT_CITY, 0)
-        val location = if (cityIndex in israeliHolidayCities.indices) {
-            israeliHolidayCities[cityIndex]
-        } else {
-            HolidayLocation(
-                "Custom",
-                preferences.getString(PREF_SHABBAT_LAT, "31.7683")!!.toDouble(),
-                preferences.getString(PREF_SHABBAT_LON, "35.2137")!!.toDouble(),
-                ZoneId.of(preferences.getString("stage10_shabbat_zone", "Asia/Jerusalem")!!),
-            )
-        }
-        val candle = preferences.getInt(PREF_CANDLE_MINUTES, 20)
-        val havdalah = HavdalahOption.valueOf(
-            preferences.getString(PREF_HAVDALAH, HavdalahOption.MINUTES_42.name)!!,
-        )
-        val today = now.atZone(location.zone).toLocalDate()
-        return shabbatHolidayWindows(today.minusDays(1), today.plusDays(14), location, candle, havdalah)
+        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline).minOrNull()
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {

@@ -271,8 +271,18 @@ private fun MultiHome(
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val approved = remember(preferences) {
-        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+    val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val approved = remember(preferences, scheduledPackages, scheduledMode) {
+        if (
+            scheduledMode == "MULTI_KIOSK" &&
+            preferences.getString(StageTenAutomation.PREF_ACTIVE_SCHEDULE_ID, null) != null &&
+            scheduledPackages != null
+        ) {
+            scheduledPackages
+        } else {
+            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+        }
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
@@ -408,8 +418,6 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
                     Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
                 }
-                HomeHudButton("Wi-Fi") { onRadio("wifi") }
-                HomeHudButton("BT") { onRadio("bluetooth") }
                 HomeHudButton("⚙", onShade)
             }
             Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
@@ -461,7 +469,19 @@ private fun ConsoleHome(
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedPackage by remember { mutableStateOf<String?>(null) }
-    val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
+    val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val pinned = remember(preferences, scheduledPackages, scheduledMode) {
+        if (
+            scheduledMode == "CONSOLE" &&
+            preferences.getString(StageTenAutomation.PREF_ACTIVE_SCHEDULE_ID, null) != null &&
+            scheduledPackages != null
+        ) {
+            scheduledPackages
+        } else {
+            preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
+        }
+    }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }

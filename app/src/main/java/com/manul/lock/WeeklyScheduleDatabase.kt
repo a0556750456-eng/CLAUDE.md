@@ -1,5 +1,6 @@
 package com.manul.lock
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Entity
@@ -24,6 +25,9 @@ data class WeeklyScheduleEntity(
     val appPolicy: String,
     val homeMode: String?,
     val presetId: Long?,
+    @ColumnInfo(defaultValue = "0") val priority: Int = 0,
+    @ColumnInfo(defaultValue = "0") val updatedAtMillis: Long = 0,
+    @ColumnInfo(defaultValue = "''") val quickControls: String = "",
 )
 
 @Entity(
@@ -58,7 +62,11 @@ data class WeeklyScheduleRangeEntity(
     ],
     indices = [Index(value = ["packageName"])],
 )
-data class WeeklyScheduleAppEntity(val scheduleId: Long, val packageName: String)
+data class WeeklyScheduleAppEntity(
+    val scheduleId: Long,
+    val packageName: String,
+    @ColumnInfo(defaultValue = "'SUSPEND'") val action: String = "SUSPEND",
+)
 
 @Entity(tableName = "automation_presets")
 data class AutomationPresetEntity(
@@ -149,6 +157,13 @@ abstract class WeeklyScheduleDao {
         require(apps.all { it.packageName.isNotBlank() } && apps.map { it.packageName }.distinct().size == apps.size) {
             "Invalid or duplicate app."
         }
+        require(apps.all { app -> ScheduledAppAction.values().any { it.name == app.action } }) {
+            "Invalid scheduled app action."
+        }
+        require(schedule.priority in -1000..1000) { "Schedule priority must be between -1000 and 1000." }
+        require(schedule.quickControls.split(',').filter(String::isNotBlank).all { value ->
+            ScheduledQuickControl.values().any { it.name == value }
+        }) { "Invalid scheduled quick control." }
         ScheduledAppPolicy.valueOf(schedule.appPolicy)
         schedule.homeMode?.let(ScheduledHomeMode::valueOf)
         val id = if (schedule.id == 0L) insert(schedule) else {
@@ -232,4 +247,8 @@ internal fun StoredWeeklySchedule.toWeeklyScheduleRule(): WeeklyScheduleRule =
         appPolicy = ScheduledAppPolicy.valueOf(schedule.appPolicy),
         homeMode = schedule.homeMode?.let(ScheduledHomeMode::valueOf),
         presetId = schedule.presetId,
+        priority = schedule.priority,
+        updatedAtMillis = schedule.updatedAtMillis,
+        appActions = apps.associate { it.packageName to ScheduledAppAction.valueOf(it.action) },
+        quickControls = schedule.quickControls.split(',').filter(String::isNotBlank).toSet(),
     )
