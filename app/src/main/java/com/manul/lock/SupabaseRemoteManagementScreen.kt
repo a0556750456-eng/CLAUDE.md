@@ -773,6 +773,7 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
             if (selectedDeviceId.isNotBlank()) {
+                val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = { adminPanel = "settings" }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות המכשיר" else "Device settings")
@@ -834,7 +835,6 @@ internal fun SupabaseRemoteManagementScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
                         Text(if (hebrew) "המתגים מציגים את המצב בפועל במכשיר. הפעולות דורשות הרשאת Device Owner." else "Switches show the effective device state. Changes require Device Owner.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
                         if (!canApplyDevicePolicy) Text(
                             if (hebrew) "המכשיר אינו מוגדר כמנהל מכשיר (Device Owner). פעולות מערכת מרחוק נעולות עד שההרשאה תוגדר במכשיר עצמו."
                             else "This device is not Device Owner. Remote system controls stay disabled until that permission is configured locally.",
