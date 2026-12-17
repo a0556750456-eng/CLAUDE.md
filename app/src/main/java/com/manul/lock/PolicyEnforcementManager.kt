@@ -25,6 +25,7 @@ internal enum class RestrictionSource(val preferenceKey: String) {
 internal object PolicyEnforcementManager {
     private const val OWNED_KEY = "policy_manager_owned_packages"
     private const val TAG = "ManulPolicy"
+    private const val SCHEDULE_HIDDEN_OWNED = "policy_schedule_hidden_owned"
 
     fun sourcePackages(preferences: SharedPreferences, source: RestrictionSource): Set<String> =
         preferences.getStringSet(source.preferenceKey, emptySet()).orEmpty().toSet()
@@ -79,6 +80,50 @@ internal object PolicyEnforcementManager {
         }
         check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
             "Could not persist coordinator-owned suspensions."
+        }
+    }
+
+    @Synchronized
+    fun setScheduledHiddenPackages(context: Context, packages: Set<String>) {
+        require(packages.none(String::isBlank))
+        val app = context.applicationContext as ManulApplication
+        val preferences = app.securePreferences
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(context.packageName)) {
+            if (packages.isNotEmpty()) app.recordLog("ERROR", "העלמת אפליקציות לפי לוח זמנים דורשת Device Owner.")
+            return
+        }
+        val admin = manulAdminComponent(context)
+        val owned = preferences.getStringSet(SCHEDULE_HIDDEN_OWNED, emptySet()).orEmpty().toMutableSet()
+        val desired = packages.filterTo(mutableSetOf()) {
+            it != context.packageName && !isEssentialPackage(context, it) && isUserAppPackage(context, it)
+        }
+        (owned - desired).forEach { packageName ->
+            try {
+                if (dpm.isApplicationHidden(admin, packageName)) {
+                    check(dpm.setApplicationHidden(admin, packageName, false)) {
+                        "Android refused to restore scheduled hidden app: $packageName"
+                    }
+                }
+                owned.remove(packageName)
+            } catch (error: PackageManager.NameNotFoundException) {
+                owned.remove(packageName)
+            }
+        }
+        (desired - owned).forEach { packageName ->
+            try {
+                if (!dpm.isApplicationHidden(admin, packageName)) {
+                    check(dpm.setApplicationHidden(admin, packageName, true)) {
+                        "Android refused to hide scheduled app: $packageName"
+                    }
+                    owned += packageName
+                }
+            } catch (error: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "Scheduled app is no longer installed: $packageName", error)
+            }
+        }
+        check(preferences.edit().putStringSet(SCHEDULE_HIDDEN_OWNED, owned).commit()) {
+            "Could not persist scheduled hidden-app ownership."
         }
     }
 
