@@ -304,9 +304,34 @@ internal fun SupabaseRemoteManagementScreen(
                     .put("action", action)
                     .put("value", value)
                     .put("issuedAt", System.currentTimeMillis())
-                repository.createCommand(selectedDeviceId, action, payload, null)
+                val commandId = repository.createCommand(selectedDeviceId, action, payload, null)
                 commandHistory = repository.recentCommands(selectedDeviceId)
-                status = if (hebrew) "הפקודה נשלחה וממתינה לאישור המכשיר." else "Command queued and awaiting device acknowledgement."
+                if (action == "inventory_refresh") {
+                    status = if (hebrew) "נשלחה בקשת רענון. ממתין לתשובת המכשיר…" else "Refresh requested. Waiting for the device…"
+                    var completed = false
+                    repeat(12) {
+                        delay(2_500L)
+                        val statuses = repository.commandStatuses(setOf(commandId))
+                        val commandStatus = statuses.optJSONObject(0)?.optString("status").orEmpty()
+                        if (commandStatus == "ACK") {
+                            selectedApps = repository.installedApps(selectedDeviceId)
+                            val rows = repository.state(selectedDeviceId)
+                            selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: selectedState
+                            commandHistory = repository.recentCommands(selectedDeviceId)
+                            status = if (hebrew) "רשימת האפליקציות עודכנה מהמכשיר." else "The device app list is up to date."
+                            completed = true
+                            return@repeat
+                        }
+                        if (commandStatus in setOf("REJECTED", "FAILED", "EXPIRED")) {
+                            status = if (hebrew) "המכשיר דחה את בקשת הרענון." else "The device rejected the refresh request."
+                            completed = true
+                            return@repeat
+                        }
+                    }
+                    if (!completed) status = if (hebrew) "בקשת הרענון עדיין ממתינה. בדוק שהמכשיר מחובר." else "Refresh is still pending. Check that the device is online."
+                } else {
+                    status = if (hebrew) "הפקודה נשלחה וממתינה לאישור המכשיר." else "Command queued and awaiting device acknowledgement."
+                }
             } catch (error: Exception) { reportError(error) }
             finally { busy = false }
         }
@@ -883,6 +908,16 @@ internal fun SupabaseRemoteManagementScreen(
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${if (hebrew) "אפליקציות במכשיר" else "Apps on device"} · ${selectedApps.length()}", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${if (hebrew) "עודכן לאחרונה" else "Last refreshed"}: ${selectedState.optString("apps_reported_at", "—")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            enabled = !busy && selectedDeviceId.isNotBlank(),
+                            onClick = { enqueueCommand("inventory_refresh", "now") },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(if (hebrew) "רענון רשימת אפליקציות מהמכשיר" else "Refresh app list from device") }
                         if (!selectedState.optBoolean("device_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device Owner במכשיר." else "Hide and suspend actions require Device Owner on the device.", style = MaterialTheme.typography.bodySmall)
                         if (selectedApps.length() == 0) Text(
                             if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
