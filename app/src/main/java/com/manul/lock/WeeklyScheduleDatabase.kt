@@ -155,7 +155,7 @@ abstract class WeeklyScheduleDao {
             "Invalid or duplicate app."
         }
         ScheduledAppPolicy.valueOf(schedule.appPolicy)
-        require(schedule.quickControls.split(',').filter(String::isNotBlank).all { it in ScheduledQuickControl.entries.map(ScheduledQuickControl::name) }) {
+        require(schedule.quickControls.split(',').filter(String::isNotBlank).all { it in ScheduledQuickControl.values().map(ScheduledQuickControl::name) }) {
             "Invalid scheduled quick controls."
         }
         schedule.homeMode?.let(ScheduledHomeMode::valueOf)
