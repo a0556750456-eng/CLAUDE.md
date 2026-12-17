@@ -72,7 +72,7 @@ internal fun InstallationManagementScreen(
     val installPackages = remember(revision) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
     }
-    val allFilesAccessStatus = remember(revision) {
+    val allFilesAccessStatus = remember(revision, hebrew) {
         when {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> {
                 if (hebrew) "לא נדרשת בגרסת Android זו" else "Not required on this Android version"
