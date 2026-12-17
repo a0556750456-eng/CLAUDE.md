@@ -1486,19 +1486,7 @@ private fun SingleKioskPanel(
     onKeepScreenOn: (Boolean) -> Unit,
     strings: StageNineStrings,
 ) {
-    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
-    var selectedWallpaper by remember(preferences) { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)) }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
-            } catch (security: SecurityException) {
-                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
-            }
-        }
-    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1599,7 +1587,19 @@ private fun MultiKioskPanel(
     hebrew: Boolean,
     strings: StageNineStrings,
 ) {
+    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var selectedWallpaper by remember(preferences) { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
+            } catch (security: SecurityException) {
+                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
