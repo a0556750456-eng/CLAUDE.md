@@ -1980,6 +1980,16 @@ private fun KioskSettingsPanel(
             preferences,
             checkboxMode,
             controlsOnRight,
+            "stage9_immersive_mode",
+            if (hebrew) "מצב מסך מלא אמיתי" else "True immersive mode",
+            if (hebrew) "מסתיר את פסי המערכת; ניתן להציג אותם זמנית במחוות מערכת." else "Hides system bars; Android may reveal them temporarily with system gestures.",
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
             AUTO_CONSOLE_ENABLED,
             strings.autoConsole,
             strings.autoConsoleDetail,
