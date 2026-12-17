@@ -137,13 +137,7 @@ internal object ManulHomeLauncher {
         check(context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(BOOT_ACTIVE, active).commit()) { "Could not save boot Home state." }
         applyHomeState(context, active)
-        val scheduledHomeMode = preferences.getString(SCHEDULED_HOME_MODE, null)
-        val consoleProfileActive = if (scheduledHomeMode != null) {
-            scheduledHomeMode == "CONSOLE"
-        } else {
-            preferences.getBoolean(CONSOLE_ENABLED, false)
-        }
-        if (active && consoleProfileActive) {
+        if (active && isConsoleMode(preferences)) {
             GlobalLandscapePolicy.apply(context, preferences)
         } else {
             GlobalLandscapePolicy.restore(context, preferences)
@@ -234,6 +228,15 @@ internal object ManulHomeLauncher {
         preferences.getBoolean(CONSOLE_ENABLED, false),
         preferences.getString(SCHEDULED_HOME_MODE, null),
     )
+
+    fun isConsoleMode(preferences: SharedPreferences): Boolean {
+        val scheduled = preferences.getString(SCHEDULED_HOME_MODE, null)
+        return if (scheduled != null) {
+            scheduled == "CONSOLE"
+        } else {
+            preferences.getBoolean(CONSOLE_ENABLED, false)
+        }
+    }
 
     fun isSingleMode(preferences: SharedPreferences): Boolean {
         val scheduled = preferences.getString(SCHEDULED_HOME_MODE, null)
