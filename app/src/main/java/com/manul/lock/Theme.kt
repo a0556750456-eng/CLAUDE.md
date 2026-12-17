@@ -183,7 +183,7 @@ internal fun FilledTonalButton(
 internal fun manulSwitchColors() = SwitchDefaults.colors(
     checkedTrackColor = ManulPalette.primary,
     checkedThumbColor = Color.White,
-    uncheckedTrackColor = ManulPalette.secondary,
+    uncheckedTrackColor = ManulPalette.surfaceSecondary,
     uncheckedBorderColor = ManulPalette.border,
     uncheckedThumbColor = ManulPalette.secondaryText,
 )
