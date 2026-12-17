@@ -384,18 +384,22 @@ fun AppCatalogScreen(
                                     } else if (!owner) showOwnerWarning = true
                                     else {
                                         val result = runCatching {
-                                            if (checked) requireUserAppForRestriction(context, "com.android.vending")
-                                            devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", false)
-                                            context.packageManager.setApplicationEnabledSetting(
-                                                "com.android.vending",
-                                                if (checked) AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                                else AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                                                0,
-                                            )
+                                            val targetState = if (checked) {
+                                                requireUserAppForRestriction(context, "com.android.vending")
+                                                val original = context.packageManager.getApplicationEnabledSetting("com.android.vending")
+                                                AppStateMemory.rememberOriginalValue(preferences, "com.android.vending", "disabled", original.toString())
+                                                AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                            } else {
+                                                (AppStateMemory.originalValue(preferences, "com.android.vending", "disabled")
+                                                    ?: error("לא נשמר מצב ההפעלה המקורי של החנות.")).toInt()
+                                            }
+                                            context.packageManager.setApplicationEnabledSetting("com.android.vending", targetState, 0)
+                                            targetState
                                         }
                                         if (result.isSuccess) {
                                             playStoreDisabled = checked
                                             preferences.edit().putBoolean("play_store_disabled", checked).apply()
+                                            if (!checked) AppStateMemory.clearOriginalValue(preferences, "com.android.vending", "disabled")
                                             refreshApps()
                                         } else {
                                             status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
@@ -411,11 +415,21 @@ fun AppCatalogScreen(
                                     if (!owner) showOwnerWarning = true
                                     else {
                                         val result = runCatching {
-                                            devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", checked)
+                                            val targetHidden = if (checked) {
+                                                val original = devicePolicyManager.isApplicationHidden(adminComponent, "com.android.vending")
+                                                AppStateMemory.rememberOriginalValue(preferences, "com.android.vending", "hidden", original.toString())
+                                                true
+                                            } else {
+                                                (AppStateMemory.originalValue(preferences, "com.android.vending", "hidden")
+                                                    ?: error("לא נשמר מצב ההסתרה המקורי של החנות.")).toBooleanStrict()
+                                            }
+                                            check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", targetHidden))
+                                            targetHidden
                                         }
                                         if (result.isSuccess) {
                                             playStoreHidden = checked
                                             preferences.edit().putBoolean("play_store_hidden", checked).apply()
+                                            if (!checked) AppStateMemory.clearOriginalValue(preferences, "com.android.vending", "hidden")
                                             refreshApps()
                                         } else {
                                             status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
@@ -645,7 +659,7 @@ fun AppCatalogScreen(
                     )
                     HorizontalAppSwitch(
                         label = "${strings.suspend} · ${strings.requiresDeviceOwner}",
-                        checked = app.suspended == true,
+                        checked = app.packageName in PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.MANUAL),
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { suspended ->
                             if (suspended && app.system) {
