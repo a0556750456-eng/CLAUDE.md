@@ -1236,11 +1236,15 @@ private fun ManulApp(
                 .fillMaxSize()
                 .background(background)
                 .safeDrawingPadding()
+                .focusGroup()
                 .onPreviewKeyEvent { event ->
-                    val keyCode = event.nativeKeyEvent.keyCode
+                    val native = event.nativeKeyEvent
+                    val keyCode = native.keyCode
                     if (
-                        event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
+                        native.action == AndroidKeyEvent.ACTION_DOWN &&
+                        native.repeatCount == 0 &&
                         (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
+                            keyCode == AndroidKeyEvent.KEYCODE_BACK ||
                             (keyCode == AndroidKeyEvent.KEYCODE_DEL && screen != "browser_sites") ||
                             keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
                     ) {
