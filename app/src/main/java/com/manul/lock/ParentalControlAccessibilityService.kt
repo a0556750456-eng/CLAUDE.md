@@ -272,15 +272,15 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             val root = rootInActiveWindow
             val activePackage = root?.packageName?.toString()
             root?.recycle()
-            if (activePackage != target && activePackage !in setOf(
-                    packageName,
-                    SYSTEM_UI_PACKAGE,
-                    "com.android.settings",
-                    "com.android.settings.intelligence",
-                    "com.google.android.packageinstaller",
-                    "com.android.packageinstaller",
-                )
-            ) {
+            val allowedForeground = activePackage != null && activePackage in setOf(
+                packageName,
+                SYSTEM_UI_PACKAGE,
+                "com.android.settings",
+                "com.android.settings.intelligence",
+                "com.google.android.packageinstaller",
+                "com.android.packageinstaller",
+            )
+            if (activePackage != target && !allowedForeground) {
                 try {
                     startActivity(
                         launchIntent.addFlags(
