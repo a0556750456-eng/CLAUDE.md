@@ -60,6 +60,10 @@ fun QuickProtectionScreen(
     onProvisioner: () -> Unit,
     onFactoryQr: () -> Unit,
     onOpenWizard: () -> Unit,
+    protectionConsent: Boolean,
+    protectionError: String?,
+    onProtectionConsent: (Boolean) -> Unit,
+    onDeviceHealth: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -131,6 +135,9 @@ fun QuickProtectionScreen(
         }
         TextButton(onClick = onOpenWizard) {
             Text(if (hebrew) "אשף הגדרה ראשונית והפעלת בעל מכשיר" else "Initial setup & Device Owner wizard")
+        }
+        TextButton(onClick = onDeviceHealth) {
+            Text(if (hebrew) "תקינות המכשיר וסטטוס ההרשאות" else "Device health & permission status")
         }
         TextButton(onClick = onFactoryQr) {
             Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
@@ -249,6 +256,30 @@ fun QuickProtectionScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        QuickSetupButton(
+            title = if (hebrew) "הגנת הסרת מנעול" else "Protect Manul from uninstall",
+            description = if (hebrew) {
+                "מאפשרת למנעול לחסום את הסרת עצמה כאשר היא מוגדרת כבעלת המכשיר. ניתן לבטל את ההגנה כאן."
+            } else {
+                "Allows Manul to block its own uninstall while it is Device Owner. This protection can be turned off here."
+            },
+            actionLabel = if (protectionConsent) {
+                if (hebrew) "הגנה מאושרת" else "Protection consented"
+            } else {
+                if (hebrew) "אישור הגנה" else "Allow protection"
+            },
+            authorized = protectionConsent,
+            hebrew = hebrew,
+            action = { onProtectionConsent(!protectionConsent) },
+        )
+        if (protectionError != null) {
+            Text(protectionError, color = MaterialTheme.colorScheme.error)
+        }
+        Text(
+            if (hebrew) "ההגנה משפיעה רק על הסרת מנעול. היא אינה משנה חסימות של Switch או SecureGuard." else
+                "This protection affects Manul's uninstall only. It does not change restrictions set by Switch or SecureGuard.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         QuickSetupButton(
             title = if (hebrew) "הרשאת מנהל מכשיר רגילה" else "Standard device administrator",
             description = if (hebrew) "הצגת בקשת Android להפעלת מנהל רגיל. זו אינה הרשאת Device Owner." else "Show Android's standard administrator approval. This is not Device Owner.",

@@ -131,6 +131,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
     var ranges by remember { mutableStateOf(listOf("09:00" to "17:00")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
+    var appDisplayModes by remember { mutableStateOf(emptyMap<String, ScheduledAppDisplayMode>()) }
+    var quickControls by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var presetId by remember { mutableStateOf("") }
@@ -266,6 +268,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             days = emptySet()
             ranges = listOf("09:00" to "17:00")
             selectedPackages = emptySet()
+            appDisplayModes = emptyMap()
+            quickControls = emptySet()
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             homeMode = null
             presetId = ""
@@ -356,6 +360,53 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
                     }
                 }
+                if (homeMode == ScheduledHomeMode.CONSOLE || homeMode == ScheduledHomeMode.MULTI_KIOSK) {
+                    Text(if (hebrew) "פקדים שיופיעו בחלונית ההגדרות בזמן הכלל" else "Quick controls shown while this rule is active")
+                    val controlLabels = listOf(
+                        ScheduledQuickControl.MEDIA to if (hebrew) "מדיה" else "Media",
+                        ScheduledQuickControl.BRIGHTNESS to if (hebrew) "בהירות" else "Brightness",
+                        ScheduledQuickControl.VOLUME to if (hebrew) "ווליום" else "Volume",
+                        ScheduledQuickControl.WIFI to "Wi-Fi",
+                        ScheduledQuickControl.BLUETOOTH to "Bluetooth",
+                        ScheduledQuickControl.FLASHLIGHT to if (hebrew) "פנס" else "Flashlight",
+                        ScheduledQuickControl.LOCATION to if (hebrew) "מיקום" else "Location",
+                        ScheduledQuickControl.MEMORY_CLEANER to if (hebrew) "ניקוי זיכרון" else "Memory cleanup",
+                    )
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        controlLabels.forEach { (control, label) ->
+                            FilterChip(
+                                selected = control.name in quickControls,
+                                onClick = {
+                                    quickControls = if (control.name in quickControls) quickControls - control.name
+                                    else quickControls + control.name
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
+                if (selectedPackages.isNotEmpty()) {
+                    Text(if (hebrew) "אופן הצגת האפליקציות בזמן הכלל" else "App display while this rule is active")
+                    apps.filter { it.packageName in selectedPackages }.forEach { selectedApp ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(selectedApp.label, style = MaterialTheme.typography.bodyMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(
+                                    ScheduledAppDisplayMode.INCLUDE to if (hebrew) "רגיל" else "Normal",
+                                    ScheduledAppDisplayMode.HIDE to if (hebrew) "העלמה" else "Hidden",
+                                    ScheduledAppDisplayMode.SUSPEND to if (hebrew) "הקפאה" else "Suspended",
+                                ).forEach { (mode, label) ->
+                                    FilterChip(
+                                        selected = (appDisplayModes[selectedApp.packageName] ?: ScheduledAppDisplayMode.INCLUDE) == mode,
+                                        onClick = { appDisplayModes = appDisplayModes + (selectedApp.packageName to mode) },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     presetId,
                     { presetId = it },
@@ -363,7 +414,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 Button(onClick = {
                     try {
                         val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
@@ -389,11 +439,12 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     appPolicy = appPolicy.name,
                                     homeMode = homeMode?.name,
                                     presetId = selectedPreset,
+                                    quickControls = if (homeMode == ScheduledHomeMode.CONSOLE || homeMode == ScheduledHomeMode.MULTI_KIOSK) quickControls.sorted().joinToString(",") else "",
                                 )
                                 app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
                                     parsed,
-                                    selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
+                                    selectedPackages.map { packageName -> WeeklyScheduleAppEntity(0, packageName, (appDisplayModes[packageName] ?: ScheduledAppDisplayMode.INCLUDE).name) },
                                 )
                                 name = ""
                                 days = emptySet()
@@ -462,6 +513,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             days = rule.days
                             ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
                             selectedPackages = rule.packages
+                            appDisplayModes = rule.appDisplayModes
+                            quickControls = rule.quickControls
                             appPolicy = rule.appPolicy
                             homeMode = rule.homeMode
                             presetId = stored.schedule.presetId?.toString().orEmpty()

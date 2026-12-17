@@ -127,7 +127,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -214,7 +214,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -311,6 +311,13 @@ class ManulApplication : Application() {
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                 )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE weekly_schedules ADD COLUMN quickControls TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE weekly_schedule_apps ADD COLUMN displayMode TEXT NOT NULL DEFAULT 'INCLUDE'")
             }
         }
 

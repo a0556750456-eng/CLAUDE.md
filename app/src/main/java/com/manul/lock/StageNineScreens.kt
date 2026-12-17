@@ -4,6 +4,7 @@ package com.manul.lock
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -178,6 +179,17 @@ internal fun StageNineScreen(
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var launcherAppCategories by remember {
+        mutableStateOf(
+            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
+                .mapNotNull { entry ->
+                    val separator = entry.indexOf('|')
+                    if (separator <= 0) null else entry.substring(separator + 1) to
+                        entry.substring(0, separator).let { if (it == "media") "tools" else it }
+                }.toMap()
+        )
+    }
+    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
     var tileQuery by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     val apps = remember(context) { launcherApps(context) }
@@ -206,10 +218,31 @@ internal fun StageNineScreen(
     var customWallpaperUri by remember {
         mutableStateOf(preferences.getString("stage9_custom_wallpaper_uri", null))
     }
+    val strings = StageNineStrings(hebrew)
+
+    fun navigateBack() {
+        when {
+            openControlShade -> openControlShade = false
+            radioPanel != null -> radioPanel = null
+            openWebsite -> {
+                openWebsite = false
+                page = if (homeLauncher) initialPage else "overview"
+                stopKioskLock(activity, strings) { error = it }
+            }
+            page == "console_editor" -> page = "settings"
+            page == "settings" || page == "single" || page == "multi" ||
+                page == "console" || page == "drawer" || page == "multi_home" -> {
+                if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                page = if (homeLauncher) initialPage else "overview"
+            }
+            page == "overview" && !homeLauncher -> onBack()
+            else -> Unit
+        }
+    }
+
     var startButtonHeld by remember { mutableStateOf(false) }
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
-    val strings = StageNineStrings(hebrew)
     if (homeLauncher && initialPage == "single") {
         LaunchedEffect(initialPage, selectedPackage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
@@ -272,21 +305,8 @@ internal fun StageNineScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = openControlShade || openWebsite || page != "overview") {
-        when {
-            openControlShade -> openControlShade = false
-            openWebsite -> {
-                openWebsite = false
-                page = if (homeLauncher) initialPage else "overview"
-                stopKioskLock(activity, strings) { error = it }
-            }
-            homeLauncher && page == initialPage -> Unit
-            homeLauncher -> page = initialPage
-            page != "overview" -> {
-                if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                page = "overview"
-            }
-        }
+    BackHandler(enabled = homeLauncher || openControlShade || openWebsite || radioPanel != null || page != "overview") {
+        navigateBack()
     }
 
     DisposableEffect(page, consoleEnabled, activity) {
@@ -373,11 +393,7 @@ internal fun StageNineScreen(
         LockedWebTile(
             url = websiteUrl,
             hebrew = hebrew,
-            onBack = {
-                openWebsite = false
-                page = "overview"
-                stopKioskLock(activity, strings) { error = it }
-            },
+            onBack = { navigateBack() },
         )
         return
     }
@@ -416,9 +432,8 @@ internal fun StageNineScreen(
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_B -> {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        if (page != "overview") {
-                            page = "overview"
+                        if (page != "overview" || openControlShade || radioPanel != null || openWebsite) {
+                            navigateBack()
                             true
                         } else {
                             false
@@ -465,24 +480,14 @@ internal fun StageNineScreen(
                     page = page,
                     filter = filter,
                     onFilter = { filter = it },
-                    onBack = {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    },
+                    onBack = { navigateBack() },
                     onQuickSettings = { openControlShade = true },
                     onSearch = { page = "drawer" },
                     onWifi = { radioPanel = "wifi" },
                     onBluetooth = { radioPanel = "bluetooth" },
                 )
             } else {
-                OutlinedButton(onClick = {
-                    if (page == "overview") {
-                        onBack()
-                    } else {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    }
-                }) { Text(strings.back) }
+                OutlinedButton(onClick = { navigateBack() }) { Text(strings.back) }
             }
             when (page) {
                 "console", "drawer" -> {
@@ -845,7 +850,7 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(onClick = { page = "settings" }) { Text(strings.back) }
+                        OutlinedButton(onClick = { navigateBack() }) { Text(strings.back) }
                         Text(
                             if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps",
                             style = MaterialTheme.typography.titleLarge,
@@ -856,7 +861,51 @@ internal fun StageNineScreen(
                                 "Only apps selected here appear on the Console Home screen.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (hebrew) "גודל אריחי האפליקציות" else "Large app tiles", Modifier.weight(1f))
+                            Switch(
+                                checked = largeLauncherTiles,
+                                onCheckedChange = {
+                                    largeLauncherTiles = it
+                                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
+                                },
+                            )
+                        }
+                        Text(
+                            if (hebrew) "שיוך לקטגוריה: הכול, משחקים או כלים. ההגדרות נשמרות בנפרד מבחירת האפליקציות המאושרות." else
+                                "Assign each app to All, Games or Tools. This is saved separately from approved-app selection.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         apps.forEach { app ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(app.label, Modifier.weight(1f))
+                                val currentCategory = launcherAppCategories[app.packageName] ?: "all"
+                                listOf(
+                                    "all" to if (hebrew) "הכול" else "All",
+                                    "games" to if (hebrew) "משחקים" else "Games",
+                                    "tools" to if (hebrew) "כלים" else "Tools",
+                                ).forEach { (value, label) ->
+                                    TextButton(onClick = {
+                                        val updated = launcherAppCategories.toMutableMap()
+                                        if (value == "all") updated.remove(app.packageName)
+                                        else updated[app.packageName] = value
+                                        launcherAppCategories = updated
+                                        preferences.edit().putStringSet(
+                                            "stage9_launcher_app_categories",
+                                            updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet(),
+                                        ).apply()
+                                    }) {
+                                        Text(if (currentCategory == value) "• $label" else label)
+                                    }
+                                }
+                            }
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     val updated = if (app.packageName in pinnedApps) {
@@ -880,6 +929,7 @@ internal fun StageNineScreen(
                                     },
                                 )
                             }
+                            }
                         }
                     }
                 }
@@ -888,6 +938,21 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        ManulButton(
+                            if (hebrew) "כניסה ללאונצ׳ר" else "Enter launcher",
+                            onClick = {
+                                try {
+                                    ManulHomeLauncher.enter(context, preferences)
+                                } catch (failure: SecurityException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                } catch (failure: IllegalStateException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                } catch (failure: ActivityNotFoundException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         ExitKioskButton(context, preferences, hebrew)
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
@@ -2188,7 +2253,10 @@ internal fun ControlShade(
     onClose: () -> Unit,
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
+    visibleControls: Set<String>? = null,
 ) {
+    fun controlVisible(key: ScheduledQuickControl, legacyKey: String): Boolean =
+        if (visibleControls != null) key.name in visibleControls else preferences.getBoolean("stage9_qs_tile_$legacyKey", true)
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2227,13 +2295,13 @@ internal fun ControlShade(
                     onClick = onKioskSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                if (controlVisible(ScheduledQuickControl.FLASHLIGHT, "flashlight")) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
+                if (controlVisible(ScheduledQuickControl.MEMORY_CLEANER, "ram")) {
                     OutlinedButton(
                         onClick = {},
                         enabled = false,
@@ -2261,7 +2329,7 @@ internal fun ControlShade(
                             .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                if (controlVisible(ScheduledQuickControl.VOLUME, "volume")) {
                     Text(strings.volume)
                     Slider(
                         value = volume,
@@ -2277,7 +2345,7 @@ internal fun ControlShade(
                         modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                if (controlVisible(ScheduledQuickControl.BRIGHTNESS, "brightness")) {
                     Text(strings.brightness)
                     if (!Settings.System.canWrite(context)) {
                         OutlinedButton(

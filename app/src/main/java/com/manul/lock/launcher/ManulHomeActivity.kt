@@ -130,7 +130,11 @@ class ManulHomeActivity : ComponentActivity() {
         else -> "console"
     }
 
-    private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
-        "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
-            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
+    private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String {
+        val scheduledTarget = if (preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "SINGLE_KIOSK") {
+            preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_LAUNCHER_PACKAGES, emptySet()).orEmpty().firstOrNull()
+        } else null
+        val target = scheduledTarget ?: preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()
+        return "$mode:$target:" + preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
+    }
 }

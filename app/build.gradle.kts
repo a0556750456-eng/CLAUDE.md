@@ -32,6 +32,23 @@ check(signingValues.none { !it.isNullOrBlank() } || hasReleaseSigning) {
     "Set MANUL_STORE_FILE, MANUL_STORE_PASSWORD, MANUL_KEY_ALIAS, and MANUL_KEY_PASSWORD together."
 }
 
+fun supabaseConfigValue(name: String, defaultValue: String = ""): String =
+    providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: defaultValue
+
+fun quotedBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val supabaseUrl = supabaseConfigValue(
+    "MANUL_SUPABASE_URL",
+    "https://gzhtftejgothblhahkqo.supabase.co"
+)
+val supabasePublishableKey = supabaseConfigValue(
+    "MANUL_SUPABASE_PUBLISHABLE_KEY",
+    "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq"
+)
+
 android {
     namespace = "com.manul.lock"
     compileSdk = 35
@@ -42,6 +59,9 @@ android {
         targetSdk = 35
         versionCode = 40
         versionName = "1.2.6"
+
+        buildConfigField("String", "SUPABASE_URL", quotedBuildConfig(supabaseUrl))
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", quotedBuildConfig(supabasePublishableKey))
     }
 
     signingConfigs {

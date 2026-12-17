@@ -27,6 +27,14 @@ internal enum class ScheduledAppPolicy {
     ALLOW_ONLY_DURING_RANGE,
 }
 
+internal enum class ScheduledQuickControl {
+    MEDIA, BRIGHTNESS, VOLUME, WIFI, BLUETOOTH, FLASHLIGHT, LOCATION, MEMORY_CLEANER,
+}
+
+internal enum class ScheduledAppDisplayMode {
+    INCLUDE, HIDE, SUSPEND,
+}
+
 internal enum class ScheduledHomeMode {
     NORMAL,
     CONSOLE,
@@ -43,6 +51,8 @@ internal data class WeeklyScheduleRule(
     val appPolicy: ScheduledAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
     val homeMode: ScheduledHomeMode? = null,
     val presetId: Long? = null,
+    val quickControls: Set<String> = emptySet(),
+    val appDisplayModes: Map<String, ScheduledAppDisplayMode> = emptyMap(),
 )
 
 internal data class WeeklyScheduleDecision(
@@ -53,6 +63,10 @@ internal data class WeeklyScheduleDecision(
     val homeScheduleId: Long?,
     val homeRangeDurationMinutes: Long?,
     val nextBoundary: Instant?,
+    val quickControls: Set<String> = emptySet(),
+    val hiddenPackages: Set<String> = emptySet(),
+    val suspendedPackages: Set<String> = emptySet(),
+    val launcherPackages: Set<String> = emptySet(),
 )
 
 private data class ScheduleWindow(
@@ -88,15 +102,24 @@ internal fun resolveWeeklySchedules(
     }
     val active = windows.filter { now >= it.start && now < it.end }
     val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
-    val blocked = enabled.asSequence()
+    val legacyBlocked = enabled.asSequence()
         .filter { rule ->
-            when (rule.appPolicy) {
+            (rule.homeMode == null || rule.homeMode == ScheduledHomeMode.NORMAL) && when (rule.appPolicy) {
                 ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
                 ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
             }
         }
         .flatMap { it.packages.asSequence() }
         .toSet()
+    val activeDisplayModes = active.asSequence()
+        .filter { it.rule.homeMode == null || it.rule.homeMode == ScheduledHomeMode.NORMAL }
+        .sortedWith(compareBy<ScheduleWindow> { it.range.durationMinutes }.thenBy { it.rule.id })
+        .flatMap { it.rule.appDisplayModes.entries.asSequence() }
+        .toList()
+        .associate { it.key to it.value }
+    val blocked = if (activeDisplayModes.isEmpty()) legacyBlocked else
+        activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.SUSPEND }.keys
+    val hiddenPackages = activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.HIDE }.keys
     val homeWindow = active.asSequence()
         .filter { it.rule.homeMode != null || it.rule.presetId != null }
         .sortedWith(
@@ -117,5 +140,9 @@ internal fun resolveWeeklySchedules(
         homeScheduleId = homeWindow?.rule?.id,
         homeRangeDurationMinutes = homeWindow?.range?.durationMinutes,
         nextBoundary = nextBoundary,
+        quickControls = homeWindow?.rule?.quickControls.orEmpty(),
+        hiddenPackages = hiddenPackages,
+        suspendedPackages = activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.SUSPEND }.keys,
+        launcherPackages = homeWindow?.rule?.packages.orEmpty(),
     )
 }
