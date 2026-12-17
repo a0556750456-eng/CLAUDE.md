@@ -3343,8 +3343,8 @@ private fun AppCenterScreen(
                         when {
                             accountMode == UpdateCenterManager.MODE_GOOGLE && accountEmail.isNotBlank() ->
                                 if (hebrew) "חשבון Google: $accountEmail" else "Google account: $accountEmail"
-                            hebrew -> "חיבור אנונימי"
-                            else -> "Anonymous connection"
+                            hebrew -> "לא מחובר — נדרש חשבון Google לסריקת Google Play"
+                            else -> "Not connected — Google account required for Google Play scans"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -3370,14 +3370,6 @@ private fun AppCenterScreen(
                                 },
                             )
                         }
-                        OutlinedButton(
-                            onClick = { removeAccountConfirmStep = true },
-                            modifier = Modifier.focusRing().focusable().controllerActivation {
-                                if (accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy) removeAccountConfirmStep = true
-                            },
-                            enabled = accountMode != UpdateCenterManager.MODE_ANONYMOUS && !googleBusy,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
-                        ) { Text(if (hebrew) "אנונימי" else "Anonymous") }
                         if (accountMode == UpdateCenterManager.MODE_GOOGLE) {
                             OutlinedButton(
                                 onClick = { removeAccountConfirmStep = true },
