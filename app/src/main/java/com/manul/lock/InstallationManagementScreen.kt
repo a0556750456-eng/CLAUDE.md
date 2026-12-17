@@ -204,7 +204,12 @@ internal fun InstallationManagementScreen(
                     }
                 }
                 PermissionActionRow(if (hebrew) "VPN מקומי" else "Local VPN", vpn, hebrew) {
-                    VpnService.prepare(context)?.let(::openSystemSettings)
+                    val consentIntent = VpnService.prepare(context)
+                    if (consentIntent != null) {
+                        openSystemSettings(consentIntent)
+                    } else {
+                        actionError = if (hebrew) "הרשאת ה־VPN כבר מאושרת." else "VPN permission is already approved."
+                    }
                 }
                 PermissionActionRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, hebrew) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
