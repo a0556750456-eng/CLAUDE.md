@@ -295,25 +295,35 @@ private fun MultiHome(
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val approved = remember(preferences) {
+    var settingsRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> settingsRevision++ }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val hideNames = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_hide_app_names", false) }
+    val showClock = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_clock", true) }
+    val showDate = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_date", true) }
+    val showBattery = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_battery", true) }
+    val approved = remember(settingsRevision) {
         preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
     }
-    val tiles = remember(preferences) {
+    val tiles = remember(settingsRevision) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
     }
-    val grid = preferences.getBoolean("stage9_multi_grid", true)
-    val columns = preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)
-    val folders = remember(preferences) { loadKioskFolders(preferences) }
+    val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
+    val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
+    val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
     val entries = apps.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map { HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it) }
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) onOpenUrl(entry.url) else launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
-        HomeHeader(hebrew, preferences, onRadio, onShade)
+        HomeHeader(hebrew, preferences, onRadio, onShade, showClock, showDate, showBattery)
         if (entries.isEmpty()) {
             Text(strings.noKioskTiles, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center, color = Color.White)
         } else if (grid) {
@@ -332,10 +342,12 @@ private fun MultiHome(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             HomeEntryIcon(entry, Modifier.size(60.dp))
-                            Text(entry.label, color = Color(0xFFF8FAFC), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
-                            folders.entries.firstOrNull { entry.packageName != null && entry.packageName in it.value }?.let {
-                                Text("▣ ${it.key}", color = Color(0xFF94A3B8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            if (!hideNames) {
+                                Text(entry.label, color = Color(0xFFF8FAFC), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                                folders.entries.firstOrNull { entry.packageName != null && entry.packageName in it.value }?.let {
+                                    Text("▣ ${it.key}", color = Color(0xFF94A3B8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -350,7 +362,7 @@ private fun MultiHome(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         HomeEntryIcon(entry, Modifier.size(44.dp))
-                        Text(entry.label, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        if (!hideNames) Text(entry.label, color = Color.White, style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -361,7 +373,13 @@ private fun MultiHome(
 @Composable
 private fun HomeWallpaper(preferences: SharedPreferences) {
     val context = LocalContext.current
-    val uri = remember(preferences) { preferences.getString("stage9_custom_wallpaper_uri", null) }
+    var wallpaperRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> wallpaperRevision++ }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val uri = remember(wallpaperRevision) { preferences.getString("stage9_custom_wallpaper_uri", null) }
     val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
         value = if (uri == null) null else withContext(Dispatchers.IO) {
             try {
@@ -381,21 +399,36 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
             }
         }
     }
-    val wallpaper = preferences.getInt("stage9_wallpaper", 0)
+    val wallpaper = remember(wallpaperRevision) { preferences.getInt("stage9_wallpaper", 0) }
+    val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
+    val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
-        ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
-        bitmap?.let {
-            Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (amoledBlack) Box(Modifier.fillMaxSize().background(Color.Black))
+        else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
+        if (!amoledBlack) {
+            bitmap?.let {
+                Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            if (dimOverlay) {
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
+            }
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
     }
 }
 
 @Composable
-private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio: (String) -> Unit, onShade: () -> Unit) {
+private fun HomeHeader(
+    hebrew: Boolean,
+    preferences: SharedPreferences,
+    onRadio: (String) -> Unit,
+    onShade: () -> Unit,
+    showClock: Boolean,
+    showDate: Boolean,
+    showBattery: Boolean,
+) {
     val context = LocalContext.current
     var status by remember { mutableStateOf("") }
-    DisposableEffect(context) {
+    DisposableEffect(context, showBattery) {
         fun update() {
             val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -404,7 +437,12 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
             val transports = connectivity.allNetworks.mapNotNull(connectivity::getNetworkCapabilities)
             val wifi = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) }
             val mobile = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) }
-            status = "${if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—"} · Wi-Fi ${if (wifi) "✓" else "—"} · ${if (hebrew) "סלולרי" else "Mobile"} ${if (mobile) "✓" else "—"}"
+            val parts = buildList {
+                if (showBattery) add(if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—")
+                add("Wi-Fi ${if (wifi) "✓" else "—"}")
+                add("${if (hebrew) "סלולרי" else "Mobile"} ${if (mobile) "✓" else "—"}")
+            }
+            status = parts.joinToString(" · ")
         }
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: android.content.Context, intent: Intent) = update()
@@ -428,8 +466,8 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(time, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+                    if (showClock) Text(time, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (showDate) Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
                 }
                 HomeHudButton("Wi-Fi") { onRadio("wifi") }
