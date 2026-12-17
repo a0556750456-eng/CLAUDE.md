@@ -242,8 +242,7 @@ private val categoryOneProtections = listOf(
         UserManager.DISALLOW_SAFE_BOOT,
     ),
 )
-private val availableCategoryOneProtections =
-    categoryOneProtections.filterNot { it.id == "mobile_data" }
+private val availableCategoryOneProtections = categoryOneProtections
 
 private fun systemRestriction(
     id: String,
