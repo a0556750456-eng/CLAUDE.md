@@ -475,6 +475,7 @@ private fun ManulApp(
                 openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
+                devicePolicyManager.isDeviceOwnerApp(context.packageName) -> "home"
                 else -> "wizard"
             },
         )
