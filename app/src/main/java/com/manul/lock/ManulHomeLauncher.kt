@@ -21,6 +21,8 @@ internal object ManulHomeLauncher {
     const val CONSOLE_ENABLED = "stage9_console_enabled"
     const val SINGLE_KIOSK_TARGET = "stage9_single_kiosk_target"
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
+    const val SINGLE_ORIENTATION = "stage9_single_orientation"
+    const val SINGLE_KEEP_SCREEN_ON = "stage9_single_keep_screen_on"
     const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
     const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
