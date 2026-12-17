@@ -157,7 +157,17 @@ internal object ManulHomeLauncher {
         applyHomeState(context, active)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
-            reconcileLockTaskPackages(context, preferences, dpm, manulAdminComponent(context), active)
+            try {
+                reconcileLockTaskPackages(context, preferences, dpm, manulAdminComponent(context), active)
+            } catch (failure: RuntimeException) {
+                // A stale Lock Task allowlist must not prevent the normal Home/exit path.
+                // Keep the ownership snapshot for a later retry and record the failure.
+                android.util.Log.e("ManulHome", "Could not reconcile Manul Lock Task package ownership.", failure)
+                (context.applicationContext as? ManulApplication)?.recordLog(
+                    "ERROR",
+                    "שחזור רשימת Lock Task נכשל; נשמר מצב הבעלות לניסיון חוזר: ${failure.localizedMessage}",
+                )
+            }
         }
         if (!active) {
             context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
