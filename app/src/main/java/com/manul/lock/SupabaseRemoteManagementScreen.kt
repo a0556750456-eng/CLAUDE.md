@@ -165,7 +165,6 @@ internal fun SupabaseRemoteManagementScreen(
                         selectedApps = repository.installedApps(selectedDeviceId)
                         commandHistory = repository.recentCommands(selectedDeviceId)
                         pendingChanges = JSONObject()
-                        pendingValues = JSONObject()
                         pendingBatchId = java.util.UUID.randomUUID().toString()
                         mirrorRevision += 1
                         status = if (hebrew) {
@@ -193,6 +192,13 @@ internal fun SupabaseRemoteManagementScreen(
                     reportError(error)
                 }
             }
+        }
+    }
+
+    LaunchedEffect(selectedDeviceId, selectedState, awaitingAcknowledgementIds) {
+        if (selectedDeviceId.isNotBlank() && pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
+            mirrorSession.acknowledge(selectedState)
+            mirrorRevision += 1
         }
     }
 
@@ -306,9 +312,9 @@ internal fun SupabaseRemoteManagementScreen(
                 awaitingAcknowledgementIds = acceptedIds
                 commandHistory = repository.recentCommands(selectedDeviceId)
                 status = if (hebrew) {
-                    "השינויים נשלחו. לאחר אישור הביצוע מהמכשיר תחזור אוטומטית לתפריט שלך."
+                    "השינויים נשלחו. המסך יישאר פתוח ויתעדכן לאחר שהמכשיר יאשר את הביצוע."
                 } else {
-                    "Changes sent. You will return to your menu automatically after the device acknowledges them."
+                    "Changes sent. This screen will stay open and refresh after the device acknowledges them."
                 }
             } catch (error: Exception) {
                 reportError(error)
@@ -726,6 +732,10 @@ internal fun SupabaseRemoteManagementScreen(
                         Button(onClick = {
                             selectedDeviceId = id
                             adminPanel = "settings"
+                            selectedState = JSONObject()
+                            selectedApps = JSONArray()
+                            messages = JSONArray()
+                            unlockRequests = JSONArray()
                             pendingChanges = JSONObject()
                             awaitingAcknowledgementIds = emptySet()
                             scope.launch {
