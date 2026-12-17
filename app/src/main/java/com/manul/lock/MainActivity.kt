@@ -1848,41 +1848,10 @@ private fun ManulApp(
                         stageFiveGuardRules.map { stageFiveProtection(it) to (protectionStates[it.preferenceKey] == true) },
                     protectionListRequiresPassword = preferences.getBoolean("protection_list_requires_password", false),
                     protectionListUnlocked = protectionListUnlocked,
-                    activeAppProtectionCount = appInstallProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    activeSystemProtectionCount = systemProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    activeCommunicationProtectionCount = communicationProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    categories = if (hebrew) {
-                        categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) }
-                    } else {
-                        categories
-                    },
                     darkMode = darkMode,
-                    onCategory = {
-                        if (it.id == "updates") {
-                            openAppCenter()
-                        } else openSettings {
-                            categoryReturnScreen = "home"
-                            selectedCategory = it
-                            screen = when (it.id) {
-                                "kiosk" -> "stage_nine"
-                                "protection" -> "category"
-                                "apps" -> "app_management"
-                                else -> "category"
-                            }
-                        }
-                    },
-                    onSetup = { openSettings { screen = "initial_setup" } },
-                    onFavorites = { openSettings { screen = "favorites" } },
                     onPreferences = { openSettings { screen = "preferences" } },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
-                    onEmergency = { showEmergency = true },
                     onInfo = { openSettings { showInfo = true } },
                 )
             }
@@ -2147,18 +2116,10 @@ private fun HomeScreen(
     protectionItems: List<Pair<Protection, Boolean>>,
     protectionListRequiresPassword: Boolean,
     protectionListUnlocked: Boolean,
-    activeAppProtectionCount: Int,
-    activeSystemProtectionCount: Int,
-    activeCommunicationProtectionCount: Int,
-    categories: List<Category>,
     darkMode: Boolean,
-    onCategory: (Category) -> Unit,
-    onSetup: () -> Unit,
-    onFavorites: () -> Unit,
     onPreferences: () -> Unit,
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
-    onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
     val accent = ManulBlue
