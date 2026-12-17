@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.UserManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,6 +98,11 @@ internal suspend fun applyManagedCommand(
             }
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "Protection commands require Device Owner."
+            }
+            if (key == "bluetooth_sharing") {
+                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    "Bluetooth sharing restrictions require Android 12 or later."
+                }
             }
             when (key) {
                 "camera" -> {
