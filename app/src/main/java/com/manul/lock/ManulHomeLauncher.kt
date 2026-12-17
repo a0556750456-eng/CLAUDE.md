@@ -184,7 +184,7 @@ internal object ManulHomeLauncher {
     fun isSingleMode(preferences: SharedPreferences): Boolean =
         when (preferences.getString(SCHEDULED_HOME_MODE, null)) {
             "SINGLE_KIOSK" -> true
-            "MULTI_KIOSK", "CONSOLE" -> false
+            "MULTI_KIOSK", "CONSOLE", "NORMAL" -> false
             else -> preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false)
         }
 

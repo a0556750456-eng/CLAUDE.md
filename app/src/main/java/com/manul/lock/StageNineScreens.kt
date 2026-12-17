@@ -101,6 +101,7 @@ import java.text.DateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import com.manul.lock.security.PasswordManager
 
 private const val CONSOLE_ENABLED = "stage9_console_enabled"
 private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
@@ -1190,31 +1191,10 @@ internal fun ConsoleHud(
         Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         if (consoleMode) {
             TextButton(
-                onClick = onWifi,
-                modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable(),
+                onClick = onQuickSettings,
+                modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable(),
             ) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
-            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
-                Text(strings.bluetooth)
-            }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            onSettings?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.deviceSettings)
-                }
-            }
-            onExit?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.exitKiosk)
-                }
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
+                Text("⚙")
             }
         } else {
             listOf(strings.all, strings.games, strings.apps, strings.tools).forEachIndexed { index, label ->
@@ -2193,6 +2173,8 @@ internal fun ControlShade(
     onBluetooth: () -> Unit,
 ) {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val passwordManager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
+    var pendingProtectedAction by remember { mutableStateOf<String?>(null) }
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
         mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
@@ -2219,17 +2201,18 @@ internal fun ControlShade(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                ExitKioskButton(context, preferences, strings.hebrew)
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
+                OutlinedButton(
+                    onClick = { pendingProtectedAction = "edit" },
+                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
                 ) {
-                    Text(strings.manulSettings)
+                    Text(if (strings.hebrew) "עריכת הגדרות הלאונצ'ר" else "Edit launcher settings")
                 }
                 OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
+                    onClick = { pendingProtectedAction = "exit" },
+                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+                ) {
+                    Text(if (strings.hebrew) "יציאה למסך הבית של Android" else "Exit to Android Home")
+                }
                 if (isQuickControlVisible(preferences, "media")) {
                     Text(if (strings.hebrew) "פקדי מדיה" else "Media controls")
                     Row(
@@ -2360,6 +2343,56 @@ internal fun ControlShade(
                 Text(strings.brightnessDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+    pendingProtectedAction?.let { action ->
+        val useKioskPin = action == "edit" && passwordManager.hasKioskPin
+        val hasMasterPassword = passwordManager.hasMasterPassword
+        PasswordModal(
+            title = when {
+                !hasMasterPassword -> if (strings.hebrew) "הגדרת סיסמת מנהל" else "Set master password"
+                useKioskPin -> if (strings.hebrew) "קוד לאונצ'ר" else "Launcher PIN"
+                else -> if (strings.hebrew) "סיסמת מנהל" else "Master password"
+            },
+            hebrew = strings.hebrew,
+            setup = !hasMasterPassword,
+            initialNumeric = useKioskPin,
+            onDismiss = { pendingProtectedAction = null },
+            onSubmit = { secret, confirmation ->
+                try {
+                    val valid = if (!hasMasterPassword) {
+                        passwordManager.setMasterPassword(secret, confirmation)
+                        true
+                    } else if (useKioskPin) {
+                        passwordManager.verifyKioskPin(secret)
+                    } else {
+                        passwordManager.verifyMasterPassword(secret)
+                    }
+                    if (!valid) {
+                        if (strings.hebrew) "הסיסמה שגויה." else "Incorrect password."
+                    } else {
+                        pendingProtectedAction = null
+                        when (action) {
+                            "edit" -> onKioskSettings()
+                            "exit" -> {
+                                try {
+                                    ManulHomeLauncher.exitAll(context, preferences)
+                                } catch (failure: Exception) {
+                                    android.util.Log.e("ManulControlShade", "Could not exit launcher", failure)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        failure.localizedMessage ?: if (strings.hebrew) "היציאה נכשלה." else "Could not exit.",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                        null
+                    }
+                } catch (error: Exception) {
+                    error.localizedMessage ?: if (strings.hebrew) "שמירת הסיסמה נכשלה." else "Could not save password."
+                }
+            },
+        )
     }
 }
 

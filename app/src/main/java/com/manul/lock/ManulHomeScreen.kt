@@ -418,8 +418,6 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
                     Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
                 }
-                HomeHudButton("Wi-Fi") { onRadio("wifi") }
-                HomeHudButton("BT") { onRadio("bluetooth") }
                 HomeHudButton("⚙", onShade)
             }
             Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
