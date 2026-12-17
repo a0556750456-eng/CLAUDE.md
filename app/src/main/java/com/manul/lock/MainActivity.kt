@@ -530,13 +530,16 @@ private fun ManulApp(
     var adbConnected by remember {
         mutableStateOf(ManulAdbConnectionManager.get(context).isConnected())
     }
-    var protectionStates by remember {
-        mutableStateOf(
+    var protectionStates by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    LaunchedEffect(context, devicePolicyManager, preferences) {
+        val initialProtectionStates = withContext(Dispatchers.IO) {
             devicePolicyProtections.associate {
                 it.id to protectionIsActive(context, devicePolicyManager, it)
-            } +
-                stageFiveGuardRules.associate { it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled) },
-        )
+            } + stageFiveGuardRules.associate {
+                it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+            }
+        }
+        protectionStates = initialProtectionStates
     }
     var favoriteStates by remember {
         mutableStateOf(
