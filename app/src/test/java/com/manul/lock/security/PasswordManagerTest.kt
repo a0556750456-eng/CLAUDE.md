@@ -10,6 +10,7 @@ class PasswordManagerTest {
         override fun getBoolean(key: String) = values[key] == "true"
         override fun putStrings(values: Map<String, String>) { this.values.putAll(values) }
         override fun putBoolean(key: String, value: Boolean) { values[key] = value.toString() }
+        override fun removeStrings(keys: Set<String>) { keys.forEach(values::remove) }
     }
 
     private val store = MemoryStore()
@@ -53,6 +54,53 @@ class PasswordManagerTest {
         assertFalse(manager.verifyKioskPin("4321"))
         assertFalse(manager.verifyMasterPassword("1234"))
         assertFalse(manager.verifyKioskPin("master"))
+    }
+
+    @Test fun legacySha256CredentialMigratesAfterSuccessfulVerification() {
+        val salt = ByteArray(32) { it.toByte() }
+        val legacyHash = java.security.MessageDigest.getInstance("SHA-256").run {
+            update(salt)
+            digest("old-secret".toByteArray(Charsets.UTF_8))
+        }.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        store.values["master_salt"] = salt.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        store.values["master_hash"] = legacyHash
+
+        assertTrue(manager.verifyMasterPassword("old-secret"))
+        assertEquals("2", store.values["master_kdf_version"])
+        assertNotEquals(legacyHash, store.values["master_hash"])
+        assertTrue(manager.verifyMasterPassword("old-secret"))
+        assertFalse(manager.verifyMasterPassword("wrong"))
+    }
+
+    @Test fun deletingMasterPasswordReleasesMasterLocksButKeepsKioskPin() {
+        manager.setMasterPassword("master", "master")
+        manager.setKioskPin("1234", "1234")
+        manager.setSettingsLocked(true)
+        manager.setAppCenterAccess(AppCenterAccess.LOCKED)
+
+        manager.removeMasterPassword()
+
+        assertFalse(manager.hasMasterPassword)
+        assertTrue(manager.hasKioskPin)
+        assertFalse(manager.settingsLocked)
+        assertEquals(AppCenterAccess.OPEN, manager.appCenterAccess)
+        assertTrue(manager.verifyKioskPin("1234"))
+        assertFalse(manager.verifyMasterPassword("master"))
+    }
+
+    @Test fun deletingKioskPinLeavesMasterPasswordAndLocksUntouched() {
+        manager.setMasterPassword("master", "master")
+        manager.setKioskPin("1234", "1234")
+        manager.setSettingsLocked(true)
+        manager.setAppCenterAccess(AppCenterAccess.UPDATES_ONLY)
+
+        manager.removeKioskPin()
+
+        assertTrue(manager.hasMasterPassword)
+        assertFalse(manager.hasKioskPin)
+        assertTrue(manager.settingsLocked)
+        assertEquals(AppCenterAccess.UPDATES_ONLY, manager.appCenterAccess)
+        assertTrue(manager.verifyMasterPassword("master"))
     }
 
     @Test fun invalidStoredCredentialFailsClosed() {
