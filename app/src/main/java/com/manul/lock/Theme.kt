@@ -28,14 +28,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 
 internal object ManulPalette {
-    val background = Color(0xFF080C16)
-    val surface = Color(0xFF111827)
-    val border = Color(0xFF1F2937)
+    val background = Color(0xFF000000)
+    val surface = Color(0xFF0D1117)
+    val surfaceSecondary = Color(0xFF161B22)
+    val border = Color(0xFF28303D)
     val primary = Color(0xFF3B82F6)
-    val secondary = Color(0xFF1E293B)
-    val secondaryBorder = Color(0xFF38BDF8)
+    val secondary = Color(0xFF94A3B8)
+    val secondaryBorder = Color(0xFF28303D)
     val text = Color(0xFFF8FAFC)
     val secondaryText = Color(0xFFCBD5E1)
+    val lightBackground = Color(0xFFF8FAFC)
+    val lightPrimary = Color(0xFF1D4ED8)
+    val success = Color(0xFF15803D)
+    val warning = Color(0xFFD97706)
+    val danger = Color(0xFFDC2626)
 }
 
 private val ManulSecondaryContainer = ManulPalette.secondary
@@ -175,7 +181,7 @@ internal fun FilledTonalButton(
 
 @Composable
 internal fun manulSwitchColors() = SwitchDefaults.colors(
-    checkedTrackColor = Color(0xFF10B981),
+    checkedTrackColor = ManulPalette.primary,
     checkedThumbColor = Color.White,
     uncheckedTrackColor = ManulPalette.secondary,
     uncheckedBorderColor = ManulPalette.border,
@@ -188,17 +194,17 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
         darkColorScheme(
             primary = ManulPalette.primary,
             onPrimary = Color.White,
-            secondary = ManulPalette.secondaryBorder,
+            secondary = ManulPalette.secondary,
             secondaryContainer = ManulSecondaryContainer,
             onSecondaryContainer = ManulSecondaryText,
             background = ManulPalette.background,
             surface = ManulPalette.surface,
-            surfaceVariant = ManulPalette.surface,
+            surfaceVariant = ManulPalette.surfaceSecondary,
             surfaceContainerLowest = ManulPalette.background,
-            surfaceContainerLow = ManulPalette.surface,
-            surfaceContainer = ManulPalette.surface,
-            surfaceContainerHigh = ManulPalette.surface,
-            surfaceContainerHighest = ManulPalette.surface,
+            surfaceContainerLow = ManulPalette.surfaceSecondary,
+            surfaceContainer = ManulPalette.surfaceSecondary,
+            surfaceContainerHigh = ManulPalette.surfaceSecondary,
+            surfaceContainerHighest = ManulPalette.surfaceSecondary,
             onBackground = ManulPalette.text,
             onSurface = ManulPalette.text,
             onSurfaceVariant = ManulPalette.secondaryText,
@@ -207,13 +213,15 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF0284C7),
-            secondary = Color(0xFF059669),
-            background = Color(0xFFF1F5F9),
+            primary = ManulPalette.lightPrimary,
+            secondary = ManulPalette.secondary,
+            background = ManulPalette.lightBackground,
             surface = Color.White,
             onBackground = Color(0xFF0F172A),
             onSurface = Color(0xFF0F172A),
             onSurfaceVariant = Color(0xFF475569),
+            outline = Color(0xFFCBD5E1),
+            outlineVariant = Color(0xFFE2E8F0),
         )
     }
     MaterialTheme(colorScheme = colors) {
