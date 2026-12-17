@@ -1597,6 +1597,7 @@ private fun MultiKioskPanel(
         if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                selectedWallpaper = -1
                 preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
             } catch (security: SecurityException) {
                 android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
