@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.focus.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
@@ -460,13 +461,26 @@ private fun ConsoleHome(
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var selectedPackage by remember { mutableStateOf<String?>(null) }
+    var selectedPackage by remember { mutableStateOf(preferences.getString("stage9_console_selected_package", null)) }
+    fun selectConsoleApp(packageName: String) {
+        selectedPackage = packageName
+        preferences.edit().putString("stage9_console_selected_package", packageName).apply()
+    }
     val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
         app.packageName in pinned &&
+            when (filter) {
+                1 -> app.category == ApplicationInfo.CATEGORY_GAME
+                2 -> app.category != ApplicationInfo.CATEGORY_GAME
+                3 -> app.category in setOf(
+                    ApplicationInfo.CATEGORY_PRODUCTIVITY, ApplicationInfo.CATEGORY_MAPS,
+                    ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_SOCIAL, ApplicationInfo.CATEGORY_UNDEFINED,
+                )
+                else -> true
+            } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true)) && when (filter) {
             1 -> app.category == ApplicationInfo.CATEGORY_GAME
             2 -> app.category != ApplicationInfo.CATEGORY_GAME
@@ -479,7 +493,33 @@ private fun ConsoleHome(
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Column(
+        Modifier.fillMaxSize().focusGroup()
+            .onPreviewKeyEvent { event ->
+                val key = event.nativeKeyEvent
+                if (key.action != android.view.KeyEvent.ACTION_DOWN || key.repeatCount != 0 || drawer) {
+                    if (key.action == android.view.KeyEvent.ACTION_DOWN && key.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B && drawer) {
+                        drawer = false
+                        query = ""
+                        true
+                    } else false
+                } else when (key.keyCode) {
+                    android.view.KeyEvent.KEYCODE_BUTTON_A,
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER -> {
+                        (apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull())?.let {
+                            launchApp(context, it.packageName, androidTv, strings)
+                        }
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_BUTTON_B -> false
+                    android.view.KeyEvent.KEYCODE_BUTTON_L1 -> { filter = (filter - 1).coerceAtLeast(0); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_R1 -> { filter = (filter + 1).coerceAtMost(3); true }
+                    else -> false
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
         ConsoleHud(
             strings = strings,
             page = if (drawer) "drawer" else "overview",
@@ -529,8 +569,8 @@ private fun ConsoleHome(
                     items(apps, key = { it.packageName }) { app ->
                         Card(
                             Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
-                                .onFocusChanged { if (it.isFocused) selectedPackage = app.packageName }
-                                .clickable { selectedPackage = app.packageName }
+                                .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
+                                .clickable { selectConsoleApp(app.packageName) }
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(1.dp, Color(0xFF1E293B)),
