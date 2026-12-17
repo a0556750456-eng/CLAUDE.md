@@ -5,6 +5,11 @@ package com.manul.lock
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.Context
+import android.media.session.PlaybackState
+import android.media.MediaMetadata
+import android.media.session.MediaSessionManager
+import android.media.session.MediaController
+import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -2172,6 +2177,68 @@ internal fun ControlShade(
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaComponent = remember(context) {
+        ComponentName(context, ManulMediaNotificationListener::class.java)
+    }
+    var mediaAccess by remember(mediaComponent) {
+        mutableStateOf(hasMediaListenerAccess(context, mediaComponent))
+    }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, mediaComponent) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context, mediaAccess, mediaComponent) {
+        if (!mediaAccess) {
+            mediaController = null
+            onDispose { }
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            var registered = false
+            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
+                mediaController = sessions
+                    ?.firstOrNull {
+                        val state = it.playbackState?.state
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    }
+                    ?: sessions?.firstOrNull()
+            }
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
+                registered = true
+                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
+            } catch (security: SecurityException) {
+                mediaAccess = false
+                mediaController = null
+            }
+            onDispose {
+                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
+            }
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val callback = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
+            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
+        }
+        controller?.registerCallback(callback)
+        onDispose { controller?.unregisterCallback(callback) }
+    }
+    val activeMediaTitle = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    }
+    val activeMediaArtist = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    }
+
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2210,6 +2277,75 @@ internal fun ControlShade(
                     onClick = onKioskSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
+
+                if (preferences.getBoolean("stage9_qs_tile_media", true)) {
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(if (strings.hebrew) "נגן מדיה" else "Media player", fontWeight = FontWeight.SemiBold)
+                            if (!mediaAccess) {
+                                Text(
+                                    if (strings.hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה."
+                                    else "Allow media access to show track details and control playback.",
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        openSystemSettings(
+                                            context,
+                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                                            strings,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+                                ) { Text(if (strings.hebrew) "אישור גישה למדיה" else "Allow media access") }
+                            } else {
+                                val controller = mediaController
+                                if (controller == null) {
+                                    Text(if (strings.hebrew) "אין כרגע נגן פעיל." else "No active media session.")
+                                } else {
+                                    Text(
+                                        activeMediaTitle.ifBlank { if (strings.hebrew) "ניגון פעיל" else "Now playing" },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (activeMediaArtist.isNotBlank()) {
+                                        Text(
+                                            activeMediaArtist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedButton(onClick = {
+                                            runCatching { controller.transportControls.skipToPrevious() }
+                                        }) { Text("⏮") }
+                                        OutlinedButton(onClick = {
+                                            runCatching {
+                                                if (playing) controller.transportControls.pause()
+                                                else controller.transportControls.play()
+                                            }
+                                        }) { Text(if (playing) "⏸" else "▶") }
+                                        OutlinedButton(onClick = {
+                                            runCatching { controller.transportControls.skipToNext() }
+                                        }) { Text("⏭") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
@@ -2436,6 +2572,14 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
         )
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+}
+
+private fun hasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_NOTIFICATION_LISTENERS,
+    ).orEmpty()
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
 }
 
 private fun stopKioskLock(
