@@ -580,6 +580,46 @@ private fun ConsoleHome(
                 Text(strings.noApps, color = Color.White)
             }
         } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(apps, key = { it.packageName }) { app ->
+                        val isSelected = app.packageName == selected?.packageName
+                        Card(
+                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
+                                .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
+                                .clickable { selectConsoleApp(app.packageName) }
+                                .stageNineFocusRing().focusable(),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(if (isSelected) 2.dp else 1.dp,
+                                if (isSelected) Color(0xFF22D3EE) else Color(0xFF1E293B)),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) Color(0xFF183344) else ManulPalette.surface
+                            ),
+                        ) {
+                            Column(
+                                Modifier.fillMaxSize().padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    Box(
+                                        Modifier.size(if (large) 72.dp else 64.dp).background(Color(0xFF182333), RoundedCornerShape(16.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
+                                    }
+                                }
+                                Text(
+                                    app.label,
+                                    color = if (isSelected) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                )
+                        }
+                    }
+                }
+            }
             Card(
                 Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
                 shape = RoundedCornerShape(26.dp),
@@ -645,46 +685,7 @@ private fun ConsoleHome(
                     }
                 }
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(apps, key = { it.packageName }) { app ->
-                        val isSelected = app.packageName == selected?.packageName
-                        Card(
-                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
-                                .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
-                                .clickable { selectConsoleApp(app.packageName) }
-                                .stageNineFocusRing().focusable(),
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(if (isSelected) 2.dp else 1.dp,
-                                if (isSelected) Color(0xFF22D3EE) else Color(0xFF1E293B)),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) Color(0xFF183344) else ManulPalette.surface
-                            ),
-                        ) {
-                            Column(
-                                Modifier.fillMaxSize().padding(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    Box(
-                                        Modifier.size(if (large) 72.dp else 64.dp).background(Color(0xFF182333), RoundedCornerShape(16.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
-                                    }
-                                }
-                                Text(
-                                    app.label,
-                                    color = if (isSelected) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                )
-                        }
-                    }
-                }
-            }
+
         }
     }
 }
