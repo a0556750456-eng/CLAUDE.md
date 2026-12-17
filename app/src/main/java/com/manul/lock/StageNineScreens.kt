@@ -1217,7 +1217,7 @@ internal fun ConsoleHud(
                 }
             }
         } else {
-            listOf(strings.all, strings.games, strings.apps, strings.tools).forEachIndexed { index, label ->
+            listOf(strings.all, strings.games, if (strings == StageNineStrings(true)) "מדיה" else "Media").forEachIndexed { index, label ->
                 TextButton(
                     onClick = { onFilter(index) },
                     modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
