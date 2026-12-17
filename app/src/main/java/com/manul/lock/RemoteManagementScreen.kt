@@ -623,7 +623,7 @@ private fun runRemoteOperation(
     }
 }
 
-private suspend fun applyManagedCommand(
+internal suspend fun applyManagedCommand(
     context: Context,
     app: ManulApplication,
     preferences: SharedPreferences,
