@@ -122,6 +122,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var status by remember { mutableStateOf("") }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
+    var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
     var showScheduleEditor by remember { mutableStateOf(false) }
     var expandedScheduleId by remember { mutableStateOf<Long?>(null) }
@@ -192,6 +193,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         ScheduleSection(if (hebrew) "לוחות זמנים שבועיים" else "Weekly schedules", schedules.size, expandedSection == "weekly", { expandedSection = if (expandedSection == "weekly") null else "weekly" }) {
         Button(onClick = {
             editingScheduleId = null
+            preservedLegacyPresetId = null
             editingScheduleEnabled = false
             name = ""
             days = emptySet()
@@ -303,7 +305,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                                     appPolicy = appPolicy.name,
                                     homeMode = homeMode?.name,
-                                    presetId = null,
+                                    presetId = preservedLegacyPresetId,
                                 )
                                 app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
@@ -314,6 +316,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 days = emptySet()
                                 selectedPackages = emptySet()
                                 editingScheduleId = null
+                                preservedLegacyPresetId = null
                                 editingScheduleEnabled = false
                                 ranges = listOf("" to "")
                                 showScheduleEditor = false
@@ -330,6 +333,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 TextButton(onClick = {
                     showScheduleEditor = false
                     editingScheduleId = null
+                    preservedLegacyPresetId = null
                     editingScheduleEnabled = false
                     name = ""
                     days = emptySet()
@@ -370,6 +374,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         TextButton(onClick = {
                             val rule = stored.toWeeklyScheduleRule()
                             editingScheduleId = stored.schedule.id
+                            preservedLegacyPresetId = stored.schedule.presetId
                             editingScheduleEnabled = stored.schedule.enabled
                             name = stored.schedule.name
                             days = rule.days
