@@ -906,7 +906,6 @@ internal fun StageNineScreen(
                                     }
                                 }
                             }
-                            }
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     val updated = if (app.packageName in pinnedApps) {
