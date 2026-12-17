@@ -104,7 +104,7 @@ internal fun resolveWeeklySchedules(
     val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
     val legacyBlocked = enabled.asSequence()
         .filter { rule ->
-            when (rule.appPolicy) {
+            (rule.homeMode == null || rule.homeMode == ScheduledHomeMode.NORMAL) && when (rule.appPolicy) {
                 ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
                 ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
             }
