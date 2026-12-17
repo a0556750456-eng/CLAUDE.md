@@ -309,7 +309,7 @@ internal fun SupabaseRemoteManagementScreen(
                 if (action == "inventory_refresh") {
                     status = if (hebrew) "נשלחה בקשת רענון. ממתין לתשובת המכשיר…" else "Refresh requested. Waiting for the device…"
                     var completed = false
-                    repeat(12) {
+                    for (attempt in 0 until 12) {
                         delay(2_500L)
                         val statuses = repository.commandStatuses(setOf(commandId))
                         val commandStatus = statuses.optJSONObject(0)?.optString("status").orEmpty()
@@ -320,12 +320,12 @@ internal fun SupabaseRemoteManagementScreen(
                             commandHistory = repository.recentCommands(selectedDeviceId)
                             status = if (hebrew) "רשימת האפליקציות עודכנה מהמכשיר." else "The device app list is up to date."
                             completed = true
-                            return@repeat
+                            break
                         }
                         if (commandStatus in setOf("REJECTED", "FAILED", "EXPIRED")) {
                             status = if (hebrew) "המכשיר דחה את בקשת הרענון." else "The device rejected the refresh request."
                             completed = true
-                            return@repeat
+                            break
                         }
                     }
                     if (!completed) status = if (hebrew) "בקשת הרענון עדיין ממתינה. בדוק שהמכשיר מחובר." else "Refresh is still pending. Check that the device is online."
