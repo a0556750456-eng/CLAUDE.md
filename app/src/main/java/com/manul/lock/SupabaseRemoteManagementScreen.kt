@@ -21,6 +21,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -71,6 +74,21 @@ internal fun SupabaseRemoteManagementScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
+    var chatNotificationsEnabled by remember {
+        mutableStateOf(preferences.getBoolean(RemoteManagementNotifications.PREF_CHAT_ENABLED, true))
+    }
+    var changeNotificationsEnabled by remember {
+        mutableStateOf(preferences.getBoolean(RemoteManagementNotifications.PREF_CHANGES_ENABLED, true))
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        status = if (granted) {
+            if (hebrew) "התראות מנעול אושרו." else "Manul notifications are enabled."
+        } else {
+            if (hebrew) "ההתראות לא אושרו. אפשר לאשר אותן בהגדרות Android." else "Notifications were not allowed. Enable them in Android settings."
+        }
+    }
     LaunchedEffect(Unit) {
         // Retire the previous ntfy link so it cannot restart on the next device boot.
         context.stopService(Intent(context, RemoteManagementService::class.java))
@@ -356,7 +374,8 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     LaunchedEffect(signedIn, role) {
-        if (signedIn && role == "managed") {
+        if (signedIn && role in setOf("managed", "admin")) {
+            RemoteManagementNotifications.createChannels(context, hebrew)
             androidx.core.content.ContextCompat.startForegroundService(
                 context,
                 Intent(context, SupabaseRemoteManagementService::class.java),
@@ -402,9 +421,66 @@ internal fun SupabaseRemoteManagementScreen(
             Button(onClick = {
                 role = "admin"
                 preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
-                context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
+        }
+
+        if (role in setOf("managed", "admin")) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "התראות ניהול מרחוק" else "Remote management notifications", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (hebrew) "אפשר לבחור בנפרד אילו אירועים יציגו התראה בטלפון הזה."
+                        else "Choose separately which events can notify this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (hebrew) "הודעות צ'אט" else "Chat messages", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = chatNotificationsEnabled,
+                            onCheckedChange = {
+                                chatNotificationsEnabled = it
+                                preferences.edit().putBoolean(RemoteManagementNotifications.PREF_CHAT_ENABLED, it).apply()
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (hebrew) "שינויים בהגדרות המכשיר" else "Device settings changes", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = changeNotificationsEnabled,
+                            onCheckedChange = {
+                                changeNotificationsEnabled = it
+                                preferences.edit().putBoolean(RemoteManagementNotifications.PREF_CHANGES_ENABLED, it).apply()
+                            },
+                        )
+                    }
+                    TextButton(onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            context.startActivity(
+                                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                            )
+                        }
+                    }) {
+                        Text(if (hebrew) "הרשאות וערוצי התראות ב-Android" else "Android notification permissions and channels")
+                    }
+                }
+            }
         }
 
         if (role == "managed") {
@@ -487,7 +563,11 @@ internal fun SupabaseRemoteManagementScreen(
             Text(if (hebrew) "הודעות מהמנהל" else "Messages from administrator", style = MaterialTheme.typography.titleMedium)
             for (index in 0 until managedMessages.length()) {
                 val item = managedMessages.optJSONObject(index) ?: continue
-                Text("${item.optString("sender_role")}: ${item.optString("message")}", style = MaterialTheme.typography.bodyMedium)
+                val rawMessage = item.optString("message")
+                val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                    "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
+                } else rawMessage
+                Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedTextField(managedMessageDraft, { managedMessageDraft = it }, label = { Text(if (hebrew) "הודעה למנהל" else "Message administrator") }, modifier = Modifier.fillMaxWidth())
             Button(enabled = !busy && managedMessageDraft.isNotBlank(), onClick = {
@@ -818,7 +898,11 @@ internal fun SupabaseRemoteManagementScreen(
                 Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
-                    Text("${item.optString("sender_role")}: ${item.optString("message")}", style = MaterialTheme.typography.bodyMedium)
+                    val rawMessage = item.optString("message")
+                    val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                        "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
+                    } else rawMessage
+                    Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
                 }
                 OutlinedTextField(messageDraft, { messageDraft = it }, label = { Text(if (hebrew) "הודעה" else "Message") }, modifier = Modifier.fillMaxWidth())
                 Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
