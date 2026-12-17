@@ -2253,7 +2253,10 @@ internal fun ControlShade(
     onClose: () -> Unit,
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
+    visibleControls: Set<String>? = null,
 ) {
+    fun controlVisible(key: ScheduledQuickControl, legacyKey: String): Boolean =
+        if (visibleControls != null) key.name in visibleControls else preferences.getBoolean("stage9_qs_tile_$legacyKey", true)
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2292,13 +2295,13 @@ internal fun ControlShade(
                     onClick = onKioskSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                if (controlVisible(ScheduledQuickControl.FLASHLIGHT, "flashlight")) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
+                if (controlVisible(ScheduledQuickControl.MEMORY_CLEANER, "ram")) {
                     OutlinedButton(
                         onClick = {},
                         enabled = false,
@@ -2326,7 +2329,7 @@ internal fun ControlShade(
                             .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                if (controlVisible(ScheduledQuickControl.VOLUME, "volume")) {
                     Text(strings.volume)
                     Slider(
                         value = volume,
@@ -2342,7 +2345,7 @@ internal fun ControlShade(
                         modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                if (controlVisible(ScheduledQuickControl.BRIGHTNESS, "brightness")) {
                     Text(strings.brightness)
                     if (!Settings.System.canWrite(context)) {
                         OutlinedButton(
