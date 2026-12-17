@@ -1719,7 +1719,7 @@ private fun ManulApp(
                     },
                 )
 
-                "remote_management" -> RemoteManagementScreen(
+                "remote_management" -> SupabaseRemoteManagementScreen(
                     app = app,
                     preferences = preferences,
                     devicePolicyManager = devicePolicyManager,
