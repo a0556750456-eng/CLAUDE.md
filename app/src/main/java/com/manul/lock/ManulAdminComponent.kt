@@ -9,3 +9,13 @@ internal fun manulAdminComponent(context: Context): ComponentName {
     val current = ComponentName(context, com.manul.lock.admin.ManulDeviceAdminReceiver::class.java)
     return if (dpm.isAdminActive(current)) current else ComponentName(context, ManulDeviceAdminReceiver::class.java)
 }
+
+/** Returns only a receiver that Android currently reports as an active administrator. */
+internal fun activeManulAdminComponent(context: Context): ComponentName? {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val candidates = listOf(
+        ComponentName(context, com.manul.lock.admin.ManulDeviceAdminReceiver::class.java),
+        ComponentName(context, ManulDeviceAdminReceiver::class.java),
+    )
+    return candidates.firstOrNull(dpm::isAdminActive)
+}
