@@ -188,7 +188,7 @@ internal fun StageNineScreen(
     var kioskFolders by remember(preferences) { mutableStateOf(loadKioskFolders(preferences)) }
     var newFolder by remember { mutableStateOf("") }
     var multiGrid by remember { mutableStateOf(preferences.getBoolean("stage9_multi_grid", true)) }
-    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)) }
+    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4)) }
     val savedWebTiles = remember(preferences) {
         preferences.getStringSet(WEB_TILES, emptySet())?.toSet().orEmpty()
     }
@@ -623,6 +623,7 @@ internal fun StageNineScreen(
                 }
                 "multi" -> {
                     MultiKioskPanel(
+                        preferences = preferences,
                         apps = apps,
                         selectedApps = multiApps,
                         checkboxMode = checkboxMode,
@@ -633,7 +634,7 @@ internal fun StageNineScreen(
                         },
                         columns = multiColumns,
                         onColumns = {
-                            multiColumns = it.coerceIn(2, 5)
+                            multiColumns = it.coerceIn(2, 4)
                             preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
                         },
                         onSelectedApps = {
@@ -862,7 +863,7 @@ internal fun StageNineScreen(
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and website kiosk", multiEnabled),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher", multiEnabled),
                         )
                         modes.forEach { (key, title, enabled) ->
                             Card(Modifier.fillMaxWidth()) {
@@ -889,7 +890,7 @@ internal fun StageNineScreen(
                                     val label = when (key) {
                                         ManulHomeLauncher.CONSOLE_ENABLED -> if (hebrew) "בחירת משחקים/אפליקציות והגדרות קונסולה" else "Choose apps and console settings"
                                         ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> if (hebrew) "בחירת אפליקציה או כתובת אתר" else "Choose app or website"
-                                        else -> if (hebrew) "בחירת אפליקציות, אתרים ורקע" else "Choose apps, websites and wallpaper"
+                                        else -> if (hebrew) "בחירת אפליקציות, פריסה ומראה" else "Choose apps, layout and appearance"
                                     }
                                     OutlinedButton(onClick = {
                                         page = when (key) {
@@ -1562,6 +1563,7 @@ private fun SingleKioskPanel(
 
 @Composable
 private fun MultiKioskPanel(
+    preferences: SharedPreferences,
     apps: List<LauncherApp>,
     selectedApps: Set<String>,
     checkboxMode: Boolean,
@@ -1597,6 +1599,34 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_hide_app_names",
+            if (hebrew) "הסתר שמות אפליקציות" else "Hide app names",
+            if (hebrew) "הצג סמלים בלבד במסך הבית." else "Show app icons without labels.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_clock",
+            if (hebrew) "הצג שעון" else "Show clock",
+            if (hebrew) "הצגת השעה בחלק העליון." else "Show the clock at the top.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_date",
+            if (hebrew) "הצג תאריך" else "Show date",
+            if (hebrew) "הצגת תאריך עברי ולועזי." else "Show Hebrew and Gregorian dates.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_battery",
+            if (hebrew) "הצג אחוזי סוללה" else "Show battery percentage",
+            if (hebrew) "הצגת מצב הסוללה בכותרת." else "Show battery status in the header.",
+            default = true,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
