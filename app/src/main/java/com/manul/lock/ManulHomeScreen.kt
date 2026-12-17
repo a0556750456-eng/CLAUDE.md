@@ -376,13 +376,18 @@ private fun HomeWallpaper(preferences: SharedPreferences, amoledBlack: Boolean) 
         }
     }
     val wallpaper = remember(wallpaperRevision) { preferences.getInt("stage9_wallpaper", 0) }
+    val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
         if (amoledBlack) Box(Modifier.fillMaxSize().background(Color.Black))
         else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
-        bitmap?.let {
-            Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (!amoledBlack) {
+            bitmap?.let {
+                Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            if (dimOverlay) {
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
+            }
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
     }
 }
 
