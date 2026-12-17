@@ -736,73 +736,6 @@ internal fun StageNineScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_hide_app_names",
-            if (hebrew) "הסתר שמות אפליקציות" else "Hide app names",
-            if (hebrew) "הצג סמלים בלבד במסך הבית." else "Show app icons without labels.",
-            default = false,
-        )
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_show_clock",
-            if (hebrew) "הצג שעון" else "Show clock",
-            if (hebrew) "הצגת השעה בחלק העליון." else "Show the clock at the top.",
-            default = true,
-        )
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_show_date",
-            if (hebrew) "הצג תאריך" else "Show date",
-            if (hebrew) "הצגת תאריך עברי ולועזי." else "Show Hebrew and Gregorian dates.",
-            default = true,
-        )
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_show_battery",
-            if (hebrew) "הצג אחוזי סוללה" else "Show battery percentage",
-            if (hebrew) "הצגת מצב הסוללה בכותרת." else "Show battery status in the header.",
-            default = true,
-        )
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_amoled_black",
-            if (hebrew) "רקע שחור מוחלט (AMOLED)" else "Pure black AMOLED background",
-            if (hebrew) "מחליף את הטפט ברקע שחור." else "Replaces the wallpaper with pure black.",
-            default = false,
-        )
-        KioskToggle(
-            preferences, checkboxMode, true,
-            "stage9_minimal_dim_overlay",
-            if (hebrew) "הכהיית טפט עדינה" else "Dim wallpaper overlay",
-            if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
-            default = true,
-        )
-        Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..7).toList()) { index ->
-                Column(
-                    Modifier.width(116.dp).clickable {
-                        selectedWallpaper = index
-                        preferences.edit().putInt("stage9_wallpaper", index).remove("stage9_custom_wallpaper_uri").apply()
-                    }.stageNineFocusRing().focusable(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp))
-                        .border(if (selectedWallpaper == index) 3.dp else 1.dp,
-                            if (selectedWallpaper == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            RoundedCornerShape(12.dp))) {
-                        ScenicWallpaper(index, Modifier.fillMaxSize())
-                    }
-                    Text(wallpaperName(index, hebrew), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-        OutlinedButton(
-            onClick = { imagePicker.launch(arrayOf("image/*")) },
-            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-        ) { Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device") }
                         Text(strings.approvedApps)
                         val approvedAppRows = apps.filter { it.packageName in multiApps }
                             .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
@@ -1579,28 +1512,7 @@ private fun SingleKioskPanel(
     onEndLockTask: () -> Unit,
     strings: StageNineStrings,
 ) {
-    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
-    var selectedWallpaper by remember(preferences) {
-        mutableIntStateOf(
-            if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
-                preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)
-            } else {
-                -1
-            },
-        )
-    }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                selectedWallpaper = -1
-                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
-            } catch (security: SecurityException) {
-                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
-            }
-        }
-    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1680,7 +1592,28 @@ private fun MultiKioskPanel(
     hebrew: Boolean,
     strings: StageNineStrings,
 ) {
+    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var selectedWallpaper by remember(preferences) {
+        mutableIntStateOf(
+            if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
+                preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)
+            } else {
+                -1
+            },
+        )
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                selectedWallpaper = -1
+                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
+            } catch (security: SecurityException) {
+                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1692,6 +1625,73 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_hide_app_names",
+            if (hebrew) "הסתר שמות אפליקציות" else "Hide app names",
+            if (hebrew) "הצג סמלים בלבד במסך הבית." else "Show app icons without labels.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_clock",
+            if (hebrew) "הצג שעון" else "Show clock",
+            if (hebrew) "הצגת השעה בחלק העליון." else "Show the clock at the top.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_date",
+            if (hebrew) "הצג תאריך" else "Show date",
+            if (hebrew) "הצגת תאריך עברי ולועזי." else "Show Hebrew and Gregorian dates.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_battery",
+            if (hebrew) "הצג אחוזי סוללה" else "Show battery percentage",
+            if (hebrew) "הצגת מצב הסוללה בכותרת." else "Show battery status in the header.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_amoled_black",
+            if (hebrew) "רקע שחור מוחלט (AMOLED)" else "Pure black AMOLED background",
+            if (hebrew) "מחליף את הטפט ברקע שחור." else "Replaces the wallpaper with pure black.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_dim_overlay",
+            if (hebrew) "הכהיית טפט עדינה" else "Dim wallpaper overlay",
+            if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
+            default = true,
+        )
+        Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items((0..7).toList()) { index ->
+                Column(
+                    Modifier.width(116.dp).clickable {
+                        selectedWallpaper = index
+                        preferences.edit().putInt("stage9_wallpaper", index).remove("stage9_custom_wallpaper_uri").apply()
+                    }.stageNineFocusRing().focusable(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp))
+                        .border(if (selectedWallpaper == index) 3.dp else 1.dp,
+                            if (selectedWallpaper == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            RoundedCornerShape(12.dp))) {
+                        ScenicWallpaper(index, Modifier.fillMaxSize())
+                    }
+                    Text(wallpaperName(index, hebrew), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { imagePicker.launch(arrayOf("image/*")) },
+            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+        ) { Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
