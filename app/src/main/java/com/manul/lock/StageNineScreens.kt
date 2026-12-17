@@ -393,11 +393,7 @@ internal fun StageNineScreen(
         LockedWebTile(
             url = websiteUrl,
             hebrew = hebrew,
-            onBack = {
-                openWebsite = false
-                page = "overview"
-                stopKioskLock(activity, strings) { error = it }
-            },
+            onBack = { navigateBack() },
         )
         return
     }
@@ -436,9 +432,8 @@ internal fun StageNineScreen(
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_B -> {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        if (page != "overview") {
-                            page = "overview"
+                        if (page != "overview" || openControlShade || radioPanel != null || openWebsite) {
+                            navigateBack()
                             true
                         } else {
                             false
@@ -492,14 +487,7 @@ internal fun StageNineScreen(
                     onBluetooth = { radioPanel = "bluetooth" },
                 )
             } else {
-                OutlinedButton(onClick = {
-                    if (page == "overview") {
-                        onBack()
-                    } else {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    }
-                }) { Text(strings.back) }
+                OutlinedButton(onClick = { navigateBack() }) { Text(strings.back) }
             }
             when (page) {
                 "console", "drawer" -> {
