@@ -127,11 +127,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var expandedScheduleId by remember { mutableStateOf<Long?>(null) }
     var name by remember { mutableStateOf("") }
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
-    var ranges by remember { mutableStateOf(listOf("09:00" to "17:00")) }
+    var ranges by remember { mutableStateOf(listOf("" to "")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
-    var presetId by remember { mutableStateOf("") }
     var picker by remember { mutableStateOf<String?>(null) }
     var presetName by remember { mutableStateOf("") }
     var presetPackages by remember { mutableStateOf("") }
@@ -196,11 +195,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             editingScheduleEnabled = false
             name = ""
             days = emptySet()
-            ranges = listOf("09:00" to "17:00")
+            ranges = listOf("" to "")
             selectedPackages = emptySet()
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             homeMode = null
-            presetId = ""
             status = ""
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח זמנים חדש" else "+ Add new schedule") }
@@ -233,13 +231,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { days = hebrewDayOrder.toSet() }) { Text(if (hebrew) "כל השבוע" else "All week") }
-                    TextButton(onClick = { days = setOf(DayOfWeek.SUNDAY, DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY) }) {
-                    Text(if (hebrew) "א׳–ה׳" else "Sun–Thu")
-                    }
-                    TextButton(onClick = { days = emptySet() }) { Text(if (hebrew) "נקה" else "Clear") }
-                }
                 ranges.forEachIndexed { index, range ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedTextField(
@@ -259,7 +250,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text("×") }
                     }
                 }
-                TextButton(onClick = { ranges = ranges + ("09:00" to "17:00") }) {
+                TextButton(onClick = { ranges = ranges + ("" to "") }) {
                     Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -288,13 +279,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
                     }
                 }
-                OutlinedTextField(
-                    presetId,
-                    { presetId = it },
-                    label = { Text(if (hebrew) "מזהה מסלול (אופציונלי)" else "Preset ID (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
                 AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 Button(onClick = {
                     try {
@@ -310,7 +294,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             WeeklyTimeRange(LocalTime.parse(range.first), LocalTime.parse(range.second))
                             WeeklyScheduleRangeEntity(0, i, LocalTime.parse(range.first).toSecondOfDay() / 60, LocalTime.parse(range.second).toSecondOfDay() / 60)
                         }
-                        val selectedPreset = presetId.toLongOrNull()
                         scope.launch {
                             try {
                                 val scheduleEntity = WeeklyScheduleEntity(
@@ -320,7 +303,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                                     appPolicy = appPolicy.name,
                                     homeMode = homeMode?.name,
-                                    presetId = selectedPreset,
+                                    presetId = null,
                                 )
                                 app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
@@ -396,7 +379,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             selectedPackages = rule.packages
                             appPolicy = rule.appPolicy
                             homeMode = rule.homeMode
-                            presetId = stored.schedule.presetId?.toString().orEmpty()
                             showScheduleEditor = true
                             status = if (hebrew) "עריכת לוח ${stored.schedule.id}" else "Editing schedule ${stored.schedule.id}"
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
