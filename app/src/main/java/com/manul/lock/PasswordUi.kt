@@ -53,10 +53,26 @@ internal class EncryptedPasswordStore(private val preferences: SharedPreferences
             "Could not save password settings."
         }
     }
-    override fun removeStrings(keys: Set<String>) {
-        val editor = preferences.edit()
-        keys.forEach { editor.remove("password_$it") }
-        check(editor.commit()) { "Could not remove password settings." }
+    override fun removeMasterCredential() {
+        check(
+            preferences.edit()
+                .remove("password_master_salt")
+                .remove("password_master_hash")
+                .remove("password_master_kdf_version")
+                .putBoolean("password_settings_locked", false)
+                .putString("password_app_center_access", AppCenterAccess.OPEN.name)
+                .putBoolean("protection_list_requires_password", false)
+                .commit(),
+        ) { "Could not remove the master credential and release its locks." }
+    }
+    override fun removeKioskCredential() {
+        check(
+            preferences.edit()
+                .remove("password_kiosk_salt")
+                .remove("password_kiosk_hash")
+                .remove("password_kiosk_kdf_version")
+                .commit(),
+        ) { "Could not remove the kiosk credential." }
     }
 }
 
@@ -251,7 +267,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                         if (hebrew) "סיסמת מנהל שגויה." else "Incorrect master password."
                     current == "delete_kiosk" && !manager.verifyKioskPin(secret) ->
                         if (hebrew) "קוד קיוסק שגוי." else "Incorrect kiosk PIN."
-                    current != "verify" && secret != confirmation ->
+                    (current == "master" || current == "kiosk") && secret != confirmation ->
                         if (hebrew) "הערכים אינם תואמים." else "Entries do not match."
                     current == "master" && secret.isBlank() ->
                         if (hebrew) "יש להזין סיסמה." else "Enter a password."
@@ -296,14 +312,11 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                 TextButton(onClick = {
                     try {
                         if (target == "delete_master") {
-                            check(preferences.edit().putBoolean("protection_list_requires_password", false).commit()) {
-                                "Could not release protection-list password gate."
-                            }
                             manager.removeMasterPassword()
                         } else {
                             manager.removeKioskPin()
                         }
-                        authorized = !manager.hasMasterPassword
+                        authorized = true
                         revision++
                         failure = null
                         pendingDelete = null
