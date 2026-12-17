@@ -15,6 +15,23 @@ import android.os.Build
 import android.provider.Settings
 import com.manul.lock.launcher.ManulHomeActivity
 
+internal fun planManulLockTaskEnable(
+    currentPackages: Set<String>,
+    previouslyOwnedPackages: Set<String>,
+    originalPackages: Set<String>,
+    requiredPackages: Set<String>,
+): Pair<Set<String>, Set<String>> {
+    val ownedPackages = requiredPackages - originalPackages
+    val desiredPackages = (currentPackages - previouslyOwnedPackages) + requiredPackages
+    return desiredPackages to ownedPackages
+}
+
+internal fun planManulLockTaskDisable(
+    currentPackages: Set<String>,
+    ownedPackages: Set<String>,
+): Set<String> = currentPackages - ownedPackages
+
+
 internal object ManulHomeLauncher {
     const val SINGLE_KIOSK_ACTIVE = "stage9_single_kiosk_active"
     const val MULTI_KIOSK_ACTIVE = "stage9_multi_kiosk_active"
@@ -25,6 +42,8 @@ internal object ManulHomeLauncher {
     const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
+    private const val LOCK_TASK_ORIGINAL_PACKAGES = "stage9_lock_task_original_packages"
+    private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
 
     @Synchronized
     fun setMode(
@@ -137,15 +156,73 @@ internal object ManulHomeLauncher {
         applyHomeState(context, active)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
-            val admin = manulAdminComponent(context)
-            if (dpm.getLockTaskPackages(admin).isNotEmpty()) {
-                dpm.setLockTaskPackages(admin, emptyArray())
-            }
+            reconcileLockTaskPackages(context, preferences, dpm, manulAdminComponent(context), active)
         }
         if (!active) {
             context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
         }
         return active
+    }
+
+    /**
+     * Manul removes only the Lock Task package entries it added itself. Existing or
+     * subsequently-added entries owned by Android/another administrator are preserved.
+     * Ownership is persisted before calling DevicePolicyManager so a failed call can retry.
+     */
+    private fun reconcileLockTaskPackages(
+        context: Context,
+        preferences: SharedPreferences,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        homeActive: Boolean,
+    ) {
+        val currentPackages = dpm.getLockTaskPackages(admin).toSet()
+        val previouslyOwned = preferences.getStringSet(LOCK_TASK_OWNED_PACKAGES, emptySet())
+            ?.toSet().orEmpty()
+        val singleKioskActive = homeActive && isSingleMode(preferences)
+
+        if (singleKioskActive) {
+            val originalPackages = preferences.getStringSet(LOCK_TASK_ORIGINAL_PACKAGES, null)
+                ?.toSet() ?: currentPackages
+            val targetPackage = preferences.getString(SINGLE_KIOSK_TARGET, null).orEmpty()
+            val requiredPackages = buildSet {
+                add(context.packageName)
+                if (targetPackage.isNotBlank()) add(targetPackage)
+            }
+            val (desiredPackages, ownedPackages) = planManulLockTaskEnable(
+                currentPackages = currentPackages,
+                previouslyOwnedPackages = previouslyOwned,
+                originalPackages = originalPackages,
+                requiredPackages = requiredPackages,
+            )
+            check(preferences.edit()
+                .putStringSet(LOCK_TASK_ORIGINAL_PACKAGES, originalPackages)
+                .putStringSet(LOCK_TASK_OWNED_PACKAGES, ownedPackages)
+                .commit()) { "Could not persist Manul Lock Task ownership before applying policy." }
+
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+            check(dpm.getLockTaskPackages(admin).toSet() == desiredPackages) {
+                "Android did not apply Manul Lock Task package policy."
+            }
+        } else {
+            val desiredPackages = planManulLockTaskDisable(currentPackages, previouslyOwned)
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+            check(dpm.getLockTaskPackages(admin).toSet() == desiredPackages) {
+                "Android did not restore the Lock Task package list."
+            }
+            if (preferences.contains(LOCK_TASK_ORIGINAL_PACKAGES) ||
+                preferences.contains(LOCK_TASK_OWNED_PACKAGES)
+            ) {
+                check(preferences.edit()
+                    .remove(LOCK_TASK_ORIGINAL_PACKAGES)
+                    .remove(LOCK_TASK_OWNED_PACKAGES)
+                    .commit()) { "Could not clear Manul Lock Task ownership state." }
+            }
+        }
     }
 
     fun reconcileLockedBoot(context: Context) {
