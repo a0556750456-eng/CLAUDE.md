@@ -1201,6 +1201,7 @@ private fun ManulApp(
                 if (openStageNine) (context as? Activity)?.finish() else screen = "home"
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+            screen == "remote_management" -> screen = categoryReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "uninstall_picker" -> screen = "category"
             screen == "manul_browser" -> screen = "category"
@@ -1255,6 +1256,7 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+                            screen == "remote_management" -> screen = categoryReturnScreen
                             screen == "stage_five" -> screen = "category"
                             screen == "uninstall_picker" -> screen = "category"
                             screen == "manul_browser" -> screen = "category"
