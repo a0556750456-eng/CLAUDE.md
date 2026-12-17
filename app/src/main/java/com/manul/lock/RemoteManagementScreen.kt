@@ -735,7 +735,7 @@ private fun applyManagedProtectionToggle(
     val key = payload.optString("key")
     val enabled = payload.optBoolean("enabled")
     val allowed = setOf(
-        "wifi_lock", "camera", "screen_capture", "safe_boot",
+        "camera", "screen_capture", "safe_boot",
         "usb_file_transfer", "physical_media", "backup_service",
         "unknown_sources", "uninstall_apps", "mobile_networks",
     )
@@ -773,39 +773,6 @@ private fun applyManagedProtectionToggle(
             SettingPolicyEnforcementManager.setSourceRestrictions(
                 context, SettingRestrictionSource.REMOTE, restrictions,
             )
-        }
-        "wifi_lock" -> {
-            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val restoreKey = "supabase_remote_wifi_restore_enabled"
-            val remoteRestrictions = preferences.getStringSet(SettingRestrictionSource.REMOTE.preferenceKey, emptySet())
-                .orEmpty().toMutableSet()
-            if (enabled) {
-                if (!preferences.contains(restoreKey)) {
-                    check(preferences.edit().putBoolean(restoreKey, wifi.isWifiEnabled).commit()) {
-                        "Could not save the previous Wi-Fi state."
-                    }
-                }
-                remoteRestrictions += UserManager.DISALLOW_CONFIG_WIFI
-                SettingPolicyEnforcementManager.setSourceRestrictions(
-                    context, SettingRestrictionSource.REMOTE, remoteRestrictions,
-                )
-                if (wifi.isWifiEnabled) {
-                    check(wifi.setWifiEnabled(false)) { "Android did not allow Wi-Fi to be disabled." }
-                }
-            } else {
-                remoteRestrictions -= UserManager.DISALLOW_CONFIG_WIFI
-                SettingPolicyEnforcementManager.setSourceRestrictions(
-                    context, SettingRestrictionSource.REMOTE, remoteRestrictions,
-                )
-                val stillRestricted = dpm.getUserRestrictions(admin)
-                    .getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
-                if (preferences.getBoolean(restoreKey, false) && !stillRestricted) {
-                    check(wifi.setWifiEnabled(true)) { "Wi-Fi policy was cleared, but Android could not restore Wi-Fi." }
-                }
-                check(preferences.edit().remove(restoreKey).commit()) {
-                    "Could not clear the saved Wi-Fi state."
-                }
-            }
         }
         else -> {
             val protection = devicePolicyProtections.firstOrNull { it.id == key }
@@ -872,8 +839,17 @@ private fun applyManagedAppCommand(
     val info = context.packageManager.getApplicationInfo(
         packageName, android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
     )
-    require(info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
-        "Remote management cannot hide or suspend system applications."
+    if (operation == "hide" || operation == "suspend") {
+        require(info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
+            "Remote management cannot hide or suspend system applications."
+        }
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val homePackage = context.packageManager.resolveActivity(
+            homeIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName
+        require(packageName != homePackage) {
+            "The active Home launcher cannot be hidden or suspended remotely."
+        }
     }
     when (operation) {
         "hide" -> check(dpm.setApplicationHidden(admin, packageName, true)) {
