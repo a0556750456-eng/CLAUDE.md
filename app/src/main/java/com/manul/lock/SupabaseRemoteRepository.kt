@@ -137,13 +137,19 @@ internal class SupabaseRemoteRepository(
         )
     }
 
-    suspend fun createCommandBatch(deviceId: String, batchId: String, commands: JSONArray): JSONArray {
+    suspend fun createCommandBatch(
+        deviceId: String,
+        batchId: String,
+        expectedStateVersion: Long,
+        commands: JSONArray,
+    ): JSONArray {
         val result = request(
             "POST",
             "/rest/v1/rpc/create_remote_command_batch",
             JSONObject()
                 .put("_device_id", deviceId)
                 .put("_batch_id", batchId)
+                .put("_expected_state_version", expectedStateVersion)
                 .put("_commands", commands),
         )
         return when (result) {
