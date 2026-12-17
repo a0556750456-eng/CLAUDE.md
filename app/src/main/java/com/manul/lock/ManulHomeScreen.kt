@@ -497,25 +497,54 @@ private fun ConsoleHome(
         Modifier.fillMaxSize().focusGroup()
             .onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent
-                if (key.action != android.view.KeyEvent.ACTION_DOWN || key.repeatCount != 0 || drawer) {
-                    if (key.action == android.view.KeyEvent.ACTION_DOWN && key.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B && drawer) {
-                        drawer = false
-                        query = ""
-                        true
-                    } else false
+                if (key.action != android.view.KeyEvent.ACTION_DOWN || key.repeatCount != 0) {
+                    false
+                } else if (drawer) {
+                    when (key.keyCode) {
+                        android.view.KeyEvent.KEYCODE_BUTTON_B,
+                        android.view.KeyEvent.KEYCODE_ESCAPE,
+                        android.view.KeyEvent.KEYCODE_BACK -> {
+                            drawer = false
+                            query = ""
+                            true
+                        }
+                        else -> false
+                    }
                 } else when (key.keyCode) {
                     android.view.KeyEvent.KEYCODE_BUTTON_A,
                     android.view.KeyEvent.KEYCODE_DPAD_CENTER,
-                    android.view.KeyEvent.KEYCODE_ENTER -> {
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    android.view.KeyEvent.KEYCODE_SPACE -> {
                         (apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull())?.let {
                             selectConsoleApp(it.packageName)
                             launchApp(context, it.packageName, androidTv, strings)
                         }
                         true
                     }
-                    android.view.KeyEvent.KEYCODE_BUTTON_B -> false
-                    android.view.KeyEvent.KEYCODE_BUTTON_L1 -> { filter = (filter - 1).coerceAtLeast(0); true }
-                    android.view.KeyEvent.KEYCODE_BUTTON_R1 -> { filter = (filter + 1).coerceAtMost(3); true }
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (apps.isEmpty()) {
+                            true
+                        } else {
+                            val current = apps.indexOfFirst { it.packageName == selectedPackage }.let { if (it < 0) 0 else it }
+                            val delta = if (key.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                            val next = (current + delta).coerceIn(0, apps.lastIndex)
+                            selectConsoleApp(apps[next].packageName)
+                            true
+                        }
+                    }
+                    android.view.KeyEvent.KEYCODE_BUTTON_B,
+                    android.view.KeyEvent.KEYCODE_ESCAPE,
+                    android.view.KeyEvent.KEYCODE_BACK -> false
+                    android.view.KeyEvent.KEYCODE_BUTTON_L1,
+                    android.view.KeyEvent.KEYCODE_BUTTON_L2 -> { filter = (filter - 1).coerceAtLeast(0); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_R1,
+                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(3); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_X,
+                    android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; filter = 0; true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_Y,
+                    android.view.KeyEvent.KEYCODE_BUTTON_START -> { onShade(); true }
                     else -> false
                 }
             }
