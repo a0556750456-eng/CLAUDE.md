@@ -133,14 +133,14 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private val ManulBlue = ManulPalette.primary
-private val ManulGreen = Color(0xFF10B981)
-private val ManulAmber = Color(0xFFF59E0B)
-private val ManulRose = Color(0xFFF43F5E)
+private val ManulGreen = ManulPalette.success
+private val ManulAmber = ManulPalette.warning
+private val ManulRose = ManulPalette.danger
 private val DarkBackground = ManulPalette.background
 private val DarkSurface = ManulPalette.surface
 private val DarkPrimaryText = ManulPalette.text
 private val DarkSecondaryText = ManulPalette.secondaryText
-private val LightBackground = Color(0xFFF4F7FB)
+private val LightBackground = ManulPalette.lightBackground
 private val LightSurface = Color(0xFFFFFFFF)
 
 private fun redactRepository(text: String, owner: String, repo: String): String {
@@ -1166,12 +1166,12 @@ private fun ManulApp(
             error = ManulRose,
             background = DarkBackground,
             surface = DarkSurface,
-            surfaceVariant = DarkSurface,
+            surfaceVariant = ManulPalette.surfaceSecondary,
             surfaceContainerLowest = DarkBackground,
-            surfaceContainerLow = DarkSurface,
-            surfaceContainer = DarkSurface,
-            surfaceContainerHigh = DarkSurface,
-            surfaceContainerHighest = DarkSurface,
+            surfaceContainerLow = ManulPalette.surfaceSecondary,
+            surfaceContainer = ManulPalette.surfaceSecondary,
+            surfaceContainerHigh = ManulPalette.surfaceSecondary,
+            surfaceContainerHighest = ManulPalette.surfaceSecondary,
             outline = ManulPalette.border,
             outlineVariant = ManulPalette.border,
             onBackground = ManulPalette.text,
@@ -1180,8 +1180,8 @@ private fun ManulApp(
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF0284C7),
-            secondary = Color(0xFF059669),
+            primary = ManulPalette.lightPrimary,
+            secondary = ManulPalette.secondary,
             background = background,
             surface = surface,
             surfaceVariant = Color(0xFFE2E8F0),
@@ -2068,7 +2068,7 @@ private fun HomeScreen(
     onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
-    val accent = if (owner) ManulGreen else ManulBlue
+    val accent = ManulBlue
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
