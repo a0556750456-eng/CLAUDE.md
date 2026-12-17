@@ -119,6 +119,8 @@ internal fun SupabaseRemoteManagementScreen(
             snapshot = selectedState,
         )
     }
+    var mirrorRevision by remember { mutableStateOf(0) }
+    val previewState = remember(mirrorRevision, selectedState) { mirrorSession.previewSnapshot() }
     var selectedApps by remember { mutableStateOf(JSONArray()) }
     var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
@@ -227,6 +229,7 @@ internal fun SupabaseRemoteManagementScreen(
             previewPath = previewPath,
             previewValue = previewValue,
         )
+        mirrorRevision += 1
         val changes = JSONObject(pendingChanges.toString())
         changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
         pendingChanges = changes
@@ -266,6 +269,7 @@ internal fun SupabaseRemoteManagementScreen(
 
     fun discardChanges() {
         mirrorSession.discard()
+        mirrorRevision += 1
         pendingChanges = JSONObject()
         pendingBatchId = java.util.UUID.randomUUID().toString()
         pendingValues = JSONObject()
@@ -836,7 +840,7 @@ internal fun SupabaseRemoteManagementScreen(
                             for (protection in protections) {
                                 val key = protection.id
                                 val remotelyEditable = key in remotelyEditableProtectionIds
-                                val enabled = pendingValues.optBoolean("protection:$key", protectionState.optBoolean(key, false))
+                                val enabled = protectionState.optBoolean(key, false)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -901,7 +905,7 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
                         val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
                         Switch(
-                            checked = pendingValues.optBoolean("remote:bluetooth", remoteState.optBoolean("bluetooth_blocked")),
+                            checked = remoteState.optBoolean("bluetooth_blocked"),
                             enabled = !busy && canApplyDevicePolicy,
                             onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
                         )
@@ -950,13 +954,13 @@ internal fun SupabaseRemoteManagementScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        val settings = selectedState.optJSONObject("settings") ?: JSONObject()
+                        val settings = previewState.optJSONObject("settings") ?: JSONObject()
                         val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
                         Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
                         val keywordCount = settings.optJSONArray("guard_keywords")?.length() ?: 0
                         for (rule in stageFiveGuardRules) {
                             val key = rule.preferenceKey
-                            val enabled = pendingValues.optBoolean("guard:$key", guards.optBoolean(key, false))
+                            val enabled = guards.optBoolean(key, false)
                             val canEdit = when (rule.id) {
                                 "status_bar" -> canApplyDevicePolicy
                                 "settings_owner_hidden" -> enabled
@@ -1003,7 +1007,7 @@ internal fun SupabaseRemoteManagementScreen(
                         )
                         Text(if (hebrew) "השינויים נשמרים בטיוטה ומשפיעים על המכשיר רק לאחר לחיצה על שמירה." else "Changes stay in the draft and affect the device only after Save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         for ((key, title, actualValue) in appearanceControls) {
-                            val checked = pendingValues.optBoolean("preference:$key", actualValue)
+                            val checked = actualValue
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
