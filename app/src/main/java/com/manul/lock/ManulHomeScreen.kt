@@ -139,7 +139,7 @@ internal fun ManulHomeScreen(
                 }
             },
     ) {
-        HomeWallpaper(preferences, amoledBlack)
+        HomeWallpaper(preferences)
         val url = openUrl
         when {
             url != null -> LockedWebTile(
@@ -280,7 +280,6 @@ private fun MultiHome(
     val showClock = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_clock", true) }
     val showDate = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_date", true) }
     val showBattery = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_battery", true) }
-    val amoledBlack = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
     val approved = remember(settingsRevision) {
         preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
@@ -347,7 +346,7 @@ private fun MultiHome(
 }
 
 @Composable
-private fun HomeWallpaper(preferences: SharedPreferences, amoledBlack: Boolean) {
+private fun HomeWallpaper(preferences: SharedPreferences) {
     val context = LocalContext.current
     var wallpaperRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(preferences) {
@@ -376,6 +375,7 @@ private fun HomeWallpaper(preferences: SharedPreferences, amoledBlack: Boolean) 
         }
     }
     val wallpaper = remember(wallpaperRevision) { preferences.getInt("stage9_wallpaper", 0) }
+    val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
     val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
         if (amoledBlack) Box(Modifier.fillMaxSize().background(Color.Black))
