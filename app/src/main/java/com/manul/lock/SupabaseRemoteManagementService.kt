@@ -20,6 +20,36 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+
+internal fun collectInstalledAppsSnapshot(
+    context: android.content.Context,
+    dpm: DevicePolicyManager,
+    admin: android.content.ComponentName,
+): JSONArray {
+    val packageManager = context.packageManager
+    val flags = android.content.pm.PackageManager.GET_META_DATA or
+        android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS
+    return JSONArray().also { rows ->
+        packageManager.getInstalledApplications(flags)
+            .asSequence()
+            .filter { it.packageName != context.packageName }
+            .sortedBy { it.packageName }
+            .forEach { info ->
+                val label = runCatching { packageManager.getApplicationLabel(info).toString() }
+                    .getOrDefault(info.packageName)
+                val hidden = runCatching { dpm.isApplicationHidden(admin, info.packageName) }.getOrDefault(false)
+                val suspended = runCatching { dpm.isPackageSuspended(admin, info.packageName) }.getOrDefault(false)
+                rows.put(
+                    JSONObject()
+                        .put("package_name", info.packageName)
+                        .put("app_name", label)
+                        .put("is_hidden", hidden)
+                        .put("is_disabled", suspended),
+                )
+            }
+    }
+}
+
 /** Keeps the managed device registered and processes signed-in Supabase commands while in background. */
 class SupabaseRemoteManagementService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -107,22 +137,11 @@ class SupabaseRemoteManagementService : Service() {
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                 val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
                 if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
-                    val appRows = JSONArray()
-                    packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-                        .filter { it.packageName != packageName && it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 }
-                        .forEach { info ->
-                            val appName = runCatching { packageManager.getApplicationLabel(info).toString() }
-                                .getOrDefault(info.packageName)
-                            val hidden = runCatching { dpm.isApplicationHidden(admin, info.packageName) }.getOrDefault(false)
-                            val suspended = runCatching { dpm.isPackageSuspended(admin, info.packageName) }.getOrDefault(false)
-                            appRows.put(JSONObject()
-                                .put("package_name", info.packageName)
-                                .put("app_name", appName)
-                                .put("is_hidden", hidden)
-                                .put("is_disabled", suspended))
-                        }
+                    val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
                     repository.replaceInstalledApps(deviceId, appRows)
-                    preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).apply()
+                    check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
+                        "Could not save the application inventory sync time."
+                    }
                 }
 
                 val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
@@ -207,7 +226,8 @@ class SupabaseRemoteManagementService : Service() {
                         .put("device_owner", dpm.isDeviceOwnerApp(packageName))
                         .put("settings", settingsSnapshot)
                         .put("weekly_schedules", schedulesSnapshot)
-                        .put("reported_at", java.time.Instant.now().toString()),
+                        .put("reported_at", java.time.Instant.now().toString())
+                        .put("apps_reported_at", preferences.getLong("supabase_remote_apps_sync_at", 0L).takeIf { it > 0L }?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL),
                     version,
                 )
                 preferences.edit().putLong("supabase_remote_state_version", version).apply()
@@ -245,17 +265,26 @@ class SupabaseRemoteManagementService : Service() {
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
                     val result = runCatching {
-                        applyManagedCommand(
-                            context = this,
-                            app = app,
-                            preferences = preferences,
-                            dpm = dpm,
-                            admin = admin,
-                            payload = payload,
-                            onUnlinkApproved = {
-                                preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                            },
-                        )
+                        if (command.optString("command_type") == "inventory_refresh") {
+                            val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
+                            repository.replaceInstalledApps(deviceId, appRows)
+                            check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
+                                "Could not save the refreshed application inventory time."
+                            }
+                            app.recordLog("INFO", "SUPABASE app inventory refreshed (${appRows.length()} apps).")
+                        } else {
+                            applyManagedCommand(
+                                context = this,
+                                app = app,
+                                preferences = preferences,
+                                dpm = dpm,
+                                admin = admin,
+                                payload = payload,
+                                onUnlinkApproved = {
+                                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                                },
+                            )
+                        }
                     }
                     if (result.isSuccess && command.optString("command_type") == "app_control") {
                         val packageName = payload.optString("package_name")
