@@ -39,11 +39,39 @@ internal suspend fun applyManagedCommand(
     }
     when (payload.optString("action")) {
         "protection_toggle" -> {
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            if (key in setOf(
+                    ParentalControlPreferences.WHATSAPP_CHANNELS,
+                    ParentalControlPreferences.WHATSAPP_STATUS,
+                    ParentalControlPreferences.WEBVIEW,
+                    ParentalControlPreferences.VIDEO,
+                    ParentalControlPreferences.EXTERNAL_VIDEO,
+                    ParentalControlPreferences.SHORTS,
+                    ParentalControlPreferences.REELS,
+                )
+            ) {
+                val whatsappRule = key in setOf(
+                    ParentalControlPreferences.WHATSAPP_CHANNELS,
+                    ParentalControlPreferences.WHATSAPP_STATUS,
+                )
+                val requiredService = if (whatsappRule) {
+                    WhatsAppGuardAccessibilityService::class.java
+                } else {
+                    MediaAndKeywordAccessibilityService::class.java
+                }
+                check(!enabled || isAccessibilityServiceEnabled(context, requiredService)) {
+                    "The required Accessibility service must be enabled locally on the managed device."
+                }
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the managed content-control setting."
+                }
+                app.recordLog("INFO", "SUPABASE content protection $key updated.")
+                return
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "Protection commands require Device Owner."
             }
-            val key = payload.optString("key")
-            val enabled = payload.optBoolean("enabled")
             when (key) {
                 "camera" -> {
                     dpm.setCameraDisabled(admin, enabled)
