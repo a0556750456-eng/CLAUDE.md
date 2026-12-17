@@ -507,7 +507,7 @@ fun AppCatalogScreen(
                                         AppStateMemory.setHidden(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
-                                            hidden,
+                                            !app.hidden,
                                             app.hidden,
                                         )
                                     }
@@ -625,7 +625,7 @@ fun AppCatalogScreen(
                                         AppStateMemory.setHidden(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
-                                            !app.hidden,
+                                            hidden,
                                             app.hidden
                                         )
                                     }
