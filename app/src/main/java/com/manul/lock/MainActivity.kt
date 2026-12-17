@@ -2651,9 +2651,10 @@ private fun PreferencesScreen(
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
-    val manulIsAdmin = remember(adminStateRevision) {
-        devicePolicyManager.isAdminActive(adminComponent)
+    val activeAdminComponent = remember(adminStateRevision) {
+        activeManulAdminComponent(context)
     }
+    val manulIsAdmin = activeAdminComponent != null
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -2731,8 +2732,19 @@ private fun PreferencesScreen(
                     ManulButton(
                         if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
                         onClick = {
-                            devicePolicyManager.removeActiveAdmin(adminComponent)
-                            adminStateRevision++
+                            val activeAdmin = activeManulAdminComponent(context)
+                            if (activeAdmin == null) {
+                                adminStateRevision++
+                                app.recordLog("INFO", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
+                            } else {
+                                try {
+                                    devicePolicyManager.removeActiveAdmin(activeAdmin)
+                                } catch (error: SecurityException) {
+                                    app.recordLog("ERROR", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}")
+                                } finally {
+                                    adminStateRevision++
+                                }
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
