@@ -63,9 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalTime
-import java.time.ZoneId
 import java.util.UUID
 
 @Composable
@@ -150,29 +148,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var zonePackages by remember { mutableStateOf("") }
     var zonePresetId by remember { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
-    var holidayCity by remember { mutableStateOf(preferences.getInt(StageTenAutomation.PREF_SHABBAT_CITY, 0).coerceIn(0, israeliHolidayCities.size)) }
-    var holidayLatitude by remember { mutableStateOf(preferences.getString(StageTenAutomation.PREF_SHABBAT_LAT, "31.7683") ?: "31.7683") }
-    var holidayLongitude by remember { mutableStateOf(preferences.getString(StageTenAutomation.PREF_SHABBAT_LON, "35.2137") ?: "35.2137") }
-    var holidayZone by remember { mutableStateOf(preferences.getString("stage10_shabbat_zone", "Asia/Jerusalem") ?: "Asia/Jerusalem") }
-    var holidayPackages by remember { mutableStateOf(preferences.getString("stage10_shabbat_packages", "") ?: "") }
-    var holidayHomeMode by remember { mutableStateOf(preferences.getString("stage10_shabbat_home_mode", null)) }
-    var holidayPresetId by remember {
-        mutableStateOf(
-            preferences.getLong(StageTenAutomation.PREF_SHABBAT_PRESET_ID, Long.MIN_VALUE)
-                .takeIf { it != Long.MIN_VALUE }?.toString().orEmpty(),
-        )
-    }
-    var candleMinutes by remember { mutableStateOf(preferences.getInt(StageTenAutomation.PREF_CANDLE_MINUTES, 20)) }
-    var havdalah by remember {
-        mutableStateOf(
-            runCatching {
-                HavdalahOption.valueOf(preferences.getString(StageTenAutomation.PREF_HAVDALAH, HavdalahOption.MINUTES_42.name)!!)
-            }.getOrDefault(HavdalahOption.MINUTES_42),
-        )
-    }
-    var holidayEnabled by remember { mutableStateOf(preferences.getBoolean(StageTenAutomation.PREF_SHABBAT_ENABLED, false)) }
     var expandedSection by remember { mutableStateOf<String?>(null) }
-    var now by remember { mutableStateOf(Instant.now()) }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -207,50 +183,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         ScheduleBoundaryReceiver.requestRefresh(context)
     }
 
-    fun saveHolidaySettings(enabled: Boolean) {
-        val valid = runCatching {
-            HolidayLocation("Custom", holidayLatitude.toDouble(), holidayLongitude.toDouble(), ZoneId.of(holidayZone))
-        }.getOrNull()
-        if (holidayCity == israeliHolidayCities.size && valid == null) {
-            status = if (hebrew) "קואורדינטות לא תקינות." else "Invalid coordinates."
-            return
-        }
-        preferences.edit()
-            .putBoolean(StageTenAutomation.PREF_SHABBAT_ENABLED, enabled)
-            .putInt(StageTenAutomation.PREF_SHABBAT_CITY, holidayCity)
-            .putString(StageTenAutomation.PREF_SHABBAT_LAT, holidayLatitude)
-            .putString(StageTenAutomation.PREF_SHABBAT_LON, holidayLongitude)
-            .putString("stage10_shabbat_zone", holidayZone)
-            .putInt(StageTenAutomation.PREF_CANDLE_MINUTES, candleMinutes)
-            .putString(StageTenAutomation.PREF_HAVDALAH, havdalah.name)
-            .putString("stage10_shabbat_packages", holidayPackages)
-            .putString("stage10_shabbat_home_mode", holidayHomeMode)
-            .putLong(StageTenAutomation.PREF_SHABBAT_PRESET_ID, holidayPresetId.toLongOrNull() ?: Long.MIN_VALUE)
-            .apply()
-        holidayEnabled = enabled
-        refreshAutomation()
-    }
-
-    val customLocation = holidayCity == israeliHolidayCities.size
-    val holidayPreview = remember(holidayCity, holidayLatitude, holidayLongitude, holidayZone, candleMinutes, havdalah, now, hebrew) {
-        runCatching {
-            val location = if (customLocation) {
-                HolidayLocation(
-                    if (hebrew) "מיקום מותאם" else "Custom location",
-                    holidayLatitude.toDouble(),
-                    holidayLongitude.toDouble(),
-                    ZoneId.of(holidayZone),
-                )
-            } else israeliHolidayCities[holidayCity]
-            location to shabbatHolidayWindows(
-                now.atZone(location.zone).toLocalDate(),
-                now.atZone(location.zone).toLocalDate().plusDays(60),
-                location,
-                candleMinutes,
-                havdalah,
-            ).filter { it.end > now }
-        }
-    }
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -757,7 +689,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             "weekly" -> selectedPackages
             "preset" -> presetPackages.parsePackageList()
             "quota" -> quotaPackages.parsePackageList()
-            "holiday" -> holidayPackages.parsePackageList()
             else -> zonePackages.parsePackageList()
         }
         AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
@@ -765,10 +696,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 "weekly" -> selectedPackages = updated
                 "preset" -> presetPackages = updated.encodePackageList()
                 "quota" -> quotaPackages = updated.encodePackageList()
-                "holiday" -> {
-                    holidayPackages = updated.encodePackageList()
-                    saveHolidaySettings(holidayEnabled)
-                }
                 else -> zonePackages = updated.encodePackageList()
             }
             picker = null
