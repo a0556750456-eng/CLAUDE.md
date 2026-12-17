@@ -107,6 +107,34 @@ internal fun DnsFilteringScreen(
     var whitelistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
+    var domainCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
+    var totalActiveUniqueDomains by remember { mutableStateOf(0) }
+    var domainCountsLoading by remember { mutableStateOf(true) }
+    LaunchedEffect(preferencesRevision, masterEnabled, categoryStates) {
+        domainCountsLoading = true
+        try {
+            val counts = withContext(Dispatchers.IO) {
+                val activeLists = DnsFilterPolicy.categories.asSequence()
+                    .filter { category -> masterEnabled && categoryStates[category.preferenceKey] == true }
+                    .associate { category ->
+                        category.id to DnsBlocklistStore.read(
+                            context,
+                            category.id,
+                            DnsFilterPolicy.domainsForCategory(preferences, category),
+                        )
+                    }
+                activeLists.mapValues { (_, domains) -> domains.size } to
+                    activeLists.values.asSequence().flatten().toSet().size
+            }
+            domainCounts = counts.first
+            totalActiveUniqueDomains = counts.second
+        } catch (error: Exception) {
+            status = error.localizedMessage ?: if (hebrew) "חישוב רשימות DNS נכשל." else "Could not calculate DNS list counts."
+            app.recordLog("ERROR", "חישוב רשימות DNS נכשל: ${error.message}")
+        } finally {
+            domainCountsLoading = false
+        }
+    }
     var installedApps by remember { mutableStateOf(emptyList<DnsAppInfo>()) }
     var appsLoading by remember { mutableStateOf(false) }
     var appsLoaded by remember { mutableStateOf(false) }
@@ -354,13 +382,14 @@ internal fun DnsFilteringScreen(
                     )
                 }
 
-                val totalActiveUniqueDomains = remember(preferencesRevision, masterEnabled, categoryStates) {
-                    DnsBlocklistStore.countUniqueEnabled(context, preferences, masterEnabled)
-                }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(if (hebrew) "סה״כ דומיינים חסומים" else "Total blocked domains", style = MaterialTheme.typography.titleMedium)
-                        Text(totalActiveUniqueDomains.toString(), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            if (domainCountsLoading) "…" else totalActiveUniqueDomains.toString(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         Text(
                             if (hebrew) "דומיינים ייחודיים בקטגוריות הפעילות" else "Unique domains across enabled categories",
                             style = MaterialTheme.typography.bodySmall,
@@ -370,14 +399,7 @@ internal fun DnsFilteringScreen(
                 }
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
-                    val categoryDomainCount = remember(preferencesRevision, category.id) {
-                        DnsBlocklistStore.count(
-                            context,
-                            category.id,
-                            DnsFilterPolicy.domainsForCategory(preferences, category),
-                        )
-                    }
-                    val activeCount = if (masterEnabled && categoryEnabled) categoryDomainCount else 0
+                    val activeCount = domainCounts[category.id] ?: 0
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DnsSwitchRow(
