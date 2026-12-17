@@ -95,15 +95,23 @@ internal suspend fun applyManagedCommand(
                 preferences,
                 RestrictionSource.REMOTE,
             ).toMutableSet()
-            when (payload.optString("operation")) {
-                "suspend" -> remotePackages += packageName
-                "resume" -> remotePackages -= packageName
+            val wasRemotelySuspended = packageName in remotePackages
+            val isRemotelySuspended = when (payload.optString("operation")) {
+                "suspend" -> true
+                "resume" -> false
                 else -> error("Unsupported remote app operation.")
             }
+            if (isRemotelySuspended) remotePackages += packageName else remotePackages -= packageName
             PolicyEnforcementManager.setSourcePackages(
                 context,
                 RestrictionSource.REMOTE,
                 remotePackages,
+            )
+            AppStateMemory.setRemoteSuspended(
+                preferences,
+                packageName,
+                isRemotelySuspended,
+                wasRemotelySuspended,
             )
             app.recordLog("INFO", "SUPABASE app suspension updated for $packageName.")
         }

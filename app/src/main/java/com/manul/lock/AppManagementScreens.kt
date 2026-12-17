@@ -155,6 +155,7 @@ internal fun UninstallProtectionScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             blocked,
+                                            app.uninstallBlocked == true
                                         )
                                     }
                                     refresh()
@@ -507,6 +508,7 @@ fun AppCatalogScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             !app.hidden,
+                                            app.hidden,
                                         )
                                     }
                                 }
@@ -535,6 +537,7 @@ fun AppCatalogScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             state == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                                            app.disabled,
                                         )
                                     }
                                 }
@@ -623,6 +626,7 @@ fun AppCatalogScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             hidden,
+                                            app.hidden
                                         )
                                     }
                                 }
@@ -654,6 +658,7 @@ fun AppCatalogScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             suspended,
+                                            app.packageName in current
                                         )
                                     }
                                 }
@@ -684,6 +689,7 @@ fun AppCatalogScreen(
                                         (context.applicationContext as ManulApplication).securePreferences,
                                         app.packageName,
                                         disabled,
+                                            app.disabled
                                     )
                                 }
                             }
@@ -714,6 +720,7 @@ fun AppCatalogScreen(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
                                             blocked,
+                                            app.uninstallBlocked == true
                                         )
                                     }
                                 }
