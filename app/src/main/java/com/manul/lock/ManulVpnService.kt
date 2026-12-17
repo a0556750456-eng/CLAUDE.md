@@ -311,12 +311,17 @@ class ManulVpnService : VpnService() {
     }
 
     private suspend fun reloadBlocklists(preferences: android.content.SharedPreferences) {
-        val revision = blocklistRevision.incrementAndGet()
-        val loaded = withContext(Dispatchers.IO) {
-            DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences)
-        }
-        if (blocklistRevision.get() == revision) {
-            activeBlocklists = loaded
+        while (true) {
+            val revision = blocklistRevision.incrementAndGet()
+            val loaded = withContext(Dispatchers.IO) {
+                DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences)
+            }
+            // A preference change may trigger another load while disk I/O is in flight.
+            // Do not start/reconfigure the tunnel with a stale (possibly empty) blocklist snapshot.
+            if (blocklistRevision.get() == revision) {
+                activeBlocklists = loaded
+                return
+            }
         }
     }
 
