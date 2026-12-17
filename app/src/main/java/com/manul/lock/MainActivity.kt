@@ -2652,6 +2652,7 @@ private fun PreferencesScreen(
     var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -2761,6 +2762,28 @@ private fun PreferencesScreen(
                         if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (hebrew) "התאמות למסך הבית בסגנון קונסולה. מסך הבית נשאר נקי עם קטגוריות ראשיות בלבד." else "Customize the console-style home screen while keeping its main categories minimal.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow(
+                    if (hebrew) "אריחי אפליקציות גדולים" else "Large app tiles",
+                    if (hebrew) "מציג אריחים גדולים יותר בספריית האפליקציות, לנוחות בשלט ובמסך רחוק." else "Use larger app tiles for easier controller navigation and viewing from a distance.",
+                    largeLauncherTiles,
+                    checkboxMode,
+                    controlsOnRight,
+                ) {
+                    largeLauncherTiles = it
+                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
                 }
             }
         }
