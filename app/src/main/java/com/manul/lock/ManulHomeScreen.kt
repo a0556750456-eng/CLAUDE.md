@@ -494,6 +494,14 @@ private fun ConsoleHome(
     val protectedExit = rememberMasterPasswordAction(preferences, hebrew) {
         ManulHomeLauncher.exitAll(context, preferences)
     }
+    val openSettingsWithPassword = rememberMasterPasswordAction(preferences, hebrew) { onSettings() }
+    val openSettingsAction = {
+        if (preferences.getBoolean("stage9_launcher_settings_password", false)) {
+            openSettingsWithPassword()
+        } else {
+            onSettings()
+        }
+    }
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -528,7 +536,7 @@ private fun ConsoleHome(
             onWifi = { onRadio("wifi") },
             onBluetooth = { onRadio("bluetooth") },
             consoleMode = true,
-            onSettings = onSettings,
+            onSettings = openSettingsAction,
             onExit = protectedExit,
         )
         if (drawer) {
