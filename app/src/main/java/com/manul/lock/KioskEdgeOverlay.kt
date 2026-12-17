@@ -44,7 +44,6 @@ internal class KioskEdgeOverlay(
         } else if (strips.isEmpty()) {
             try {
                 addStrip(top = true)
-                addStrip(top = false)
             } catch (failure: RuntimeException) {
                 removeStrips()
                 Log.e("ManulKiosk", "Could not attach kiosk edge overlays", failure)
@@ -59,7 +58,7 @@ internal class KioskEdgeOverlay(
     }
 
     private fun addStrip(top: Boolean) {
-        val thickness = (18 * service.resources.displayMetrics.density + 0.5f).toInt()
+        val thickness = (8 * service.resources.displayMetrics.density + 0.5f).toInt()
         val threshold = 48 * service.resources.displayMetrics.density
         val view = View(service)
         var startX = 0f

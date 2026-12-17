@@ -73,6 +73,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     private var systemUiTreeGuardEnabled = false
     private var enabledSections: Set<String> = emptySet()
     private var kioskEdgeOverlay: KioskEdgeOverlay? = null
+    private var lastKioskRelaunchAt = 0L
+    private var pendingKioskRelaunch: Runnable? = null
 
     private val preferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -95,6 +97,7 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val sourcePackage = event.packageName?.toString() ?: return
+        if (scope == GuardScope.SETTINGS) enforceSingleAppKiosk(event, sourcePackage)
         if ((scope == GuardScope.MEDIA || scope == GuardScope.WHATSAPP) &&
             !isUserAppPackage(this, sourcePackage)
         ) return
@@ -141,6 +144,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         preferences?.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        pendingKioskRelaunch?.let(handler::removeCallbacks)
+        pendingKioskRelaunch = null
         kioskEdgeOverlay?.destroy()
         kioskEdgeOverlay = null
         dismissOverlay()
@@ -190,6 +195,28 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         settingsGuardEnabled = enabledSections.isNotEmpty() || legacySettingsGuardEnabled ||
             systemUiTreeGuardEnabled || listOf("nfc", "guard_reset_options", "guard_quick_settings_gear")
                 .any { preferences.getBoolean(it, false) }
+        if (scope == GuardScope.SETTINGS) {
+            val kioskTarget = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+            val kioskWatchdogEnabled = ManulHomeLauncher.isSingleMode(preferences) &&
+                kioskTarget.isNotBlank() &&
+                preferences.getBoolean("stage9_auto_relaunch_kiosk", true)
+            val info = serviceInfo
+            info.packageNames = if (kioskWatchdogEnabled) {
+                null
+            } else {
+                arrayOf(
+                    "com.android.settings",
+                    "com.android.settings.intelligence",
+                    SYSTEM_UI_PACKAGE,
+                    "com.google.android.packageinstaller",
+                    "com.android.packageinstaller",
+                )
+            }
+            if (kioskWatchdogEnabled) {
+                info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            }
+            setServiceInfo(info)
+        }
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {
@@ -207,6 +234,67 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             }
             setServiceInfo(info)
         }
+    }
+
+    private fun enforceSingleAppKiosk(event: AccessibilityEvent, sourcePackage: String) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val prefs = preferences ?: return
+        val target = prefs.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        if (!ManulHomeLauncher.isSingleMode(prefs) || target.isBlank() ||
+            !prefs.getBoolean("stage9_auto_relaunch_kiosk", true)
+        ) return
+
+        if (sourcePackage == target) {
+            pendingKioskRelaunch?.let(handler::removeCallbacks)
+            pendingKioskRelaunch = null
+            return
+        }
+
+        // Manul owns the quick drawer and settings entry points; Android System UI
+        // and Settings are left usable for the explicitly exposed quick controls.
+        if (sourcePackage in setOf(
+                packageName,
+                SYSTEM_UI_PACKAGE,
+                "com.android.settings",
+                "com.android.settings.intelligence",
+                "com.google.android.packageinstaller",
+                "com.android.packageinstaller",
+            )
+        ) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastKioskRelaunchAt < 1_500L) return
+        val launchIntent = packageManager.getLaunchIntentForPackage(target) ?: return
+        lastKioskRelaunchAt = now
+        pendingKioskRelaunch?.let(handler::removeCallbacks)
+        val relaunch = Runnable {
+            pendingKioskRelaunch = null
+            val root = rootInActiveWindow
+            val activePackage = root?.packageName?.toString()
+            root?.recycle()
+            val allowedForeground = activePackage != null && activePackage in setOf(
+                packageName,
+                SYSTEM_UI_PACKAGE,
+                "com.android.settings",
+                "com.android.settings.intelligence",
+                "com.google.android.packageinstaller",
+                "com.android.packageinstaller",
+            )
+            if (activePackage != target && !allowedForeground) {
+                try {
+                    startActivity(
+                        launchIntent.addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                        ),
+                    )
+                } catch (failure: RuntimeException) {
+                    android.util.Log.e("ManulKiosk", "Could not relaunch the locked app.", failure)
+                }
+            }
+        }
+        pendingKioskRelaunch = relaunch
+        handler.postDelayed(relaunch, 350L)
     }
 
     private fun guardSettingsEvent(event: AccessibilityEvent, sourcePackage: String) {

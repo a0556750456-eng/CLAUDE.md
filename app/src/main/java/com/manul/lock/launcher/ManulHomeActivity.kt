@@ -42,6 +42,7 @@ class ManulHomeActivity : ComponentActivity() {
         }
     }
     private var stopReceiverRegistered = false
+    private var initialResumeHandled = false
     private var activeMode: String? = null
     private var activeLaunchConfig: String? = null
 
@@ -80,8 +81,34 @@ class ManulHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
-        if (mode == "console") {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        requestedOrientation = when (mode) {
+            "console" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "multi_home" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "single" -> when (preferences.getString(ManulHomeLauncher.SINGLE_ORIENTATION, "auto")) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (mode == "console" &&
+            preferences.getBoolean(GlobalLandscapePolicy.ENABLED, false) &&
+            !GlobalLandscapePolicy.apply(this, preferences)
+        ) {
+            android.widget.Toast.makeText(
+                this,
+                if (preferences.getBoolean("hebrew", true)) {
+                    "לא ניתן לאכוף סיבוב מערכת: יש לאפשר למנעול שינוי הגדרות מערכת."
+                } else {
+                    "System-wide rotation could not be applied. Allow Manul to modify system settings."
+                },
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+        if (mode == "single" && preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false)) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -116,19 +143,91 @@ class ManulHomeActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyProfileWindowSettings()
+        if (activeMode == "single") startAuthorizedLockTaskIfAvailable()
+        if (!initialResumeHandled) {
+            initialResumeHandled = true
+            return
+        }
+        val preferences = (application as ManulApplication).securePreferences
+        if (activeMode != "single" ||
+            !preferences.getBoolean("stage9_auto_relaunch_kiosk", true) ||
+            MainActivity.settingsVisible
+        ) return
+        val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        if (target.isBlank()) return
+        window.decorView.postDelayed({
+            if (isFinishing || MainActivity.settingsVisible) return@postDelayed
+            val intent = packageManager.getLaunchIntentForPackage(target) ?: return@postDelayed
+            try {
+                startActivity(
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                )
+            } catch (failure: RuntimeException) {
+                android.util.Log.e("ManulHome", "Could not relaunch the single-app kiosk target.", failure)
+            }
+        }, 350L)
+    }
+
+    private fun startAuthorizedLockTaskIfAvailable() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(packageName) || !dpm.isLockTaskPermitted(packageName)) return
+        val preferences = (application as ManulApplication).securePreferences
+        val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        if (target.isNotBlank() && !dpm.isLockTaskPermitted(target)) {
+            android.util.Log.w("ManulHome", "Single-app target is not in the Device Owner Lock Task allowlist.")
+            return
+        }
+        val manager = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        if (manager.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE) return
+        try {
+            startLockTask()
+        } catch (failure: SecurityException) {
+            android.util.Log.e("ManulHome", "Device Owner Lock Task could not be started.", failure)
+        } catch (failure: IllegalStateException) {
+            android.util.Log.e("ManulHome", "Device Owner Lock Task could not be started.", failure)
+        }
+    }
+
+    private fun applyProfileWindowSettings() {
+        val preferences = (application as ManulApplication).securePreferences
+        val immersive = preferences.getBoolean("stage9_immersive_mode", false)
+        val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (immersive) {
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        val keepScreenOn = activeMode == "single" &&
+            preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false)
+        if (keepScreenOn) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     override fun onDestroy() {
         if (stopReceiverRegistered) unregisterReceiver(stopLockTaskReceiver)
         super.onDestroy()
     }
 
-    private fun currentMode(preferences: android.content.SharedPreferences): String = when {
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "SINGLE_KIOSK" -> "single"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "MULTI_KIOSK" -> "multi_home"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "CONSOLE" -> "console"
-        preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
-        preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
-        else -> "console"
-    }
+    private fun currentMode(preferences: android.content.SharedPreferences): String =
+        when (preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)) {
+            "SINGLE_KIOSK" -> "single"
+            "MULTI_KIOSK" -> "multi_home"
+            "CONSOLE" -> "console"
+            "NORMAL" -> "normal"
+            else -> when {
+                preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
+                preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
+                else -> "console"
+            }
+        }
 
     private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
         "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +

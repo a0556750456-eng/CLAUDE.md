@@ -21,10 +21,17 @@ internal object ManulHomeLauncher {
     const val CONSOLE_ENABLED = "stage9_console_enabled"
     const val SINGLE_KIOSK_TARGET = "stage9_single_kiosk_target"
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
+    const val SINGLE_ORIENTATION = "stage9_single_orientation"
+    const val SINGLE_KEEP_SCREEN_ON = "stage9_single_keep_screen_on"
     const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
     const val HOME_EXIT_OVERRIDE = "stage9_home_exit_override"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
+    private const val LOCK_TASK_ORIGINAL_PACKAGES = "stage9_lock_task_original_packages"
+    private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
+    private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
+    private const val STATUS_BAR_ORIGINAL = "stage9_status_bar_original"
+    private const val STATUS_BAR_OWNED = "stage9_status_bar_owned"
 
     @Synchronized
     fun setMode(
@@ -68,8 +75,6 @@ internal object ManulHomeLauncher {
             .putBoolean(SINGLE_KIOSK_ACTIVE, false)
             .putBoolean(MULTI_KIOSK_ACTIVE, false)
             .putBoolean(CONSOLE_ENABLED, false)
-            .putBoolean("stage9_auto_relaunch_kiosk", false)
-            .putBoolean("stage9_strict_kiosk", false)
             .putBoolean(HOME_EXIT_OVERRIDE, true)
             .remove(SCHEDULED_HOME_MODE)
             .commit()) { "Could not disable Manul Home modes." }
@@ -135,17 +140,97 @@ internal object ManulHomeLauncher {
         check(context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(BOOT_ACTIVE, active).commit()) { "Could not save boot Home state." }
         applyHomeState(context, active)
+        if (active && isConsoleMode(preferences)) {
+            GlobalLandscapePolicy.apply(context, preferences)
+        } else {
+            GlobalLandscapePolicy.restore(context, preferences)
+        }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
             val admin = manulAdminComponent(context)
-            if (dpm.getLockTaskPackages(admin).isNotEmpty()) {
-                dpm.setLockTaskPackages(admin, emptyArray())
-            }
+            reconcileLockTaskPolicy(context, preferences, dpm, admin, active)
+            reconcileStatusBarPolicy(preferences, dpm, admin, active)
         }
         if (!active) {
             context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
         }
         return active
+    }
+
+    private fun reconcileLockTaskPolicy(
+        context: Context,
+        preferences: SharedPreferences,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        homeActive: Boolean,
+    ) {
+        val singleKioskActive = homeActive && isSingleMode(preferences)
+        val currentPackages = dpm.getLockTaskPackages(admin).toSet()
+        if (singleKioskActive) {
+            val originalPackages = preferences.getStringSet(LOCK_TASK_ORIGINAL_PACKAGES, null)
+                ?.toSet() ?: currentPackages
+            val previouslyOwned = preferences.getStringSet(LOCK_TASK_OWNED_PACKAGES, emptySet()).orEmpty()
+            val target = preferences.getString(SINGLE_KIOSK_TARGET, null).orEmpty()
+            val requiredPackages = buildSet {
+                add(context.packageName)
+                if (target.isNotBlank()) add(target)
+            }
+            val ownedPackages = requiredPackages - originalPackages
+            val desiredPackages = (currentPackages - previouslyOwned) + requiredPackages
+            val editor = preferences.edit()
+                .putStringSet(LOCK_TASK_ORIGINAL_PACKAGES, originalPackages)
+                .putStringSet(LOCK_TASK_OWNED_PACKAGES, ownedPackages)
+            check(editor.commit()) { "Could not persist Lock Task ownership before applying policy." }
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+        } else {
+            val ownedPackages = preferences.getStringSet(LOCK_TASK_OWNED_PACKAGES, emptySet()).orEmpty()
+            val desiredPackages = currentPackages - ownedPackages
+            if (desiredPackages != currentPackages) {
+                dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
+            }
+            if (preferences.contains(LOCK_TASK_ORIGINAL_PACKAGES) ||
+                preferences.contains(LOCK_TASK_OWNED_PACKAGES)
+            ) {
+                check(preferences.edit()
+                    .remove(LOCK_TASK_ORIGINAL_PACKAGES)
+                    .remove(LOCK_TASK_OWNED_PACKAGES)
+                    .commit()) { "Could not clear Manul Lock Task ownership state." }
+            }
+        }
+    }
+
+    private fun reconcileStatusBarPolicy(
+        preferences: SharedPreferences,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        homeActive: Boolean,
+    ) {
+        val shouldDisable = homeActive && preferences.getBoolean(STATUS_BAR_DISABLED, false)
+        val currentlyDisabled = dpm.getStatusBarDisabled(admin)
+        if (shouldDisable) {
+            if (currentlyDisabled) return
+            if (!preferences.getBoolean(STATUS_BAR_OWNED, false)) {
+                check(preferences.edit()
+                    .putBoolean(STATUS_BAR_ORIGINAL, currentlyDisabled)
+                    .putBoolean(STATUS_BAR_OWNED, true)
+                    .commit()) { "Could not persist status-bar policy ownership." }
+            }
+            dpm.setStatusBarDisabled(admin, true)
+            check(dpm.getStatusBarDisabled(admin)) { "Android did not apply the status-bar policy." }
+        } else if (preferences.getBoolean(STATUS_BAR_OWNED, false)) {
+            val original = preferences.getBoolean(STATUS_BAR_ORIGINAL, false)
+            if (currentlyDisabled != original) dpm.setStatusBarDisabled(admin, original)
+            if (dpm.getStatusBarDisabled(admin) == original) {
+                check(preferences.edit()
+                    .remove(STATUS_BAR_ORIGINAL)
+                    .remove(STATUS_BAR_OWNED)
+                    .commit()) { "Could not clear status-bar policy ownership." }
+            } else {
+                throw IllegalStateException("Android did not restore the original status-bar policy.")
+            }
+        }
     }
 
     fun reconcileLockedBoot(context: Context) {
@@ -181,12 +266,23 @@ internal object ManulHomeLauncher {
         preferences.getString(SCHEDULED_HOME_MODE, null),
     )
 
-    fun isSingleMode(preferences: SharedPreferences): Boolean =
-        when (preferences.getString(SCHEDULED_HOME_MODE, null)) {
-            "SINGLE_KIOSK" -> true
-            "MULTI_KIOSK", "CONSOLE" -> false
-            else -> preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false)
+    fun isConsoleMode(preferences: SharedPreferences): Boolean {
+        val scheduled = preferences.getString(SCHEDULED_HOME_MODE, null)
+        return if (scheduled != null) {
+            scheduled == "CONSOLE"
+        } else {
+            preferences.getBoolean(CONSOLE_ENABLED, false)
         }
+    }
+
+    fun isSingleMode(preferences: SharedPreferences): Boolean {
+        val scheduled = preferences.getString(SCHEDULED_HOME_MODE, null)
+        return if (scheduled != null) {
+            scheduled == "SINGLE_KIOSK"
+        } else {
+            preferences.getBoolean(SINGLE_KIOSK_ACTIVE, false)
+        }
+    }
 
     fun launcherIntent(context: Context): Intent =
         Intent(context, ManulHomeActivity::class.java)
@@ -197,7 +293,11 @@ internal object ManulHomeLauncher {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     internal fun homeModeActive(single: Boolean, multi: Boolean, console: Boolean, scheduled: String?): Boolean =
-        single || multi || console || scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
+        if (scheduled != null) {
+            scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
+        } else {
+            single || multi || console
+        }
 
     internal fun scheduledHomeAfterExit(scheduled: String?, exitOverride: Boolean): String? =
         if (exitOverride && scheduled != null && scheduled != "NORMAL") null else scheduled

@@ -4,9 +4,14 @@ package com.manul.lock
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.MediaMetadata
+import android.media.session.PlaybackState
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -134,6 +139,9 @@ private val wallpaperBaseColors = listOf(
     Color(0xFF738E9C),
     Color(0xFF4B3970),
     Color(0xFF274A68),
+    Color(0xFF173F3B),
+    Color(0xFF0B3C5D),
+    Color(0xFF5B3A2D),
 )
 
 @Composable
@@ -188,7 +196,7 @@ internal fun StageNineScreen(
     var kioskFolders by remember(preferences) { mutableStateOf(loadKioskFolders(preferences)) }
     var newFolder by remember { mutableStateOf("") }
     var multiGrid by remember { mutableStateOf(preferences.getBoolean("stage9_multi_grid", true)) }
-    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)) }
+    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4)) }
     val savedWebTiles = remember(preferences) {
         preferences.getStringSet(WEB_TILES, emptySet())?.toSet().orEmpty()
     }
@@ -210,6 +218,24 @@ internal fun StageNineScreen(
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
+    val protectedExitAll = rememberMasterPasswordAction(preferences, hebrew) {
+        try {
+            ManulHomeLauncher.exitAll(context, preferences)
+        } catch (failure: RuntimeException) {
+            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+        }
+    }
+    val protectedSingleExit = rememberMasterPasswordAction(preferences, hebrew) {
+        try {
+            ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
+            try {
+                activity?.stopLockTask()
+            } catch (_: IllegalStateException) {}
+            notice = strings.lockTaskEnded
+        } catch (failure: RuntimeException) {
+            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+        }
+    }
     if (homeLauncher && initialPage == "single") {
         LaunchedEffect(initialPage, selectedPackage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
@@ -291,44 +317,10 @@ internal fun StageNineScreen(
 
     DisposableEffect(page, consoleEnabled, activity) {
         val previousOrientation = activity?.requestedOrientation
-        val globalLandscapeRequested = preferences.getBoolean(GLOBAL_LANDSCAPE, false)
-        var globalLandscapeApplied = false
-        if (page != "console" && preferences.contains("stage9_original_auto_rotate")) {
-            restoreGlobalLandscape(context, preferences, strings)
-        }
         if (page == "console" && consoleEnabled && activity != null) {
             activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            if (globalLandscapeRequested && Settings.System.canWrite(context)) {
-                val oldAutoRotate = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
-                val oldRotation = Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, android.view.Surface.ROTATION_0)
-                preferences.edit()
-                    .putInt("stage9_original_auto_rotate", oldAutoRotate)
-                    .putInt("stage9_original_user_rotation", oldRotation)
-                    .apply()
-                try {
-                    val autoRotateSaved = Settings.System.putInt(
-                        context.contentResolver,
-                        Settings.System.ACCELEROMETER_ROTATION,
-                        0,
-                    )
-                    val rotationSaved = Settings.System.putInt(
-                        context.contentResolver,
-                        Settings.System.USER_ROTATION,
-                        android.view.Surface.ROTATION_90,
-                    )
-                    check(autoRotateSaved && rotationSaved) { strings.rotationNotApplied }
-                    globalLandscapeApplied = true
-                } catch (security: SecurityException) {
-                    restoreGlobalLandscape(context, preferences, strings)
-                    android.widget.Toast.makeText(context, security.localizedMessage ?: strings.ownerRequired, android.widget.Toast.LENGTH_LONG).show()
-                } catch (failure: IllegalStateException) {
-                    restoreGlobalLandscape(context, preferences, strings)
-                    android.widget.Toast.makeText(context, failure.localizedMessage ?: strings.rotationNotApplied, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
         }
         onDispose {
-            if (globalLandscapeApplied) restoreGlobalLandscape(context, preferences, strings)
             if (activity != null && previousOrientation != null) {
                 activity.requestedOrientation = previousOrientation
             }
@@ -635,24 +627,17 @@ internal fun StageNineScreen(
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
                         },
-                        onEndLockTask = {
-                            try {
-                                ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                                try {
-                                    (context as? Activity)?.stopLockTask()
-                                } catch (_: IllegalStateException) {}
-                                notice = strings.lockTaskEnded
-                            } catch (security: SecurityException) {
-                                error = strings.policyFailed(security.localizedMessage.orEmpty())
-                            } catch (failure: IllegalStateException) {
-                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                            }
-                        },
+                        onEndLockTask = protectedSingleExit,
+                        orientation = preferences.getString(ManulHomeLauncher.SINGLE_ORIENTATION, "auto") ?: "auto",
+                        onOrientation = { preferences.edit().putString(ManulHomeLauncher.SINGLE_ORIENTATION, it).apply() },
+                        keepScreenOn = preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false),
+                        onKeepScreenOn = { preferences.edit().putBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, it).apply() },
                         strings = strings,
                     )
                 }
                 "multi" -> {
                     MultiKioskPanel(
+                        preferences = preferences,
                         apps = apps,
                         selectedApps = multiApps,
                         checkboxMode = checkboxMode,
@@ -663,7 +648,7 @@ internal fun StageNineScreen(
                         },
                         columns = multiColumns,
                         onColumns = {
-                            multiColumns = it.coerceIn(2, 5)
+                            multiColumns = it.coerceIn(2, 4)
                             preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
                         },
                         onSelectedApps = {
@@ -712,22 +697,7 @@ internal fun StageNineScreen(
                     )
                 }
                 "multi_home" -> {
-                    val exitKiosk = {
-                        try {
-                            activity?.stopLockTask()
-                            ManulHomeLauncher.setMode(
-                                context,
-                                preferences,
-                                ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
-                                false,
-                            )
-                        } catch (failure: SecurityException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        } catch (failure: IllegalStateException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        }
-                        Unit
-                    }
+                    val exitKiosk = protectedExitAll
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -892,7 +862,7 @@ internal fun StageNineScreen(
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and website kiosk", multiEnabled),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher", multiEnabled),
                         )
                         modes.forEach { (key, title, enabled) ->
                             Card(Modifier.fillMaxWidth()) {
@@ -919,7 +889,7 @@ internal fun StageNineScreen(
                                     val label = when (key) {
                                         ManulHomeLauncher.CONSOLE_ENABLED -> if (hebrew) "בחירת משחקים/אפליקציות והגדרות קונסולה" else "Choose apps and console settings"
                                         ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> if (hebrew) "בחירת אפליקציה או כתובת אתר" else "Choose app or website"
-                                        else -> if (hebrew) "בחירת אפליקציות, אתרים ורקע" else "Choose apps, websites and wallpaper"
+                                        else -> if (hebrew) "בחירת אפליקציות, פריסה ומראה" else "Choose apps, layout and appearance"
                                     }
                                     OutlinedButton(onClick = {
                                         page = when (key) {
@@ -1509,6 +1479,10 @@ private fun SingleKioskPanel(
     onStartWebsite: () -> Unit,
     onStartApp: () -> Unit,
     onEndLockTask: () -> Unit,
+    orientation: String,
+    onOrientation: (String) -> Unit,
+    keepScreenOn: Boolean,
+    onKeepScreenOn: (Boolean) -> Unit,
     strings: StageNineStrings,
 ) {
     var appSearch by remember { mutableStateOf("") }
@@ -1518,6 +1492,27 @@ private fun SingleKioskPanel(
     ) {
         Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (strings.hebrew) "כיוון מסך לאפליקציה הנעולה" else "Locked app screen orientation")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                "auto" to if (strings.hebrew) "אוטומטי" else "Auto",
+                "portrait" to if (strings.hebrew) "לאורך" else "Portrait",
+                "landscape" to if (strings.hebrew) "לרוחב" else "Landscape",
+            ).forEach { (value, label) ->
+                OutlinedButton(
+                    onClick = { onOrientation(value) },
+                    modifier = Modifier.weight(1f).controllerActivation { onOrientation(value) }.stageNineFocusRing().focusable(),
+                ) { Text(if (orientation == value) "✓ $label" else label, maxLines = 1) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(if (strings.hebrew) "השאר מסך דולק תמיד" else "Keep screen on")
+            Switch(checked = keepScreenOn, onCheckedChange = onKeepScreenOn)
+        }
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
         OutlinedTextField(
             value = appSearch,
@@ -1567,6 +1562,7 @@ private fun SingleKioskPanel(
 
 @Composable
 private fun MultiKioskPanel(
+    preferences: SharedPreferences,
     apps: List<LauncherApp>,
     selectedApps: Set<String>,
     checkboxMode: Boolean,
@@ -1590,7 +1586,20 @@ private fun MultiKioskPanel(
     hebrew: Boolean,
     strings: StageNineStrings,
 ) {
+    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var selectedWallpaper by remember(preferences) { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                selectedWallpaper = -1
+                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
+            } catch (security: SecurityException) {
+                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1602,6 +1611,73 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_hide_app_names",
+            if (hebrew) "הסתר שמות אפליקציות" else "Hide app names",
+            if (hebrew) "הצג סמלים בלבד במסך הבית." else "Show app icons without labels.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_clock",
+            if (hebrew) "הצג שעון" else "Show clock",
+            if (hebrew) "הצגת השעה בחלק העליון." else "Show the clock at the top.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_date",
+            if (hebrew) "הצג תאריך" else "Show date",
+            if (hebrew) "הצגת תאריך עברי ולועזי." else "Show Hebrew and Gregorian dates.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_battery",
+            if (hebrew) "הצג אחוזי סוללה" else "Show battery percentage",
+            if (hebrew) "הצגת מצב הסוללה בכותרת." else "Show battery status in the header.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_amoled_black",
+            if (hebrew) "רקע שחור מוחלט (AMOLED)" else "Pure black AMOLED background",
+            if (hebrew) "מחליף את הטפט ברקע שחור." else "Replaces the wallpaper with pure black.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_dim_overlay",
+            if (hebrew) "הכהיית טפט עדינה" else "Dim wallpaper overlay",
+            if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
+            default = true,
+        )
+        Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items((0..7).toList()) { index ->
+                Column(
+                    Modifier.width(116.dp).clickable {
+                        selectedWallpaper = index
+                        preferences.edit().putInt("stage9_wallpaper", index).remove("stage9_custom_wallpaper_uri").apply()
+                    }.stageNineFocusRing().focusable(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp))
+                        .border(if (selectedWallpaper == index) 3.dp else 1.dp,
+                            if (selectedWallpaper == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            RoundedCornerShape(12.dp))) {
+                        ScenicWallpaper(index, Modifier.fillMaxSize())
+                    }
+                    Text(wallpaperName(index, hebrew), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { imagePicker.launch(arrayOf("image/*")) },
+            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+        ) { Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
@@ -1829,6 +1905,26 @@ private fun KioskSettingsPanel(
             preferences,
             checkboxMode,
             controlsOnRight,
+            "stage9_launcher_settings_password",
+            if (hebrew) "הגן על הגדרות הלאונצ'ר בסיסמה" else "Protect launcher settings with password",
+            if (hebrew) "כאשר פעיל, פתיחת הגדרות הלאונצ'ר דורשת סיסמת מנהל." else "When enabled, opening launcher settings requires the master password.",
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            "stage9_immersive_mode",
+            if (hebrew) "מצב מסך מלא אמיתי" else "True immersive mode",
+            if (hebrew) "מסתיר את פסי המערכת; ניתן להציג אותם זמנית במחוות מערכת." else "Hides system bars; Android may reveal them temporarily with system gestures.",
+            default = false,
+            onChanged = onFeatureChanged,
+        )
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
             AUTO_CONSOLE_ENABLED,
             strings.autoConsole,
             strings.autoConsoleDetail,
@@ -1842,7 +1938,7 @@ private fun KioskSettingsPanel(
             AUTO_RELAUNCH_KIOSK,
             strings.autoRelaunch,
             strings.autoRelaunchDetail,
-            default = false,
+            default = true,
             onChanged = onFeatureChanged,
         )
         KioskToggle(
@@ -1857,6 +1953,7 @@ private fun KioskSettingsPanel(
         )
         Text(strings.quickTileVisibility, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         listOf(
+            "media" to if (hebrew) "פקדי מדיה" else "Media controls",
             "wifi" to strings.wifi,
             "cellular" to strings.cellular,
             "bluetooth" to strings.bluetooth,
@@ -1897,6 +1994,14 @@ private fun KioskSettingsPanel(
                 } else {
                     globalLandscape = enabled
                     preferences.edit().putBoolean(GLOBAL_LANDSCAPE, enabled).apply()
+                    if (ManulHomeLauncher.isActive(preferences) &&
+                        ManulHomeLauncher.isConsoleMode(preferences) &&
+                        enabled && !GlobalLandscapePolicy.apply(context, preferences)
+                    ) {
+                        onError(strings.rotationNotApplied)
+                    } else if (!enabled && !GlobalLandscapePolicy.restore(context, preferences)) {
+                        onError(strings.rotationRestoreFailed)
+                    }
                     onFeatureChanged()
                 }
             }
@@ -2015,14 +2120,11 @@ private fun KioskSettingsPanel(
                     onError(strings.ownerRequired)
                 } else {
                     try {
-                        val applied = devicePolicyManager.setStatusBarDisabled(
-                            adminComponent, statusBarDisabled(preferences, STATUS_BAR_DISABLED, enabled),
-                        )
-                        if (applied) {
-                            statusDisabled = enabled
-                            preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).apply()
+                        check(preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).commit()) {
+                            "Could not save the status-bar preference."
                         }
-                        if (!applied) onError(strings.policyNotApplied)
+                        statusDisabled = enabled
+                        ManulHomeLauncher.reconcile(context, preferences)
                     } catch (security: SecurityException) {
                         onError(strings.policyFailed(security.localizedMessage.orEmpty()))
                     } catch (failure: IllegalStateException) {
@@ -2048,7 +2150,7 @@ private fun KioskSettingsPanel(
         )
         Text(strings.wallpaperLabel)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..4).toList()) { index ->
+            items((0..7).toList()) { index ->
                 Box(
                     Modifier.size(112.dp, 72.dp).clip(RoundedCornerShape(14.dp))
                         .border(if (index == selectedWallpaper) 3.dp else 1.dp,
@@ -2148,7 +2250,7 @@ private fun KioskToggle(
 
 @Composable
 private fun ExitKioskButton(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
-    val exit = {
+    val exit = rememberMasterPasswordAction(preferences, hebrew) {
         try {
             ManulHomeLauncher.exitAll(context, preferences)
         } catch (failure: SecurityException) {
@@ -2180,6 +2282,71 @@ internal fun ControlShade(
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
 ) {
+    val openSettingsWithPassword = rememberMasterPasswordAction(preferences, strings.hebrew) { onOpenSettings() }
+    val openSettingsAction = {
+        if (preferences.getBoolean("stage9_launcher_settings_password", false)) {
+            openSettingsWithPassword()
+        } else {
+            onOpenSettings()
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaComponent = remember(context) { ComponentName(context, ManulMediaNotificationListener::class.java) }
+    var mediaAccess by remember(mediaComponent) { mutableStateOf(hasMediaListenerAccess(context, mediaComponent)) }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, mediaComponent) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context, mediaAccess, mediaComponent) {
+        if (!mediaAccess) {
+            mediaController = null
+            onDispose { }
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            var registered = false
+            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
+                mediaController = sessions
+                    ?.firstOrNull {
+                        val state = it.playbackState?.state
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    }
+                    ?: sessions?.firstOrNull()
+            }
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
+                registered = true
+                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
+            } catch (security: SecurityException) {
+                mediaAccess = false
+                mediaController = null
+            }
+            onDispose {
+                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
+            }
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val callback = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
+            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
+        }
+        controller?.registerCallback(callback)
+        onDispose { controller?.unregisterCallback(callback) }
+    }
+    val activeMediaTitle = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    }
+    val activeMediaArtist = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2209,15 +2376,62 @@ internal fun ControlShade(
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 ExitKioskButton(context, preferences, strings.hebrew)
                 Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
+                    onClick = openSettingsAction,
+                    modifier = Modifier.fillMaxWidth().controllerActivation(openSettingsAction).stageNineFocusRing().focusable(),
                 ) {
-                    Text(strings.manulSettings)
+                    Text(if (strings.hebrew) "הגדרות לאונצ'ר ועיצוב" else "Launcher and appearance settings")
                 }
-                OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
+                if (preferences.getBoolean("stage9_qs_tile_media", true)) {
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (strings.hebrew) "נגן מדיה" else "Media player", fontWeight = FontWeight.SemiBold)
+                            if (!mediaAccess) {
+                                Text(if (strings.hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה." else "Allow media access to show track details and control playback.")
+                                OutlinedButton(
+                                    onClick = {
+                                        openSystemSettings(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), strings)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+                                ) { Text(if (strings.hebrew) "אישור גישה למדיה" else "Allow media access") }
+                            } else {
+                                val controller = mediaController
+                                if (controller == null) {
+                                    Text(if (strings.hebrew) "אין כרגע נגן פעיל." else "No active media session.")
+                                } else {
+                                    Text(activeMediaTitle.ifBlank { if (strings.hebrew) "ניגון פעיל" else "Now playing" },
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (activeMediaArtist.isNotBlank()) {
+                                        Text(activeMediaArtist, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedButton(onClick = {
+                                            runCatching { controller.transportControls.skipToPrevious() }
+                                        }) { Text("⏮") }
+                                        OutlinedButton(onClick = {
+                                            runCatching {
+                                                if (playing) controller.transportControls.pause()
+                                                else controller.transportControls.play()
+                                            }
+                                        }) { Text(if (playing) "⏸" else "▶") }
+                                        OutlinedButton(onClick = {
+                                            runCatching { controller.transportControls.skipToNext() }
+                                        }) { Text("⏭") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
@@ -2446,6 +2660,14 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
 }
 
+private fun hasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_NOTIFICATION_LISTENERS,
+    ).orEmpty()
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
+}
+
 private fun stopKioskLock(
     activity: Activity?,
     strings: StageNineStrings,
@@ -2520,45 +2742,15 @@ internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNin
     }
 }
 
-private fun restoreGlobalLandscape(
-    context: Context,
-    preferences: SharedPreferences,
-    strings: StageNineStrings,
-): Boolean {
-    if (!preferences.contains("stage9_original_auto_rotate")) return true
-    if (!Settings.System.canWrite(context)) {
-        android.widget.Toast.makeText(context, strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
-        return false
-    }
-    return try {
-        val autoRotateRestored = Settings.System.putInt(
-            context.contentResolver,
-            Settings.System.ACCELEROMETER_ROTATION,
-            preferences.getInt("stage9_original_auto_rotate", 1),
-        )
-        val rotationRestored = Settings.System.putInt(
-            context.contentResolver,
-            Settings.System.USER_ROTATION,
-            preferences.getInt("stage9_original_user_rotation", android.view.Surface.ROTATION_0),
-        )
-        check(autoRotateRestored && rotationRestored) { strings.rotationRestoreFailed }
-        preferences.edit().remove("stage9_original_auto_rotate").remove("stage9_original_user_rotation").apply()
-        true
-    } catch (security: SecurityException) {
-        android.widget.Toast.makeText(context, security.localizedMessage ?: strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
-        false
-    } catch (failure: IllegalStateException) {
-        android.widget.Toast.makeText(context, failure.localizedMessage ?: strings.rotationRestoreFailed, android.widget.Toast.LENGTH_LONG).show()
-        false
-    }
-}
-
 private val wallpaperNames = listOf(
     "Jerusalem Hills Sunrise",
     "Starry Lake Night",
     "Misty Pine Forest",
     "Mountain Peaks Sunset",
     "Calm Desert Dunes",
+    "Green Valley",
+    "Ocean Coast",
+    "Golden Meadow",
 )
 private val hebrewWallpaperNames = listOf(
     "זריחה בהרי ירושלים",
@@ -2566,6 +2758,9 @@ private val hebrewWallpaperNames = listOf(
     "יער אורנים בערפל",
     "שקיעה בפסגות ההרים",
     "דיונות מדבר שקטות",
+    "עמק ירוק",
+    "חוף ים",
+    "אחו זהוב",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -2588,6 +2783,9 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
             listOf(Color(0xFF738E9C), Color(0xFFBAC6C3), Color(0xFF536B70), Color(0xFF1B3B3B)),
             listOf(Color(0xFF4B3970), Color(0xFFF28A63), Color(0xFF5C5067), Color(0xFF292F45)),
             listOf(Color(0xFF274A68), Color(0xFFE6A66F), Color(0xFFB36F4E), Color(0xFF684535)),
+            listOf(Color(0xFF173F3B), Color(0xFFB6D0A8), Color(0xFF527C56), Color(0xFF1D493D)),
+            listOf(Color(0xFF0B3C5D), Color(0xFF7CC5D8), Color(0xFF1D6B85), Color(0xFF0A344A)),
+            listOf(Color(0xFF5B3A2D), Color(0xFFF4C078), Color(0xFFB8794B), Color(0xFF4D4B32)),
         )[scene]
         drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
 
@@ -2658,6 +2856,21 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
                 ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), Color(0xFF292F45))
                 ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), Color(0xFF192438))
             }
+            4 -> {
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+            }
+            5 -> {
+                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), Color(0xFF527C56))
+                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), Color(0xFF285B46))
+                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), Color(0xFF173F35))
+            }
+            6 -> {
+                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), Color(0xFF1D6B85))
+                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), Color(0xFF0D506B))
+                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), Color(0xFF083C56))
+            }
             else -> {
                 ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
                 ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
@@ -2701,8 +2914,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and web kiosk"
-    val openMultiKiosk get() = if (hebrew) "פתח קיוסק מרובה אפליקציות" else "Open multi-app kiosk"
+    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val openMultiKiosk get() = if (hebrew) "הפעל לאונצ'ר מינימלי" else "Launch minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val heroTitle get() = if (hebrew) "הקונסולה שלך. בדרך שלך." else "Your console. Your way."
@@ -2720,7 +2933,7 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val strictLockDescription get() = if (hebrew) "מפעיל נעילת משימות רק באישור Device Owner." else "Enables Lock Task only with Device Owner authorization."
     val kioskDisclosure get() = if (hebrew) "הצמדה רגילה עשויה להציג אישור מערכת; נעילה הרמטית זמינה רק לאחר Device Owner והגדרת חבילות מותרות." else "Screen pinning may require system confirmation; hermetic Lock Task requires Device Owner and an allowlist."
     val webTileDisclosure get() = if (hebrew) "אתרים נפתחים ב-WebView ללא שורת כתובת, JavaScript או הורדות. קישורים חיצוניים נחסמים לפי תחום האתר." else "Sites open in a WebView without an address bar, JavaScript, or downloads. External links are blocked by domain."
-    val consoleDisclaimer get() = if (hebrew) "הכיוון האופקי חל על מסך מנעול בלבד; Android אינו מאפשר לאפליקציה רגילה לכפות כיוון לכל אפליקציה." else "Landscape applies to Manul only; Android does not let a regular app force orientation for every app."
+    val consoleDisclaimer get() = if (hebrew) "נעילת הסיבוב מבקשת לרוחב גם ברמת המערכת כאשר ניתנה הרשאת שינוי הגדרות; אפליקציות שכופות כיוון משלהן עדיין עשויות לחרוג מכך." else "With Modify System Settings access, landscape is requested system-wide; apps that force their own orientation may still override it."
     val forceStopUnavailable get() = if (hebrew) "Android אינו חושף Force Stop כללי לאפליקציות אחרות. Start+Select לא יסיים תהליכים." else "Android does not expose general force-stop for other apps. Start+Select will not terminate processes."
     val lockTaskEnabled get() = if (hebrew) "הופעלה מדיניות Lock Task עם Device Owner." else "Lock Task policy was enabled with Device Owner."
     val screenPinningOnly get() = if (hebrew) "הופעלה הצמדה רגילה; המערכת עשויה לבקש אישור או להציג אפשרות יציאה." else "Started ordinary screen pinning; the system may request confirmation or offer an exit."
@@ -2740,9 +2953,9 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val openLockedSite get() = if (hebrew) "פתח אתר נעול" else "Open locked site"
     val autoConsole get() = if (hebrew) "הפעלת קונסולה במסך חיצוני" else "Auto-console on external display"
     val autoRelaunch get() = if (hebrew) "הפעלה מחדש של אפליקציית הקיוסק" else "Auto-relaunch kiosk app"
-    val autoRelaunchDetail get() = if (hebrew) "מפעיל מחדש אפליקציה מאושרת כאשר Manul חוזר לחזית; כבוי כברירת מחדל." else "Relaunches the selected approved app when Manul returns to foreground; off by default."
+    val autoRelaunchDetail get() = if (hebrew) "מנגנון נגישות מחזיר את האפליקציה הנעולה לחזית אם היא נסגרת או ננטשת; דורש שירות נגישות." else "The accessibility watchdog returns the locked app to the foreground if it closes or is left; requires the accessibility service."
     val globalLandscape get() = if (hebrew) "נעילת סיבוב המכשיר לרוחב בקונסולה" else "Lock device rotation to landscape in Console"
-    val globalLandscapeDetail get() = if (hebrew) "דורש הרשאת שינוי הגדרות מערכת; הערכים המקוריים נשמרים ומשוחזרים ביציאה." else "Requires Modify System Settings access; original values are restored on exit."
+    val globalLandscapeDetail get() = if (hebrew) "דורש הרשאת שינוי הגדרות מערכת; הערכים המקוריים נשמרים ומשוחזרים ביציאה. אפליקציות מסוימות עשויות לכפות כיוון משלהן." else "Requires Modify System Settings access; original values are restored on exit. Some apps may still force their own orientation."
     val rotationNotApplied get() = if (hebrew) "Android לא אישר את שינוי כיוון המכשיר." else "Android did not apply the device rotation change."
     val rotationRestoreFailed get() = if (hebrew) "לא ניתן לשחזר אוטומטית את כיוון המכשיר; בדקו את הגדרות התצוגה." else "Could not restore the device rotation; check Display settings."
     val brightnessPermission get() = if (hebrew) "יש לאשר גישה לשינוי הגדרות מערכת." else "Grant Modify System Settings access."
