@@ -217,6 +217,26 @@ internal fun StageNineScreen(
     var customWallpaperUri by remember {
         mutableStateOf(preferences.getString("stage9_custom_wallpaper_uri", null))
     }
+    fun navigateBack() {
+        when {
+            openControlShade -> openControlShade = false
+            radioPanel != null -> radioPanel = null
+            openWebsite -> {
+                openWebsite = false
+                page = if (homeLauncher) initialPage else "overview"
+                stopKioskLock(activity, strings) { error = it }
+            }
+            page == "console_editor" -> page = "settings"
+            page == "settings" || page == "single" || page == "multi" ||
+                page == "console" || page == "drawer" || page == "multi_home" -> {
+                if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                page = if (homeLauncher) initialPage else "overview"
+            }
+            page == "overview" && !homeLauncher -> onBack()
+            else -> Unit
+        }
+    }
+
     var startButtonHeld by remember { mutableStateOf(false) }
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
@@ -283,21 +303,8 @@ internal fun StageNineScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = openControlShade || openWebsite || page != "overview") {
-        when {
-            openControlShade -> openControlShade = false
-            openWebsite -> {
-                openWebsite = false
-                page = if (homeLauncher) initialPage else "overview"
-                stopKioskLock(activity, strings) { error = it }
-            }
-            homeLauncher && page == initialPage -> Unit
-            homeLauncher -> page = initialPage
-            page != "overview" -> {
-                if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                page = "overview"
-            }
-        }
+    BackHandler(enabled = homeLauncher || openControlShade || openWebsite || radioPanel != null || page != "overview") {
+        navigateBack()
     }
 
     DisposableEffect(page, consoleEnabled, activity) {
@@ -476,10 +483,7 @@ internal fun StageNineScreen(
                     page = page,
                     filter = filter,
                     onFilter = { filter = it },
-                    onBack = {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    },
+                    onBack = { navigateBack() },
                     onQuickSettings = { openControlShade = true },
                     onSearch = { page = "drawer" },
                     onWifi = { radioPanel = "wifi" },
@@ -856,7 +860,7 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(onClick = { page = "settings" }) { Text(strings.back) }
+                        OutlinedButton(onClick = { navigateBack() }) { Text(strings.back) }
                         Text(
                             if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps",
                             style = MaterialTheme.typography.titleLarge,
@@ -945,6 +949,21 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        ManulButton(
+                            if (hebrew) "כניסה ללאונצ׳ר" else "Enter launcher",
+                            onClick = {
+                                try {
+                                    ManulHomeLauncher.enter(context, preferences)
+                                } catch (failure: SecurityException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                } catch (failure: IllegalStateException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                } catch (failure: ActivityNotFoundException) {
+                                    error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         ExitKioskButton(context, preferences, hebrew)
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
