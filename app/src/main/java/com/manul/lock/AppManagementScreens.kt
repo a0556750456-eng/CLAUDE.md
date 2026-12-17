@@ -536,8 +536,8 @@ fun AppCatalogScreen(
                                         AppStateMemory.setDisabled(
                                             (context.applicationContext as ManulApplication).securePreferences,
                                             app.packageName,
-                                            disabled,
-                                            app.disabled
+                                            state == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                                            app.disabled,
                                         )
                                     }
                                 }
