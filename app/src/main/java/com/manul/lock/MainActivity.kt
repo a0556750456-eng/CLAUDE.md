@@ -2180,7 +2180,7 @@ private fun HomeScreen(
 
             ManulCard(
                 title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "ניהול כל קטגוריות ההגדרות והההגנות." else "Manage all settings and protection categories.",
+                subtitle = if (hebrew) "ניהול כל קטגוריות ההגדרות וההגנות." else "Manage all settings and protection categories.",
                 icon = "⚙",
                 onClick = onPreferences,
             )
