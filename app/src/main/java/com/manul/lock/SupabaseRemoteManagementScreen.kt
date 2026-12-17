@@ -585,7 +585,7 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                     },
                 ) {
-                    Text(if (item.optBoolean("is_pinned)) {
+                    Text(if (item.optBoolean("is_pinned")) {
                         if (hebrew) "ביטול הצמדה" else "Unpin"
                     } else {
                         if (hebrew) "הצמדת הודעה" else "Pin message"
