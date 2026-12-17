@@ -22,6 +22,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         val preferences = app.securePreferences
         val refreshedDomains = mutableMapOf<String, Set<String>>()
         val failures = mutableListOf<String>()
+        preferences.edit()
+            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
+            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
+            .commit()
 
         LIST_SOURCES.forEach { (categoryId, source) ->
             try {
@@ -37,7 +41,13 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
             }
         }
 
-        if (refreshedDomains.isEmpty()) return Result.retry()
+        if (refreshedDomains.isEmpty()) {
+            preferences.edit()
+                .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "failed")
+                .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, failures.joinToString(", "))
+                .commit()
+            return Result.retry()
+        }
 
         val editor = preferences.edit()
         for ((categoryId, domains) in refreshedDomains) {
@@ -47,6 +57,11 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         if (failures.isEmpty()) {
             editor.putLong(DnsFilterPolicy.PREF_LIST_UPDATED, System.currentTimeMillis())
         }
+        editor.putString(
+            DnsFilterPolicy.PREF_LIST_REFRESH_STATE,
+            if (failures.isEmpty()) "success" else "partial",
+        )
+        editor.putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, failures.joinToString(", "))
         check(editor.commit()) { "Could not save refreshed DNS filter lists." }
 
         app.database.dnsTrafficLogDao().deleteOlderThan(
