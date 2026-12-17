@@ -81,6 +81,58 @@ internal suspend fun applyManagedCommand(
             }
             app.recordLog("INFO", "SUPABASE protection $key updated.")
         }
+        "guard_toggle" -> {
+            val key = payload.optString("key")
+            val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+                ?: error("Unsupported remote guard setting.")
+            val enabled = payload.optBoolean("enabled")
+            when (rule.id) {
+                "settings_owner_hidden" -> {
+                    check(!enabled) {
+                        "Hiding Android Settings is disabled to preserve recovery access."
+                    }
+                    check(dpm.isDeviceOwnerApp(context.packageName)) {
+                        "Restoring Android Settings requires Device Owner."
+                    }
+                    if (dpm.isApplicationHidden(admin, "com.android.settings")) {
+                        check(dpm.setApplicationHidden(admin, "com.android.settings", false)) {
+                            "Android rejected restoring access to Settings."
+                        }
+                    }
+                    check(dpm.setStatusBarDisabled(
+                        admin,
+                        statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
+                    )) { "Android rejected restoring the status bar state." }
+                }
+                "status_bar" -> {
+                    check(dpm.isDeviceOwnerApp(context.packageName)) {
+                        "Changing the status bar requires Device Owner."
+                    }
+                    check(dpm.setStatusBarDisabled(admin, statusBarDisabled(preferences, key, enabled))) {
+                        "Android rejected the status bar change."
+                    }
+                }
+                "on_screen_keyword" -> {
+                    check(!enabled || preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()) {
+                        "Save at least one keyword on the managed device before enabling this guard."
+                    }
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the managed guard setting."
+            }
+            app.recordLog("INFO", "SUPABASE guard $key updated.")
+        }
+        "preference_toggle" -> {
+            val key = payload.optString("key")
+            require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
+                "Unsupported remote appearance preference."
+            }
+            check(preferences.edit().putBoolean(key, payload.optBoolean("enabled")).commit()) {
+                "Could not save the managed appearance preference."
+            }
+            app.recordLog("INFO", "SUPABASE appearance preference $key updated.")
+        }
         "app_control" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "App commands require Device Owner."
