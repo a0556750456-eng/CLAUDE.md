@@ -139,6 +139,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
     val hasKiosk = remember(revision) { manager.hasKioskPin }
     val settingsLocked = remember(revision) { manager.settingsLocked }
     val access = remember(revision) { manager.appCenterAccess }
+    val protectionListLocked = remember(revision) { preferences.getBoolean("protection_list_requires_password", false) }
     Text(if (hebrew) "סיסמאות והרשאות" else "Passwords and access", style = MaterialTheme.typography.titleLarge)
     if (!authorized) {
         OutlinedButton(onClick = { dialog = "verify" }) {
@@ -171,6 +172,30 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                         failure = null
                     } catch (error: Exception) {
                         Log.e("PasswordSettings", "Could not save setting", error)
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (hebrew) "דרישת סיסמה לצפייה ברשימת ההגנות" else "Require password to view protection list")
+                Text(
+                    if (hebrew) "כאשר האפשרות פעילה, רשימת ההגנות במסך הבית תיפתח רק לאחר אימות מנהל." else "When enabled, the dashboard protection list is shown only after master-password verification.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = protectionListLocked,
+                enabled = hasMaster,
+                onCheckedChange = { enabled ->
+                    try {
+                        check(preferences.edit().putBoolean("protection_list_requires_password", enabled).commit())
+                        revision++
+                        failure = null
+                    } catch (error: Exception) {
+                        Log.e("PasswordSettings", "Could not save protection-list access", error)
                         failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
                     }
                 },
