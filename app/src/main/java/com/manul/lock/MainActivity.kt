@@ -1418,7 +1418,7 @@ private fun ManulApp(
                     app = app,
                     preferences = preferences,
                     hebrew = hebrew,
-                    onBack = { screen = "preferences" },
+                    onBack = { screen = "initial_setup" },
                 )
 
                 "logs" -> {
@@ -1672,6 +1672,7 @@ private fun ManulApp(
                     onProvisioner = { screen = "provisioner" },
                     onFactoryQr = { screen = "factory_qr" },
                     onOpenWizard = { screen = "wizard" },
+                    onDeviceHealth = { screen = "device_health" },
                 )
 
                 "dns_filtering" -> DnsFilteringScreen(
@@ -2649,211 +2650,10 @@ private fun PreferencesScreen(
 ) {
     val context = LocalContext.current
     val preferences = (context.applicationContext as ManulApplication).securePreferences
-    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-    val adminComponent = manulAdminComponent(context)
-    var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
-    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
-    var showLauncherAppCategories by remember { mutableStateOf(false) }
-    var launcherAppCategories by remember {
-        mutableStateOf(
-            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
-                .mapNotNull { entry ->
-                    val separator = entry.indexOf('|')
-                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
-                }.toMap()
-        )
-    }
-    val launcherAppsForCategories by androidx.compose.runtime.produceState(
-        initialValue = emptyList<LauncherApp>(),
-        context,
-    ) {
-        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase(Locale.ROOT) } }
-    }
-    val manulIsDeviceOwner = remember(adminStateRevision) {
-        devicePolicyManager.isDeviceOwnerApp(context.packageName)
-    }
-    val activeAdminComponent = remember(adminStateRevision) {
-        activeManulAdminComponent(context)
-    }
-    val manulIsAdmin = activeAdminComponent != null
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) adminStateRevision++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
     PageShell(strings.preferences, strings.back, onBack) {
         PasswordSettings(passwordManager, hebrew)
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    when {
-                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור תפקיד זה דורש תהליך ניהול מורשה של Android." else "Manul is the Device Owner. Releasing this role requires the authorized Android management process."
-                        manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
-                        else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (manulIsDeviceOwner) {
-                    val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
-                    Text(
-                        if (hebrew) "אפשרות למנוע הסרה של מנעול" else "Prevent Manul from being uninstalled",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (hebrew) {
-                                if (selfUninstallBlocked) "חסימת הסרה פעילה" else "אפשר להסיר את מנעול"
-                            } else {
-                                if (selfUninstallBlocked) "Uninstall protection is on" else "Manul can be uninstalled"
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = selfUninstallBlocked,
-                            onCheckedChange = { enabled ->
-                                try {
-                                    onProtectionConsent(enabled)
-                                    adminStateRevision++
-                                } catch (error: SecurityException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשנות את הגנת ההסרה." else "Android did not allow changing uninstall protection.",
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            },
-                        )
-                    }
-                    Text(
-                        if (hebrew) "כשהאפשרות פתוחה, מנעול חוסמת את הסרת עצמה. כשהיא סגורה, מנעול משחררת את החסימה שלה. ההגדרה משפיעה רק על מנעול ולא על חסימות שמנהל Switch או SecureGuard הפעיל." else "When on, Manul blocks its own uninstall. When off, Manul releases its own block. This affects Manul only, not restrictions set by Switch or SecureGuard.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        if (hebrew) "אם עדיין אי אפשר להסיר את מנעול, ייתכן שמנהל מכשיר אחר חוסם אותה. במקרה כזה רק אותו מנהל או ספק החסימה יכולים לשחרר את ההגבלה." else "If Manul still cannot be uninstalled, another device administrator may be blocking it. Only that administrator or its provider can release that restriction.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    HorizontalDivider()
-                }
-                if (manulIsAdmin && !manulIsDeviceOwner) {
-                    ManulButton(
-                        if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
-                        onClick = {
-                            val activeAdmin = activeManulAdminComponent(context)
-                            if (activeAdmin == null) {
-                                adminStateRevision++
-                                android.util.Log.i("ManulAdmin", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
-                            } else {
-                                try {
-                                    devicePolicyManager.removeActiveAdmin(activeAdmin)
-                                } catch (error: SecurityException) {
-                                    android.util.Log.e("ManulAdmin", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}", error)
-                                } finally {
-                                    adminStateRevision++
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        if (hebrew) "Android יציג בקשת אישור לביטול הרשאת מנעול בלבד. פעולה זו אינה מסירה את SecureGuard או את Switch." else "Android will ask you to confirm removal of Manul's permission only. This does not remove SecureGuard or Switch.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (manulIsDeviceOwner) {
-                    Text(
-                        if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hebrew) "התאמות למסך הבית בסגנון קונסולה. מסך הבית נשאר נקי עם קטגוריות ראשיות בלבד." else "Customize the console-style home screen while keeping its main categories minimal.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ToggleRow(
-                    if (hebrew) "אריחי אפליקציות גדולים" else "Large app tiles",
-                    if (hebrew) "מציג אריחים גדולים יותר בספריית האפליקציות, לנוחות בשלט ובמסך רחוק." else "Use larger app tiles for easier controller navigation and viewing from a distance.",
-                    largeLauncherTiles,
-                    checkboxMode,
-                    controlsOnRight,
-                ) {
-                    largeLauncherTiles = it
-                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
-                }
-            }
-        }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (hebrew) "בחירת משחקים לתפריטים" else "Choose apps for launcher menus", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הרגיל. ברירת המחדל לכל אפליקציה היא תפריט הכל. ההגדרה הזו אינה משנה את בחירת האפליקציות בתזמונים." else "Choose where each app appears in the regular launcher. Every app defaults to All. These choices do not change scheduled-mode app selections.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ManulButton(
-                    if (showLauncherAppCategories) { if (hebrew) "סגור רשימת אפליקציות" else "Close app list" }
-                    else { if (hebrew) "פתח רשימת אפליקציות" else "Open app list" },
-                    onClick = { showLauncherAppCategories = !showLauncherAppCategories },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showLauncherAppCategories) {
-                    Text(if (hebrew) "כל האפליקציות (${launcherAppsForCategories.size})" else "All apps (${launcherAppsForCategories.size})", style = MaterialTheme.typography.titleSmall)
-                    launcherAppsForCategories.forEach { appEntry ->
-                        val category = launcherAppCategories[appEntry.packageName] ?: "all"
-                        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(appEntry.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                listOf(
-                                    "all" to if (hebrew) "הכול" else "All",
-                                    "games" to if (hebrew) "משחקים" else "Games",
-                                    "tools" to if (hebrew) "כלים" else "Tools",
-                                ).forEach { (value, label) ->
-                                    Button(
-                                        onClick = {
-                                            val updated = launcherAppCategories.toMutableMap()
-                                            if (value == "all") updated.remove(appEntry.packageName) else updated[appEntry.packageName] = value
-                                            launcherAppCategories = updated
-                                            val encoded = updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet()
-                                            preferences.edit().putStringSet("stage9_launcher_app_categories", encoded).apply()
-                                        },
-                                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                        colors = if (category == value) ButtonDefaults.buttonColors() else ButtonDefaults.outlinedButtonColors(),
-                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        }
-        ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
         ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
