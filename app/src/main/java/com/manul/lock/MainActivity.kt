@@ -1433,6 +1433,24 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
+                    categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
+                    onCategory = { category ->
+                        if (category.id == "updates") {
+                            openAppCenter()
+                        } else openSettings {
+                            categoryReturnScreen = "preferences"
+                            selectedCategory = category
+                            screen = when (category.id) {
+                                "kiosk" -> "stage_nine"
+                                "protection" -> "category"
+                                "apps" -> "app_management"
+                                else -> "category"
+                            }
+                        }
+                    },
+                    onSetup = { openSettings { screen = "initial_setup" } },
+                    onFavorites = { openSettings { screen = "favorites" } },
+                    onEmergency = { showEmergency = true },
                     onDeviceHealth = { screen = "device_health" },
                     onInstallationManagement = { screen = "installation_management" },
                     onControlsOnRight = {
@@ -1830,41 +1848,10 @@ private fun ManulApp(
                         stageFiveGuardRules.map { stageFiveProtection(it) to (protectionStates[it.preferenceKey] == true) },
                     protectionListRequiresPassword = preferences.getBoolean("protection_list_requires_password", false),
                     protectionListUnlocked = protectionListUnlocked,
-                    activeAppProtectionCount = appInstallProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    activeSystemProtectionCount = systemProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    activeCommunicationProtectionCount = communicationProtections.count {
-                        protectionStates[it.id] == true
-                    },
-                    categories = if (hebrew) {
-                        categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) }
-                    } else {
-                        categories
-                    },
                     darkMode = darkMode,
-                    onCategory = {
-                        if (it.id == "updates") {
-                            openAppCenter()
-                        } else openSettings {
-                            categoryReturnScreen = "home"
-                            selectedCategory = it
-                            screen = when (it.id) {
-                                "kiosk" -> "stage_nine"
-                                "protection" -> "category"
-                                "apps" -> "app_management"
-                                else -> "category"
-                            }
-                        }
-                    },
-                    onSetup = { openSettings { screen = "initial_setup" } },
-                    onFavorites = { openSettings { screen = "favorites" } },
                     onPreferences = { openSettings { screen = "preferences" } },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
-                    onEmergency = { showEmergency = true },
                     onInfo = { openSettings { showInfo = true } },
                 )
             }
@@ -2129,21 +2116,14 @@ private fun HomeScreen(
     protectionItems: List<Pair<Protection, Boolean>>,
     protectionListRequiresPassword: Boolean,
     protectionListUnlocked: Boolean,
-    activeAppProtectionCount: Int,
-    activeSystemProtectionCount: Int,
-    activeCommunicationProtectionCount: Int,
-    categories: List<Category>,
     darkMode: Boolean,
-    onCategory: (Category) -> Unit,
-    onSetup: () -> Unit,
-    onFavorites: () -> Unit,
     onPreferences: () -> Unit,
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
-    onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
     val accent = ManulBlue
+    var protectionListExpanded by remember { mutableStateOf(false) }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
@@ -2232,8 +2212,59 @@ private fun HomeScreen(
             }
 
             ManulCard(
+                title = if (hebrew) {
+                    "מצב ההגנות · ${activeProtectionCount}/${protectionItems.size}"
+                } else {
+                    "Protection status · ${activeProtectionCount}/${protectionItems.size}"
+                },
+                subtitle = if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
+                    if (hebrew) "לחצו כדי לצמצם את הרשימה." else "Tap to collapse the list."
+                } else {
+                    if (hebrew) "הרשימה מצומצמת כברירת מחדל. לחצו לצפייה בכל ההגנות." else "Collapsed by default. Tap to view all protections."
+                },
+                icon = if (protectionListExpanded) "⌃" else "⌄",
+                onClick = {
+                    if (protectionListRequiresPassword && !protectionListUnlocked) {
+                        onRevealProtectionList()
+                        protectionListExpanded = true
+                    } else {
+                        protectionListExpanded = !protectionListExpanded
+                    }
+                },
+            )
+
+            if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    protectionItems.forEach { (protection, active) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (active) "✓" else "—",
+                                color = if (active) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (active) { if (hebrew) "פעיל" else "Active" }
+                                    else { if (hebrew) "לא פעיל" else "Inactive" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ManulCard(
                 title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "ניהול כל קטגוריות ההגדרות וההגנות." else "Manage all settings and protection categories.",
+                subtitle = if (hebrew) "כל ההגדרות, ההגנות והניהול במקום אחד." else "All settings, protections, and management in one place.",
                 icon = "⚙",
                 onClick = onPreferences,
             )
@@ -2245,99 +2276,6 @@ private fun HomeScreen(
                 onClick = onUpdates,
             )
 
-            if (!protectionListRequiresPassword || protectionListUnlocked) {
-                Text(if (hebrew) "מצב ההגנות" else "Protection status", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    protectionItems.forEach { (protection, active) ->
-                        Row(
-                            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(if (active) "✓" else "—", color = if (active) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
-                                Text(if (active) { if (hebrew) "פעיל" else "Active" } else { if (hebrew) "לא פעיל" else "Inactive" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            } else {
-                ManulCard(
-                    title = if (hebrew) "הצגת מצב ההגנות" else "Show protection status",
-                    subtitle = if (hebrew) "נדרשת סיסמת מנהל לצפייה ברשימה." else "Master password required to view the list.",
-                    icon = "🔒",
-                    onClick = onRevealProtectionList,
-                )
-            }
-
-            ManulCard(
-                title = if (hebrew) "הקמה, הרשאות והגדרות מערכת ראשוניות"
-                    else "Initial deployment, permissions & system setup",
-                subtitle = if (hebrew) "הגדרת מכשיר, הרשאות, צימוד והפעלת בעל מכשיר."
-                    else "Device setup, permissions, pairing, and Device Owner activation.",
-                icon = "⚙",
-                onClick = onSetup,
-            )
-
-            Text(strings.settings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val columns = when {
-                    maxWidth >= 720.dp -> 4
-                    maxWidth >= 320.dp -> 2
-                    else -> 1
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    categories.chunked(columns).forEach { rowCategories ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            rowCategories.forEach { category ->
-                                Box(Modifier.weight(1f)) {
-                                    CategoryCard(
-                                        category,
-                                        strings,
-                                        protectionCount = if (category.id == "network") {
-                                            strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size)
-                                        } else if (category.id == "apps") {
-                                            strings.protectionCount(activeAppProtectionCount, appInstallProtections.size)
-                                        } else if (category.id == "system") {
-                                            strings.protectionCount(activeSystemProtectionCount, systemProtections.size)
-                                        } else if (category.id == "communications") {
-                                            strings.protectionCount(activeCommunicationProtectionCount, communicationProtections.size)
-                                        } else {
-                                            null
-                                        },
-                                        onClick = { onCategory(category) },
-                                    )
-                                }
-                            }
-                            repeat(columns - rowCategories.size) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-
-            ManulCard(
-                title = strings.favorites,
-                subtitle = strings.favoritesDescription,
-                icon = "★",
-                onClick = onFavorites,
-            )
-
-            ManulButton(
-                strings.emergency,
-                onClick = onEmergency,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                strings.stageOneNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (darkMode) DarkSecondaryText else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
-            )
         }
     }
 }
@@ -2754,6 +2692,11 @@ private fun PreferencesScreen(
     controlsOnRight: Boolean,
     protectionConsent: Boolean,
     protectionError: String?,
+    categories: List<Category>,
+    onCategory: (Category) -> Unit,
+    onSetup: () -> Unit,
+    onFavorites: () -> Unit,
+    onEmergency: () -> Unit,
     onDeviceHealth: () -> Unit,
     onInstallationManagement: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
@@ -2803,6 +2746,39 @@ private fun PreferencesScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     PageShell(strings.preferences, strings.back, onBack) {
+        Text(
+            if (hebrew) "כל ההגדרות וההגנות" else "All settings and protections",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        // The Updates Center is already a dedicated Home destination; keep it out of Settings.
+        categories.filterNot { it.id == "updates" }.forEach { category ->
+            ManulCard(
+                title = category.title,
+                subtitle = category.subtitle,
+                icon = category.icon,
+                onClick = { onCategory(category) },
+            )
+        }
+        ManulCard(
+            title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
+            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
+            icon = "⌁",
+            onClick = onSetup,
+        )
+        ManulCard(
+            title = strings.favorites,
+            subtitle = strings.favoritesDescription,
+            icon = "★",
+            onClick = onFavorites,
+        )
+        ManulCard(
+            title = strings.emergency,
+            subtitle = if (hebrew) "פתיחת אפשרויות חירום." else "Open emergency options.",
+            icon = "!",
+            onClick = onEmergency,
+        )
+        HorizontalDivider()
         PasswordSettings(passwordManager, preferences, hebrew)
         Card(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
