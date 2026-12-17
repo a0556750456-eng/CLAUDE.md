@@ -72,8 +72,6 @@ internal object ManulHomeLauncher {
             .putBoolean(SINGLE_KIOSK_ACTIVE, false)
             .putBoolean(MULTI_KIOSK_ACTIVE, false)
             .putBoolean(CONSOLE_ENABLED, false)
-            .putBoolean("stage9_auto_relaunch_kiosk", false)
-            .putBoolean("stage9_strict_kiosk", false)
             .putBoolean(HOME_EXIT_OVERRIDE, true)
             .remove(SCHEDULED_HOME_MODE)
             .commit()) { "Could not disable Manul Home modes." }
