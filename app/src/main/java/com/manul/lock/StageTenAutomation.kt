@@ -57,6 +57,7 @@ internal object StageTenAutomation {
     const val PREF_HAVDALAH = "stage10_havdalah"
     const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
     const val PREF_ACTIVE_QUICK_CONTROLS = "stage10_active_quick_controls"
+    const val PREF_ACTIVE_LAUNCHER_PACKAGES = "stage10_active_launcher_packages"
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
 
     suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
@@ -66,6 +67,12 @@ internal object StageTenAutomation {
         val schedules = app.database.weeklyScheduleDao().getAll().map { it.toWeeklyScheduleRule() }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val activeControls = schedule.quickControls
+        val activeLauncherPackages = schedule.launcherPackages
+        if (preferences.getStringSet(PREF_ACTIVE_LAUNCHER_PACKAGES, emptySet()).orEmpty() != activeLauncherPackages) {
+            check(preferences.edit().putStringSet(PREF_ACTIVE_LAUNCHER_PACKAGES, activeLauncherPackages).commit()) {
+                "Could not save active scheduled launcher apps."
+            }
+        }
         if (preferences.getStringSet(PREF_ACTIVE_QUICK_CONTROLS, emptySet()).orEmpty() != activeControls) {
             check(preferences.edit().putStringSet(PREF_ACTIVE_QUICK_CONTROLS, activeControls).commit()) {
                 "Could not save active scheduled launcher controls."
