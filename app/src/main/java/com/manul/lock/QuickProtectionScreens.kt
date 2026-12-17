@@ -69,7 +69,7 @@ fun QuickProtectionScreen(
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     var adminGranted by remember {
-        mutableStateOf(devicePolicyManager.isAdminActive(manulAdminComponent(context)))
+        mutableStateOf(activeManulAdminComponent(context) != null)
     }
     var isManulDeviceOwner by remember {
         mutableStateOf(devicePolicyManager.isDeviceOwnerApp(context.packageName))
@@ -111,7 +111,7 @@ fun QuickProtectionScreen(
         accessibilityGranted = isParentalControlServiceEnabled(context)
         vpnGranted = VpnService.prepare(context) == null
         overlayGranted = Settings.canDrawOverlays(context)
-        adminGranted = devicePolicyManager.isAdminActive(manulAdminComponent(context))
+        adminGranted = activeManulAdminComponent(context) != null
         isManulDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
 
@@ -204,11 +204,30 @@ fun QuickProtectionScreen(
                 hebrew = hebrew,
                 action = {
                     if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                        devicePolicyManager.removeActiveAdmin(manulAdminComponent(context))
-                        status = if (hebrew) {
-                            "נשלחה בקשת Android לביטול הרשאת מנהל של מנעול. אשרו במסך המערכת."
+                        val activeAdmin = activeManulAdminComponent(context)
+                        if (activeAdmin == null) {
+                            refreshPermissions()
+                            status = if (hebrew) {
+                                "הרשאת מנהל המכשיר של מנעול כבר בוטלה."
+                            } else {
+                                "Manul's device-admin permission is already inactive."
+                            }
                         } else {
-                            "Android was asked to deactivate Manul's administrator permission. Confirm in the system screen."
+                            try {
+                                devicePolicyManager.removeActiveAdmin(activeAdmin)
+                                status = if (hebrew) {
+                                    "נשלחה בקשת Android לביטול הרשאת מנהל של מנעול. אשרו במסך המערכת."
+                                } else {
+                                    "Android was asked to deactivate Manul's administrator permission. Confirm in the system screen."
+                                }
+                            } catch (error: SecurityException) {
+                                refreshPermissions()
+                                status = if (hebrew) {
+                                    "לא ניתן לבטל את ההרשאה: ${error.localizedMessage ?: "Android דחה את הבקשה"}"
+                                } else {
+                                    "Could not deactivate the permission: ${error.localizedMessage ?: "Android rejected the request"}"
+                                }
+                            }
                         }
                     } else {
                         isManulDeviceOwner = true

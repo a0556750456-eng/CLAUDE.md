@@ -158,11 +158,7 @@ internal fun DnsFilteringScreen(
                             val netFree = withContext(Dispatchers.IO) {
                                 NetFreeCertificateManager.checkNetworkStatus().connected == true
                             }
-                            if (netFree) {
-                                devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-                            } else {
-                                devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-                            }
+                            SettingPolicyEnforcementManager.setHotspotRestriction(context, enabled = true, netFree = netFree)
                             preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, true).apply()
                             blockHotspot = true
                             status = ""
@@ -472,11 +468,7 @@ internal fun DnsFilteringScreen(
                             val netFree = withContext(Dispatchers.IO) {
                                 NetFreeCertificateManager.checkNetworkStatus().connected == true
                             }
-                            if (enabled && !netFree) {
-                                devicePolicyManager.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-                            } else {
-                                devicePolicyManager.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-                            }
+                            SettingPolicyEnforcementManager.setHotspotRestriction(context, enabled = enabled, netFree = netFree)
                             preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, enabled).apply()
                             blockHotspot = enabled
                             status = ""

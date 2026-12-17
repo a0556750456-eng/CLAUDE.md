@@ -1189,14 +1189,23 @@ internal fun ConsoleHud(
     ) {
         Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         if (consoleMode) {
-            TextButton(
-                onClick = onWifi,
-                modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable(),
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
-            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
-                Text(strings.bluetooth)
+                Text(clock, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(statusLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (wifiConnected) "Wi-Fi ●" else "Wi-Fi ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (cellularConnected) {
+                        if (cellularSignalLevel >= 0) "Cellular ${"▮".repeat((cellularSignalLevel + 1).coerceIn(1, 4))}" else "Cellular ●"
+                    } else "Cellular ○",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val bluetoothOn = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+                Text(if (bluetoothOn) "Bluetooth ●" else "Bluetooth ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (gamepadConnected) "Controller ●" else "Controller ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
                 Text(strings.searchApps)
@@ -1217,7 +1226,7 @@ internal fun ConsoleHud(
                 }
             }
         } else {
-            listOf(strings.all, strings.games, strings.apps, strings.tools).forEachIndexed { index, label ->
+            listOf(strings.all, strings.games, if (strings.hebrew) "כלים" else "Tools").forEachIndexed { index, label ->
                 TextButton(
                     onClick = { onFilter(index) },
                     modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),

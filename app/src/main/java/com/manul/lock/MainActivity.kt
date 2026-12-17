@@ -1,6 +1,7 @@
 package com.manul.lock
 
 import android.accounts.AccountManager
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -1196,8 +1198,11 @@ private fun ManulApp(
                 screen = categoryReturnScreen
                 selectedCategory = null
             }
-            screen == "stage_nine" -> screen = "home"
+            screen == "stage_nine" -> {
+                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+            }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+            screen == "remote_management" -> screen = categoryReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "uninstall_picker" -> screen = "category"
             screen == "manul_browser" -> screen = "category"
@@ -1236,11 +1241,15 @@ private fun ManulApp(
                 .fillMaxSize()
                 .background(background)
                 .safeDrawingPadding()
+                .focusGroup()
                 .onPreviewKeyEvent { event ->
-                    val keyCode = event.nativeKeyEvent.keyCode
+                    val native = event.nativeKeyEvent
+                    val keyCode = native.keyCode
                     if (
-                        event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
+                        native.action == AndroidKeyEvent.ACTION_DOWN &&
+                        native.repeatCount == 0 &&
                         (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
+                            keyCode == AndroidKeyEvent.KEYCODE_BACK ||
                             (keyCode == AndroidKeyEvent.KEYCODE_DEL && screen != "browser_sites") ||
                             keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
                     ) {
@@ -1248,6 +1257,7 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+                            screen == "remote_management" -> screen = categoryReturnScreen
                             screen == "stage_five" -> screen = "category"
                             screen == "uninstall_picker" -> screen = "category"
                             screen == "manul_browser" -> screen = "category"
@@ -1262,7 +1272,9 @@ private fun ManulApp(
                                 screen = categoryReturnScreen
                                 selectedCategory = null
                             }
-                            screen == "stage_nine" -> screen = "home"
+                            screen == "stage_nine" -> {
+                                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                            }
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -1593,7 +1605,9 @@ private fun ManulApp(
                     controlsOnRight = controlsOnRight,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
-                    onBack = { screen = "home" },
+                    onBack = {
+                        if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                    },
                     onOpenSettings = { openSettings { screen = "preferences" } },
                 )
 
@@ -1945,15 +1959,8 @@ private fun protectionIsActive(
                 context.getSystemService(android.app.role.RoleManager::class.java)
                     .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
         }
-        "nfc" -> {
-            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
-            if (Build.VERSION.SDK_INT >= 35) {
-                userManager.hasUserRestriction(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
-            } else {
-                userManager.hasUserRestriction(UserManager.DISALLOW_OUTGOING_BEAM) &&
-                    (context.applicationContext as ManulApplication).securePreferences.getBoolean("nfc", false)
-            }
-        }
+        "nfc" -> (context.applicationContext as ManulApplication).securePreferences
+            .getBoolean("nfc", false)
         "frp" -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 devicePolicyManager.isDeviceOwnerApp(context.packageName)
@@ -1990,8 +1997,7 @@ private fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
-            userManager.hasUserRestriction(restriction)
+            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
         } ?: false
     }
 }
@@ -2648,12 +2654,30 @@ private fun PreferencesScreen(
     var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
+    var showLauncherAppCategories by remember { mutableStateOf(false) }
+    var launcherAppCategories by remember {
+        mutableStateOf(
+            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
+                .mapNotNull { entry ->
+                    val separator = entry.indexOf('|')
+                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
+                }.toMap()
+        )
+    }
+    val launcherAppsForCategories by androidx.compose.runtime.produceState(
+        initialValue = emptyList<LauncherApp>(),
+        context,
+    ) {
+        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase(Locale.ROOT) } }
+    }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
-    val manulIsAdmin = remember(adminStateRevision) {
-        devicePolicyManager.isAdminActive(adminComponent)
+    val activeAdminComponent = remember(adminStateRevision) {
+        activeManulAdminComponent(context)
     }
+    val manulIsAdmin = activeAdminComponent != null
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -2731,8 +2755,19 @@ private fun PreferencesScreen(
                     ManulButton(
                         if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
                         onClick = {
-                            devicePolicyManager.removeActiveAdmin(adminComponent)
-                            adminStateRevision++
+                            val activeAdmin = activeManulAdminComponent(context)
+                            if (activeAdmin == null) {
+                                adminStateRevision++
+                                android.util.Log.i("ManulAdmin", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
+                            } else {
+                                try {
+                                    devicePolicyManager.removeActiveAdmin(activeAdmin)
+                                } catch (error: SecurityException) {
+                                    android.util.Log.e("ManulAdmin", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}", error)
+                                } finally {
+                                    adminStateRevision++
+                                }
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -2745,6 +2780,76 @@ private fun PreferencesScreen(
                         if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (hebrew) "התאמות למסך הבית בסגנון קונסולה. מסך הבית נשאר נקי עם קטגוריות ראשיות בלבד." else "Customize the console-style home screen while keeping its main categories minimal.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow(
+                    if (hebrew) "אריחי אפליקציות גדולים" else "Large app tiles",
+                    if (hebrew) "מציג אריחים גדולים יותר בספריית האפליקציות, לנוחות בשלט ובמסך רחוק." else "Use larger app tiles for easier controller navigation and viewing from a distance.",
+                    largeLauncherTiles,
+                    checkboxMode,
+                    controlsOnRight,
+                ) {
+                    largeLauncherTiles = it
+                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
+                }
+            }
+        }
+        Card(
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (hebrew) "בחירת משחקים לתפריטים" else "Choose apps for launcher menus", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הרגיל. ברירת המחדל לכל אפליקציה היא תפריט הכל. ההגדרה הזו אינה משנה את בחירת האפליקציות בתזמונים." else "Choose where each app appears in the regular launcher. Every app defaults to All. These choices do not change scheduled-mode app selections.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ManulButton(
+                    if (showLauncherAppCategories) { if (hebrew) "סגור רשימת אפליקציות" else "Close app list" }
+                    else { if (hebrew) "פתח רשימת אפליקציות" else "Open app list" },
+                    onClick = { showLauncherAppCategories = !showLauncherAppCategories },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (showLauncherAppCategories) {
+                    Text(if (hebrew) "כל האפליקציות (${launcherAppsForCategories.size})" else "All apps (${launcherAppsForCategories.size})", style = MaterialTheme.typography.titleSmall)
+                    launcherAppsForCategories.forEach { appEntry ->
+                        val category = launcherAppCategories[appEntry.packageName] ?: "all"
+                        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(appEntry.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf(
+                                    "all" to if (hebrew) "הכול" else "All",
+                                    "games" to if (hebrew) "משחקים" else "Games",
+                                    "tools" to if (hebrew) "כלים" else "Tools",
+                                ).forEach { (value, label) ->
+                                    Button(
+                                        onClick = {
+                                            val updated = launcherAppCategories.toMutableMap()
+                                            if (value == "all") updated.remove(appEntry.packageName) else updated[appEntry.packageName] = value
+                                            launcherAppCategories = updated
+                                            val encoded = updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet()
+                                            preferences.edit().putStringSet("stage9_launcher_app_categories", encoded).apply()
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                        colors = if (category == value) ButtonDefaults.buttonColors() else ButtonDefaults.outlinedButtonColors(),
+                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
                 }
             }
         }

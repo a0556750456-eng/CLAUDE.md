@@ -2,7 +2,6 @@ package com.manul.lock
 
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -36,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
@@ -109,6 +110,11 @@ internal fun ManulHomeScreen(
     BackHandler(enabled = shadeOpen || (openUrl != null && mode != "single")) {
         if (shadeOpen) shadeOpen = false else openUrl = null
     }
+    // The console's system Back action must open Manul's own settings instead of
+    // finishing the Home activity and dropping the user at the Android home screen.
+    BackHandler(enabled = mode == "console" && !shadeOpen && openUrl == null) {
+        onOpenSettings()
+    }
 
 
     Box(
@@ -137,6 +143,24 @@ internal fun ManulHomeScreen(
                         }
                     }
                 }
+            }
+            .pointerInput(shadeOpen) {
+                var downwardDistance = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { downwardDistance = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (!shadeOpen && dragAmount > 0f) {
+                            downwardDistance += dragAmount
+                            if (downwardDistance >= 56.dp.toPx()) {
+                                shadeOpen = true
+                                downwardDistance = 0f
+                            }
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = { downwardDistance = 0f },
+                    onDragCancel = { downwardDistance = 0f },
+                )
             },
     ) {
         HomeWallpaper(preferences)
@@ -460,26 +484,97 @@ private fun ConsoleHome(
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var selectedPackage by remember { mutableStateOf<String?>(null) }
-    val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
+    var selectedPackage by remember { mutableStateOf(preferences.getString("stage9_console_selected_package", null)) }
+    fun selectConsoleApp(packageName: String) {
+        selectedPackage = packageName
+        preferences.edit().putString("stage9_console_selected_package", packageName).apply()
+    }
+    val categoryAssignments = remember(preferences) {
+        preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
+            .mapNotNull { entry ->
+                val separator = entry.indexOf('|')
+                if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
+            }.toMap()
+    }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
-        app.packageName in pinned &&
-            (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true)) && when (filter) {
-            1 -> app.category == ApplicationInfo.CATEGORY_GAME
-            2 -> app.category != ApplicationInfo.CATEGORY_GAME
-            3 -> app.category in setOf(
-                ApplicationInfo.CATEGORY_PRODUCTIVITY, ApplicationInfo.CATEGORY_MAPS,
-                ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_SOCIAL, ApplicationInfo.CATEGORY_UNDEFINED,
-            )
+        val assigned = categoryAssignments[app.packageName] ?: "all"
+        when (filter) {
+            1 -> assigned == "games"
+            2 -> assigned == "tools"
             else -> true
+        } &&
+            (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
+    }
+    val pinnedApps = allApps
+    LaunchedEffect(pinnedApps, selectedPackage) {
+        if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
+            val fallbackPackage = pinnedApps.firstOrNull()?.packageName
+            selectedPackage = fallbackPackage
+            preferences.edit().putString("stage9_console_selected_package", fallbackPackage).apply()
         }
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Column(
+        Modifier.fillMaxSize().focusGroup()
+            .onPreviewKeyEvent { event ->
+                val key = event.nativeKeyEvent
+                if (key.action != android.view.KeyEvent.ACTION_DOWN || key.repeatCount != 0) {
+                    false
+                } else if (drawer) {
+                    when (key.keyCode) {
+                        android.view.KeyEvent.KEYCODE_BUTTON_B,
+                        android.view.KeyEvent.KEYCODE_ESCAPE,
+                        android.view.KeyEvent.KEYCODE_BACK -> {
+                            drawer = false
+                            query = ""
+                            true
+                        }
+                        else -> false
+                    }
+                } else when (key.keyCode) {
+                    android.view.KeyEvent.KEYCODE_BUTTON_A,
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    android.view.KeyEvent.KEYCODE_SPACE -> {
+                        (apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull())?.let {
+                            selectConsoleApp(it.packageName)
+                            launchApp(context, it.packageName, androidTv, strings)
+                        }
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (apps.isEmpty()) {
+                            true
+                        } else {
+                            val current = apps.indexOfFirst { it.packageName == selectedPackage }.let { if (it < 0) 0 else it }
+                            val delta = if (key.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                            val next = (current + delta).coerceIn(0, apps.lastIndex)
+                            selectConsoleApp(apps[next].packageName)
+                            true
+                        }
+                    }
+                    android.view.KeyEvent.KEYCODE_BUTTON_B,
+                    android.view.KeyEvent.KEYCODE_ESCAPE,
+                    android.view.KeyEvent.KEYCODE_BACK -> false
+                    android.view.KeyEvent.KEYCODE_BUTTON_L1,
+                    android.view.KeyEvent.KEYCODE_BUTTON_L2 -> { filter = (filter - 1).coerceAtLeast(0); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_R1,
+                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(2); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_X,
+                    android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; filter = 0; true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_Y,
+                    android.view.KeyEvent.KEYCODE_BUTTON_START -> { onShade(); true }
+                    else -> false
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
         ConsoleHud(
             strings = strings,
             page = if (drawer) "drawer" else "overview",
@@ -492,7 +587,7 @@ private fun ConsoleHome(
             onBluetooth = { onRadio("bluetooth") },
             consoleMode = true,
             onSettings = onSettings,
-            onExit = { ManulHomeLauncher.exitAll(context, preferences) },
+            onExit = onSettings,
         )
         if (drawer) {
             OutlinedTextField(
@@ -508,33 +603,20 @@ private fun ConsoleHome(
                 Text(strings.noApps, color = Color.White)
             }
         } else {
-            Card(
-                Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
-            ) {
-                Row(Modifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 64.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                        Text(selected.label, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Button(onClick = { launchApp(context, selected.packageName, androidTv, strings) },
-                            modifier = Modifier.stageNineFocusRing()) {
-                            Text(if (hebrew) "הפעל" else "Launch")
-                        }
-                    }
-                }
-            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(apps, key = { it.packageName }) { app ->
+                        val isSelected = app.packageName == selected?.packageName
                         Card(
                             Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
-                                .onFocusChanged { if (it.isFocused) selectedPackage = app.packageName }
-                                .clickable { selectedPackage = app.packageName }
+                                .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
+                                .clickable { selectConsoleApp(app.packageName) }
                                 .stageNineFocusRing().focusable(),
                             shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                            colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
+                            border = BorderStroke(if (isSelected) 2.dp else 1.dp,
+                                if (isSelected) Color(0xFF22D3EE) else Color(0xFF1E293B)),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) Color(0xFF183344) else ManulPalette.surface
+                            ),
                         ) {
                             Column(
                                 Modifier.fillMaxSize().padding(8.dp),
@@ -549,12 +631,84 @@ private fun ConsoleHome(
                                         LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
                                     }
                                 }
-                                Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    app.label,
+                                    color = if (isSelected) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                )
                         }
                     }
                 }
             }
+            Card(
+                Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
+                shape = RoundedCornerShape(26.dp),
+                border = BorderStroke(1.dp, Color(0xFF334155)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF101B2B)),
+            ) {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF193B55), Color(0xFF111827), Color(0xFF17152D))
+                        )
+                    )
+                ) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).size(220.dp)
+                            .background(Color(0x2222D3EE), RoundedCornerShape(110.dp))
+                    )
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        Box(
+                            Modifier.size(if (large) 116.dp else 92.dp)
+                                .background(Color(0x553B82F6), RoundedCornerShape(24.dp))
+                                .border(1.dp, Color(0x6657D3F3), RoundedCornerShape(24.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 68.dp))
+                        }
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (hebrew) "מוכן להפעלה" else "READY TO PLAY",
+                                color = Color(0xFF67E8F9),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                selected.label,
+                                color = Color.White,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (hebrew) "לחץ להפעלה · בחר משחק אחר מהשורה למטה" else "Press launch · Choose another title below",
+                                color = Color(0xFFCBD5E1),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Button(
+                                onClick = { launchApp(context, selected.packageName, androidTv, strings) },
+                                modifier = Modifier.stageNineFocusRing(),
+                            ) {
+                                Text(if (hebrew) "▶  הפעל עכשיו" else "▶  PLAY NOW")
+                            }
+                        }
+                    }
+                }
+            }
+
         }
     }
 }
