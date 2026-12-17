@@ -1,5 +1,6 @@
 package com.manul.lock.security
 
+import java.security.MessageDigest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -33,6 +34,9 @@ class PasswordManagerTest {
         assertTrue(manager.verifyMasterPassword("secret"))
         assertFalse(manager.verifyMasterPassword("wrong"))
         assertFalse(store.values.values.contains("secret"))
+        assertEquals("2", store.values["master_kdf_version"])
+        assertEquals(32, store.values["master_salt"]?.hexBytes()?.size)
+        assertEquals(32, store.values["master_hash"]?.hexBytes()?.size)
         val oldSalt = store.values["master_salt"]
         manager.setMasterPassword("secret", "secret")
         assertNotEquals(oldSalt, store.values["master_salt"])
@@ -53,6 +57,36 @@ class PasswordManagerTest {
         assertFalse(manager.verifyKioskPin("4321"))
         assertFalse(manager.verifyMasterPassword("1234"))
         assertFalse(manager.verifyKioskPin("master"))
+        assertEquals("2", store.values["kiosk_kdf_version"])
+    }
+
+    @Test fun validLegacySha256CredentialMigratesAfterSuccessfulVerification() {
+        val salt = ByteArray(32) { it.toByte() }
+        store.values["master_salt"] = salt.toHexString()
+        store.values["master_hash"] = legacyDigest(salt, "legacy-secret").toHexString()
+
+        assertTrue(manager.verifyMasterPassword("legacy-secret"))
+
+        assertEquals("2", store.values["master_kdf_version"])
+        assertTrue(manager.verifyMasterPassword("legacy-secret"))
+        assertFalse(manager.verifyMasterPassword("incorrect"))
+    }
+
+    @Test fun failedLegacyVerificationDoesNotRewriteCredential() {
+        val salt = ByteArray(32) { (it + 1).toByte() }
+        val oldHash = legacyDigest(salt, "correct-secret").toHexString()
+        store.values["master_salt"] = salt.toHexString()
+        store.values["master_hash"] = oldHash
+
+        assertFalse(manager.verifyMasterPassword("wrong-secret"))
+        assertNull(store.values["master_kdf_version"])
+        assertEquals(oldHash, store.values["master_hash"])
+    }
+
+    @Test fun unsupportedKdfVersionFailsClosed() {
+        manager.setMasterPassword("secret", "secret")
+        store.values["master_kdf_version"] = "999"
+        assertFalse(manager.verifyMasterPassword("secret"))
     }
 
     @Test fun invalidStoredCredentialFailsClosed() {
@@ -62,4 +96,16 @@ class PasswordManagerTest {
         store.values.remove("master_salt")
         assertFalse(manager.verifyMasterPassword("secret"))
     }
+
+    private fun legacyDigest(salt: ByteArray, secret: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").run {
+            update(salt)
+            digest(secret.toByteArray(Charsets.UTF_8))
+        }
+
+    private fun ByteArray.toHexString(): String =
+        joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private fun String.hexBytes(): ByteArray =
+        chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
