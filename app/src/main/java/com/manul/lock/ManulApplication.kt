@@ -191,7 +191,6 @@ class ManulApplication : Application() {
         loggingScope.launch {
             try {
                 PolicyEnforcementManager.releaseOwnedSystemSuspensions(this@ManulApplication)
-                PolicyEnforcementManager.releaseSystemUninstallBlocks(this@ManulApplication)
             } catch (error: SecurityException) {
                 Log.e("ManulPolicy", "Could not release system-app restrictions", error)
                 recordLog("ERROR", "שחרור הגבלות מאפליקציות מערכת נכשל: ${error.message}")
