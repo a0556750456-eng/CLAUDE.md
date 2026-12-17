@@ -274,7 +274,11 @@ private fun MultiHome(
     val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
     val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
     val approved = remember(preferences, scheduledPackages, scheduledMode) {
-        if (scheduledMode == "MULTI_KIOSK" && scheduledPackages != null) {
+        if (
+            scheduledMode == "MULTI_KIOSK" &&
+            preferences.getString(StageTenAutomation.PREF_ACTIVE_SCHEDULE_ID, null) != null &&
+            scheduledPackages != null
+        ) {
             scheduledPackages
         } else {
             preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
@@ -470,7 +474,11 @@ private fun ConsoleHome(
     val scheduledPackages = preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_HOME_PACKAGES, null)
     val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
     val pinned = remember(preferences, scheduledPackages, scheduledMode) {
-        if (scheduledMode == "CONSOLE" && scheduledPackages != null) {
+        if (
+            scheduledMode == "CONSOLE" &&
+            preferences.getString(StageTenAutomation.PREF_ACTIVE_SCHEDULE_ID, null) != null &&
+            scheduledPackages != null
+        ) {
             scheduledPackages
         } else {
             preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()

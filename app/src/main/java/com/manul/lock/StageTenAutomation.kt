@@ -141,6 +141,7 @@ internal object StageTenAutomation {
             val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
             val oldScheduleApps = preferences.getStringSet(PREF_ACTIVE_HOME_PACKAGES, emptySet()).orEmpty()
             val oldControls = preferences.getStringSet(PREF_ACTIVE_SCHEDULE_CONTROLS, emptySet()).orEmpty()
+            val oldScheduleId = preferences.getString(PREF_ACTIVE_SCHEDULE_ID, null)
             val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
             val scheduledMode = homeModeName
             val newHome = ManulHomeLauncher.scheduledHomeAfterExit(scheduledMode, exitingHome)
@@ -149,7 +150,12 @@ internal object StageTenAutomation {
                     "Could not clear the Home exit override."
                 }
             }
-            if (oldHome != newHome || oldScheduleApps != schedule.launcherPackages || oldControls != schedule.quickControls) {
+            if (
+                oldHome != newHome ||
+                oldScheduleApps != schedule.launcherPackages ||
+                oldControls != schedule.quickControls ||
+                oldScheduleId != schedule.activeRuleId?.toString()
+            ) {
                 val editor = preferences.edit()
                     .putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome)
                     .putStringSet(PREF_ACTIVE_SCHEDULE_CONTROLS, schedule.quickControls)

@@ -471,7 +471,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             onCheckedChange = { enabled ->
                                 scope.launch {
                                     try {
-                                        app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
+                                        app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled, updatedAtMillis = System.currentTimeMillis()), stored.ranges, stored.apps)
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage ?: "Could not update schedule."
