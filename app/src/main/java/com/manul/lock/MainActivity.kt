@@ -657,11 +657,28 @@ private fun ManulApp(
         try {
             when (protection.id) {
                 "wifi_lock" -> {
-                    val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                    if (enabled && !wifi.setWifiEnabled(false)) {
-                        throw IllegalStateException(strings.wifiDisableFailed)
+                    val appContext = context.applicationContext
+                    val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    val preferences = (appContext as ManulApplication).securePreferences
+                    val restoreWifiKey = "wifi_lock_restore_enabled"
+                    if (enabled) {
+                        // Remember the original state; unlocking restores Wi-Fi only if it was on before.
+                        check(preferences.edit().putBoolean(restoreWifiKey, wifi.isWifiEnabled).commit()) {
+                            "Could not remember the original Wi-Fi state."
+                        }
+                        if (wifi.isWifiEnabled && !wifi.setWifiEnabled(false)) {
+                            preferences.edit().remove(restoreWifiKey).apply()
+                            throw IllegalStateException(strings.wifiDisableFailed)
+                        }
+                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, true)
+                    } else {
+                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, false)
+                        val shouldRestoreWifi = preferences.getBoolean(restoreWifiKey, false)
+                        preferences.edit().remove(restoreWifiKey).apply()
+                        if (shouldRestoreWifi && !wifi.isWifiEnabled && !wifi.setWifiEnabled(true)) {
+                            throw IllegalStateException(strings.wifiDisableFailed)
+                        }
                     }
-                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, enabled)
                 }
                 "wifi_allowlist" -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
