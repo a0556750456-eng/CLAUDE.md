@@ -476,10 +476,6 @@ private fun ConsoleHome(
             when (filter) {
                 1 -> app.category == ApplicationInfo.CATEGORY_GAME
                 2 -> app.category != ApplicationInfo.CATEGORY_GAME
-                3 -> app.category in setOf(
-                    ApplicationInfo.CATEGORY_PRODUCTIVITY, ApplicationInfo.CATEGORY_MAPS,
-                    ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_SOCIAL, ApplicationInfo.CATEGORY_UNDEFINED,
-                )
                 else -> true
             } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
@@ -541,7 +537,7 @@ private fun ConsoleHome(
                     android.view.KeyEvent.KEYCODE_BUTTON_L1,
                     android.view.KeyEvent.KEYCODE_BUTTON_L2 -> { filter = (filter - 1).coerceAtLeast(0); true }
                     android.view.KeyEvent.KEYCODE_BUTTON_R1,
-                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(3); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(2); true }
                     android.view.KeyEvent.KEYCODE_BUTTON_X,
                     android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; filter = 0; true }
                     android.view.KeyEvent.KEYCODE_BUTTON_Y,
