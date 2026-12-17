@@ -216,14 +216,18 @@ class ManulHomeActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun currentMode(preferences: android.content.SharedPreferences): String = when {
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "SINGLE_KIOSK" -> "single"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "MULTI_KIOSK" -> "multi_home"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "CONSOLE" -> "console"
-        preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
-        preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
-        else -> "console"
-    }
+    private fun currentMode(preferences: android.content.SharedPreferences): String =
+        when (preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)) {
+            "SINGLE_KIOSK" -> "single"
+            "MULTI_KIOSK" -> "multi_home"
+            "CONSOLE" -> "console"
+            "NORMAL" -> "normal"
+            else -> when {
+                preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
+                preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
+                else -> "console"
+            }
+        }
 
     private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
         "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
