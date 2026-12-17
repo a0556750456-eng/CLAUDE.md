@@ -44,7 +44,7 @@ internal object ManulPalette {
     val danger = Color(0xFFDC2626)
 }
 
-private val ManulSecondaryContainer = ManulPalette.secondary
+private val ManulSecondaryContainer = ManulPalette.surfaceSecondary
 private val ManulSecondaryText = ManulPalette.text
 private val ManulSecondaryBorder = ManulPalette.secondaryBorder
 private val ManulDisabledText = Color(0xFFCBD5E1)
