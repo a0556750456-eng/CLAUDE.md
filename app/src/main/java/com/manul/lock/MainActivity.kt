@@ -501,7 +501,7 @@ private fun ManulApp(
         if (passwordManager.settingsLocked) requireMaster(action) else action()
     }
     fun requireKioskPin(action: () -> Unit) {
-        if (!passwordManager.hasKioskPin || kioskSessionUnlocked) {
+        if (!passwordManager.hasKioskPin || kioskSessionUnlocked || isAdminSessionUnlocked) {
             action()
         } else {
             pendingKioskAction = action
