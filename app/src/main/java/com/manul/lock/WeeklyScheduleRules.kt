@@ -27,6 +27,14 @@ internal enum class ScheduledAppPolicy {
     ALLOW_ONLY_DURING_RANGE,
 }
 
+internal enum class ScheduledQuickControl {
+    MEDIA, BRIGHTNESS, VOLUME, WIFI, BLUETOOTH, FLASHLIGHT, LOCATION, MEMORY_CLEANER,
+}
+
+internal enum class ScheduledAppDisplayMode {
+    INCLUDE, HIDE, SUSPEND,
+}
+
 internal enum class ScheduledHomeMode {
     NORMAL,
     CONSOLE,
@@ -43,6 +51,8 @@ internal data class WeeklyScheduleRule(
     val appPolicy: ScheduledAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
     val homeMode: ScheduledHomeMode? = null,
     val presetId: Long? = null,
+    val quickControls: Set<String> = emptySet(),
+    val appDisplayModes: Map<String, ScheduledAppDisplayMode> = emptyMap(),
 )
 
 internal data class WeeklyScheduleDecision(
@@ -53,6 +63,7 @@ internal data class WeeklyScheduleDecision(
     val homeScheduleId: Long?,
     val homeRangeDurationMinutes: Long?,
     val nextBoundary: Instant?,
+    val quickControls: Set<String> = emptySet(),
 )
 
 private data class ScheduleWindow(
@@ -117,5 +128,6 @@ internal fun resolveWeeklySchedules(
         homeScheduleId = homeWindow?.rule?.id,
         homeRangeDurationMinutes = homeWindow?.range?.durationMinutes,
         nextBoundary = nextBoundary,
+        quickControls = homeWindow?.rule?.quickControls.orEmpty(),
     )
 }
