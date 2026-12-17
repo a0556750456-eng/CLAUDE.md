@@ -183,42 +183,30 @@ internal object AppStateMemory {
         ) return false
 
         val admin = manulAdminComponent(context)
-        val originalHidden = originalValue(preferences, packageName, "hidden")?.toBooleanStrictOrNull()
-        (originalHidden ?: state.hidden)?.let { hidden ->
+        state.hidden?.let { hidden ->
             check(dpm.setApplicationHidden(admin, packageName, hidden)) {
                 "Android rejected restoring hidden state for $packageName."
             }
-            check(dpm.isApplicationHidden(admin, packageName) == hidden) {
-                "Android did not confirm restored hidden state for $packageName."
-            }
         }
-        val originalEnabledSetting = originalValue(preferences, packageName, "disabled")?.toIntOrNull()
-        if (originalEnabledSetting != null || state.disabled != null) {
+        state.disabled?.let { disabled ->
             context.packageManager.setApplicationEnabledSetting(
                 packageName,
-                originalEnabledSetting ?: if (state.disabled == true) {
+                if (disabled) {
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                 } else {
                     PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
                 },
                 0,
             )
-            if (originalEnabledSetting != null) {
-                check(context.packageManager.getApplicationEnabledSetting(packageName) == originalEnabledSetting) {
-                    "Android did not confirm restored enabled setting for $packageName."
-                }
-            }
         }
-        val originalUninstallBlocked = originalValue(preferences, packageName, "uninstall_blocked")?.toBooleanStrictOrNull()
-        (originalUninstallBlocked ?: state.uninstallBlocked)?.let { blocked ->
+        state.uninstallBlocked?.let { blocked ->
             dpm.setUninstallBlocked(admin, packageName, blocked)
             check(dpm.isUninstallBlocked(admin, packageName) == blocked) {
                 "Android rejected restoring uninstall protection for $packageName."
             }
         }
 
-        val originalManual = originalValue(preferences, packageName, "manual_suspended")?.toBooleanStrictOrNull()
-        (originalManual ?: state.manuallySuspended)?.let { suspended ->
+        state.manuallySuspended?.let { suspended ->
             val manual = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.MANUAL)
             PolicyEnforcementManager.setSourcePackages(
                 context,
@@ -226,20 +214,12 @@ internal object AppStateMemory {
                 if (suspended) manual + packageName else manual - packageName,
             )
         }
-        val originalRemote = originalValue(preferences, packageName, "remote_suspended")?.toBooleanStrictOrNull()
-        if (originalRemote != null) {
+        state.remoteSuspended?.let { suspended ->
             val remote = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.REMOTE)
             PolicyEnforcementManager.setSourcePackages(
                 context,
                 RestrictionSource.REMOTE,
-                if (originalRemote) remote + packageName else remote - packageName,
-            )
-        } else if (state.remoteSuspended != null) {
-            val remote = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.REMOTE)
-            PolicyEnforcementManager.setSourcePackages(
-                context,
-                RestrictionSource.REMOTE,
-                if (state.remoteSuspended) remote + packageName else remote - packageName,
+                if (suspended) remote + packageName else remote - packageName,
             )
         }
         PolicyEnforcementManager.reconcile(context, preferences)
