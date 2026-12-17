@@ -303,3 +303,6 @@ revoke all on function public.create_remote_command_batch(text, uuid, bigint, js
 revoke all on function public.create_remote_command_batch(text, uuid, jsonb) from public, anon;
 grant execute on function public.create_remote_command_batch(text, uuid, bigint, jsonb) to authenticated;
 grant execute on function public.create_remote_command_batch(text, uuid, jsonb) to authenticated;
+
+-- Trigger-only cleanup function must not be callable as a public RPC.
+revoke all on function public.prune_expired_chat_messages_on_insert() from public, anon, authenticated;
