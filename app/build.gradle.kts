@@ -1,5 +1,16 @@
 import java.util.Properties
 
+fun manulConfigValue(name: String, defaultValue: String = ""): String =
+    providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: defaultValue
+
+fun manulQuotedBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val supabaseUrl = manulConfigValue("MANUL_SUPABASE_URL", "https://gzhtftejgothblhahkqo.supabase.co")
+val supabasePublishableKey = manulConfigValue("MANUL_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq")
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -42,6 +53,8 @@ android {
         targetSdk = 35
         versionCode = 40
         versionName = "1.2.6"
+        buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
     }
 
     signingConfigs {
