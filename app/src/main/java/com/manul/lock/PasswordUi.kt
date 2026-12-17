@@ -59,6 +59,9 @@ internal class EncryptedPasswordStore(private val preferences: SharedPreferences
                 .remove("password_master_salt")
                 .remove("password_master_hash")
                 .remove("password_master_kdf_version")
+                .remove("password_kiosk_salt")
+                .remove("password_kiosk_hash")
+                .remove("password_kiosk_kdf_version")
                 .putBoolean("password_settings_locked", false)
                 .putString("password_app_center_access", AppCenterAccess.OPEN.name)
                 .putBoolean("protection_list_requires_password", false)
@@ -300,8 +303,8 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             text = {
                 Text(
                     if (target == "delete_master") {
-                        if (hebrew) "סיסמת המנהל תימחק. נעילת ההגדרות ודרישת הגישה למרכז האפליקציות יכובו. קוד הקיוסק, אם קיים, יישאר ללא שינוי."
-                        else "The master password will be deleted. Settings and App Center password locks will be turned off. Any kiosk PIN will remain unchanged."
+                        if (hebrew) "סיסמת המנהל וגם סיסמת הקיוסק יימחקו. נעילות הגישה התלויות בהן יכובו."
+                        else "The master password and kiosk PIN will both be deleted. Dependent access locks will be turned off."
                     } else {
                         if (hebrew) "קוד הקיוסק יימחק בלבד. סיסמת המנהל והגדרותיה לא ישתנו."
                         else "Only the kiosk PIN will be deleted. The master password and its settings will remain unchanged."
