@@ -11,7 +11,10 @@ class HomeModeActiveTest {
     fun inactiveByDefaultAndInNormalSchedule() {
         assertFalse(ManulHomeLauncher.homeModeActive(false, false, false, null))
         assertFalse(ManulHomeLauncher.homeModeActive(false, false, false, "NORMAL"))
-        assertFalse(ManulHomeLauncher.homeModeActive(false, false, false, "INVALID"))
+        assertFalse(ManulHomeLauncher.homeModeActive(true, false, false, "NORMAL"))
+        assertFalse(ManulHomeLauncher.homeModeActive(false, true, false, "NORMAL"))
+        assertFalse(ManulHomeLauncher.homeModeActive(false, false, true, "NORMAL"))
+        assertFalse(ManulHomeLauncher.homeModeActive(true, false, false, "INVALID"))
     }
 
     @Test
