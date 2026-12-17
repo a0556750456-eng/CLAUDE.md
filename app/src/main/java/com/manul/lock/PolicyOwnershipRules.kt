@@ -58,3 +58,26 @@ internal fun resolveSettingRestrictionOwnership(
     clear = owned - desired,
     keep = owned intersect desired,
 )
+
+
+internal data class ScheduledHiddenOwnershipPlan(
+    val hide: Set<String>,
+    val unhide: Set<String>,
+    val keep: Set<String>,
+)
+
+internal fun resolveScheduledHiddenOwnership(
+    desired: Set<String>,
+    owned: Set<String>,
+    alreadyHidden: Set<String>,
+    permanentlyHidden: Set<String>,
+): ScheduledHiddenOwnershipPlan {
+    val protected = permanentlyHidden intersect owned
+    return ScheduledHiddenOwnershipPlan(
+        // Never claim apps already hidden by Android, another administrator, or a permanent Manul setting.
+        hide = desired - alreadyHidden - permanentlyHidden,
+        // Only release hidden state that the scheduler itself owns.
+        unhide = (owned - desired - protected).filterTo(mutableSetOf()) { it in alreadyHidden },
+        keep = (owned intersect desired) - permanentlyHidden,
+    )
+}
