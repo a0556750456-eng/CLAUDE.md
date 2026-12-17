@@ -11,7 +11,7 @@ class PasswordManagerTest {
         override fun putStrings(values: Map<String, String>) { this.values.putAll(values) }
         override fun putBoolean(key: String, value: Boolean) { values[key] = value.toString() }
         override fun removeMasterCredential() {
-            listOf("master_salt", "master_hash", "master_kdf_version").forEach(values::remove)
+            listOf("master_salt", "master_hash", "master_kdf_version", "kiosk_salt", "kiosk_hash", "kiosk_kdf_version").forEach(values::remove)
             values["settings_locked"] = "false"
             values["app_center_access"] = AppCenterAccess.OPEN.name
             values["protection_list_requires_password"] = "false"
@@ -80,7 +80,7 @@ class PasswordManagerTest {
         assertFalse(manager.verifyMasterPassword("wrong"))
     }
 
-    @Test fun deletingMasterPasswordReleasesMasterLocksButKeepsKioskPin() {
+    @Test fun deletingMasterPasswordAlsoDeletesKioskPinAndReleasesLocks() {
         manager.setMasterPassword("master", "master")
         manager.setKioskPin("1234", "1234")
         manager.setSettingsLocked(true)
@@ -89,10 +89,10 @@ class PasswordManagerTest {
         manager.removeMasterPassword()
 
         assertFalse(manager.hasMasterPassword)
-        assertTrue(manager.hasKioskPin)
+        assertFalse(manager.hasKioskPin)
         assertFalse(manager.settingsLocked)
         assertEquals(AppCenterAccess.OPEN, manager.appCenterAccess)
-        assertTrue(manager.verifyKioskPin("1234"))
+        assertFalse(manager.verifyKioskPin("1234"))
         assertFalse(manager.verifyMasterPassword("master"))
     }
 
