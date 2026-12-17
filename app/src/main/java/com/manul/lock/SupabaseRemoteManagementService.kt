@@ -185,6 +185,9 @@ class SupabaseRemoteManagementService : Service() {
                     })
                     .put("parental_controls", JSONObject()
                         .put("whatsapp_filter", preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
+                        .put("settings_service_enabled", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                        .put("whatsapp_service_enabled", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                        .put("media_service_enabled", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
                         .put("media_packages", JSONArray().apply {
                             preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet())
                                 .orEmpty().sorted().forEach(::put)
