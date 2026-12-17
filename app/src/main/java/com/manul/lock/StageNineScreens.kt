@@ -178,6 +178,17 @@ internal fun StageNineScreen(
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var launcherAppCategories by remember {
+        mutableStateOf(
+            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
+                .mapNotNull { entry ->
+                    val separator = entry.indexOf('|')
+                    if (separator <= 0) null else entry.substring(separator + 1) to
+                        entry.substring(0, separator).let { if (it == "media") "tools" else it }
+                }.toMap()
+        )
+    }
+    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
     var tileQuery by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     val apps = remember(context) { launcherApps(context) }
@@ -856,7 +867,52 @@ internal fun StageNineScreen(
                                 "Only apps selected here appear on the Console Home screen.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (hebrew) "גודל אריחי האפליקציות" else "Large app tiles", Modifier.weight(1f))
+                            Switch(
+                                checked = largeLauncherTiles,
+                                onCheckedChange = {
+                                    largeLauncherTiles = it
+                                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
+                                },
+                            )
+                        }
+                        Text(
+                            if (hebrew) "שיוך לקטגוריה: הכול, משחקים או כלים. ההגדרות נשמרות בנפרד מבחירת האפליקציות המאושרות." else
+                                "Assign each app to All, Games or Tools. This is saved separately from approved-app selection.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         apps.forEach { app ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(app.label, Modifier.weight(1f))
+                                val currentCategory = launcherAppCategories[app.packageName] ?: "all"
+                                listOf(
+                                    "all" to if (hebrew) "הכול" else "All",
+                                    "games" to if (hebrew) "משחקים" else "Games",
+                                    "tools" to if (hebrew) "כלים" else "Tools",
+                                ).forEach { (value, label) ->
+                                    TextButton(onClick = {
+                                        val updated = launcherAppCategories.toMutableMap()
+                                        if (value == "all") updated.remove(app.packageName)
+                                        else updated[app.packageName] = value
+                                        launcherAppCategories = updated
+                                        preferences.edit().putStringSet(
+                                            "stage9_launcher_app_categories",
+                                            updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet(),
+                                        ).apply()
+                                    }) {
+                                        Text(if (currentCategory == value) "• $label" else label)
+                                    }
+                                }
+                            }
+                            }
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     val updated = if (app.packageName in pinnedApps) {
@@ -879,6 +935,7 @@ internal fun StageNineScreen(
                                         preferences.edit().putStringSet(PINNED_APPS, updated).apply()
                                     },
                                 )
+                            }
                             }
                         }
                     }
