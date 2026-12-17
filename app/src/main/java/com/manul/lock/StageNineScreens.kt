@@ -1891,6 +1891,14 @@ private fun KioskSettingsPanel(
     }
     var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
+    val openSettingsWithPassword = rememberMasterPasswordAction(preferences, strings.hebrew) { onOpenSettings() }
+    val openSettingsAction = {
+        if (preferences.getBoolean("stage9_launcher_settings_password", false)) {
+            openSettingsWithPassword()
+        } else {
+            onOpenSettings()
+        }
+    }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -1905,6 +1913,16 @@ private fun KioskSettingsPanel(
         }
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         ExitKioskButton(context, preferences, hebrew)
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            "stage9_launcher_settings_password",
+            if (hebrew) "הגן על הגדרות הלאונצ'ר בסיסמה" else "Protect launcher settings with password",
+            if (hebrew) "כאשר פעיל, פתיחת הגדרות הלאונצ'ר דורשת סיסמת מנהל." else "When enabled, opening launcher settings requires the master password.",
+            default = false,
+            onChanged = onFeatureChanged,
+        )
         KioskToggle(
             preferences,
             checkboxMode,
@@ -2233,7 +2251,7 @@ private fun KioskToggle(
 
 @Composable
 private fun ExitKioskButton(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
-    val exit = {
+    val exit = rememberMasterPasswordAction(preferences, hebrew) {
         try {
             ManulHomeLauncher.exitAll(context, preferences)
         } catch (failure: SecurityException) {
@@ -2294,15 +2312,11 @@ internal fun ControlShade(
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 ExitKioskButton(context, preferences, strings.hebrew)
                 Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
+                    onClick = openSettingsAction,
+                    modifier = Modifier.fillMaxWidth().controllerActivation(openSettingsAction).stageNineFocusRing().focusable(),
                 ) {
-                    Text(strings.manulSettings)
+                    Text(if (strings.hebrew) "הגדרות לאונצ'ר ועיצוב" else "Launcher and appearance settings")
                 }
-                OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
                 if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
