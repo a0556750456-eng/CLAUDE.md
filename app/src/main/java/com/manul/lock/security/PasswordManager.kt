@@ -2,6 +2,8 @@ package com.manul.lock.security
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 interface PasswordStore {
     fun getString(key: String): String?
@@ -15,6 +17,12 @@ enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
 
 class PasswordManager(private val store: PasswordStore) {
     private val random = SecureRandom()
+
+    private companion object {
+        const val KDF_VERSION = "2"
+        const val PBKDF2_ITERATIONS = 120_000
+        const val HASH_BYTES = 32
+    }
 
     val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
     val hasKioskPin: Boolean get() = store.getString("kiosk_salt") != null && store.getString("kiosk_hash") != null
@@ -65,16 +73,40 @@ class PasswordManager(private val store: PasswordStore) {
 
     private fun save(prefix: String, secret: String) {
         val salt = ByteArray(32).also(random::nextBytes)
-        store.putStrings(mapOf("${prefix}_salt" to salt.toHex(), "${prefix}_hash" to digest(salt, secret).toHex()))
+        store.putStrings(
+            mapOf(
+                "${prefix}_salt" to salt.toHex(),
+                "${prefix}_hash" to deriveKey(salt, secret).toHex(),
+                "${prefix}_kdf_version" to KDF_VERSION,
+            ),
+        )
     }
 
     private fun verify(prefix: String, secret: String): Boolean {
         val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
         val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
-        return salt.size == 32 && expected.size == 32 && MessageDigest.isEqual(expected, digest(salt, secret))
+        if (salt.size != 32 || expected.size != HASH_BYTES) return false
+        val version = store.getString("${prefix}_kdf_version")
+        val verified = when (version) {
+            KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
+            null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
+            else -> false
+        }
+        // Migrate a valid legacy SHA-256 credential immediately after successful verification.
+        if (verified && version == null) save(prefix, secret)
+        return verified
     }
 
-    private fun digest(salt: ByteArray, secret: String): ByteArray =
+    private fun deriveKey(salt: ByteArray, secret: String): ByteArray {
+        val spec = PBEKeySpec(secret.toCharArray(), salt, PBKDF2_ITERATIONS, HASH_BYTES * 8)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun legacyDigest(salt: ByteArray, secret: String): ByteArray =
         MessageDigest.getInstance("SHA-256").run {
             update(salt)
             digest(secret.toByteArray(Charsets.UTF_8))
