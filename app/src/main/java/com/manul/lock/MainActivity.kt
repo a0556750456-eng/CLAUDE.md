@@ -851,13 +851,20 @@ private fun ManulApp(
                     preferences.edit().putBoolean("keyguard", enabled).apply()
                 }
                 "lockscreen_notifications" -> {
-                    val flags = if (enabled) {
-                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS
-                    } else {
-                        0
+                    val currentFlags = devicePolicyManager.getKeyguardDisabledFeatures(adminComponent)
+                    val targetFlags = resolveKeyguardDisabledFeatures(
+                        currentFlags = currentFlags,
+                        secureNotificationsFlag = DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                        blocked = enabled,
+                    )
+                    devicePolicyManager.setKeyguardDisabledFeatures(adminComponent, targetFlags)
+                    check(devicePolicyManager.getKeyguardDisabledFeatures(adminComponent) == targetFlags) {
+                        if (hebrew) "Android לא אישר את שינוי התראות מסך הנעילה." else
+                            "Android did not apply the lockscreen notification policy."
                     }
-                    devicePolicyManager.setKeyguardDisabledFeatures(adminComponent, flags)
-                    preferences.edit().putBoolean("lockscreen_notifications", enabled).apply()
+                    check(preferences.edit().putBoolean("lockscreen_notifications", enabled).commit()) {
+                        "Could not save lockscreen notification policy state."
+                    }
                 }
                 "backup_service" -> {
                     devicePolicyManager.setBackupServiceEnabled(adminComponent, !enabled)
