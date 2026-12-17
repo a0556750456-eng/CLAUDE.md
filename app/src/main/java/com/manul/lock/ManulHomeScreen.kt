@@ -138,6 +138,24 @@ internal fun ManulHomeScreen(
                         }
                     }
                 }
+            }
+            .pointerInput(shadeOpen) {
+                var downwardDistance = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { downwardDistance = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (!shadeOpen && dragAmount > 0f) {
+                            downwardDistance += dragAmount
+                            if (downwardDistance >= 56.dp.toPx()) {
+                                shadeOpen = true
+                                downwardDistance = 0f
+                            }
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = { downwardDistance = 0f },
+                    onDragCancel = { downwardDistance = 0f },
+                )
             },
     ) {
         HomeWallpaper(preferences)
