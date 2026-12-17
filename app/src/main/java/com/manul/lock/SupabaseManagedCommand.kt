@@ -9,19 +9,45 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal fun remoteProtectionRestriction(key: String): String? = when (key) {
-    "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
-    "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
-    "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
-    "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
-    "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
-    "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
-    else -> null
-}
+internal fun remoteProtectionRestriction(key: String): String? = supabaseRemoteProtectionRestrictions[key]
 
 private val supabaseRemoteRestrictions = mapOf(
     "wifi" to UserManager.DISALLOW_CONFIG_WIFI,
     "bluetooth" to UserManager.DISALLOW_CONFIG_BLUETOOTH,
+)
+
+private val supabaseRemoteProtectionRestrictions = mapOf(
+    "safe_boot" to UserManager.DISALLOW_SAFE_BOOT,
+    "usb_file_transfer" to UserManager.DISALLOW_USB_FILE_TRANSFER,
+    "physical_media" to UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+    "unknown_sources" to UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+    "uninstall_apps" to UserManager.DISALLOW_UNINSTALL_APPS,
+    "mobile_networks" to UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+    "debugging" to UserManager.DISALLOW_DEBUGGING_FEATURES,
+    "config_location" to UserManager.DISALLOW_CONFIG_LOCATION,
+    "bluetooth" to UserManager.DISALLOW_BLUETOOTH,
+    "microphone" to UserManager.DISALLOW_UNMUTE_MICROPHONE,
+    "bluetooth_sharing" to UserManager.DISALLOW_BLUETOOTH_SHARING,
+    "tethering" to UserManager.DISALLOW_CONFIG_TETHERING,
+    "cell_broadcasts" to UserManager.DISALLOW_CONFIG_CELL_BROADCASTS,
+    "printing" to UserManager.DISALLOW_PRINTING,
+    "autofill" to UserManager.DISALLOW_AUTOFILL,
+    "wallpaper" to UserManager.DISALLOW_SET_WALLPAPER,
+    "user_icon" to UserManager.DISALLOW_SET_USER_ICON,
+    "volume" to UserManager.DISALLOW_ADJUST_VOLUME,
+    "add_user" to UserManager.DISALLOW_ADD_USER,
+    "remove_user" to UserManager.DISALLOW_REMOVE_USER,
+    "modify_accounts" to UserManager.DISALLOW_MODIFY_ACCOUNTS,
+    "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
+    "sms" to UserManager.DISALLOW_SMS,
+    "airplane" to "no_airplane_mode",
+    "assist" to "no_assist",
+    "vpn" to "no_config_vpn",
+    "private_dns" to "no_config_private_dns",
+    "password_change" to "no_password_change",
+    "remove_work_profile" to "no_remove_managed_profile",
+    "lockscreen_notifications" to "no_lock_screen_notifications",
+    "system_errors" to "no_system_error_dialogs",
 )
 
 internal suspend fun applyManagedCommand(
