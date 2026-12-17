@@ -82,7 +82,6 @@ internal fun SupabaseRemoteManagementScreen(
     }
     LaunchedEffect(Unit) {
         // Retire the previous ntfy link so it cannot restart on the next device boot.
-        context.stopService(Intent(context, RemoteManagementService::class.java))
         preferences.edit()
             .remove("remote_management_role")
             .remove("remote_management_server")
