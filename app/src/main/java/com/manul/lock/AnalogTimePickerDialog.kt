@@ -50,6 +50,7 @@ internal fun AnalogTimePickerDialog(
     }
     var hour by remember(initialTime) { mutableStateOf(parsed.first.coerceIn(0, 23)) }
     var minute by remember(initialTime) { mutableStateOf(parsed.second.coerceIn(0, 59)) }
+    var minuteSelected by remember(initialTime) { mutableStateOf(false) }
     var step by remember(initialTime) { mutableStateOf(AnalogTimeStep.HOUR) }
 
     AlertDialog(
@@ -79,6 +80,7 @@ internal fun AnalogTimePickerDialog(
                                     step = AnalogTimeStep.MINUTE
                                 } else {
                                     minute = selectedMinute(position, size.width.toFloat(), size.height.toFloat())
+                                    minuteSelected = true
                                 }
                             }
                         }
@@ -91,6 +93,7 @@ internal fun AnalogTimePickerDialog(
                                     hour = selectedHour(change.position, size.width.toFloat(), size.height.toFloat())
                                 } else {
                                     minute = selectedMinute(change.position, size.width.toFloat(), size.height.toFloat())
+                                    minuteSelected = true
                                 }
                             }
                         },
@@ -161,10 +164,16 @@ internal fun AnalogTimePickerDialog(
         confirmButton = {
             if (step == AnalogTimeStep.MINUTE) {
                 Row {
-                    TextButton(onClick = { step = AnalogTimeStep.HOUR }) {
+                    TextButton(onClick = {
+                        minuteSelected = false
+                        step = AnalogTimeStep.HOUR
+                    }) {
                         Text(if (hebrew) "חזרה לשעה" else "Back to hour")
                     }
-                    TextButton(onClick = { onConfirm("%02d:%02d".format(hour, minute)) }) {
+                    TextButton(
+                        enabled = minuteSelected,
+                        onClick = { onConfirm("%02d:%02d".format(hour, minute)) },
+                    ) {
                         Text(if (hebrew) "אישור" else "Confirm")
                     }
                 }
