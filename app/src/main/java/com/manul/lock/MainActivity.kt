@@ -1199,7 +1199,7 @@ private fun ManulApp(
             screen == "manul_browser" -> screen = "category"
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "device_health" -> screen = "preferences"
+            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
@@ -1250,7 +1250,7 @@ private fun ManulApp(
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
-                            screen == "device_health" -> screen = "preferences"
+                            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
                             screen == "favorites" || screen == "parental_controls" -> screen = "home"
                             screen == "provisioner" -> screen = "initial_setup"
                             screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
@@ -1374,6 +1374,7 @@ private fun ManulApp(
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
                     onDeviceHealth = { screen = "device_health" },
+                    onInstallationManagement = { openSettings { screen = "installation_management" } },
                     onControlsOnRight = {
                         controlsOnRight = it
                         preferences.edit().putBoolean("controls_on_right", it).apply()
@@ -1396,6 +1397,19 @@ private fun ManulApp(
                         applySelfProtection()
                     },
                     onBack = { screen = "home" },
+                )
+
+                "installation_management" -> InstallationManagementScreen(
+                    hebrew = hebrew,
+                    selfProtectionEnabled = protectionConsent,
+                    protectionError = protectionError,
+                    onSelfProtectionChange = { enabled ->
+                        protectionConsent = enabled
+                        preferences.edit().putBoolean("self_protection_consent", enabled).apply()
+                        applySelfProtection()
+                    },
+                    onOpenWizard = { screen = "wizard" },
+                    onBack = { screen = "preferences" },
                 )
 
                 "device_health" -> DeviceHealthScreen(
@@ -2630,6 +2644,7 @@ private fun PreferencesScreen(
     protectionConsent: Boolean,
     protectionError: String?,
     onDeviceHealth: () -> Unit,
+    onInstallationManagement: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
@@ -2660,6 +2675,20 @@ private fun PreferencesScreen(
     }
     PageShell(strings.preferences, strings.back, onBack) {
         PasswordSettings(passwordManager, hebrew)
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
+            border = CardDefaults.outlinedCardBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (hebrew) "ניהול התקנה, הרשאות והגנת מנעול" else "Installation, permissions & Manul protection", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (hebrew) "הגנה עצמית, סטטוס הרשאות מערכת, Device Owner והסרת מנעול" else "Self-protection, system permissions, Device Owner and removal",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
