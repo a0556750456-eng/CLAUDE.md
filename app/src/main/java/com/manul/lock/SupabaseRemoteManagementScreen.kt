@@ -120,7 +120,7 @@ internal fun SupabaseRemoteManagementScreen(
         )
     }
     var mirrorRevision by remember { mutableStateOf(0) }
-    val previewState = remember(mirrorRevision, selectedState) { mirrorSession.previewSnapshot() }
+    val previewState = remember(mirrorRevision, selectedDeviceId, selectedState) { mirrorSession.previewSnapshot() }
     var selectedApps by remember { mutableStateOf(JSONArray()) }
     var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
@@ -295,8 +295,8 @@ internal fun SupabaseRemoteManagementScreen(
                     "Supabase accepted the batch but did not return every command ID for acknowledgement tracking."
                 }
                 mirrorSession.discard()
+                mirrorRevision += 1
                 pendingChanges = JSONObject()
-                pendingValues = JSONObject()
                 pendingBatchId = java.util.UUID.randomUUID().toString()
                 awaitingAcknowledgementIds = acceptedIds
                 commandHistory = repository.recentCommands(selectedDeviceId)
@@ -721,7 +721,6 @@ internal fun SupabaseRemoteManagementScreen(
                         Button(onClick = {
                             selectedDeviceId = id
                             pendingChanges = JSONObject()
-                            pendingValues = JSONObject()
                             awaitingAcknowledgementIds = emptySet()
                             scope.launch {
                                 try {
