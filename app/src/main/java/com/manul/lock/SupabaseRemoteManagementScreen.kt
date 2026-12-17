@@ -112,6 +112,13 @@ internal fun SupabaseRemoteManagementScreen(
     var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
+    val mirrorSession = remember(selectedDeviceId) {
+        RemoteSettingsMirrorSession(
+            deviceId = selectedDeviceId,
+            baseStateVersion = selectedState.optLong("state_version", 0L),
+            snapshot = selectedState,
+        )
+    }
     var selectedApps by remember { mutableStateOf(JSONArray()) }
     var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
@@ -152,6 +159,7 @@ internal fun SupabaseRemoteManagementScreen(
                     if (expectedIds.all { statusById[it] == "ACK" }) {
                         val rows = repository.state(selectedDeviceId)
                         selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                        mirrorSession.acknowledge(selectedState)
                         selectedApps = repository.installedApps(selectedDeviceId)
                         commandHistory = repository.recentCommands(selectedDeviceId)
                         status = if (hebrew) {
@@ -193,6 +201,9 @@ internal fun SupabaseRemoteManagementScreen(
             repository.markMessagesRead(selectedDeviceId)
             val stateRows = repository.state(selectedDeviceId)
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+            if (pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
+                mirrorSession.acknowledge(selectedState)
+            }
             selectedApps = repository.installedApps(selectedDeviceId)
             unlockRequests = repository.unlockRequests(selectedDeviceId)
             commandHistory = repository.recentCommands(selectedDeviceId)
@@ -201,6 +212,21 @@ internal fun SupabaseRemoteManagementScreen(
 
     fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
         if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
+        val previewPath = when {
+            key.startsWith("protection:") -> "settings.protections.${key.removePrefix("protection:")}"
+            key.startsWith("guard:") -> "settings.guard_rules.${key.removePrefix("guard:")}"
+            key.startsWith("preference:") -> "settings.appearance.${key.removePrefix("preference:")}"
+            key == "remote:bluetooth" -> "settings.remote.bluetooth_blocked"
+            else -> null
+        }
+        mirrorSession.stage(
+            settingId = key,
+            commandType = commandType,
+            payload = payload,
+            capability = RemoteSettingsMirrorSession.Capability(supported = true),
+            previewPath = previewPath,
+            previewValue = previewValue,
+        )
         val changes = JSONObject(pendingChanges.toString())
         changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
         pendingChanges = changes
@@ -239,6 +265,7 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun discardChanges() {
+        mirrorSession.discard()
         pendingChanges = JSONObject()
         pendingBatchId = java.util.UUID.randomUUID().toString()
         pendingValues = JSONObject()
@@ -250,18 +277,10 @@ internal fun SupabaseRemoteManagementScreen(
         scope.launch {
             busy = true
             try {
-                val batch = JSONArray()
-                val keys = pendingChanges.keys().asSequence().toList()
-                for (key in keys) {
-                    val item = pendingChanges.optJSONObject(key) ?: continue
-                    batch.put(
-                        JSONObject()
-                            .put("key", key)
-                            .put("type", item.optString("type"))
-                            .put("payload", item.optJSONObject("payload") ?: JSONObject()),
-                    )
+                val batch = mirrorSession.buildCommandBatch()
+                check(batch.length() == pendingChanges.length() && batch.length() > 0) {
+                    "The remote settings draft is empty or out of sync. Review the pending changes before saving."
                 }
-                check(batch.length() > 0) { "There are no valid changes to save." }
                 // The server validates and inserts the whole draft in one transaction.
                 // Reuse the batch ID if the request must be retried after a network timeout.
                 val acceptedCommands = repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
@@ -278,6 +297,7 @@ internal fun SupabaseRemoteManagementScreen(
                 check(acceptedIds.size == batch.length()) {
                     "Supabase accepted the batch but did not return every command ID for acknowledgement tracking."
                 }
+                mirrorSession.discard()
                 pendingChanges = JSONObject()
                 pendingValues = JSONObject()
                 pendingBatchId = java.util.UUID.randomUUID().toString()
