@@ -90,15 +90,21 @@ begin
   if auth.uid() is null then
     raise exception 'Authentication required';
   end if;
-  if not public.is_device_owner(_device_id) then
-    raise exception 'Only device owner can expire commands';
+  if not (
+    public.is_device_owner(_device_id)
+    or public.is_approved_admin(_device_id)
+  ) then
+    raise exception 'Device participant required to expire commands';
   end if;
 
   update public.remote_commands
   set status = 'EXPIRED', completed_at = now(), processing_at = null
   where device_id = _device_id
-    and status = 'PENDING'
-    and expires_at <= now();
+    and expires_at <= now()
+    and (
+      status = 'PENDING'
+      or (status = 'PROCESSING' and processing_at <= now() - interval '10 minutes')
+    );
 end;
 $$;
 
