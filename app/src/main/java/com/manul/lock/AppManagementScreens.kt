@@ -741,6 +741,9 @@ fun AppCatalogScreen(
                                             ?: error("לא נשמר מצב ההפעלה המקורי; לא שיניתי את האפליקציה.")).toInt()
                                     }
                                     context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
+                                    check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
+                                        strings.actionFailed
+                                    }
                                     AppStateMemory.setDisabled(
                                         statePreferences,
                                         app.packageName,
