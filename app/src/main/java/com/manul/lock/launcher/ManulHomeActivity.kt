@@ -142,6 +142,31 @@ class ManulHomeActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyProfileWindowSettings()
+    }
+
+    private fun applyProfileWindowSettings() {
+        val preferences = (application as ManulApplication).securePreferences
+        val immersive = preferences.getBoolean("stage9_immersive_mode", false)
+        val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (immersive) {
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        val keepScreenOn = activeMode == "single" &&
+            preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false)
+        if (keepScreenOn) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     override fun onDestroy() {
         if (stopReceiverRegistered) unregisterReceiver(stopLockTaskReceiver)
         super.onDestroy()
