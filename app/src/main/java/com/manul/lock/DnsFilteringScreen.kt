@@ -59,6 +59,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,7 +129,9 @@ internal fun DnsFilteringScreen(
             }
             domainCounts = counts.first
             totalActiveUniqueDomains = counts.second
-        } catch (error: Exception) {
+        } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
             status = error.localizedMessage ?: if (hebrew) "חישוב רשימות DNS נכשל." else "Could not calculate DNS list counts."
             app.recordLog("ERROR", "חישוב רשימות DNS נכשל: ${error.message}")
         } finally {
@@ -153,7 +156,9 @@ internal fun DnsFilteringScreen(
                         .sortedBy { it.label.lowercase() }
                 }
                 appsLoaded = true
-            } catch (error: Exception) {
+            } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
                 status = error.localizedMessage ?: if (hebrew) "טעינת רשימת האפליקציות נכשלה." else "Could not load the app list."
                 app.recordLog("ERROR", "טעינת אפליקציות למסך DNS נכשלה: ${error.message}")
                 appsLoaded = true
@@ -488,6 +493,8 @@ internal fun DnsFilteringScreen(
                                 try {
                                     withContext(Dispatchers.IO) { app.database.dnsTrafficLogDao().clear() }
                                     status = if (hebrew) "יעדים אחרונים נמחקו." else "Recent destinations cleared."
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
                                 } catch (error: Exception) {
                                     status = error.localizedMessage ?: if (hebrew) "מחיקת היעדים נכשלה." else "Could not clear recent destinations."
                                     app.recordLog("ERROR", "מחיקת היסטוריית DNS נכשלה: ${error.message}")
@@ -519,7 +526,9 @@ internal fun DnsFilteringScreen(
                                         withContext(Dispatchers.IO) {
                                             app.database.dnsTrafficLogDao().deleteById(entry.id)
                                         }
-                                    } catch (error: Exception) {
+                                    } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
                                         status = error.localizedMessage ?: if (hebrew) "מחיקת היעד נכשלה." else "Could not delete the destination."
                                         app.recordLog("ERROR", "מחיקת יעד מהיסטוריית DNS נכשלה: ${error.message}")
                                     }
