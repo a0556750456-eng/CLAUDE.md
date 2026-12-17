@@ -177,7 +177,7 @@ internal fun SupabaseRemoteManagementScreen(
                         break
                     }
                     val failed = expectedIds.firstOrNull {
-                        statusById[it] in setOf("REJECTED", "FAILED", "EXPIRED")
+                        statusById[it] in setOf("REJECTED", "CANCELLED", "FAILED", "EXPIRED")
                     }
                     if (failed != null) {
                         commandHistory = repository.recentCommands(selectedDeviceId)
@@ -351,7 +351,7 @@ internal fun SupabaseRemoteManagementScreen(
                             completed = true
                             break
                         }
-                        if (commandStatus in setOf("REJECTED", "FAILED", "EXPIRED")) {
+                        if (commandStatus in setOf("REJECTED", "CANCELLED", "FAILED", "EXPIRED")) {
                             status = if (hebrew) "המכשיר דחה את בקשת הרענון." else "The device rejected the refresh request."
                             completed = true
                             break
@@ -580,7 +580,8 @@ internal fun SupabaseRemoteManagementScreen(
                                 try {
                                     repository.removeApprovedAdmin(deviceId, admin.optString("admin_uid"))
                                     approvedAdmins = repository.approvedAdmins(deviceId)
-                                    status = if (hebrew) "הרשאת המנהל בוטלה." else "Administrator access revoked."
+                                    commandHistory = repository.recentCommands(deviceId)
+                                    status = if (hebrew) "הרשאת המנהל בוטלה, והשינויים הממתינים שלו בוטלו." else "Administrator access revoked; their queued changes were cancelled."
                                 } catch (error: Exception) { reportError(error) }
                             }
                         }) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
@@ -824,6 +825,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     "PROCESSING" -> if (hebrew) "המכשיר מבצע" else "Device is applying"
                                     "FAILED" -> if (hebrew) "נכשל" else "Failed"
                                     "REJECTED" -> if (hebrew) "נדחה" else "Rejected"
+                                    "CANCELLED" -> if (hebrew) "בוטל — הרשאת המנהל בוטלה" else "Cancelled — administrator access revoked"
                                     "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
                                     else -> commandStatus
                                 }
