@@ -4,6 +4,7 @@ package com.manul.lock
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -217,6 +218,8 @@ internal fun StageNineScreen(
     var customWallpaperUri by remember {
         mutableStateOf(preferences.getString("stage9_custom_wallpaper_uri", null))
     }
+    val strings = StageNineStrings(hebrew)
+
     fun navigateBack() {
         when {
             openControlShade -> openControlShade = false
@@ -240,7 +243,6 @@ internal fun StageNineScreen(
     var startButtonHeld by remember { mutableStateOf(false) }
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
-    val strings = StageNineStrings(hebrew)
     if (homeLauncher && initialPage == "single") {
         LaunchedEffect(initialPage, selectedPackage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
