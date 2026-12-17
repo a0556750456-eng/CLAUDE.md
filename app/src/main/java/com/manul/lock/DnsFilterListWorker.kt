@@ -29,7 +29,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
         LIST_SOURCES.forEach { (categoryId, source) ->
             try {
-                refreshedDomains[categoryId] = fetchWithFallback(source.primary, source.fallback)
+                val domains = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId }?.domains.orEmpty() +
+                    fetchWithFallback(source.primary, source.fallback)
+                DnsBlocklistStore.save(applicationContext, categoryId, domains)
+                refreshedDomains[categoryId] = domains
             } catch (error: IOException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)

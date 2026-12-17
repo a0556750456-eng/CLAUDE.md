@@ -331,7 +331,13 @@ internal fun DnsFilteringScreen(
 
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
-                    val categoryDomainCount = DnsFilterPolicy.domainsForCategory(preferences, category).size
+                    val categoryDomainCount = remember(preferencesRevision, category.id) {
+                        DnsBlocklistStore.count(
+                            context,
+                            category.id,
+                            DnsFilterPolicy.domainsForCategory(preferences, category),
+                        )
+                    }
                     val blockedCount = if (masterEnabled && categoryEnabled) categoryDomainCount else 0
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         DnsSwitchRow(
