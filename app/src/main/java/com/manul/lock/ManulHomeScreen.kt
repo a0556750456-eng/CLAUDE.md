@@ -2,7 +2,6 @@ package com.manul.lock
 
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -467,20 +466,26 @@ private fun ConsoleHome(
         selectedPackage = packageName
         preferences.edit().putString("stage9_console_selected_package", packageName).apply()
     }
-    val pinned = remember(preferences) { preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty() }
+    val categoryAssignments = remember(preferences) {
+        preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
+            .mapNotNull { entry ->
+                val separator = entry.indexOf('|')
+                if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator)
+            }.toMap()
+    }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
-        app.packageName in pinned &&
-            when (filter) {
-                1 -> app.category == ApplicationInfo.CATEGORY_GAME
-                2 -> app.category != ApplicationInfo.CATEGORY_GAME
-                else -> true
-            } &&
+        val assigned = categoryAssignments[app.packageName] ?: "all"
+        when (filter) {
+            1 -> assigned == "games"
+            2 -> assigned == "media"
+            else -> true
+        } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    val pinnedApps = allApps.filter { it.packageName in pinned }
+    val pinnedApps = allApps
     LaunchedEffect(pinnedApps, selectedPackage) {
         if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
             val fallbackPackage = pinnedApps.firstOrNull()?.packageName
