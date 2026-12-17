@@ -316,6 +316,15 @@ internal fun DnsFilteringScreen(
                         },
                     )
                 }
+                Text(
+                    if (hebrew) {
+                        "עדכון אוטומטי מתוזמן בכל לילה בסביבות 03:00, כשיש חיבור לאינטרנט."
+                    } else {
+                        "Automatic refresh is scheduled nightly around 03:00 when internet is available."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (refreshState == "success") {
                     Text(if (hebrew) "הרענון הושלם בהצלחה." else "Refresh completed successfully.")
                 } else if (refreshState == "partial" || refreshState == "failed") {
