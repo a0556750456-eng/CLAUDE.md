@@ -278,24 +278,6 @@ internal fun DnsFilteringScreen(
             }
 
             if (activeTab == 0) {
-                val activeDomains = remember(preferencesRevision, masterEnabled, categoryStates) {
-                    if (masterEnabled) {
-                        DnsFilterPolicy.categories
-                            .filter { preferences.getBoolean(it.preferenceKey, false) }
-                            .flatMapTo(mutableSetOf<String>()) { DnsFilterPolicy.domainsForCategory(preferences, it) } +
-                            preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty() +
-                            preferences.all.entries
-                                .filter { it.key.startsWith("dns_filter_app_domains_") }
-                                .flatMap { (it.value as? Set<*>)?.filterIsInstance<String>().orEmpty() }
-                    } else {
-                        emptySet()
-                    }
-                }
-                val domainCount = activeDomains.size
-                Text(
-                    if (hebrew) "תחומים פעילים: $domainCount" else "Active domains: $domainCount",
-                    style = MaterialTheme.typography.titleMedium,
-                )
                 val updatedAt = remember(preferencesRevision) {
                     preferences.getLong(DnsFilterPolicy.PREF_LIST_UPDATED, 0)
                 }
