@@ -138,6 +138,7 @@ internal object StageTenAutomation {
             RestrictionSource.SCHEDULE,
             schedule.blockedPackages,
         )
+        PolicyEnforcementManager.setScheduledHiddenPackages(app, schedule.hiddenPackages)
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
         PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, shabbatPackages)
