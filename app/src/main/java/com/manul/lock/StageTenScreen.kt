@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.AlertDialog
@@ -133,6 +134,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var picker by remember { mutableStateOf<String?>(null) }
+    var timePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
     var presetName by remember { mutableStateOf("") }
     var presetPackages by remember { mutableStateOf("") }
     var presetPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
@@ -234,20 +236,24 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 }
                 ranges.forEachIndexed { index, range ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedTextField(
-                            range.first,
-                            { value -> ranges = ranges.toMutableList().also { it[index] = value to range.second } },
-                            label = { Text(if (hebrew) "התחלה" else "Start") },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                        )
-                        OutlinedTextField(
-                            range.second,
-                            { value -> ranges = ranges.toMutableList().also { it[index] = range.first to value } },
-                            label = { Text(if (hebrew) "סיום" else "End") },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                        )
+                        Column(
+                            Modifier.weight(1f)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                .clickable { timePickerTarget = index to true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(if (hebrew) "התחלה" else "Start", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(range.first.ifBlank { if (hebrew) "בחר שעה" else "Select time" }, style = MaterialTheme.typography.bodyLarge)
+                        }
+                        Column(
+                            Modifier.weight(1f)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                .clickable { timePickerTarget = index to false }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(if (hebrew) "סיום" else "End", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(range.second.ifBlank { if (hebrew) "בחר שעה" else "Select time" }, style = MaterialTheme.typography.bodyLarge)
+                        }
                         if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text("×") }
                     }
                 }
@@ -345,6 +351,25 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     selectedPackages = emptySet()
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
             }
+            }
+        }
+        timePickerTarget?.let { (rangeIndex, isStart) ->
+            if (rangeIndex in ranges.indices) {
+                val currentTime = if (isStart) ranges[rangeIndex].first else ranges[rangeIndex].second
+                AnalogTimePickerDialog(
+                    initialTime = currentTime,
+                    hebrew = hebrew,
+                    onDismiss = { timePickerTarget = null },
+                    onConfirm = { selectedTime ->
+                        ranges = ranges.toMutableList().also { old ->
+                            val existing = old[rangeIndex]
+                            old[rangeIndex] = if (isStart) selectedTime to existing.second else existing.first to selectedTime
+                        }
+                        timePickerTarget = null
+                    },
+                )
+            } else {
+                timePickerTarget = null
             }
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
@@ -618,7 +643,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         OutlinedTextField(zoneLongitude, { zoneLongitude = it }, label = { Text(if (hebrew) "קו אורך" else "Longitude") })
         OutlinedTextField(zoneRadius, { zoneRadius = it.filter { char -> char.isDigit() || char == '.' } }, label = { Text(if (hebrew) "רדיוס (מטרים)" else "Radius (meters)") })
         AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
-        OutlinedTextField(
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 null to if (hebrew) "ללא שינוי" else "No change",
