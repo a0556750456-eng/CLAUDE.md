@@ -127,7 +127,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 7,
+    version = 6,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -223,7 +223,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -330,18 +330,6 @@ class ManulApplication : Application() {
                 )
                 database.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_dns_traffic_logs_timestampMillis` ON `dns_traffic_logs` (`timestampMillis`)",
-                )
-            }
-        }
-
-        private val MIGRATION_6_7 = object : Migration(6, 7) {
-            override fun migrate(database: SupportSQLiteDatabase) {
-                database.execSQL("ALTER TABLE `weekly_schedules` ADD COLUMN `priority` INTEGER NOT NULL DEFAULT 0")
-                database.execSQL("ALTER TABLE `weekly_schedules` ADD COLUMN `updatedAtMillis` INTEGER NOT NULL DEFAULT 0")
-                database.execSQL("ALTER TABLE `weekly_schedules` ADD COLUMN `quickControls` TEXT NOT NULL DEFAULT ''")
-                database.execSQL("ALTER TABLE `weekly_schedule_apps` ADD COLUMN `action` TEXT NOT NULL DEFAULT 'SUSPEND'")
-                database.execSQL(
-                    "UPDATE `weekly_schedule_apps` SET `action` = 'NORMAL' WHERE `scheduleId` IN (SELECT `id` FROM `weekly_schedules` WHERE `appPolicy` = 'ALLOW_ONLY_DURING_RANGE')",
                 )
             }
         }
