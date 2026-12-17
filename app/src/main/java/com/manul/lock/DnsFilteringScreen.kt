@@ -632,7 +632,13 @@ internal fun DnsFilteringScreen(
                             app = info,
                             preferences = preferences,
                             hebrew = hebrew,
+                            strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
+                                if (nextMode == DnsAppMode.EXCLUDED && strictNetFree) {
+                                    status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
+                                        "App bypass is disabled while Strict NetFree is active."
+                                    false
+                                } else
                                 try {
                                     val previousMode = DnsFilterPolicy.appMode(preferences, info.packageName)
                                     if (nextMode == DnsAppMode.BLOCKED || previousMode == DnsAppMode.BLOCKED) {
@@ -716,6 +722,7 @@ private fun DnsAppPolicyCard(
     app: DnsAppInfo,
     preferences: android.content.SharedPreferences,
     hebrew: Boolean,
+    strictNetFree: Boolean,
     onModeChanged: (DnsAppMode) -> Boolean,
 ) {
     var mode by remember(app.packageName) { mutableStateOf(DnsFilterPolicy.appMode(preferences, app.packageName)) }
@@ -732,11 +739,23 @@ private fun DnsAppPolicyCard(
                     DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
                 ).forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = mode == value, onClick = {
-                            if (mode != value && onModeChanged(value)) mode = value
-                        })
+                        RadioButton(
+                            selected = mode == value,
+                            enabled = !(strictNetFree && value == DnsAppMode.EXCLUDED),
+                            onClick = {
+                                if (mode != value && onModeChanged(value)) mode = value
+                            },
+                        )
                         Text(label, style = MaterialTheme.typography.bodyMedium)
                     }
+                }
+                if (strictNetFree && mode == DnsAppMode.EXCLUDED) {
+                    Text(
+                        if (hebrew) "מצב Strict NetFree עוקף את הגדרת ההחרגה וממשיך לסנן את האפליקציה." else
+                            "Strict NetFree overrides this bypass and keeps the app filtered.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 if (mode == DnsAppMode.BLOCKED) {
                     Text(
