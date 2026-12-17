@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.os.UserManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +27,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -54,7 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class DnsAppInfo(val packageName: String, val label: String)
+private data class DnsAppInfo(val packageName: String, val label: String, val icon: Drawable)
 
 @Composable
 internal fun DnsFilteringScreen(
@@ -98,7 +106,13 @@ internal fun DnsFilteringScreen(
             @Suppress("DEPRECATION")
             context.packageManager.getInstalledApplications(0)
                 .filter { context.packageManager.getLaunchIntentForPackage(it.packageName) != null }
-                .map { DnsAppInfo(it.packageName, appLabel(context, it)) }
+                .map { info ->
+                    DnsAppInfo(
+                        info.packageName,
+                        appLabel(context, info),
+                        context.packageManager.getApplicationIcon(info),
+                    )
+                }
                 .sortedBy { it.label.lowercase() }
         }
     }
@@ -579,19 +593,25 @@ internal fun DnsFilteringScreen(
                     singleLine = true,
                     label = { Text(if (hebrew) "חיפוש לפי שם או package" else "Search name or package") },
                 )
-                installedApps.filter { info ->
+                val filteredApps = installedApps.filter { info ->
                     appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
                         info.packageName.contains(appSearchQuery, ignoreCase = true)
-                }.forEach { info ->
-                    DnsAppPolicyCard(
-                        app = info,
-                        preferences = preferences,
-                        hebrew = hebrew,
-                        onModeChanged = {
-                            preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), it.name).apply()
-                            restartVpnIfActive(reconfigure = true)
-                        },
-                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredApps, key = { it.packageName }) { info ->
+                        DnsAppPolicyCard(
+                            app = info,
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            onModeChanged = {
+                                preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), it.name).apply()
+                                restartVpnIfActive(reconfigure = true)
+                            },
+                        )
+                    }
                 }
             }
             if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Start)
@@ -641,44 +661,39 @@ private fun DnsAppPolicyCard(
     onModeChanged: (DnsAppMode) -> Unit,
 ) {
     var mode by remember(app.packageName) { mutableStateOf(DnsFilterPolicy.appMode(preferences, app.packageName)) }
-    var blockedDomains by remember(app.packageName) {
-        mutableStateOf(
-            preferences.getStringSet(DnsFilterPolicy.appBlockedDomainsKey(app.packageName), emptySet())
-                .orEmpty().joinToString("\n"),
-        )
-    }
+    val iconBitmap = remember(app.packageName) { app.icon.toBitmap().asImageBitmap() }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(app.label, style = MaterialTheme.typography.titleMedium)
-            Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-            listOf(
-                DnsAppMode.EXCLUDED to if (hebrew) "מוחרג מסינון (Split Tunneling)" else "Excluded (split tunneling)",
-                DnsAppMode.FILTERED to if (hebrew) "מסונן (רגיל)" else "Filtered (standard)",
-                DnsAppMode.BLOCKED to if (hebrew) "חסום מאינטרנט" else "Block app",
-            ).forEach { (value, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = mode == value,
-                        onClick = {
-                            mode = value
-                            onModeChanged(value)
-                        },
-                    )
-                    Text(label)
-                }
-            }
-            OutlinedTextField(
-                value = blockedDomains,
-                onValueChange = { blockedDomains = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(if (hebrew) "דומיינים חסומים לאפליקציה" else "App-specific blocked domains") },
-                minLines = 1,
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Image(
+                bitmap = iconBitmap,
+                contentDescription = app.label,
+                modifier = Modifier.size(40.dp),
             )
-            TextButton(onClick = {
-                preferences.edit()
-                    .putStringSet(DnsFilterPolicy.appBlockedDomainsKey(app.packageName), blockedDomains.toDomainSet())
-                    .apply()
-            }) { Text(if (hebrew) "שמירת דומיינים" else "Save domains") }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(app.label, style = MaterialTheme.typography.titleMedium)
+                Text(app.packageName, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (mode == DnsAppMode.EXCLUDED) {
+                        if (hebrew) "האפליקציה מוחרגת מסינון ה־VPN" else "App bypasses VPN filtering"
+                    } else {
+                        if (hebrew) "האפליקציה עוברת דרך סינון ה־VPN" else "App uses VPN filtering"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = mode != DnsAppMode.EXCLUDED,
+                onCheckedChange = { enabled ->
+                    val nextMode = if (enabled) DnsAppMode.FILTERED else DnsAppMode.EXCLUDED
+                    mode = nextMode
+                    onModeChanged(nextMode)
+                },
+            )
         }
     }
 }
