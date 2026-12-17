@@ -80,15 +80,6 @@ internal fun SupabaseRemoteManagementScreen(
     var changeNotificationsEnabled by remember {
         mutableStateOf(preferences.getBoolean(RemoteManagementNotifications.PREF_CHANGES_ENABLED, true))
     }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        status = if (granted) {
-            if (hebrew) "התראות מנעול אושרו." else "Manul notifications are enabled."
-        } else {
-            if (hebrew) "ההתראות לא אושרו. אפשר לאשר אותן בהגדרות Android." else "Notifications were not allowed. Enable them in Android settings."
-        }
-    }
     LaunchedEffect(Unit) {
         // Retire the previous ntfy link so it cannot restart on the next device boot.
         context.stopService(Intent(context, RemoteManagementService::class.java))
@@ -129,6 +120,15 @@ internal fun SupabaseRemoteManagementScreen(
     var pendingValues by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        status = if (granted) {
+            if (hebrew) "התראות מנעול אושרו." else "Manul notifications are enabled."
+        } else {
+            if (hebrew) "ההתראות לא אושרו. אפשר לאשר אותן בהגדרות Android." else "Notifications were not allowed. Enable them in Android settings."
+        }
+    }
     var busy by remember { mutableStateOf(false) }
     var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
