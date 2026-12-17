@@ -624,7 +624,6 @@ internal fun DnsFilteringScreen(
                             hebrew = hebrew,
                             strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
-                                val previousMode = DnsFilterPolicy.appMode(preferences, info.packageName)
                                 if (nextMode == DnsAppMode.BLOCKED) {
                                     status = if (hebrew) {
                                         "חסימת אינטרנט בלבד עדיין לא מוכנה. לא שיניתי את מצב האפליקציה."
@@ -637,30 +636,12 @@ internal fun DnsFilteringScreen(
                                         "App bypass is disabled while Strict NetFree is active."
                                     false
                                 } else {
-                                    try {
-                                        if (previousMode == DnsAppMode.BLOCKED && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                                            val failures = devicePolicyManager.setPackagesSuspended(
-                                                adminComponent, arrayOf(info.packageName), false,
-                                            )
-                                            if (failures.isNotEmpty()) {
-                                                status = if (hebrew) "לא ניתן להחזיר את האפליקציה לפעילות: ${failures.joinToString()}" else
-                                                    "Could not restore the app: ${failures.joinToString()}"
-                                                return@DnsAppPolicyCard false
-                                            }
-                                        }
-                                        preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name).apply()
-                                        restartVpnIfActive(reconfigure = true)
-                                        status = ""
-                                        true
-                                    } catch (error: SecurityException) {
-                                        status = error.localizedMessage ?: if (hebrew) "אין הרשאה לשנות את מצב האפליקציה." else "Not authorized to change this app state."
-                                        false
-                                    } catch (error: RuntimeException) {
-                                        status = error.localizedMessage ?: if (hebrew) "שינוי מצב האפליקציה נכשל." else "Could not change app state."
-                                        false
-                                    }
+                                    preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name).apply()
+                                    restartVpnIfActive(reconfigure = true)
+                                    status = ""
+                                    true
                                 }
-                            }},
+                            },
                         )
                     }
                 }
