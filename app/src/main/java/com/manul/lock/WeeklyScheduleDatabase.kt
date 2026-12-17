@@ -24,6 +24,7 @@ data class WeeklyScheduleEntity(
     val appPolicy: String,
     val homeMode: String?,
     val presetId: Long?,
+    val quickControls: String = "",
 )
 
 @Entity(
@@ -58,7 +59,11 @@ data class WeeklyScheduleRangeEntity(
     ],
     indices = [Index(value = ["packageName"])],
 )
-data class WeeklyScheduleAppEntity(val scheduleId: Long, val packageName: String)
+data class WeeklyScheduleAppEntity(
+    val scheduleId: Long,
+    val packageName: String,
+    val displayMode: String = "INCLUDE",
+)
 
 @Entity(tableName = "automation_presets")
 data class AutomationPresetEntity(
@@ -150,6 +155,9 @@ abstract class WeeklyScheduleDao {
             "Invalid or duplicate app."
         }
         ScheduledAppPolicy.valueOf(schedule.appPolicy)
+        require(schedule.quickControls.split(',').filter(String::isNotBlank).all { it in ScheduledQuickControl.entries.map(ScheduledQuickControl::name) }) {
+            "Invalid scheduled quick controls."
+        }
         schedule.homeMode?.let(ScheduledHomeMode::valueOf)
         val id = if (schedule.id == 0L) insert(schedule) else {
             check(update(schedule) == 1) { "Schedule no longer exists." }
@@ -232,4 +240,5 @@ internal fun StoredWeeklySchedule.toWeeklyScheduleRule(): WeeklyScheduleRule =
         appPolicy = ScheduledAppPolicy.valueOf(schedule.appPolicy),
         homeMode = schedule.homeMode?.let(ScheduledHomeMode::valueOf),
         presetId = schedule.presetId,
+        quickControls = schedule.quickControls.split(',').filter(String::isNotBlank).toSet(),
     )
