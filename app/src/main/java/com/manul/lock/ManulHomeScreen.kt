@@ -301,8 +301,13 @@ private fun MultiHome(
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val approved = remember(preferences) {
-        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val approved = remember(preferences, scheduledMode) {
+        if (scheduledMode == "MULTI_KIOSK") {
+            preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_LAUNCHER_PACKAGES, emptySet()).orEmpty()
+        } else {
+            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+        }
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
@@ -500,10 +505,15 @@ private fun ConsoleHome(
                 if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
             }.toMap()
     }
+    val scheduledMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val scheduledApps = remember(preferences, scheduledMode) {
+        preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_LAUNCHER_PACKAGES, emptySet()).orEmpty()
+    }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
-    val apps = allApps.filter { app ->
+    val visibleApps = if (scheduledMode == "CONSOLE") allApps.filter { it.packageName in scheduledApps } else allApps
+    val apps = visibleApps.filter { app ->
         val assigned = categoryAssignments[app.packageName] ?: "all"
         when (filter) {
             1 -> assigned == "games"
@@ -512,7 +522,7 @@ private fun ConsoleHome(
         } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    val pinnedApps = allApps
+    val pinnedApps = visibleApps
     LaunchedEffect(pinnedApps, selectedPackage) {
         if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
             val fallbackPackage = pinnedApps.firstOrNull()?.packageName
