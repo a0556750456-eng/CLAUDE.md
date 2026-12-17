@@ -10,7 +10,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
-import android.media.session.MediaMetadata
+import android.media.MediaMetadata
 import android.media.session.PlaybackState
 import android.content.pm.PackageManager
 import android.net.Uri
