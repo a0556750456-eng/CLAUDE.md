@@ -1,0 +1,994 @@
+package com.manul.lock
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.UserManager
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.util.Base64
+
+internal const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
+internal const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
+
+/** A draft keeps only the latest intent for each setting, not contradictory commands. */
+internal fun remoteDraftKey(commandType: String, value: String, previewKey: String? = null): String {
+    if (!previewKey.isNullOrBlank()) return previewKey
+    return when (commandType) {
+        "restriction" -> "restriction:${value.substringBefore(':')}"
+        "schedule" -> "schedule:state"
+        "mode" -> "mode"
+        "maintenance" -> "maintenance"
+        else -> "$commandType:$value"
+    }
+}
+
+/**
+ * Supabase-backed remote management. This screen deliberately uses the authenticated
+ * user's JWT for every database operation; the publishable key is never treated as a user.
+ */
+@Composable
+internal fun SupabaseRemoteManagementScreen(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    devicePolicyManager: DevicePolicyManager,
+    adminComponent: ComponentName,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
+    var chatNotificationsEnabled by remember {
+        mutableStateOf(preferences.getBoolean(RemoteManagementNotifications.PREF_CHAT_ENABLED, true))
+    }
+    var changeNotificationsEnabled by remember {
+        mutableStateOf(preferences.getBoolean(RemoteManagementNotifications.PREF_CHANGES_ENABLED, true))
+    }
+    LaunchedEffect(Unit) {
+        // Retire the previous ntfy link so it cannot restart on the next device boot.
+        context.stopService(Intent(context, RemoteManagementService::class.java))
+        preferences.edit()
+            .remove("remote_management_role")
+            .remove("remote_management_server")
+            .remove("remote_management_topic")
+            .remove("remote_management_key")
+            .apply()
+    }
+    val deviceId = remember {
+        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(ByteArray(18).also(SecureRandom()::nextBytes)).also {
+                preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply()
+            }
+    }
+
+    var email by remember { mutableStateOf("") }
+    var publishableKey by remember { mutableStateOf(preferences.getString("supabase_publishable_key", "").orEmpty().ifBlank { BuildConfig.SUPABASE_PUBLISHABLE_KEY }) }
+    var password by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf(Build.MODEL.ifBlank { "Manul device" }) }
+    var signedIn by remember { mutableStateOf(repository.isSignedIn) }
+    var role by remember { mutableStateOf(preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()) }
+    var adminDeviceId by remember { mutableStateOf("") }
+    var devices by remember { mutableStateOf(JSONArray()) }
+    var pairingRequests by remember { mutableStateOf(JSONArray()) }
+    var approvedAdmins by remember { mutableStateOf(JSONArray()) }
+    var unlockRequests by remember { mutableStateOf(JSONArray()) }
+    var messages by remember { mutableStateOf(JSONArray()) }
+    var managedMessages by remember { mutableStateOf(JSONArray()) }
+    var managedMessageDraft by remember { mutableStateOf("") }
+    var selectedDeviceId by remember { mutableStateOf("") }
+    var selectedState by remember { mutableStateOf(JSONObject()) }
+    var selectedApps by remember { mutableStateOf(JSONArray()) }
+    var commandHistory by remember { mutableStateOf(JSONArray()) }
+    var pendingChanges by remember { mutableStateOf(JSONObject()) }
+    var pendingBatchId by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
+    var pendingValues by remember { mutableStateOf(JSONObject()) }
+    var messageDraft by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        status = if (granted) {
+            if (hebrew) "התראות מנעול אושרו." else "Manul notifications are enabled."
+        } else {
+            if (hebrew) "ההתראות לא אושרו. אפשר לאשר אותן בהגדרות Android." else "Notifications were not allowed. Enable them in Android settings."
+        }
+    }
+    var busy by remember { mutableStateOf(false) }
+    var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun reportError(error: Throwable) {
+        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
+        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
+    }
+
+    LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds) {
+        val expectedIds = awaitingAcknowledgementIds
+        if (selectedDeviceId.isNotBlank() && expectedIds.isNotEmpty()) {
+            while (isActive && awaitingAcknowledgementIds == expectedIds) {
+                delay(2_500L)
+                try {
+                    val statuses = repository.commandStatuses(expectedIds)
+                    val statusById = buildMap {
+                        for (index in 0 until statuses.length()) {
+                            val item = statuses.optJSONObject(index) ?: continue
+                            put(item.optString("id"), item.optString("status"))
+                        }
+                    }
+                    if (expectedIds.all { statusById[it] == "ACK" }) {
+                        val rows = repository.state(selectedDeviceId)
+                        selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                        selectedApps = repository.installedApps(selectedDeviceId)
+                        commandHistory = repository.recentCommands(selectedDeviceId)
+                        status = if (hebrew) {
+                            "כל השינויים אושרו במכשיר. חוזר לתפריט שלך."
+                        } else {
+                            "All changes were acknowledged by the device. Returning to your menu."
+                        }
+                        awaitingAcknowledgementIds = emptySet()
+                        onBack()
+                        break
+                    }
+                    val failed = expectedIds.firstOrNull {
+                        statusById[it] in setOf("REJECTED", "FAILED", "EXPIRED")
+                    }
+                    if (failed != null) {
+                        commandHistory = repository.recentCommands(selectedDeviceId)
+                        status = if (hebrew) {
+                            "לפחות שינוי אחד לא בוצע. נשארת במסך הניהול כדי לבדוק את התוצאה."
+                        } else {
+                            "At least one change was not applied. Staying here so you can review the result."
+                        }
+                        awaitingAcknowledgementIds = emptySet()
+                        break
+                    }
+                } catch (error: Exception) {
+                    reportError(error)
+                }
+            }
+        }
+    }
+
+    suspend fun refreshAdmin() {
+        devices = repository.approvedDevices()
+        if (selectedDeviceId.isBlank() && devices.length() > 0) {
+            selectedDeviceId = devices.getJSONObject(0).optString("device_id")
+        }
+        if (selectedDeviceId.isNotBlank()) {
+            messages = repository.messages(selectedDeviceId)
+            repository.markMessagesRead(selectedDeviceId)
+            val stateRows = repository.state(selectedDeviceId)
+            selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+            selectedApps = repository.installedApps(selectedDeviceId)
+            unlockRequests = repository.unlockRequests(selectedDeviceId)
+            commandHistory = repository.recentCommands(selectedDeviceId)
+        }
+    }
+
+    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
+        if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
+        val changes = JSONObject(pendingChanges.toString())
+        changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
+        pendingChanges = changes
+        if (previewValue != null) {
+            val values = JSONObject(pendingValues.toString())
+            values.put(key, previewValue)
+            pendingValues = values
+        }
+        status = if (hebrew) "יש שינויים שטרם נשמרו." else "You have unsaved changes."
+    }
+
+    fun stageProtectionToggle(key: String, enabled: Boolean) {
+        stageChange("protection:$key", "protection_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
+    fun stageGuardToggle(key: String, enabled: Boolean) {
+        stageChange("guard:$key", "guard_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
+    fun stagePreferenceToggle(key: String, enabled: Boolean) {
+        stageChange("preference:$key", "preference_toggle",
+            JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
+    fun stageAppCommand(packageName: String, operation: String) {
+        stageChange("app:$packageName", "app_control",
+            JSONObject().put("package_name", packageName).put("operation", operation).put("issuedAt", System.currentTimeMillis()))
+    }
+
+    fun stageSimpleCommand(commandType: String, value: String, previewKey: String? = null, previewValue: Boolean? = null) {
+        stageChange(remoteDraftKey(commandType, value, previewKey), commandType,
+            JSONObject().put("action", commandType).put("value", value).put("issuedAt", System.currentTimeMillis()),
+            previewValue)
+    }
+
+    fun discardChanges() {
+        pendingChanges = JSONObject()
+        pendingBatchId = java.util.UUID.randomUUID().toString()
+        pendingValues = JSONObject()
+        status = if (hebrew) "השינויים בוטלו." else "Changes discarded."
+    }
+
+    fun saveChanges() {
+        if (pendingChanges.length() == 0) return
+        scope.launch {
+            busy = true
+            try {
+                val batch = JSONArray()
+                val keys = pendingChanges.keys().asSequence().toList()
+                for (key in keys) {
+                    val item = pendingChanges.optJSONObject(key) ?: continue
+                    batch.put(
+                        JSONObject()
+                            .put("key", key)
+                            .put("type", item.optString("type"))
+                            .put("payload", item.optJSONObject("payload") ?: JSONObject()),
+                    )
+                }
+                check(batch.length() > 0) { "There are no valid changes to save." }
+                // The server validates and inserts the whole draft in one transaction.
+                // Reuse the batch ID if the request must be retried after a network timeout.
+                val acceptedCommands = repository.createCommandBatch(selectedDeviceId, pendingBatchId, batch)
+                check(acceptedCommands.length() == batch.length()) {
+                    "Supabase did not confirm every command in the saved batch."
+                }
+                val acceptedIds = buildSet {
+                    for (index in 0 until acceptedCommands.length()) {
+                        val item = acceptedCommands.optJSONObject(index) ?: continue
+                        val id = item.optString("command_id").ifBlank { item.optString("id") }
+                        if (id.isNotBlank()) add(id)
+                    }
+                }
+                check(acceptedIds.size == batch.length()) {
+                    "Supabase accepted the batch but did not return every command ID for acknowledgement tracking."
+                }
+                pendingChanges = JSONObject()
+                pendingValues = JSONObject()
+                pendingBatchId = java.util.UUID.randomUUID().toString()
+                awaitingAcknowledgementIds = acceptedIds
+                commandHistory = repository.recentCommands(selectedDeviceId)
+                status = if (hebrew) {
+                    "השינויים נשלחו. לאחר אישור הביצוע מהמכשיר תחזור אוטומטית לתפריט שלך."
+                } else {
+                    "Changes sent. You will return to your menu automatically after the device acknowledges them."
+                }
+            } catch (error: Exception) {
+                reportError(error)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun enqueueCommand(action: String, value: String) {
+        scope.launch {
+            busy = true
+            try {
+                val payload = JSONObject()
+                    .put("action", action)
+                    .put("value", value)
+                    .put("issuedAt", System.currentTimeMillis())
+                repository.createCommand(selectedDeviceId, action, payload, null)
+                commandHistory = repository.recentCommands(selectedDeviceId)
+                status = if (hebrew) "הפקודה נשלחה וממתינה לאישור המכשיר." else "Command queued and awaiting device acknowledgement."
+            } catch (error: Exception) { reportError(error) }
+            finally { busy = false }
+        }
+    }
+
+    if (!signedIn) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+                Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+            }
+            Text(if (hebrew) "התחברות לחשבון ניהול מאובטח" else "Sign in to your secure management account")
+            OutlinedTextField(publishableKey, { publishableKey = it.trim() }, label = { Text(if (hebrew) "מפתח Supabase Publishable" else "Supabase Publishable key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(email, { email = it }, label = { Text(if (hebrew) "דוא״ל" else "Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Button(
+                enabled = !busy && email.isNotBlank() && password.length >= 6,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
+                            repository.signIn(email, password)
+                            signedIn = repository.isSignedIn
+                            status = if (hebrew) "התחברת בהצלחה." else "Signed in successfully."
+                        } catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (hebrew) "התחברות" else "Sign in") }
+            Button(
+                enabled = !busy && email.isNotBlank() && password.length >= 8,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
+                            val result = repository.signUp(email, password, displayName)
+                            signedIn = repository.isSignedIn
+                            status = if (signedIn) {
+                                if (hebrew) "החשבון נוצר והתחברת." else "Account created and signed in."
+                            } else {
+                                if (hebrew) "נשלח אימייל לאימות. לאחר האימות יש להתחבר." else "Confirmation email sent. Sign in after confirming."
+                            }
+                            if (result.optJSONObject("user") == null) status = result.toString()
+                        } catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (hebrew) "יצירת חשבון" else "Create account") }
+            if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
+            Text(
+                if (hebrew) "הסיסמה נשמרת רק בשדה ההתחברות ואינה נשלחת לשום מקום מלבד Supabase Auth."
+                else "Your password is sent only to Supabase Auth.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    LaunchedEffect(signedIn, role) {
+        if (signedIn && role in setOf("managed", "admin")) {
+            RemoteManagementNotifications.createChannels(context, hebrew)
+            androidx.core.content.ContextCompat.startForegroundService(
+                context,
+                Intent(context, SupabaseRemoteManagementService::class.java),
+            )
+        } else {
+            context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+        }
+    }
+
+    LaunchedEffect(signedIn, role, deviceId) {
+        if (!signedIn) return@LaunchedEffect
+        while (isActive) {
+            try {
+                if (role == "managed") {
+                    pairingRequests = repository.pairingRequests(deviceId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    managedMessages = repository.messages(deviceId)
+                    repository.markMessagesRead(deviceId)
+                } else if (role == "admin") {
+                    refreshAdmin()
+                }
+            } catch (error: Exception) { reportError(error) }
+            delay(8_000L)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(if (hebrew) "מחובר: ${repository.userId}" else "Signed in: ${repository.userId}", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                role = "managed"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).putString("supabase_remote_device_name", displayName).apply()
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
+            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
+            Button(onClick = {
+                role = "admin"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
+        }
+
+        if (role in setOf("managed", "admin")) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "התראות ניהול מרחוק" else "Remote management notifications", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (hebrew) "אפשר לבחור בנפרד אילו אירועים יציגו התראה בטלפון הזה."
+                        else "Choose separately which events can notify this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (hebrew) "הודעות צ'אט" else "Chat messages", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = chatNotificationsEnabled,
+                            onCheckedChange = {
+                                chatNotificationsEnabled = it
+                                preferences.edit().putBoolean(RemoteManagementNotifications.PREF_CHAT_ENABLED, it).apply()
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (hebrew) "שינויים בהגדרות המכשיר" else "Device settings changes", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = changeNotificationsEnabled,
+                            onCheckedChange = {
+                                changeNotificationsEnabled = it
+                                preferences.edit().putBoolean(RemoteManagementNotifications.PREF_CHANGES_ENABLED, it).apply()
+                            },
+                        )
+                    }
+                    TextButton(onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            context.startActivity(
+                                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                            )
+                        }
+                    }) {
+                        Text(if (hebrew) "הרשאות וערוצי התראות ב-Android" else "Android notification permissions and channels")
+                    }
+                }
+            }
+        }
+
+        if (role == "managed") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "פרטי המכשיר" else "Device details", style = MaterialTheme.typography.titleMedium)
+                    Text(if (hebrew) "מזהה מכשיר: $deviceId" else "Device ID: $deviceId")
+                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המכשיר" else "Device name") }, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                preferences.edit().putString("supabase_remote_device_name", displayName).apply()
+                                repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
+                                repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                                status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (hebrew) "רישום / עדכון מכשיר" else "Register / update device")
+                    }
+                }
+            }
+            Text(if (hebrew) "מנהלים שאושרו" else "Approved administrators", style = MaterialTheme.typography.titleMedium)
+            if (approvedAdmins.length() == 0) Text(if (hebrew) "אין מנהלים מאושרים." else "No approved administrators.")
+            for (index in 0 until approvedAdmins.length()) {
+                val admin = approvedAdmins.optJSONObject(index) ?: continue
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(admin.optString("admin_name"))
+                        Text(admin.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    repository.removeApprovedAdmin(deviceId, admin.optString("admin_uid"))
+                                    approvedAdmins = repository.approvedAdmins(deviceId)
+                                    status = if (hebrew) "הרשאת המנהל בוטלה." else "Administrator access revoked."
+                                } catch (error: Exception) { reportError(error) }
+                            }
+                        }) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
+                    }
+                }
+            }
+            Text(if (hebrew) "בקשות הצטרפות של מנהלים" else "Administrator pairing requests", style = MaterialTheme.typography.titleMedium)
+            if (pairingRequests.length() == 0) Text(if (hebrew) "אין בקשות ממתינות." else "No pending requests.")
+            for (index in 0 until pairingRequests.length()) {
+                val request = pairingRequests.optJSONObject(index) ?: continue
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(request.optString("admin_name"))
+                        Text(request.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    try { repository.decidePairing(request.optString("id"), true); pairingRequests = repository.pairingRequests(deviceId); status = if (hebrew) "המנהל אושר." else "Administrator approved." }
+                                    catch (error: Exception) { reportError(error) }
+                                }
+                            }) { Text(if (hebrew) "אישור" else "Approve") }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try { repository.decidePairing(request.optString("id"), false); pairingRequests = repository.pairingRequests(deviceId) }
+                                    catch (error: Exception) { reportError(error) }
+                                }
+                            }) { Text(if (hebrew) "דחייה" else "Reject") }
+                        }
+                    }
+                }
+            }
+            Button(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        repository.createUnlockRequest(deviceId)
+                        status = if (hebrew) "בקשת פתיחה ל-15 דקות נשלחה למנהל." else "A 15-minute unlock request was sent to the administrator."
+                    } catch (error: Exception) { reportError(error) }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "בקשת פתיחה ל-15 דקות" else "Request 15-minute unlock") }
+            Text(if (hebrew) "הודעות מהמנהל" else "Messages from administrator", style = MaterialTheme.typography.titleMedium)
+            for (index in 0 until managedMessages.length()) {
+                val item = managedMessages.optJSONObject(index) ?: continue
+                val rawMessage = item.optString("message")
+                val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                    "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
+                } else rawMessage
+                Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                val messageId = item.optString("id")
+                if (item.optBoolean("is_pinned")) {
+                    Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
+                }
+                TextButton(
+                    enabled = !busy && messageId.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                repository.setMessagePinned(deviceId, messageId, !item.optBoolean("is_pinned"))
+                                managedMessages = repository.messages(deviceId)
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    },
+                ) {
+                    Text(if (item.optBoolean("is_pinned")) {
+                        if (hebrew) "ביטול הצמדה" else "Unpin"
+                    } else {
+                        if (hebrew) "הצמדת הודעה" else "Pin message"
+                    })
+                }
+            }
+            OutlinedTextField(managedMessageDraft, { managedMessageDraft = it }, label = { Text(if (hebrew) "הודעה למנהל" else "Message administrator") }, modifier = Modifier.fillMaxWidth())
+            Button(enabled = !busy && managedMessageDraft.isNotBlank(), onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        repository.sendMessage(deviceId, "MANAGED", managedMessageDraft)
+                        managedMessageDraft = ""
+                        managedMessages = repository.messages(deviceId)
+                    } catch (error: Exception) { reportError(error) }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת הודעה" else "Send message") }
+            Text(if (hebrew) "המכשיר מדווח את ההגדרות, ההגנות, האפליקציות ולוחות הזמנים שלו. מנהל מאושר יכול לשנות רק פעולות שנתמכות ומאושרות במכשיר." else "The device reports its settings, protections, apps and schedules. Approved administrators can change only supported actions authorized on the device.")
+        } else if (role == "admin") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "צימוד מכשיר" else "Pair a device", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "מזהה המכשיר" else "Device ID") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המנהל" else "Administrator name") }, modifier = Modifier.fillMaxWidth())
+                    Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                repository.createPairingRequest(adminDeviceId, displayName)
+                                status = if (hebrew) "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל." else "Pairing request sent. Approve it on the managed device."
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת בקשת צימוד" else "Send pairing request") }
+                }
+            }
+            Text(if (hebrew) "מכשירים שאישרו אותך" else "Devices that approved you", style = MaterialTheme.typography.titleMedium)
+            if (devices.length() == 0) Text(if (hebrew) "עדיין אין מכשירים מאושרים." else "No approved devices yet.")
+            for (index in 0 until devices.length()) {
+                val device = devices.optJSONObject(index) ?: continue
+                val nested = device.optJSONObject("devices") ?: JSONObject()
+                val id = device.optString("device_id")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(nested.optString("display_name", id), style = MaterialTheme.typography.titleMedium)
+                        Text(id, style = MaterialTheme.typography.bodySmall)
+                        val state = nested.optJSONObject("device_state")?.optJSONObject("state") ?: JSONObject()
+                        val battery = state.opt("battery_percent")
+                        if (battery != null && battery != JSONObject.NULL) {
+                            Text("${if (hebrew) "סוללה" else "Battery"}: $battery% · ${if (hebrew) "גרסה" else "Version"}: ${state.optString("app_version", nested.optString("app_version"))}")
+                        } else {
+                            Text("${if (hebrew) "גרסת אפליקציה" else "App version"}: ${nested.optString("app_version", "—")}")
+                        }
+                        Text("${if (hebrew) "דיווח אחרון" else "Last seen"}: ${nested.optString("last_seen", "—")}", style = MaterialTheme.typography.bodySmall)
+                        Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
+                        Button(onClick = {
+                            selectedDeviceId = id
+                            pendingChanges = JSONObject()
+                            pendingValues = JSONObject()
+                            awaitingAcknowledgementIds = emptySet()
+                            scope.launch {
+                                try {
+                                    val rows = repository.state(id)
+                                    selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                                    selectedApps = repository.installedApps(id)
+                                    unlockRequests = repository.unlockRequests(id)
+                                    messages = repository.messages(id)
+                                    commandHistory = repository.recentCommands(id)
+                                } catch (error: Exception) { reportError(error) }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (hebrew) "ניהול המכשיר" else "Manage device")
+                        }
+                    }
+                }
+            }
+            if (selectedDeviceId.isNotBlank()) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (hebrew) "שינויים במכשיר הנבחר" else "Changes for selected device",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (hebrew) "השינויים נשארים בטיוטה עד ללחיצה על שמירה. ביטול מוחק את כל השינויים שטרם נשלחו."
+                            else "Changes stay in a draft until Save. Cancel discards all changes not yet sent.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text("${if (hebrew) "שינויים ממתינים" else "Pending changes"}: ${pendingChanges.length()}")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busy && pendingChanges.length() > 0,
+                                onClick = { saveChanges() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (hebrew) "שמירה ושליחה" else "Save and send") }
+                            TextButton(
+                                enabled = !busy && pendingChanges.length() > 0,
+                                onClick = { discardChanges() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (hebrew) "ביטול" else "Cancel") }
+                        }
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (hebrew) "סטטוס פקודות אחרונות" else "Recent command status", style = MaterialTheme.typography.titleMedium)
+                        if (commandHistory.length() == 0) {
+                            Text(if (hebrew) "עדיין לא נשלחו פקודות למכשיר הזה." else "No commands have been sent to this device yet.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            for (index in 0 until commandHistory.length()) {
+                                val command = commandHistory.optJSONObject(index) ?: continue
+                                val commandStatus = command.optString("status", "UNKNOWN")
+                                val statusLabel = when (commandStatus) {
+                                    "ACK" -> if (hebrew) "בוצע ואושר" else "Applied and acknowledged"
+                                    "PENDING" -> if (hebrew) "ממתין למכשיר" else "Waiting for device"
+                                    "FAILED" -> if (hebrew) "נכשל" else "Failed"
+                                    "REJECTED" -> if (hebrew) "נדחה" else "Rejected"
+                                    "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
+                                    else -> commandStatus
+                                }
+                                Text("${command.optString("command_type")} · $statusLabel", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (hebrew) "הגנות מכשיר" else "Device protections", style = MaterialTheme.typography.titleMedium)
+                        Text(if (hebrew) "המתגים מציגים את המצב בפועל במכשיר. הפעולות דורשות הרשאת Device Owner." else "Switches show the effective device state. Changes require Device Owner.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
+                        if (!canApplyDevicePolicy) Text(
+                            if (hebrew) "המכשיר אינו מוגדר כמנהל מכשיר (Device Owner). פעולות מערכת מרחוק נעולות עד שההרשאה תוגדר במכשיר עצמו."
+                            else "This device is not Device Owner. Remote system controls stay disabled until that permission is configured locally.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        val protectionState = selectedState.optJSONObject("settings")?.optJSONObject("protections") ?: JSONObject()
+                        // Reuse the protection catalog from the regular Manul menu so the administrator
+                        // sees the same names, grouping, and reported ON/OFF values as the target device.
+                        val protectionGroups = listOf(
+                            (if (hebrew) "רשת ואינטרנט" else "Network & Internet") to categoryOneProtections,
+                            (if (hebrew) "הגדרות ומערכת" else "System settings") to systemProtections,
+                            (if (hebrew) "תקשורת" else "Communications") to communicationProtections,
+                            (if (hebrew) "אפליקציות והתקנות" else "Apps & installation") to appInstallProtections,
+                        )
+                        val remotelyEditableProtectionIds = setOf(
+                            "camera", "screen_capture", "safe_boot",
+                            "usb_file_transfer", "physical_media", "backup_service",
+                            "unknown_sources", "uninstall_apps", "mobile_networks",
+                        )
+                        for ((groupTitle, protections) in protectionGroups) {
+                            Text(groupTitle, style = MaterialTheme.typography.titleSmall)
+                            for (protection in protections) {
+                                val key = protection.id
+                                val remotelyEditable = key in remotelyEditableProtectionIds
+                                val enabled = pendingValues.optBoolean("protection:$key", protectionState.optBoolean(key, false))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
+                                        if (!remotelyEditable) {
+                                            Text(
+                                                if (hebrew) "מוצג לפי מצב המכשיר; שינוי מרחוק עדיין אינו נתמך."
+                                                else "Mirrored from the device; remote editing is not supported yet.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = enabled,
+                                        enabled = !busy && canApplyDevicePolicy && remotelyEditable,
+                                        onCheckedChange = { stageProtectionToggle(key, it) },
+                                    )
+                                }
+                            }
+                        }
+                        Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
+                        val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
+                        Switch(
+                            checked = pendingValues.optBoolean("remote:bluetooth", remoteState.optBoolean("bluetooth_blocked")),
+                            enabled = !busy && canApplyDevicePolicy,
+                            onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
+                        )
+                    }
+                }
+                if (unlockRequests.length() > 0) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (hebrew) "בקשות פתיחה ממתינות" else "Pending unlock requests", style = MaterialTheme.typography.titleMedium)
+                            for (index in 0 until unlockRequests.length()) {
+                                val request = unlockRequests.optJSONObject(index) ?: continue
+                                Text("${if (hebrew) "בקשה ל-15 דקות" else "15-minute request"} · ${request.optString("created_at")}", style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                repository.decideUnlock(request.optString("id"), true)
+                                                unlockRequests = repository.unlockRequests(selectedDeviceId)
+                                                status = if (hebrew) "בקשת הפתיחה אושרה. המכשיר יפעיל תחזוקה ל-15 דקות." else "Unlock approved. The device will enter 15-minute maintenance."
+                                            } catch (error: Exception) { reportError(error) }
+                                            finally { busy = false }
+                                        }
+                                    }) { Text(if (hebrew) "אישור" else "Approve") }
+                                    TextButton(enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                repository.decideUnlock(request.optString("id"), false)
+                                                unlockRequests = repository.unlockRequests(selectedDeviceId)
+                                            } catch (error: Exception) { reportError(error) }
+                                            finally { busy = false }
+                                        }
+                                    }) { Text(if (hebrew) "דחייה" else "Reject") }
+                                }
+                            }
+                        }
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (hebrew) "הגדרות המכשיר כפי שהן אצלו" else "Mirrored device settings", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (hebrew) "הנתונים מגיעים מהמכשיר עצמו. שינויים נשלחים אליו כפקודות וממתינים לאישור ביצוע."
+                            else "Values are reported by the device. Changes are sent as commands and await device acknowledgement.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val settings = selectedState.optJSONObject("settings") ?: JSONObject()
+                        val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
+                        Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
+                        for (rule in stageFiveGuardRules) {
+                            val enabled = pendingValues.optBoolean("guard:${rule.preferenceKey}", guards.optBoolean(rule.preferenceKey, false))
+                            val requiresLocal = rule.id in setOf("status_bar", "settings_owner_hidden", "anti_tamper", "on_screen_keyword")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.bodyMedium)
+                                    if (requiresLocal) Text(
+                                        if (hebrew) "דורש הגדרה או אישור מקומי" else "Requires local setup or confirmation",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    enabled = !busy && !requiresLocal,
+                                    onCheckedChange = { stageGuardToggle(rule.preferenceKey, it) },
+                                )
+                            }
+                        }
+                        val appearance = settings.optJSONObject("appearance") ?: JSONObject()
+                        Text(if (hebrew) "תצוגה והעדפות" else "Display and preferences", style = MaterialTheme.typography.titleSmall)
+                        val appearanceControls = listOf(
+                            Triple("dark_mode", if (hebrew) "ערכת נושא כהה" else "Dark theme", appearance.optBoolean("dark_mode", true)),
+                            Triple("hebrew", if (hebrew) "שפה עברית" else "Hebrew language", appearance.optBoolean("hebrew", true)),
+                            Triple("checkbox_mode", if (hebrew) "מצב תיבות סימון" else "Checkbox mode", appearance.optBoolean("checkbox_mode", false)),
+                            Triple("controls_on_right", if (hebrew) "הצגת בקרות בצד ימין" else "Controls on the right", appearance.optBoolean("controls_on_right", true)),
+                        )
+                        for ((key, title, actualValue) in appearanceControls) {
+                            val checked = pendingValues.optBoolean("preference:$key", actualValue)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = checked,
+                                    enabled = !busy,
+                                    onCheckedChange = { stagePreferenceToggle(key, it) },
+                                )
+                            }
+                        }
+                        val remote = settings.optJSONObject("remote") ?: JSONObject()
+                        Text(if (hebrew) "מצב ניהול" else "Management state", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "חסימת שינוי Wi-Fi" else "Wi-Fi settings blocked"}: ${remote.optBoolean("wifi_blocked")}")
+                        Text("${if (hebrew) "חסימת Bluetooth" else "Bluetooth blocked"}: ${remote.optBoolean("bluetooth_blocked")}")
+                        val schedules = selectedState.optJSONArray("weekly_schedules") ?: JSONArray()
+                        Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
+                        for (index in 0 until schedules.length()) {
+                            val schedule = schedules.optJSONObject(index) ?: continue
+                            Text("${schedule.optString("name")} · ${if (schedule.optBoolean("enabled")) (if (hebrew) "פעיל" else "Enabled") else (if (hebrew) "מושהה" else "Paused")}")
+                        }
+                        Text("${if (hebrew) "דיווח אחרון" else "Last report"}: ${selectedState.optString("reported_at", "—")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${if (hebrew) "אפליקציות במכשיר" else "Apps on device"} · ${selectedApps.length()}", style = MaterialTheme.typography.titleMedium)
+                        if (!selectedState.optBoolean("device_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device Owner במכשיר." else "Hide and suspend actions require Device Owner on the device.", style = MaterialTheme.typography.bodySmall)
+                        if (selectedApps.length() == 0) Text(
+                            if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
+                            else "The app list will appear after the first device sync.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        for (index in 0 until selectedApps.length()) {
+                            val item = selectedApps.optJSONObject(index) ?: continue
+                            val packageName = item.optString("package_name")
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
+                                Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
+                                        stageAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
+                                    }) { Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide")) }
+                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
+                                        stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
+                                    }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "wifi:block") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "wifi:allow") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "bluetooth:block", "remote:bluetooth", true) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "bluetooth:allow", "remote:bluetooth", false) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
+                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
+                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
+                Text(if (hebrew) "צ׳אט עם המכשיר" else "Chat with device", style = MaterialTheme.typography.titleMedium)
+                for (index in 0 until messages.length()) {
+                    val item = messages.optJSONObject(index) ?: continue
+                    val rawMessage = item.optString("message")
+                    val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                        "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
+                    } else rawMessage
+                    Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                    val messageId = item.optString("id")
+                    if (item.optBoolean("is_pinned")) {
+                        Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
+                    }
+                    TextButton(
+                        enabled = !busy && messageId.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    repository.setMessagePinned(selectedDeviceId, messageId, !item.optBoolean("is_pinned"))
+                                    messages = repository.messages(selectedDeviceId)
+                                } catch (error: Exception) { reportError(error) }
+                                finally { busy = false }
+                            }
+                        },
+                    ) {
+                        Text(if (item.optBoolean("is_pinned")) {
+                            if (hebrew) "ביטול הצמדה" else "Unpin"
+                        } else {
+                            if (hebrew) "הצמדת הודעה" else "Pin message"
+                        })
+                    }
+                }
+                OutlinedTextField(messageDraft, { messageDraft = it }, label = { Text(if (hebrew) "הודעה" else "Message") }, modifier = Modifier.fillMaxWidth())
+                Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
+                    scope.launch {
+                        busy = true
+                        try { repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft); messageDraft = ""; messages = repository.messages(selectedDeviceId) }
+                        catch (error: Exception) { reportError(error) }
+                        finally { busy = false }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחה" else "Send") }
+            }
+        } else {
+            Text(if (hebrew) "בחר אם המכשיר הזה הוא מכשיר מנוהל או מכשיר מנהל." else "Choose whether this is a managed device or an administrator device.")
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                scope.launch {
+                    repository.signOut()
+                    signedIn = false
+                    role = ""
+                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                }
+            }) { Text(if (hebrew) "התנתקות" else "Sign out") }
+            TextButton(onClick = {
+                scope.launch {
+                    try {
+                        if (role == "admin") refreshAdmin()
+                        else if (role == "managed") {
+                            pairingRequests = repository.pairingRequests(deviceId)
+                            approvedAdmins = repository.approvedAdmins(deviceId)
+                            repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                        }
+                        status = if (hebrew) "הנתונים עודכנו." else "Data refreshed."
+                    } catch (error: Exception) { reportError(error) }
+                }
+            }) { Text(if (hebrew) "רענון" else "Refresh") }
+        }
+        if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
+        Text(if (hebrew) "המכשיר מדווח מצב והגדרות ברקע. שינויים מוצגים לאחר שהמכשיר קיבל ואישר את הפקודה." else "The device reports status and settings in the background. Changes appear after the device receives and acknowledges the command.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}

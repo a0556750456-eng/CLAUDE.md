@@ -623,7 +623,7 @@ private fun runRemoteOperation(
     }
 }
 
-private suspend fun applyManagedCommand(
+internal suspend fun applyManagedCommand(
     context: Context,
     app: ManulApplication,
     preferences: SharedPreferences,
@@ -637,6 +637,10 @@ private suspend fun applyManagedCommand(
         "Expired or invalid remote command."
     }
     when (payload.optString("action")) {
+        "protection_toggle" -> applyManagedProtectionToggle(context, preferences, dpm, admin, payload)
+        "guard_toggle" -> applyManagedGuardToggle(preferences, payload)
+        "preference_toggle" -> applyManagedPreferenceToggle(preferences, payload)
+        "app_control" -> applyManagedAppCommand(context, dpm, admin, payload)
         "restriction" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Restriction commands require Device Owner." }
             val parts = payload.optString("value").split(':')
@@ -719,6 +723,150 @@ private suspend fun applyManagedCommand(
         else -> error("Unsupported remote command.")
     }
 }
+
+private fun applyManagedProtectionToggle(
+    context: Context,
+    preferences: SharedPreferences,
+    dpm: DevicePolicyManager,
+    admin: ComponentName,
+    payload: JSONObject,
+) {
+    check(dpm.isDeviceOwnerApp(context.packageName)) { "Protection commands require Device Owner." }
+    val key = payload.optString("key")
+    val enabled = payload.optBoolean("enabled")
+    val allowed = setOf(
+        "camera", "screen_capture", "safe_boot",
+        "usb_file_transfer", "physical_media", "backup_service",
+        "unknown_sources", "uninstall_apps", "mobile_networks",
+    )
+    require(key in allowed) { "This protection is not enabled for remote editing." }
+
+    when (key) {
+        "camera" -> dpm.setCameraDisabled(admin, enabled)
+        "screen_capture" -> {
+            val platformBlocked = enabled || preferences.getBoolean("third_party_capture", false)
+            dpm.setScreenCaptureDisabled(admin, platformBlocked)
+            check(dpm.getScreenCaptureDisabled(admin) == platformBlocked) {
+                "Android did not apply the screen-capture policy."
+            }
+            check(preferences.edit().putBoolean("screen_capture", enabled).commit()) {
+                "Could not save screen-capture state."
+            }
+        }
+        "backup_service" -> {
+            dpm.setBackupServiceEnabled(admin, !enabled)
+            check(preferences.edit().putBoolean("backup_service", enabled).commit()) {
+                "Could not save backup-service state."
+            }
+        }
+        "mobile_networks" -> {
+            check(preferences.edit().putBoolean("mobile_networks", enabled).commit()) {
+                "Could not save mobile-network state."
+            }
+            val restrictions = preferences.getStringSet(SettingRestrictionSource.REMOTE.preferenceKey, emptySet())
+                .orEmpty().toMutableSet()
+            if (enabled || preferences.getBoolean("mobile_data", false)) {
+                restrictions += UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+            } else {
+                restrictions -= UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+            }
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context, SettingRestrictionSource.REMOTE, restrictions,
+            )
+        }
+        else -> {
+            val protection = devicePolicyProtections.firstOrNull { it.id == key }
+                ?: error("Unknown protection.")
+            val restriction = protection.restriction
+                ?: error("This protection does not have a supported Android restriction.")
+            val restrictions = preferences.getStringSet(SettingRestrictionSource.REMOTE.preferenceKey, emptySet())
+                .orEmpty().toMutableSet()
+            if (enabled) restrictions += restriction else restrictions -= restriction
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context, SettingRestrictionSource.REMOTE, restrictions,
+            )
+        }
+    }
+}
+
+private fun applyManagedGuardToggle(
+    preferences: SharedPreferences,
+    payload: JSONObject,
+) {
+    val key = payload.optString("key")
+    val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+        ?: error("Unknown guard rule.")
+    require(rule.id !in setOf("status_bar", "settings_owner_hidden", "anti_tamper", "on_screen_keyword")) {
+        "This guard requires local setup or confirmation on the managed device."
+    }
+    check(preferences.edit().putBoolean(rule.preferenceKey, payload.optBoolean("enabled")).commit()) {
+        "Could not save the guard setting."
+    }
+}
+
+private fun applyManagedPreferenceToggle(
+    preferences: SharedPreferences,
+    payload: JSONObject,
+) {
+    val key = payload.optString("key")
+    require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
+        "This preference is not supported for remote editing."
+    }
+    check(preferences.edit().putBoolean(key, payload.optBoolean("enabled")).commit()) {
+        "Could not save the device preference."
+    }
+}
+
+private fun applyManagedAppCommand(
+    context: Context,
+    dpm: DevicePolicyManager,
+    admin: ComponentName,
+    payload: JSONObject,
+) {
+    check(dpm.isDeviceOwnerApp(context.packageName)) { "App-management commands require Device Owner." }
+    val packageName = payload.optString("package_name")
+    val packageParts = packageName.split(".")
+    require(packageName.isNotBlank() && packageName != context.packageName &&
+        packageParts.size >= 2 && packageParts.all { part ->
+            part.isNotEmpty() && part.all { it.isLetterOrDigit() || it == '_' }
+        }) {
+        "Invalid application package name."
+    }
+    val operation = payload.optString("operation")
+    require(operation in setOf("hide", "unhide", "suspend", "resume")) {
+        "Unsupported app-management operation."
+    }
+    val info = context.packageManager.getApplicationInfo(
+        packageName, android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
+    )
+    if (operation == "hide" || operation == "suspend") {
+        require(info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
+            "Remote management cannot hide or suspend system applications."
+        }
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val homePackage = context.packageManager.resolveActivity(
+            homeIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName
+        require(packageName != homePackage) {
+            "The active Home launcher cannot be hidden or suspended remotely."
+        }
+    }
+    when (operation) {
+        "hide" -> check(dpm.setApplicationHidden(admin, packageName, true)) {
+            "Android did not hide the selected application."
+        }
+        "unhide" -> check(dpm.setApplicationHidden(admin, packageName, false)) {
+            "Android did not restore the selected application."
+        }
+        "suspend" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), true).isEmpty()) {
+            "Android did not suspend the selected application."
+        }
+        "resume" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) {
+            "Android did not resume the selected application."
+        }
+    }
+}
+
 
 private fun createHeartbeat(
     context: Context,

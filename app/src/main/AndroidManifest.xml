@@ -260,6 +260,15 @@
         </service>
 
         <service
+            android:name=".SupabaseRemoteManagementService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="authenticated Supabase device management sync requested by the device owner" />
+        </service>
+
+        <service
             android:name=".RemoteManagementService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
