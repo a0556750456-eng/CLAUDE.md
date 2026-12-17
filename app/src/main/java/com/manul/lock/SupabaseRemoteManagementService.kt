@@ -65,7 +65,7 @@ class SupabaseRemoteManagementService : Service() {
         var lastError = ""
         while (serviceScope.isActive) {
             runCatching { restoreExpiredSupabaseMaintenance(this, preferences) }
-                .onFailure { Log.e(TAG, "Could not restore expired Supabase maintenance state", it) }
+                .onFailure { Log.e("SupabaseRemoteManagementService", "Could not restore expired Supabase maintenance state", it) }
             val role = preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()
             if (role !in setOf("managed", "admin") || !repository.isSignedIn) {
                 stopSelf()
