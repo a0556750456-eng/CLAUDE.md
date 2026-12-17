@@ -614,6 +614,10 @@ internal fun StageNineScreen(
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
                         },
+                        orientation = preferences.getString(ManulHomeLauncher.SINGLE_ORIENTATION, "auto") ?: "auto",
+                        onOrientation = { preferences.edit().putString(ManulHomeLauncher.SINGLE_ORIENTATION, it).apply() },
+                        keepScreenOn = preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false),
+                        onKeepScreenOn = { preferences.edit().putBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, it).apply() },
                         strings = strings,
                     )
                 }
@@ -1475,6 +1479,10 @@ private fun SingleKioskPanel(
     onStartWebsite: () -> Unit,
     onStartApp: () -> Unit,
     onEndLockTask: () -> Unit,
+    orientation: String,
+    onOrientation: (String) -> Unit,
+    keepScreenOn: Boolean,
+    onKeepScreenOn: (Boolean) -> Unit,
     strings: StageNineStrings,
 ) {
     var appSearch by remember { mutableStateOf("") }
@@ -1484,6 +1492,27 @@ private fun SingleKioskPanel(
     ) {
         Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (strings.hebrew) "כיוון מסך לאפליקציה הנעולה" else "Locked app screen orientation")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                "auto" to if (strings.hebrew) "אוטומטי" else "Auto",
+                "portrait" to if (strings.hebrew) "לאורך" else "Portrait",
+                "landscape" to if (strings.hebrew) "לרוחב" else "Landscape",
+            ).forEach { (value, label) ->
+                OutlinedButton(
+                    onClick = { onOrientation(value) },
+                    modifier = Modifier.weight(1f).controllerActivation { onOrientation(value) }.stageNineFocusRing().focusable(),
+                ) { Text(if (orientation == value) "✓ $label" else label, maxLines = 1) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(if (strings.hebrew) "השאר מסך דולק תמיד" else "Keep screen on")
+            Switch(checked = keepScreenOn, onCheckedChange = onKeepScreenOn)
+        }
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
         OutlinedTextField(
             value = appSearch,
