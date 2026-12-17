@@ -828,7 +828,7 @@ private fun applyManagedAppCommand(
     val packageParts = packageName.split(".")
     require(packageName.isNotBlank() && packageName != context.packageName &&
         packageParts.size >= 2 && packageParts.all { part ->
-            part.isNotEmpty() && part.all { it.isLetterOrDigit() || it == "_" }
+            part.isNotEmpty() && part.all { it.isLetterOrDigit() || it == '_' }
         }) {
         "Invalid application package name."
     }
