@@ -109,3 +109,6 @@ for each row execute function public.prune_expired_chat_messages_on_insert();
 delete from public.chat_messages
 where created_at < now() - interval '48 hours'
   and is_pinned = false;
+
+-- Trigger-only cleanup function must not be callable as a public RPC.
+revoke all on function public.prune_expired_chat_messages_on_insert() from public, anon, authenticated;
