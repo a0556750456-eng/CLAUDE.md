@@ -146,7 +146,6 @@ class SupabaseRemoteManagementService : Service() {
 
                 val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                val version = preferences.getLong("supabase_remote_state_version", 0L) + 1L
                 val guardRules = JSONObject()
                 stageFiveGuardRules.forEach { rule ->
                     guardRules.put(rule.preferenceKey, preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled))
@@ -250,6 +249,28 @@ class SupabaseRemoteManagementService : Service() {
                         .put("ranges", ranges)
                         .put("apps", packages))
                 }
+                val deviceOwner = dpm.isDeviceOwnerApp(packageName)
+                val capabilitiesSnapshot = JSONObject()
+                    .put("device_owner", deviceOwner)
+                    .put("settings_accessibility", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                    .put("whatsapp_accessibility", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                    .put("media_accessibility", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                val stateFingerprint = JSONObject()
+                    .put("device_model", Build.MODEL)
+                    .put("android_api", Build.VERSION.SDK_INT)
+                    .put("app_version", BuildConfig.VERSION_NAME)
+                    .put("device_owner", deviceOwner)
+                    .put("capabilities", capabilitiesSnapshot)
+                    .put("settings", settingsSnapshot)
+                    .put("weekly_schedules", schedulesSnapshot)
+                    .toString()
+                val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
+                val previousVersion = preferences.getLong("supabase_remote_state_version", 0L)
+                val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
+                    previousVersion
+                } else {
+                    previousVersion + 1L
+                }
                 repository.saveState(
                     deviceId,
                     JSONObject()
@@ -260,19 +281,20 @@ class SupabaseRemoteManagementService : Service() {
                         .put("android_api", Build.VERSION.SDK_INT)
                         .put("app_version", BuildConfig.VERSION_NAME)
                         .put("battery_percent", battery.takeIf { it in 0..100 } ?: JSONObject.NULL)
-                        .put("device_owner", dpm.isDeviceOwnerApp(packageName))
-                        .put("capabilities", JSONObject()
-                            .put("device_owner", dpm.isDeviceOwnerApp(packageName))
-                            .put("settings_accessibility", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
-                            .put("whatsapp_accessibility", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
-                            .put("media_accessibility", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java)))
+                        .put("device_owner", deviceOwner)
+                        .put("capabilities", capabilitiesSnapshot)
                         .put("settings", settingsSnapshot)
                         .put("weekly_schedules", schedulesSnapshot)
                         .put("reported_at", java.time.Instant.now().toString())
                         .put("apps_reported_at", preferences.getLong("supabase_remote_apps_sync_at", 0L).takeIf { it > 0L }?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL),
                     version,
                 )
-                preferences.edit().putLong("supabase_remote_state_version", version).apply()
+                check(preferences.edit()
+                    .putLong("supabase_remote_state_version", version)
+                    .putString("supabase_remote_state_fingerprint", stateFingerprint)
+                    .commit()) {
+                    "Could not save the acknowledged remote state version."
+                }
 
                 val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
                 val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
