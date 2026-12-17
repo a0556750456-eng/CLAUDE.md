@@ -108,20 +108,14 @@ internal class SupabaseRemoteRepository(
         getArray("/rest/v1/installed_apps?device_id=eq.${enc(deviceId)}&select=*&order=app_name.asc")
 
     suspend fun replaceInstalledApps(deviceId: String, apps: JSONArray) {
-        request("DELETE", "/rest/v1/installed_apps?device_id=eq.${enc(deviceId)}",
-            null, prefer = "return=minimal")
-        if (apps.length() > 0) {
-            val rows = JSONArray()
-            for (i in 0 until apps.length()) {
-                val app = apps.getJSONObject(i)
-                rows.put(JSONObject().put("device_id", deviceId)
-                    .put("package_name", app.getString("package_name"))
-                    .put("app_name", app.getString("app_name"))
-                    .put("is_hidden", app.optBoolean("is_hidden"))
-                    .put("is_disabled", app.optBoolean("is_disabled")))
-            }
-            request("POST", "/rest/v1/installed_apps", rows, prefer = "return=minimal")
-        }
+        // The database RPC performs an atomic upsert/prune and preserves hidden or
+        // suspended apps that Android may omit from the next PackageManager scan.
+        request(
+            "POST",
+            "/rest/v1/rpc/sync_installed_apps_snapshot",
+            JSONObject().put("_device_id", deviceId).put("_apps", apps),
+            prefer = "return=minimal",
+        )
     }
 
     suspend fun createCommandBatch(deviceId: String, batchId: String, commands: JSONArray): JSONArray {
