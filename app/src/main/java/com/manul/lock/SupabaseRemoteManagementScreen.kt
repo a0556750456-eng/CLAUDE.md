@@ -489,6 +489,10 @@ internal fun SupabaseRemoteManagementScreen(
             } catch (error: Exception) {
                 if (command.optString("source") == "remote_command") {
                     runCatching { repository.acknowledgeCommand(commandId, "REJECTED") }
+                } else if (command.optString("source") == "unlock_request") {
+                    runCatching {
+                        SupabaseLocalCommandQueue.markUnlockProcessed(preferences, command.optString("request_id"))
+                    }
                 }
                 status = error.localizedMessage ?: if (hebrew) "הפקודה נכשלה." else "Command failed."
                 app.recordLog("WARN", "SUPABASE local command approval failed (${error.javaClass.simpleName}).")
