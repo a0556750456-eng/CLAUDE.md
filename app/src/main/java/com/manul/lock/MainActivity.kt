@@ -1387,8 +1387,6 @@ private fun ManulApp(
                     checkboxMode = checkboxMode,
                     hebrew = hebrew,
                     controlsOnRight = controlsOnRight,
-                    protectionConsent = protectionConsent,
-                    protectionError = protectionError,
                     onControlsOnRight = {
                         controlsOnRight = it
                         preferences.edit().putBoolean("controls_on_right", it).apply()
@@ -1404,11 +1402,6 @@ private fun ManulApp(
                     onHebrew = {
                         hebrew = it
                         preferences.edit().putBoolean("hebrew", it).apply()
-                    },
-                    onProtectionConsent = {
-                        protectionConsent = it
-                        preferences.edit().putBoolean("self_protection_consent", it).apply()
-                        applySelfProtection()
                     },
                     onBack = { screen = "home" },
                 )
@@ -2644,13 +2637,10 @@ private fun PreferencesScreen(
     checkboxMode: Boolean,
     hebrew: Boolean,
     controlsOnRight: Boolean,
-    protectionConsent: Boolean,
-    protectionError: String?,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onHebrew: (Boolean) -> Unit,
-    onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
