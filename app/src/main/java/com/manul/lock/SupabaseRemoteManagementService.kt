@@ -180,6 +180,36 @@ class SupabaseRemoteManagementService : Service() {
                         .put("wifi_blocked", preferences.getBoolean("remote_block_wifi", false))
                         .put("bluetooth_blocked", preferences.getBoolean("remote_block_bluetooth", false))
                         .put("home_mode_active", ManulHomeLauncher.isActive(preferences)))
+                    .put("guard_keywords", JSONArray().apply {
+                        preferences.getStringSet("guard_keywords", emptySet()).orEmpty().sorted().forEach(::put)
+                    })
+                    .put("parental_controls", JSONObject()
+                        .put("whatsapp_filter", preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
+                        .put("media_packages", JSONArray().apply {
+                            preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet())
+                                .orEmpty().sorted().forEach(::put)
+                        })
+                        .put("settings_rules", JSONObject().apply {
+                            ParentalControlPreferences.settingsActions.forEach { action ->
+                                put(action, JSONArray().apply {
+                                    preferences.getStringSet(ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet())
+                                        .orEmpty().sorted().forEach(::put)
+                                })
+                            }
+                        }))
+                    .put("launcher", JSONObject()
+                        .put("selected_app", preferences.getString("stage9_selected_app", "").orEmpty())
+                        .put("website_url", preferences.getString("stage9_website_url", "").orEmpty())
+                        .put("multi_apps", JSONArray().apply {
+                            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty().sorted().forEach(::put)
+                        })
+                        .put("pinned_apps", JSONArray().apply {
+                            preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().sorted().forEach(::put)
+                        })
+                        .put("auto_relaunch", preferences.getBoolean("stage9_auto_relaunch_kiosk", false))
+                        .put("status_bar_disabled", preferences.getBoolean("stage9_status_bar_disabled", false))
+                        .put("button_symbols", preferences.getBoolean("stage9_button_symbols", false))
+                        .put("israel_calendar", preferences.getBoolean("stage9_israel_calendar", true)))
                 val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
                 if (previousSettingsJson.isNotBlank()) {
                     val changed = RemoteManagementNotifications.changedSections(
