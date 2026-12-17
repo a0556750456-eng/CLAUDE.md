@@ -568,6 +568,29 @@ internal fun SupabaseRemoteManagementScreen(
                     "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
                 } else rawMessage
                 Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                val messageId = item.optString("id")
+                if (item.optBoolean("is_pinned")) {
+                    Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
+                }
+                TextButton(
+                    enabled = !busy && messageId.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                repository.setMessagePinned(deviceId, messageId, !item.optBoolean("is_pinned"))
+                                managedMessages = repository.messages(deviceId)
+                            } catch (error: Exception) { reportError(error) }
+                            finally { busy = false }
+                        }
+                    },
+                ) {
+                    Text(if (item.optBoolean("is_pinned)) {
+                        if (hebrew) "ביטול הצמדה" else "Unpin"
+                    } else {
+                        if (hebrew) "הצמדת הודעה" else "Pin message"
+                    })
+                }
             }
             OutlinedTextField(managedMessageDraft, { managedMessageDraft = it }, label = { Text(if (hebrew) "הודעה למנהל" else "Message administrator") }, modifier = Modifier.fillMaxWidth())
             Button(enabled = !busy && managedMessageDraft.isNotBlank(), onClick = {
@@ -903,6 +926,29 @@ internal fun SupabaseRemoteManagementScreen(
                         "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
                     } else rawMessage
                     Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                    val messageId = item.optString("id")
+                    if (item.optBoolean("is_pinned")) {
+                        Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
+                    }
+                    TextButton(
+                        enabled = !busy && messageId.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    repository.setMessagePinned(selectedDeviceId, messageId, !item.optBoolean("is_pinned"))
+                                    messages = repository.messages(selectedDeviceId)
+                                } catch (error: Exception) { reportError(error) }
+                                finally { busy = false }
+                            }
+                        },
+                    ) {
+                        Text(if (item.optBoolean("is_pinned")) {
+                            if (hebrew) "ביטול הצמדה" else "Unpin"
+                        } else {
+                            if (hebrew) "הצמדת הודעה" else "Pin message"
+                        })
+                    }
                 }
                 OutlinedTextField(messageDraft, { messageDraft = it }, label = { Text(if (hebrew) "הודעה" else "Message") }, modifier = Modifier.fillMaxWidth())
                 Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
