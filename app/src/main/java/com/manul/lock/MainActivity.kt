@@ -488,6 +488,7 @@ private fun ManulApp(
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var isAdminSessionUnlocked by remember { mutableStateOf(false) }
+    var protectionListUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
     fun requireMaster(action: () -> Unit) {
         if (isAdminSessionUnlocked) action() else pendingPasswordAction = action
@@ -508,6 +509,7 @@ private fun ManulApp(
                 requireMaster { if (openStageNine) screen = "stage_nine" }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
+                protectionListUnlocked = false
                 pendingPasswordAction = null
                 if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
                     screen = "home"
@@ -1769,9 +1771,12 @@ private fun ManulApp(
                     strings = strings,
                     hebrew = hebrew,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
-                    activeProtectionCount = availableCategoryOneProtections.count {
-                        protectionStates[it.id] == true
-                    },
+                    activeProtectionCount = devicePolicyProtections.count { protectionStates[it.id] == true } +
+                        stageFiveGuardRules.count { protectionStates[it.preferenceKey] == true },
+                    protectionItems = devicePolicyProtections.map { it to (protectionStates[it.id] == true) } +
+                        stageFiveGuardRules.map { stageFiveProtection(it) to (protectionStates[it.preferenceKey] == true) },
+                    protectionListRequiresPassword = preferences.getBoolean("protection_list_requires_password", false),
+                    protectionListUnlocked = protectionListUnlocked,
                     activeAppProtectionCount = appInstallProtections.count {
                         protectionStates[it.id] == true
                     },
@@ -1804,6 +1809,8 @@ private fun ManulApp(
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onFavorites = { openSettings { screen = "favorites" } },
                     onPreferences = { openSettings { screen = "preferences" } },
+                    onUpdates = { openAppCenter() },
+                    onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onEmergency = { showEmergency = true },
                     onInfo = { openSettings { showInfo = true } },
                 )
@@ -1833,6 +1840,7 @@ private fun ManulApp(
                         hebrew = hebrew,
                         checkboxMode = checkboxMode,
                         controlsOnRight = controlsOnRight,
+                        darkMode = darkMode,
                         updateChannel = updateChannel,
                         updatesDisabled = updatesDisabled,
                         updateBusy = updateBusy,
@@ -1850,6 +1858,15 @@ private fun ManulApp(
                         onControlsOnRight = {
                             controlsOnRight = it
                             preferences.edit().putBoolean("controls_on_right", it).apply()
+                        },
+                        onDarkMode = {
+                            darkMode = it
+                            preferences.edit().putBoolean("dark_mode", it).apply()
+                        },
+                        onRemoteManagement = {
+                            showInfo = false
+                            categoryReturnScreen = "home"
+                            screen = "remote_management"
                         },
                         onUpdateChannel = {
                             updateChannel = it
@@ -2056,6 +2073,9 @@ private fun HomeScreen(
     hebrew: Boolean,
     owner: Boolean,
     activeProtectionCount: Int,
+    protectionItems: List<Pair<Protection, Boolean>>,
+    protectionListRequiresPassword: Boolean,
+    protectionListUnlocked: Boolean,
     activeAppProtectionCount: Int,
     activeSystemProtectionCount: Int,
     activeCommunicationProtectionCount: Int,
@@ -2065,6 +2085,8 @@ private fun HomeScreen(
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
     onPreferences: () -> Unit,
+    onUpdates: () -> Unit,
+    onRevealProtectionList: () -> Unit,
     onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
@@ -2123,7 +2145,7 @@ private fun HomeScreen(
                             drawArc(
                                 color = accent,
                                 startAngle = -90f,
-                                sweepAngle = 360f * activeProtectionCount / availableCategoryOneProtections.size,
+                                sweepAngle = if (protectionItems.isEmpty()) 0f else 360f * activeProtectionCount / protectionItems.size,
                                 useCenter = false,
                                 style = Stroke(width = 10.dp.toPx()),
                             )
@@ -2148,12 +2170,52 @@ private fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         )
                         Text(
-                            strings.protectionCount(activeProtectionCount, availableCategoryOneProtections.size),
+                            strings.protectionCount(activeProtectionCount, protectionItems.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+            }
+
+            ManulCard(
+                title = if (hebrew) "הגדרות" else "Settings",
+                subtitle = if (hebrew) "ניהול כל קטגוריות ההגדרות והההגנות." else "Manage all settings and protection categories.",
+                icon = "⚙",
+                onClick = onPreferences,
+            )
+
+            ManulCard(
+                title = if (hebrew) "מרכז עדכונים" else "Updates center",
+                subtitle = if (hebrew) "בדיקת עדכונים והתקנת גרסאות זמינות." else "Check for and install available updates.",
+                icon = "↓",
+                onClick = onUpdates,
+            )
+
+            if (!protectionListRequiresPassword || protectionListUnlocked) {
+                Text(if (hebrew) "מצב ההגנות" else "Protection status", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    protectionItems.forEach { (protection, active) ->
+                        Row(
+                            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (active) "✓" else "—", color = if (active) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (hebrew) protection.titleHe else protection.title, style = MaterialTheme.typography.bodyMedium)
+                                Text(if (active) { if (hebrew) "פעיל" else "Active" } else { if (hebrew) "לא פעיל" else "Inactive" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ManulCard(
+                    title = if (hebrew) "הצגת מצב ההגנות" else "Show protection status",
+                    subtitle = if (hebrew) "נדרשת סיסמת מנהל לצפייה ברשימה." else "Master password required to view the list.",
+                    icon = "🔒",
+                    onClick = onRevealProtectionList,
+                )
             }
 
             ManulCard(
@@ -4085,6 +4147,7 @@ private fun InfoSheet(
     hebrew: Boolean,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
+    darkMode: Boolean,
     updateChannel: UpdateChannel,
     updatesDisabled: Boolean,
     updateBusy: Boolean,
@@ -4094,6 +4157,8 @@ private fun InfoSheet(
     onLanguage: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
+    onDarkMode: (Boolean) -> Unit,
+    onRemoteManagement: () -> Unit,
     onUpdateChannel: (UpdateChannel) -> Unit,
     onUpdatesDisabled: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -4128,6 +4193,16 @@ private fun InfoSheet(
             ManulButton("English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), enabled = hebrew)
         }
     }
+
+    ToggleRow(
+        strings.darkTheme,
+        strings.darkThemeDescription,
+        darkMode,
+        checkboxMode,
+        controlsOnRight,
+        onDarkMode,
+    )
+    ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
 
     ToggleRow(
         strings.updatesDisabled,
