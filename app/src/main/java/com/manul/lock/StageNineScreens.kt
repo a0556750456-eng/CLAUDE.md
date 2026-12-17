@@ -213,6 +213,24 @@ internal fun StageNineScreen(
     var selectButtonHeld by remember { mutableStateOf(false) }
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
+    val protectedExitAll = rememberMasterPasswordAction(preferences, hebrew) {
+        try {
+            ManulHomeLauncher.exitAll(context, preferences)
+        } catch (failure: RuntimeException) {
+            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+        }
+    }
+    val protectedSingleExit = rememberMasterPasswordAction(preferences, hebrew) {
+        try {
+            ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
+            try {
+                activity?.stopLockTask()
+            } catch (_: IllegalStateException) {}
+            notice = strings.lockTaskEnded
+        } catch (failure: RuntimeException) {
+            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+        }
+    }
     if (homeLauncher && initialPage == "single") {
         LaunchedEffect(initialPage, selectedPackage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
@@ -604,19 +622,7 @@ internal fun StageNineScreen(
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
                         },
-                        onEndLockTask = {
-                            try {
-                                ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                                try {
-                                    (context as? Activity)?.stopLockTask()
-                                } catch (_: IllegalStateException) {}
-                                notice = strings.lockTaskEnded
-                            } catch (security: SecurityException) {
-                                error = strings.policyFailed(security.localizedMessage.orEmpty())
-                            } catch (failure: IllegalStateException) {
-                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                            }
-                        },
+                        onEndLockTask = protectedSingleExit,
                         orientation = preferences.getString(ManulHomeLauncher.SINGLE_ORIENTATION, "auto") ?: "auto",
                         onOrientation = { preferences.edit().putString(ManulHomeLauncher.SINGLE_ORIENTATION, it).apply() },
                         keepScreenOn = preferences.getBoolean(ManulHomeLauncher.SINGLE_KEEP_SCREEN_ON, false),
@@ -686,22 +692,7 @@ internal fun StageNineScreen(
                     )
                 }
                 "multi_home" -> {
-                    val exitKiosk = {
-                        try {
-                            activity?.stopLockTask()
-                            ManulHomeLauncher.setMode(
-                                context,
-                                preferences,
-                                ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
-                                false,
-                            )
-                        } catch (failure: SecurityException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        } catch (failure: IllegalStateException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        }
-                        Unit
-                    }
+                    val exitKiosk = protectedExitAll
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
