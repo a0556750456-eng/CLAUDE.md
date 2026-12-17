@@ -174,7 +174,7 @@ internal fun AnalogTimePickerDialog(
     )
 }
 
-private fun selectedHour(position: Offset, width: Float, height: Float): Int {
+internal fun selectedHour(position: Offset, width: Float, height: Float): Int {
     val dx = position.x - width / 2f
     val dy = position.y - height / 2f
     val degrees = (atan2(dy, dx) * 180.0 / PI + 90.0 + 360.0) % 360.0
@@ -188,7 +188,7 @@ private fun selectedHour(position: Offset, width: Float, height: Float): Int {
     }
 }
 
-private fun selectedMinute(position: Offset, width: Float, height: Float): Int {
+internal fun selectedMinute(position: Offset, width: Float, height: Float): Int {
     val degrees = (atan2(position.y - height / 2f, position.x - width / 2f) * 180.0 / PI + 90.0 + 360.0) % 360.0
     return (degrees.div(6.0).roundToInt() % 60)
 }
