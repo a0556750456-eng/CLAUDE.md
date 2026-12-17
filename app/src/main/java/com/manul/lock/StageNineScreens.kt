@@ -134,6 +134,9 @@ private val wallpaperBaseColors = listOf(
     Color(0xFF738E9C),
     Color(0xFF4B3970),
     Color(0xFF274A68),
+    Color(0xFF173F3B),
+    Color(0xFF0B3C5D),
+    Color(0xFF5B3A2D),
 )
 
 @Composable
@@ -2773,8 +2776,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and web kiosk"
-    val openMultiKiosk get() = if (hebrew) "פתח קיוסק מרובה אפליקציות" else "Open multi-app kiosk"
+    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val openMultiKiosk get() = if (hebrew) "הפעל לאונצ'ר מינימלי" else "Launch minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val heroTitle get() = if (hebrew) "הקונסולה שלך. בדרך שלך." else "Your console. Your way."
