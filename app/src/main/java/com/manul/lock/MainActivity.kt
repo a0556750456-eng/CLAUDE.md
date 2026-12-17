@@ -491,6 +491,7 @@ private fun ManulApp(
                 openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
+                devicePolicyManager.isDeviceOwnerApp(context.packageName) -> "home"
                 else -> "wizard"
             },
         )
@@ -1358,6 +1359,7 @@ private fun ManulApp(
                             refreshSetupChecks()
                         }
                     },
+                    onSkip = { screen = "home" },
                     onFinish = {
                         preferences.edit().putBoolean("onboarding_done", true).apply()
                         screen = "home"
@@ -3661,6 +3663,7 @@ private fun OnboardingScreen(
     onRefreshAccounts: () -> Unit,
     onOpenSettings: (Intent) -> Unit,
     onSetDeviceOwner: () -> Unit,
+    onSkip: () -> Unit,
     onFinish: () -> Unit,
 ) {
     var adbCommandCopied by remember { mutableStateOf(false) }
@@ -3841,13 +3844,13 @@ private fun OnboardingScreen(
         ManulButton(
             strings.setDeviceOwner,
             enabled = !adbBusy && adbConnected && owner.not() && accountPermissionGranted &&
-                accountCount == 0 && accountsVerified && protectionConsent,
+                accountCount == 0 && accountsVerified,
             onClick = onSetDeviceOwner,
         )
         Text(strings.ownerConsentHint, style = MaterialTheme.typography.bodySmall)
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ManulButton(strings.skip, onClick = onFinish, modifier = Modifier.weight(1f))
+            ManulButton(strings.skip, onClick = onSkip, modifier = Modifier.weight(1f))
             ManulButton(strings.finish, onClick = onFinish, modifier = Modifier.weight(1f))
         }
     }
