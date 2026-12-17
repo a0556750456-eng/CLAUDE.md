@@ -146,6 +146,7 @@ class ManulHomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         applyProfileWindowSettings()
+        if (activeMode == "single") startAuthorizedLockTaskIfAvailable()
         if (!initialResumeHandled) {
             initialResumeHandled = true
             return
@@ -168,6 +169,26 @@ class ManulHomeActivity : ComponentActivity() {
                 android.util.Log.e("ManulHome", "Could not relaunch the single-app kiosk target.", failure)
             }
         }, 350L)
+    }
+
+    private fun startAuthorizedLockTaskIfAvailable() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(packageName) || !dpm.isLockTaskPermitted(packageName)) return
+        val preferences = (application as ManulApplication).securePreferences
+        val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        if (target.isNotBlank() && !dpm.isLockTaskPermitted(target)) {
+            android.util.Log.w("ManulHome", "Single-app target is not in the Device Owner Lock Task allowlist.")
+            return
+        }
+        val manager = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        if (manager.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE) return
+        try {
+            startLockTask()
+        } catch (failure: SecurityException) {
+            android.util.Log.e("ManulHome", "Device Owner Lock Task could not be started.", failure)
+        } catch (failure: IllegalStateException) {
+            android.util.Log.e("ManulHome", "Device Owner Lock Task could not be started.", failure)
+        }
     }
 
     private fun applyProfileWindowSettings() {
