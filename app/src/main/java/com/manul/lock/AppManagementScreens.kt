@@ -147,16 +147,30 @@ internal fun UninstallProtectionScreen(
                                 try {
                                     withContext(Dispatchers.IO) {
                                         if (blocked) requireUserAppForRestriction(context, app.packageName)
-                                        devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, blocked)
-                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == blocked) {
+                                        val statePreferences = (context.applicationContext as ManulApplication).securePreferences
+                                        val targetBlocked = if (blocked) {
+                                            AppStateMemory.rememberOriginalValue(
+                                                statePreferences,
+                                                app.packageName,
+                                                "uninstall_blocked",
+                                                devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName).toString(),
+                                            )
+                                            true
+                                        } else {
+                                            (AppStateMemory.originalValue(statePreferences, app.packageName, "uninstall_blocked")
+                                                ?: error("לא נשמר מצב ההגנה המקורי; לא שיניתי את ההגדרה.")).toBooleanStrict()
+                                        }
+                                        devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, targetBlocked)
+                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked) {
                                             "Android rejected uninstall protection."
                                         }
                                         AppStateMemory.setUninstallBlocked(
-                                            (context.applicationContext as ManulApplication).securePreferences,
+                                            statePreferences,
                                             app.packageName,
-                                            blocked,
-                                            app.uninstallBlocked == true
+                                            targetBlocked,
+                                            app.uninstallBlocked == true,
                                         )
+                                        if (!blocked) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "uninstall_blocked")
                                     }
                                     refresh()
                                     error = ""
