@@ -110,6 +110,11 @@ internal fun ManulHomeScreen(
     BackHandler(enabled = shadeOpen || (openUrl != null && mode != "single")) {
         if (shadeOpen) shadeOpen = false else openUrl = null
     }
+    // The console's system Back action must open Manul's own settings instead of
+    // finishing the Home activity and dropping the user at the Android home screen.
+    BackHandler(enabled = mode == "console" && !shadeOpen && openUrl == null) {
+        onOpenSettings()
+    }
 
 
     Box(
@@ -582,7 +587,7 @@ private fun ConsoleHome(
             onBluetooth = { onRadio("bluetooth") },
             consoleMode = true,
             onSettings = onSettings,
-            onExit = { ManulHomeLauncher.exitAll(context, preferences) },
+            onExit = onOpenSettings,
         )
         if (drawer) {
             OutlinedTextField(
