@@ -189,12 +189,11 @@ internal object AppStateMemory {
             }
         }
         state.disabled?.let { disabled ->
-            // Prefer the exact Android setting captured before Manul changed it.
-            // This preserves DISABLED, DISABLED_USER and DISABLED_UNTIL_USED rather
-            // than collapsing every previously-disabled state into DEFAULT.
-            val originalEnabledSetting = originalValue(preferences, packageName, "disabled")
-                ?.toIntOrNull()
-            val targetEnabledSetting = originalEnabledSetting ?: if (disabled) {
+            // PackageAddedReceiver calls restore() to re-apply Manul's active
+            // management choice after an app is reinstalled. Do NOT use the
+            // original-state snapshot here: that snapshot is only for the
+            // user's explicit switch-off action.
+            val targetEnabledSetting = if (disabled) {
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
             } else {
                 PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
