@@ -26,16 +26,12 @@ class SupabaseRemoteManagementService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Supabase remote management", NotificationManager.IMPORTANCE_LOW),
-            )
-        }
-        val hebrew = (application as ManulApplication).securePreferences.getBoolean("hebrew", true)
+        val preferences = (application as ManulApplication).securePreferences
+        val hebrew = preferences.getBoolean("hebrew", true)
+        RemoteManagementNotifications.createChannels(this, hebrew)
         startForeground(
             NOTIFICATION_ID,
-            NotificationCompat.Builder(this, CHANNEL_ID)
+            NotificationCompat.Builder(this, RemoteManagementNotifications.SERVICE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_manul)
                 .setContentTitle(if (hebrew) "ניהול מרחוק פעיל" else "Remote management active")
                 .setContentText(if (hebrew) "המכשיר מסונכרן עם Supabase." else "Device is syncing with Supabase.")
@@ -68,12 +64,41 @@ class SupabaseRemoteManagementService : Service() {
         val admin = manulAdminComponent(this)
         var lastError = ""
         while (serviceScope.isActive) {
-            if (preferences.getString(SUPABASE_REMOTE_ROLE, "") != "managed" || !repository.isSignedIn) {
+            val role = preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()
+            if (role !in setOf("managed", "admin") || !repository.isSignedIn) {
                 stopSelf()
                 return
             }
             try {
+                if (role == "admin") {
+                    val approvedDevices = repository.approvedDevices()
+                    for (index in 0 until approvedDevices.length()) {
+                        val device = approvedDevices.optJSONObject(index) ?: continue
+                        val managedDeviceId = device.optString("device_id")
+                        if (managedDeviceId.isBlank()) continue
+                        val displayName = device.optJSONObject("devices")?.optString("display_name")
+                            ?.takeIf { it.isNotBlank() } ?: managedDeviceId
+                        val chat = repository.messages(managedDeviceId)
+                        notifyIncomingMessages(
+                            deviceId = managedDeviceId,
+                            messages = chat,
+                            allowedSenderRoles = setOf("MANAGED"),
+                            title = displayName,
+                            preferences = preferences,
+                            hebrew = preferences.getBoolean("hebrew", true),
+                        )
+                    }
+                } else {
                 val deviceId = preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
+                check(deviceId.isNotBlank()) { "Managed device ID is missing." }
+                notifyIncomingMessages(
+                    deviceId = deviceId,
+                    messages = repository.messages(deviceId),
+                    allowedSenderRoles = setOf("ADMIN"),
+                    title = if (preferences.getBoolean("hebrew", true)) "הודעה מהמנהל" else "Administrator message",
+                    preferences = preferences,
+                    hebrew = preferences.getBoolean("hebrew", true),
+                )
                 check(deviceId.isNotBlank()) { "Managed device ID is missing." }
                 val deviceName = preferences.getString("supabase_remote_device_name", Build.MODEL).orEmpty()
                 repository.registerDevice(deviceId, deviceName, BuildConfig.VERSION_NAME)
@@ -134,6 +159,23 @@ class SupabaseRemoteManagementService : Service() {
                         .put("wifi_blocked", preferences.getBoolean("remote_block_wifi", false))
                         .put("bluetooth_blocked", preferences.getBoolean("remote_block_bluetooth", false))
                         .put("home_mode_active", ManulHomeLauncher.isActive(preferences)))
+                val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
+                if (previousSettingsJson.isNotBlank()) {
+                    val changed = RemoteManagementNotifications.changedSections(
+                        JSONObject(previousSettingsJson), settingsSnapshot, preferences.getBoolean("hebrew", true),
+                    )
+                    if (changed.isNotEmpty()) {
+                        val summary = if (preferences.getBoolean("hebrew", true)) {
+                            "[DEVICE_SETTING_CHANGE] שינוי בוצע במכשיר: " + changed.joinToString(", ")
+                        } else {
+                            "[DEVICE_SETTING_CHANGE] A change was made on the device: " + changed.joinToString(", ")
+                        }
+                        repository.sendMessage(deviceId, "MANAGED", summary)
+                    }
+                }
+                check(preferences.edit().putString("supabase_remote_last_notified_settings", settingsSnapshot.toString()).commit()) {
+                    "Could not save the settings notification checkpoint."
+                }
                 val schedulesSnapshot = JSONArray()
                 app.database.weeklyScheduleDao().getAll().forEach { stored ->
                     val ranges = JSONArray()
@@ -242,6 +284,7 @@ class SupabaseRemoteManagementService : Service() {
                     }
                 }
                 lastError = ""
+                }
             } catch (error: Exception) {
                 val message = error.localizedMessage ?: error.javaClass.simpleName
                 if (message != lastError) {
@@ -254,9 +297,54 @@ class SupabaseRemoteManagementService : Service() {
         }
     }
 
+
+    private fun notifyIncomingMessages(
+        deviceId: String,
+        messages: JSONArray,
+        allowedSenderRoles: Set<String>,
+        title: String,
+        preferences: android.content.SharedPreferences,
+        hebrew: Boolean,
+    ) {
+        if (messages.length() == 0) return
+        val markerKey = "supabase_remote_last_notified_message_$deviceId"
+        val previousId = preferences.getString(markerKey, "").orEmpty()
+        val latestId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
+        if (previousId.isBlank()) {
+            if (latestId.isNotBlank()) preferences.edit().putString(markerKey, latestId).apply()
+            return
+        }
+        var markerFound = false
+        var newestId = previousId
+        for (index in 0 until messages.length()) {
+            val item = messages.optJSONObject(index) ?: continue
+            val id = item.optString("id")
+            if (id == previousId) {
+                markerFound = true
+                continue
+            }
+            if (!markerFound || id.isBlank()) continue
+            newestId = id
+            val role = item.optString("sender_role")
+            if (role !in allowedSenderRoles) continue
+            val body = item.optString("message")
+            if (body.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                val clean = body.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
+                RemoteManagementNotifications.showSettingsChange(
+                    this, preferences, "settings-$deviceId-$id", title, clean, hebrew,
+                )
+            } else {
+                RemoteManagementNotifications.showChat(
+                    this, preferences, "chat-$deviceId-$id", title, body, hebrew,
+                )
+            }
+        }
+        if (!markerFound) newestId = latestId
+        if (newestId.isNotBlank()) preferences.edit().putString(markerKey, newestId).apply()
+    }
+
     companion object {
         const val ACTION_STOP = "com.manul.lock.action.STOP_SUPABASE_REMOTE"
-        private const val CHANNEL_ID = "manul_supabase_remote_management"
         private const val NOTIFICATION_ID = 7632
         private const val SYNC_INTERVAL_MS = 15_000L
         private const val APPS_SYNC_INTERVAL_MS = 5 * 60_000L
