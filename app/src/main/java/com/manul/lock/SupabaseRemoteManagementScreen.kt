@@ -447,20 +447,25 @@ internal fun SupabaseRemoteManagementScreen(
                 }
 
                 val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
-                val issuedAt = payload.optLong("issuedAt", 0L)
-                require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
-                    if (hebrew) "תוקף הפקודה פג. בקש מהמנהל לשלוח אותה מחדש." else "Command expired. Ask the administrator to send it again."
+                if (!command.optBoolean("locally_applied")) {
+                    val issuedAt = payload.optLong("issuedAt", 0L)
+                    require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+                        if (hebrew) "תוקף הפקודה פג. בקש מהמנהל לשלוח אותה מחדש." else "Command expired. Ask the administrator to send it again."
+                    }
+                    applyManagedCommand(
+                        context = context,
+                        app = app,
+                        preferences = preferences,
+                        dpm = devicePolicyManager,
+                        admin = adminComponent,
+                        payload = payload,
+                        onUnlinkApproved = { preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply() },
+                    )
+                    command.put("locally_applied", true)
+                    SupabaseLocalCommandQueue.update(preferences, command)
+                    localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
                 }
-                applyManagedCommand(
-                    context = context,
-                    app = app,
-                    preferences = preferences,
-                    dpm = devicePolicyManager,
-                    admin = adminComponent,
-                    payload = payload,
-                    onUnlinkApproved = { preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply() },
-                )
-                if (command.optString("command_type") == "app_control") {
+                if (command.optString("command_type") == "app_control" && !command.optBoolean("app_state_reported")) {
                     val packageName = payload.optString("package_name")
                     if (packageName.isNotBlank()) {
                         val appInfo = context.packageManager.getApplicationInfo(
@@ -487,16 +492,20 @@ internal fun SupabaseRemoteManagementScreen(
                 localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
                 status = if (hebrew) "הפקודה אושרה ובוצעה במכשיר." else "Command approved and applied on this device."
             } catch (error: Exception) {
-                if (command.optString("source") == "remote_command") {
-                    runCatching { repository.acknowledgeCommand(commandId, "REJECTED") }
-                } else if (command.optString("source") == "unlock_request") {
-                    runCatching {
-                        SupabaseLocalCommandQueue.markUnlockProcessed(preferences, command.optString("request_id"))
+                if (!command.optBoolean("locally_applied")) {
+                    if (command.optString("source") == "remote_command") {
+                        runCatching { repository.acknowledgeCommand(commandId, "REJECTED") }
+                    } else if (command.optString("source") == "unlock_request") {
+                        runCatching {
+                            SupabaseLocalCommandQueue.markUnlockProcessed(preferences, command.optString("request_id"))
+                        }
                     }
+                    runCatching { SupabaseLocalCommandQueue.remove(preferences, commandId) }
+                } else {
+                    app.recordLog("WARN", "SUPABASE command applied locally; server acknowledgement pending.")
                 }
                 status = error.localizedMessage ?: if (hebrew) "הפקודה נכשלה." else "Command failed."
                 app.recordLog("WARN", "SUPABASE local command approval failed (${error.javaClass.simpleName}).")
-                runCatching { SupabaseLocalCommandQueue.remove(preferences, commandId) }
                 localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
             } finally {
                 busy = false
