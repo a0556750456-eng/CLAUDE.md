@@ -29,6 +29,9 @@ internal object ManulHomeLauncher {
     private const val BOOT_ACTIVE = "active"
     private const val LOCK_TASK_ORIGINAL_PACKAGES = "stage9_lock_task_original_packages"
     private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
+    private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
+    private const val STATUS_BAR_ORIGINAL = "stage9_status_bar_original"
+    private const val STATUS_BAR_OWNED = "stage9_status_bar_owned"
 
     @Synchronized
     fun setMode(
@@ -144,7 +147,9 @@ internal object ManulHomeLauncher {
         }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
-            reconcileLockTaskPolicy(context, preferences, dpm, manulAdminComponent(context), active)
+            val admin = manulAdminComponent(context)
+            reconcileLockTaskPolicy(context, preferences, dpm, admin, active)
+            reconcileStatusBarPolicy(preferences, dpm, admin, active)
         }
         if (!active) {
             context.sendBroadcast(Intent(ManulHomeActivity.ACTION_STOP_LOCK_TASK).setPackage(context.packageName))
@@ -192,6 +197,38 @@ internal object ManulHomeLauncher {
                     .remove(LOCK_TASK_ORIGINAL_PACKAGES)
                     .remove(LOCK_TASK_OWNED_PACKAGES)
                     .commit()) { "Could not clear Manul Lock Task ownership state." }
+            }
+        }
+    }
+
+    private fun reconcileStatusBarPolicy(
+        preferences: SharedPreferences,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        homeActive: Boolean,
+    ) {
+        val shouldDisable = homeActive && preferences.getBoolean(STATUS_BAR_DISABLED, false)
+        val currentlyDisabled = dpm.getStatusBarDisabled(admin)
+        if (shouldDisable) {
+            if (currentlyDisabled) return
+            if (!preferences.getBoolean(STATUS_BAR_OWNED, false)) {
+                check(preferences.edit()
+                    .putBoolean(STATUS_BAR_ORIGINAL, currentlyDisabled)
+                    .putBoolean(STATUS_BAR_OWNED, true)
+                    .commit()) { "Could not persist status-bar policy ownership." }
+            }
+            dpm.setStatusBarDisabled(admin, true)
+            check(dpm.getStatusBarDisabled(admin)) { "Android did not apply the status-bar policy." }
+        } else if (preferences.getBoolean(STATUS_BAR_OWNED, false)) {
+            val original = preferences.getBoolean(STATUS_BAR_ORIGINAL, false)
+            if (currentlyDisabled != original) dpm.setStatusBarDisabled(admin, original)
+            if (dpm.getStatusBarDisabled(admin) == original) {
+                check(preferences.edit()
+                    .remove(STATUS_BAR_ORIGINAL)
+                    .remove(STATUS_BAR_OWNED)
+                    .commit()) { "Could not clear status-bar policy ownership." }
+            } else {
+                throw IllegalStateException("Android did not restore the original status-bar policy.")
             }
         }
     }
