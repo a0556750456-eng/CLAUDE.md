@@ -8,6 +8,14 @@ import org.junit.Test
 
 class PolicyOwnershipRulesTest {
     @Test
+    fun manualSwitchIsActiveOnlyWhenSelectedAndActuallyEnforcedByManul() {
+        assertTrue(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = true, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = false, isDeviceOwner = true, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = false, enforcedByManul = true))
+        assertFalse(isManualRestrictionApplied(manualSelected = true, isDeviceOwner = true, enforcedByManul = false))
+    }
+
+    @Test
     fun systemAndUnknownPackagesAreIneligibleAndPreviouslyOwnedSuspensionsAreReleased() {
         assertTrue(isUserAppFlags(0))
         assertFalse(isUserAppFlags(null))
@@ -26,6 +34,39 @@ class PolicyOwnershipRulesTest {
             setOf("wifi", "time"),
             resolveMostRestrictiveRestrictions(listOf(setOf("wifi"), setOf("wifi", "time"), emptySet())),
         )
+    }
+
+    @Test
+    fun independentRestrictionSourcesDoNotClearEachOther() {
+        val manual = setOf("bluetooth")
+        val preset = setOf("bluetooth", "date_time")
+        val remote = setOf("bluetooth", "wifi")
+        val hotspot = setOf("tethering")
+
+        assertEquals(
+            setOf("bluetooth", "date_time", "wifi", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(manual, preset, remote, hotspot)),
+        )
+        assertEquals(
+            setOf("bluetooth", "date_time", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(manual, preset, emptySet(), hotspot)),
+        )
+        assertEquals(
+            setOf("date_time", "tethering"),
+            resolveMostRestrictiveRestrictions(listOf(emptySet(), preset - "bluetooth", emptySet(), hotspot)),
+        )
+        assertEquals(
+            emptySet<String>(),
+            resolveMostRestrictiveRestrictions(listOf(emptySet(), emptySet(), emptySet(), emptySet())),
+        )
+
+        val stillOwned = resolveSettingRestrictionOwnership(
+            desired = setOf("bluetooth"),
+            owned = setOf("bluetooth", "wifi"),
+            currentlyEnabled = setOf("bluetooth", "wifi"),
+        )
+        assertEquals(setOf("wifi"), stillOwned.clear)
+        assertEquals(setOf("bluetooth"), stillOwned.keep)
     }
 
     @Test

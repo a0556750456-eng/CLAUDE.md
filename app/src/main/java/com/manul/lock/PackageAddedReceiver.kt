@@ -29,12 +29,14 @@ class PackageAddedReceiver : BroadcastReceiver() {
             // Reapply the user's remembered state when the same package is installed again.
             // This does not download or install anything; it only applies state after Android
             // reports that the package has already been installed.
-            val restored = AppStateMemory.restore(context, preferences, packageName)
+            val isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            // Restore remembered settings only after a fresh install, never during an app update.
+            val restored = !isReplacing && AppStateMemory.restore(context, preferences, packageName)
 
             // New apps may optionally be suspended. A package with a remembered state must
             // return to that state instead of being assigned a new-app default.
-            if (!restored &&
-                !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
+            // Package updates are reconciled without replaying remembered user choices.
+            if (!isReplacing && !restored &&
                 preferences.getBoolean("auto_disable_new_apps", false)
             ) {
                 val existing = PolicyEnforcementManager.sourcePackages(

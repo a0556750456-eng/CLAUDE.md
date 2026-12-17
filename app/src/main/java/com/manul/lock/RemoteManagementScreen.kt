@@ -98,6 +98,22 @@ private val remoteRestrictions = mapOf(
     "bluetooth" to UserManager.DISALLOW_BLUETOOTH,
 )
 
+private fun applyRemoteRestrictionSource(context: Context, preferences: SharedPreferences) {
+    val maintenanceActive = preferences.getLong(REMOTE_MAINTENANCE_END, 0L) > System.currentTimeMillis()
+    val desired = if (maintenanceActive) {
+        emptySet()
+    } else {
+        remoteRestrictions.keys
+            .filter { preferences.getBoolean("remote_block_$it", false) }
+            .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
+    }
+    SettingPolicyEnforcementManager.setSourceRestrictions(
+        context,
+        SettingRestrictionSource.REMOTE,
+        desired,
+    )
+}
+
 private data class RemoteEvent(val id: String, val message: String)
 
 private data class ManagedDeviceStatus(
@@ -297,7 +313,7 @@ internal fun RemoteManagementScreen(
                     }
                     lastHeartbeatAt = SystemClock.elapsedRealtime()
                 }
-                if (mode == "managed") restoreExpiredMaintenance(context, preferences, devicePolicyManager, adminComponent)
+                if (mode == "managed") restoreExpiredMaintenance(context, preferences, devicePolicyManager)
                 lastErrorText = ""
             } catch (error: Exception) {
                 val message = error.localizedMessage ?: error.javaClass.simpleName
@@ -627,11 +643,18 @@ private suspend fun applyManagedCommand(
             require(parts.size == 2 && parts[0] in remoteRestrictions && parts[1] in setOf("block", "allow")) {
                 "Unsupported remote restriction."
             }
-            val restriction = remoteRestrictions.getValue(parts[0])
-            if (parts[1] == "block") dpm.addUserRestriction(admin, restriction)
-            else dpm.clearUserRestriction(admin, restriction)
-            check(preferences.edit().putBoolean("remote_block_${parts[0]}", parts[1] == "block").commit()) {
+            val stateKey = "remote_block_${parts[0]}"
+            val previousState = preferences.getBoolean(stateKey, false)
+            check(preferences.edit().putBoolean(stateKey, parts[1] == "block").commit()) {
                 "Could not save remote restriction state."
+            }
+            try {
+                applyRemoteRestrictionSource(context, preferences)
+            } catch (error: Exception) {
+                check(preferences.edit().putBoolean(stateKey, previousState).commit()) {
+                    "Could not restore the previous remote restriction state."
+                }
+                throw error
             }
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
         }
@@ -686,7 +709,7 @@ private suspend fun applyManagedCommand(
         "maintenance" -> {
             check(payload.optString("value") == "15") { "Unsupported maintenance duration." }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
-            startRemoteMaintenance(context, preferences, dpm, admin)
+            startRemoteMaintenance(context, preferences)
             app.recordLog("INFO", "REMOTE 15-minute maintenance mode started.")
         }
         "unlink_approve" -> {
@@ -729,8 +752,6 @@ private fun createHeartbeat(
 private fun startRemoteMaintenance(
     context: Context,
     preferences: SharedPreferences,
-    dpm: DevicePolicyManager,
-    admin: ComponentName,
 ) {
     val restore = remoteRestrictions.keys.filter { preferences.getBoolean("remote_block_$it", false) }.toSet()
     val end = System.currentTimeMillis() + 15 * 60_000L
@@ -740,25 +761,35 @@ private fun startRemoteMaintenance(
         .commit()) { "Could not save maintenance mode state." }
     val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     val pendingIntent = maintenancePendingIntent(context)
-    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
-    restore.forEach { name -> dpm.clearUserRestriction(admin, remoteRestrictions.getValue(name)) }
+    try {
+        // Schedule restoration before relaxing the REMOTE policy. If scheduling fails,
+        // the policy remains unchanged and the persisted maintenance state is rolled back.
+        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end, pendingIntent)
+        applyRemoteRestrictionSource(context, preferences)
+    } catch (error: Exception) {
+        alarm.cancel(pendingIntent)
+        try {
+            check(preferences.edit()
+                .remove(REMOTE_MAINTENANCE_RESTORE)
+                .remove(REMOTE_MAINTENANCE_END)
+                .commit()) {
+                "Could not roll back failed maintenance state."
+            }
+        } catch (rollbackError: Exception) {
+            error.addSuppressed(rollbackError)
+        }
+        throw error
+    }
 }
 
 private fun restoreExpiredMaintenance(
     context: Context,
     preferences: SharedPreferences,
     dpm: DevicePolicyManager,
-    admin: ComponentName,
 ) {
     val end = preferences.getLong(REMOTE_MAINTENANCE_END, 0L)
     if (end <= 0L || end > System.currentTimeMillis() || !dpm.isDeviceOwnerApp(context.packageName)) return
-    val names = preferences.getStringSet(REMOTE_MAINTENANCE_RESTORE, emptySet()).orEmpty()
-    names.forEach { name ->
-        remoteRestrictions[name]?.let { restriction ->
-            dpm.addUserRestriction(admin, restriction)
-            preferences.edit().putBoolean("remote_block_$name", true).apply()
-        }
-    }
+    applyRemoteRestrictionSource(context, preferences)
     check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
         "Could not clear maintenance mode state."
     }
@@ -804,6 +835,12 @@ private fun clearManagedLink(
         val previous = preferences.getInt(REMOTE_WIFI_SLEEP_PREVIOUS, Settings.Global.WIFI_SLEEP_POLICY_DEFAULT)
         dpm.setGlobalSetting(admin, Settings.Global.WIFI_SLEEP_POLICY, previous.toString())
     }
+    SettingPolicyEnforcementManager.setSourceRestrictions(
+        context,
+        SettingRestrictionSource.REMOTE,
+        emptySet(),
+    )
+    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(maintenancePendingIntent(context))
     check(preferences.edit()
         .remove(REMOTE_ROLE)
         .remove(REMOTE_SERVER)
@@ -811,6 +848,10 @@ private fun clearManagedLink(
         .remove(REMOTE_KEY)
         .remove(REMOTE_DEVICE_ID)
         .remove(REMOTE_WIFI_SLEEP_PREVIOUS)
+        .remove(REMOTE_MAINTENANCE_END)
+        .remove(REMOTE_MAINTENANCE_RESTORE)
+        .remove("remote_block_wifi")
+        .remove("remote_block_bluetooth")
         .remove("${REMOTE_SINCE_PREFIX}managed")
         .commit()) { "Could not remove the managed-device pairing." }
     context.stopService(Intent(context, RemoteManagementService::class.java))
@@ -1021,14 +1062,8 @@ class RemoteMaintenanceReceiver : BroadcastReceiver() {
             app.recordLog("ERROR", "REMOTE maintenance could not restore restrictions: Device Owner is unavailable.")
             return
         }
-        val admin = manulAdminComponent(context)
         try {
-            preferences.getStringSet(REMOTE_MAINTENANCE_RESTORE, emptySet()).orEmpty().forEach { name ->
-                remoteRestrictions[name]?.let { restriction ->
-                    dpm.addUserRestriction(admin, restriction)
-                    preferences.edit().putBoolean("remote_block_$name", true).apply()
-                }
-            }
+            applyRemoteRestrictionSource(context, preferences)
 
             check(preferences.edit().remove(REMOTE_MAINTENANCE_RESTORE).remove(REMOTE_MAINTENANCE_END).commit()) {
                 "Could not clear maintenance mode state."
@@ -1086,6 +1121,7 @@ class RemoteManagementService : Service() {
                     val preferences = app.securePreferences
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = manulAdminComponent(this)
+                    var policySourceInitialized = false
                     var lastHeartbeatAt = 0L
                     var lastErrorText = ""
                     while (serviceScope.isActive) {
@@ -1097,6 +1133,18 @@ class RemoteManagementService : Service() {
                         val topic = preferences.getString(REMOTE_TOPIC, "").orEmpty()
                         val key = preferences.getString(REMOTE_KEY, "").orEmpty()
                         try {
+                            if (!policySourceInitialized) {
+                                val legacyRemoteRestrictions = remoteRestrictions.keys
+                                    .filter { preferences.getBoolean("remote_block_$it", false) }
+                                    .mapNotNullTo(mutableSetOf()) { remoteRestrictions[it] }
+                                SettingPolicyEnforcementManager.adoptLegacyRestrictions(
+                                    this,
+                                    "setting_policy_remote_legacy_migrated",
+                                    legacyRemoteRestrictions,
+                                )
+                                applyRemoteRestrictionSource(this, preferences)
+                                policySourceInitialized = true
+                            }
                             validateRemoteLink(server, topic, key)
                             val sinceKey = "${REMOTE_SINCE_PREFIX}managed"
                             val events = RemoteTransport.poll(server, topic, preferences.getString(sinceKey, null))
@@ -1146,7 +1194,7 @@ class RemoteManagementService : Service() {
                                 )
                                 lastHeartbeatAt = now
                             }
-                            restoreExpiredMaintenance(this, preferences, dpm, admin)
+                            restoreExpiredMaintenance(this, preferences, dpm)
                             lastErrorText = ""
                         } catch (error: Exception) {
                             val message = error.localizedMessage ?: error.javaClass.simpleName
