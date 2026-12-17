@@ -974,6 +974,30 @@ private fun ManulApp(
         }
     }
 
+    LaunchedEffect(context, preferences) {
+        if (preferences.getBoolean(OWNER_HIDE_SETTINGS, false) &&
+            devicePolicyManager.isDeviceOwnerApp(context.packageName)
+        ) {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
+                        check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", false)) {
+                            "Android rejected restoring access to Settings during startup."
+                        }
+                    }
+                    check(devicePolicyManager.setStatusBarDisabled(
+                        adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
+                    )) { "Android rejected restoring the status bar state during startup." }
+                }
+                check(preferences.edit().putBoolean(OWNER_HIDE_SETTINGS, false).commit())
+                protectionStates = protectionStates + (OWNER_HIDE_SETTINGS to false)
+            } catch (failure: Exception) {
+                categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
+                app.recordLog("ERROR", "שחזור גישה להגדרות Android בעת הפעלה נכשל: ${failure.message}")
+            }
+        }
+    }
+
     suspend fun refreshSetupChecks() {
         val latest = collectSetupChecks(context, accountCount)
         checks = latest
