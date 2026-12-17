@@ -575,36 +575,34 @@ private fun ManulApp(
             return false
         }
         if (rule.id == "settings_owner_hidden") {
+            if (enabled) {
+                categoryProtectionError = if (hebrew) {
+                    "הסתרת הגדרות Android אינה זמינה כדי לשמור על אפשרות שחזור וגישה להגדרות המכשיר."
+                } else {
+                    "Hiding Android Settings is disabled to preserve device recovery and access."
+                }
+                return false
+            }
             if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                 categoryProtectionError = strings.deviceOwnerRequired
                 return false
             }
             try {
-                val oldHidden = devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")
-                if (oldHidden != enabled) {
-                    check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", enabled)) {
-                        "Android rejected the Settings visibility change."
+                if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
+                    check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", false)) {
+                        "Android rejected restoring access to Settings."
                     }
                 }
-                try {
-                    check(devicePolicyManager.setStatusBarDisabled(
-                        adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, enabled),
-                    )) { "Android rejected the status bar change." }
-                } catch (failure: Exception) {
-                    if (oldHidden != enabled &&
-                        !devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", oldHidden)
-                    ) {
-                        app.recordLog("ERROR", "לא ניתן לשחזר את מצב הסתרת הגדרות המערכת.")
-                    }
-                    throw failure
-                }
+                check(devicePolicyManager.setStatusBarDisabled(
+                    adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
+                )) { "Android rejected restoring the status bar state." }
             } catch (failure: SecurityException) {
                 categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
-                app.recordLog("ERROR", "שינוי הסתרת הגדרות המערכת נכשל: ${failure.message}")
+                app.recordLog("ERROR", "שחזור הגישה להגדרות המערכת נכשל: ${failure.message}")
                 return false
             } catch (failure: IllegalStateException) {
                 categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
-                app.recordLog("ERROR", "שינוי הסתרת הגדרות המערכת נכשל: ${failure.message}")
+                app.recordLog("ERROR", "שחזור הגישה להגדרות המערכת נכשל: ${failure.message}")
                 return false
             }
         } else if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
@@ -951,15 +949,28 @@ private fun ManulApp(
             return
         }
         try {
-            devicePolicyManager.setUninstallBlocked(
-                adminComponent,
-                context.packageName,
-                shouldProtectSelf,
-            )
+            val snapshotKey = "self_uninstall_blocked"
+            val targetBlocked = if (shouldProtectSelf) {
+                if (AppStateMemory.originalValue(preferences, context.packageName, snapshotKey) == null) {
+                    // Legacy installs may already have Manul's own uninstall block enabled.
+                    // This opt-in feature never inherits a pre-existing block.
+                    AppStateMemory.rememberOriginalValue(preferences, context.packageName, snapshotKey, "false")
+                }
+                true
+            } else {
+                (AppStateMemory.originalValue(preferences, context.packageName, snapshotKey) ?: "false").toBooleanStrict()
+            }
+            devicePolicyManager.setUninstallBlocked(adminComponent, context.packageName, targetBlocked)
+            check(devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName) == targetBlocked) {
+                "Android rejected the uninstall protection state."
+            }
+            if (!shouldProtectSelf) {
+                AppStateMemory.clearOriginalValue(preferences, context.packageName, snapshotKey)
+            }
             protectionError = null
-        } catch (error: SecurityException) {
+        } catch (error: Exception) {
             protectionError = error.localizedMessage ?: "Android rejected the uninstall protection request."
-            app.recordLog("ERROR", "הפעלת הגנת הסרה נכשלה: ${error.localizedMessage ?: "הרשאה נדחתה"}")
+            app.recordLog("ERROR", "שינוי הגנת ההסרה נכשל: ${error.localizedMessage ?: "הרשאה נדחתה"}")
         }
     }
 
