@@ -491,6 +491,9 @@ private fun ConsoleHome(
     onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val protectedExit = rememberMasterPasswordAction(preferences, hebrew) {
+        ManulHomeLauncher.exitAll(context, preferences)
+    }
     var filter by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -526,7 +529,7 @@ private fun ConsoleHome(
             onBluetooth = { onRadio("bluetooth") },
             consoleMode = true,
             onSettings = onSettings,
-            onExit = { ManulHomeLauncher.exitAll(context, preferences) },
+            onExit = protectedExit,
         )
         if (drawer) {
             OutlinedTextField(
