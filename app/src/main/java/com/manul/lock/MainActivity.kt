@@ -1206,7 +1206,6 @@ private fun ManulApp(
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> {
-                preferences.edit().putBoolean("onboarding_done", true).apply()
                 screen = "home"
             }
             else -> screen = "home"
