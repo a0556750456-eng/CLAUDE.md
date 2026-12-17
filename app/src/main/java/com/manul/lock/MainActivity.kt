@@ -2128,7 +2128,7 @@ internal fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
+            SettingPolicyEnforcementManager.isRestrictionEnabled(context, restriction)
         } ?: false
     }
 }
