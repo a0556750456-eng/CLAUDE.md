@@ -83,18 +83,18 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 app.recordLog("ERROR", "נדרשת הרשאת VPN להפעלה מחדש של VPN מקומי.")
             }
         }
-        if (preferences.getString("remote_management_role", null) == "managed") {
+        if (preferences.getString(SUPABASE_REMOTE_ROLE, null) == "managed") {
             try {
                 ContextCompat.startForegroundService(
                     context,
-                    Intent(context, RemoteManagementService::class.java),
+                    Intent(context, SupabaseRemoteManagementService::class.java),
                 )
             } catch (error: IllegalStateException) {
-                Log.e("ManulBoot", "Could not restart remote management", error)
-                app.recordLog("ERROR", "הפעלת ניהול מרחוק לאחר אתחול נכשלה: ${error.message}")
+                Log.e("ManulBoot", "Could not restart Supabase remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול Supabase לאחר אתחול נכשלה: ${error.message}")
             } catch (error: SecurityException) {
-                Log.e("ManulBoot", "Could not restart remote management", error)
-                app.recordLog("ERROR", "הפעלת ניהול מרחוק לאחר אתחול נכשלה: ${error.message}")
+                Log.e("ManulBoot", "Could not restart Supabase remote management", error)
+                app.recordLog("ERROR", "הפעלת ניהול Supabase לאחר אתחול נכשלה: ${error.message}")
             }
         }
         if (preferences.getBoolean("boot_message", false)) {

@@ -607,7 +607,7 @@ private fun runRemoteOperation(
     }
 }
 
-private suspend fun applyManagedCommand(
+internal suspend fun applyManagedCommand(
     context: Context,
     app: ManulApplication,
     preferences: SharedPreferences,
@@ -634,6 +634,86 @@ private suspend fun applyManagedCommand(
                 "Could not save remote restriction state."
             }
             app.recordLog("INFO", "REMOTE restriction ${parts[0]}=${parts[1]}.")
+        }
+        "app_control" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "App management commands require Device Owner." }
+            val packageName = payload.optString("package_name")
+            require(packageName.isNotBlank() && packageName != context.packageName) { "Invalid app package." }
+            val targetApp = context.packageManager.getApplicationInfo(packageName, 0)
+            require(targetApp.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) {
+                "System apps cannot be hidden or suspended remotely."
+            }
+            when (payload.optString("operation")) {
+                "hide" -> check(dpm.setApplicationHidden(admin, packageName, true)) { "Android could not hide this app." }
+                "unhide" -> check(dpm.setApplicationHidden(admin, packageName, false)) { "Android could not show this app." }
+                "suspend" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), true).isEmpty()) { "Android could not suspend this app." }
+                "resume" -> check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) { "Android could not resume this app." }
+                else -> error("Unsupported app management operation.")
+            }
+            preferences.edit().putLong("supabase_remote_apps_sync_at", 0L).apply()
+            app.recordLog("INFO", "REMOTE app operation ${payload.optString("operation")} on $packageName.")
+        }
+        "preference_toggle" -> {
+            val key = payload.optString("key")
+            require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
+                "This preference is not available for remote editing."
+            }
+            val enabled = payload.optBoolean("enabled")
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the remote display preference."
+            }
+            app.recordLog("INFO", "REMOTE preference $key=$enabled.")
+        }
+        "protection_toggle" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "Protection commands require Device Owner." }
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            val restriction = when (key) {
+                "wifi_lock" -> UserManager.DISALLOW_CONFIG_WIFI
+                "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
+                "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
+                "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
+                "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
+                "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
+                "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+                else -> null
+            }
+            when (key) {
+                "camera" -> dpm.setCameraDisabled(admin, enabled)
+                "screen_capture" -> dpm.setScreenCaptureDisabled(admin, enabled)
+                "backup_service" -> dpm.setBackupServiceEnabled(admin, enabled)
+                else -> {
+                    require(restriction != null) { "This protection is not available for remote changes." }
+                    if (enabled) dpm.addUserRestriction(admin, restriction)
+                    else dpm.clearUserRestriction(admin, restriction)
+                    if (key == "wifi_lock" && enabled) {
+                        runCatching {
+                            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                                .setWifiEnabled(false)
+                        }
+                    }
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) { "Could not save protection state." }
+            app.recordLog("INFO", "REMOTE protection $key=$enabled.")
+        }
+        "guard_toggle" -> {
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+                ?: error("Unsupported remote setting.")
+            require(rule.id !in setOf("status_bar", "settings_owner_hidden", "anti_tamper")) {
+                "This setting requires local confirmation on the managed device."
+            }
+            if (rule.id == "on_screen_keyword" && enabled) {
+                require(preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()) {
+                    "Add at least one keyword on the managed device before enabling this guard."
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the remote setting."
+            }
+            app.recordLog("INFO", "REMOTE guard $key=$enabled.")
         }
         "schedule" -> {
             val pause = payload.optString("value") == "pause"

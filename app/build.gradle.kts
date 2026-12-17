@@ -7,6 +7,25 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Supabase values are supplied through Gradle properties or environment variables.
+// The publishable key is a client key; never put a service_role/secret key here.
+fun configValue(name: String, defaultValue: String = ""): String =
+    providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: defaultValue
+
+fun quotedBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val supabaseUrl = configValue(
+    "MANUL_SUPABASE_URL",
+    "https://gzhtftejgothblhahkqo.supabase.co"
+)
+val supabasePublishableKey = configValue(
+    "MANUL_SUPABASE_PUBLISHABLE_KEY",
+    "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq"
+)
+
 val signingProperties = Properties().apply {
     val propertiesFile = rootProject.file("keystore.properties")
     if (propertiesFile.exists()) {
@@ -42,6 +61,9 @@ android {
         targetSdk = 35
         versionCode = 39
         versionName = "1.2.5"
+
+        buildConfigField("String", "SUPABASE_URL", quotedBuildConfig(supabaseUrl))
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", quotedBuildConfig(supabasePublishableKey))
     }
 
     signingConfigs {
