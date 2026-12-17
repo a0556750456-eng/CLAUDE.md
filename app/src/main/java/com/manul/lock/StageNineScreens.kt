@@ -2003,7 +2003,7 @@ private fun KioskSettingsPanel(
             AUTO_RELAUNCH_KIOSK,
             strings.autoRelaunch,
             strings.autoRelaunchDetail,
-            default = false,
+            default = true,
             onChanged = onFeatureChanged,
         )
         KioskToggle(
@@ -2953,7 +2953,7 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val openLockedSite get() = if (hebrew) "פתח אתר נעול" else "Open locked site"
     val autoConsole get() = if (hebrew) "הפעלת קונסולה במסך חיצוני" else "Auto-console on external display"
     val autoRelaunch get() = if (hebrew) "הפעלה מחדש של אפליקציית הקיוסק" else "Auto-relaunch kiosk app"
-    val autoRelaunchDetail get() = if (hebrew) "מפעיל מחדש אפליקציה מאושרת כאשר Manul חוזר לחזית; כבוי כברירת מחדל." else "Relaunches the selected approved app when Manul returns to foreground; off by default."
+    val autoRelaunchDetail get() = if (hebrew) "מנגנון נגישות מחזיר את האפליקציה הנעולה לחזית אם היא נסגרת או ננטשת; דורש שירות נגישות." else "The accessibility watchdog returns the locked app to the foreground if it closes or is left; requires the accessibility service."
     val globalLandscape get() = if (hebrew) "נעילת סיבוב המכשיר לרוחב בקונסולה" else "Lock device rotation to landscape in Console"
     val globalLandscapeDetail get() = if (hebrew) "דורש הרשאת שינוי הגדרות מערכת; הערכים המקוריים נשמרים ומשוחזרים ביציאה. אפליקציות מסוימות עשויות לכפות כיוון משלהן." else "Requires Modify System Settings access; original values are restored on exit. Some apps may still force their own orientation."
     val rotationNotApplied get() = if (hebrew) "Android לא אישר את שינוי כיוון המכשיר." else "Android did not apply the device rotation change."
