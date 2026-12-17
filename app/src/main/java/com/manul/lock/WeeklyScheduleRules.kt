@@ -66,6 +66,7 @@ internal data class WeeklyScheduleDecision(
     val quickControls: Set<String> = emptySet(),
     val hiddenPackages: Set<String> = emptySet(),
     val suspendedPackages: Set<String> = emptySet(),
+    val launcherPackages: Set<String> = emptySet(),
 )
 
 private data class ScheduleWindow(
@@ -111,11 +112,12 @@ internal fun resolveWeeklySchedules(
         .flatMap { it.packages.asSequence() }
         .toSet()
     val activeDisplayModes = active.asSequence()
+        .filter { it.rule.homeMode == null || it.rule.homeMode == ScheduledHomeMode.NORMAL }
         .sortedWith(compareBy<ScheduleWindow> { it.range.durationMinutes }.thenBy { it.rule.id })
         .flatMap { it.rule.appDisplayModes.entries.asSequence() }
         .toList()
         .associate { it.key to it.value }
-    val blocked = (legacyBlocked - activeDisplayModes.keys) +
+    val blocked = if (activeDisplayModes.isEmpty()) legacyBlocked else
         activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.SUSPEND }.keys
     val hiddenPackages = activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.HIDE }.keys
     val homeWindow = active.asSequence()
@@ -141,5 +143,6 @@ internal fun resolveWeeklySchedules(
         quickControls = homeWindow?.rule?.quickControls.orEmpty(),
         hiddenPackages = hiddenPackages,
         suspendedPackages = activeDisplayModes.filterValues { it == ScheduledAppDisplayMode.SUSPEND }.keys,
+        launcherPackages = homeWindow?.rule?.packages.orEmpty(),
     )
 }
