@@ -125,7 +125,6 @@ internal fun SupabaseRemoteManagementScreen(
     var commandHistory by remember { mutableStateOf(JSONArray()) }
     var pendingChanges by remember { mutableStateOf(JSONObject()) }
     var pendingBatchId by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
-    var pendingValues by remember { mutableStateOf(JSONObject()) }
     var messageDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -233,11 +232,6 @@ internal fun SupabaseRemoteManagementScreen(
         val changes = JSONObject(pendingChanges.toString())
         changes.put(key, JSONObject().put("type", commandType).put("payload", payload))
         pendingChanges = changes
-        if (previewValue != null) {
-            val values = JSONObject(pendingValues.toString())
-            values.put(key, previewValue)
-            pendingValues = values
-        }
         status = if (hebrew) "יש שינויים שטרם נשמרו." else "You have unsaved changes."
     }
 
@@ -272,7 +266,6 @@ internal fun SupabaseRemoteManagementScreen(
         mirrorRevision += 1
         pendingChanges = JSONObject()
         pendingBatchId = java.util.UUID.randomUUID().toString()
-        pendingValues = JSONObject()
         status = if (hebrew) "השינויים בוטלו." else "Changes discarded."
     }
 
