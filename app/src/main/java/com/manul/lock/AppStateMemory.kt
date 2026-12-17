@@ -20,6 +20,7 @@ internal object AppStateMemory {
         val disabled: Boolean?,
         val uninstallBlocked: Boolean?,
         val manuallySuspended: Boolean?,
+        val remoteSuspended: Boolean?,
     )
 
     @Synchronized
@@ -32,6 +33,7 @@ internal object AppStateMemory {
             disabled = if (entry.has("disabled")) entry.optBoolean("disabled") else null,
             uninstallBlocked = if (entry.has("uninstallBlocked")) entry.optBoolean("uninstallBlocked") else null,
             manuallySuspended = if (entry.has("manuallySuspended")) entry.optBoolean("manuallySuspended") else null,
+            remoteSuspended = if (entry.has("remoteSuspended")) entry.optBoolean("remoteSuspended") else null,
         )
     }
 
@@ -50,6 +52,10 @@ internal object AppStateMemory {
     @Synchronized
     fun setManuallySuspended(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
         update(preferences, packageName, "manuallySuspended", previousValue, value) { it.put("manuallySuspended", value) }
+
+    @Synchronized
+    fun setRemoteSuspended(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
+        update(preferences, packageName, "remoteSuspended", previousValue, value) { it.put("remoteSuspended", value) }
 
     @Synchronized
     private fun update(
