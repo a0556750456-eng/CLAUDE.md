@@ -195,8 +195,23 @@ internal class SupabaseRemoteRepository(
             prefer = "return=minimal")
     }
 
-    suspend fun messages(deviceId: String): JSONArray =
-        getArray("/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&select=*&order=created_at.asc&limit=200")
+    suspend fun messages(deviceId: String): JSONArray {
+        rpc("prune_chat_messages", JSONObject().put("_device_id", deviceId))
+        val cutoff = enc(java.time.Instant.now().minusSeconds(48 * 60 * 60L).toString())
+        return getArray(
+            "/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&or=(created_at.gte.$cutoff,is_pinned.eq.true)" +
+                "&select=*&order=created_at.asc&limit=200",
+        )
+    }
+
+    suspend fun setMessagePinned(deviceId: String, messageId: String, pinned: Boolean) {
+        require(messageId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid chat message ID." }
+        rpc(
+            "set_chat_message_pinned",
+            JSONObject().put("_device_id", deviceId)
+                .put("_message_id", messageId).put("_pinned", pinned),
+        )
+    }
 
     suspend fun markMessagesRead(deviceId: String) {
         rpc("mark_chat_messages_read", JSONObject().put("_device_id", deviceId))
