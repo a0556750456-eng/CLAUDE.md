@@ -238,17 +238,24 @@ class SupabaseRemoteManagementService : Service() {
                     val unlock = approvedUnlocks.optJSONObject(index) ?: continue
                     val requestId = unlock.optString("id")
                     if (requestId.isBlank() || requestId in processedUnlocks) continue
-                    val pendingUnlock = JSONObject()
-                        .put("id", "unlock:$requestId")
-                        .put("source", "unlock_request")
-                        .put("request_id", requestId)
-                        .put("command_type", "maintenance")
-                        .put("payload", JSONObject()
+                    applyManagedCommand(
+                        context = this,
+                        app = app,
+                        preferences = preferences,
+                        dpm = dpm,
+                        admin = admin,
+                        payload = JSONObject()
                             .put("action", "maintenance")
                             .put("value", "15")
-                            .put("issuedAt", System.currentTimeMillis()))
-                        .put("created_at", unlock.optString("decided_at"))
-                    SupabaseLocalCommandQueue.enqueue(preferences, pendingUnlock)
+                            .put("issuedAt", System.currentTimeMillis()),
+                        onUnlinkApproved = {
+                            preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                        },
+                    )
+                    processedUnlocks.add(requestId)
+                    check(preferences.edit().putStringSet("supabase_processed_unlock_requests", processedUnlocks).commit()) {
+                        "Could not mark the approved unlock request as processed."
+                    }
                 }
 
                 val commands = repository.pendingCommands(deviceId)
@@ -257,28 +264,58 @@ class SupabaseRemoteManagementService : Service() {
                     val commandId = command.optString("id")
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
-                    if (command.optString("command_type") != "inventory_refresh") {
-                        val pending = JSONObject(command.toString())
-                            .put("payload", payload)
-                            .put("source", "remote_command")
-                        SupabaseLocalCommandQueue.enqueue(preferences, pending)
-                        continue
-                    }
                     val result = runCatching {
-                        val issuedAt = payload.optLong("issuedAt", 0L)
-                        require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
-                            "Expired or invalid inventory refresh request."
+                        if (command.optString("command_type") == "inventory_refresh") {
+                            val issuedAt = payload.optLong("issuedAt", 0L)
+                            require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+                                "Expired or invalid inventory refresh request."
+                            }
+                            val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
+                            repository.replaceInstalledApps(deviceId, appRows)
+                            check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
+                                "Could not save the refreshed application inventory time."
+                            }
+                            app.recordLog("INFO", "SUPABASE app inventory refreshed (${appRows.length()} apps).")
+                        } else {
+                            applyManagedCommand(
+                                context = this,
+                                app = app,
+                                preferences = preferences,
+                                dpm = dpm,
+                                admin = admin,
+                                payload = payload,
+                                onUnlinkApproved = {
+                                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                                },
+                            )
                         }
-                        val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
-                        repository.replaceInstalledApps(deviceId, appRows)
-                        check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
-                            "Could not save the refreshed application inventory time."
+                    }
+                    if (result.isSuccess && command.optString("command_type") == "app_control") {
+                        val packageName = payload.optString("package_name")
+                        if (packageName.isNotBlank()) {
+                            runCatching {
+                                val appInfo = packageManager.getApplicationInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                                )
+                                val appName = runCatching {
+                                    packageManager.getApplicationLabel(appInfo).toString()
+                                }.getOrDefault(packageName)
+                                repository.updateInstalledAppState(
+                                    deviceId = deviceId,
+                                    packageName = packageName,
+                                    appName = appName,
+                                    isHidden = dpm.isApplicationHidden(admin, packageName),
+                                    isDisabled = dpm.isPackageSuspended(admin, packageName),
+                                )
+                            }.onFailure {
+                                app.recordLog("WARN", "SUPABASE app inventory refresh failed (${it.javaClass.simpleName}).")
+                            }
                         }
-                        app.recordLog("INFO", "SUPABASE app inventory refreshed (${appRows.length()} apps).")
                     }
                     repository.acknowledgeCommand(commandId, if (result.isSuccess) "ACK" else "REJECTED")
                     result.exceptionOrNull()?.let {
-                        app.recordLog("WARN", "SUPABASE inventory refresh rejected (${it.javaClass.simpleName}).")
+                        app.recordLog("WARN", "SUPABASE remote command rejected (${it.javaClass.simpleName}).")
                     }
                 }
                 lastError = ""
