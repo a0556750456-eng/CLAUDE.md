@@ -1887,71 +1887,6 @@ private fun KioskSettingsPanel(
     }
     var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
-    val openSettingsWithPassword = rememberMasterPasswordAction(preferences, strings.hebrew) { onOpenSettings() }
-    val openSettingsAction = {
-        if (preferences.getBoolean("stage9_launcher_settings_password", false)) {
-            openSettingsWithPassword()
-        } else {
-            onOpenSettings()
-        }
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val mediaComponent = remember(context) { ComponentName(context, ManulMediaNotificationListener::class.java) }
-    var mediaAccess by remember(mediaComponent) { mutableStateOf(hasMediaListenerAccess(context, mediaComponent)) }
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var mediaRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(lifecycleOwner, mediaComponent) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    DisposableEffect(context, mediaAccess, mediaComponent) {
-        if (!mediaAccess) {
-            mediaController = null
-            onDispose { }
-        } else {
-            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            var registered = false
-            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
-                mediaController = sessions
-                    ?.firstOrNull {
-                        val state = it.playbackState?.state
-                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
-                    }
-                    ?: sessions?.firstOrNull()
-            }
-            try {
-                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
-                registered = true
-                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
-            } catch (security: SecurityException) {
-                mediaAccess = false
-                mediaController = null
-            }
-            onDispose {
-                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
-            }
-        }
-    }
-    DisposableEffect(mediaController) {
-        val controller = mediaController
-        val callback = object : MediaController.Callback() {
-            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
-            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
-        }
-        controller?.registerCallback(callback)
-        onDispose { controller?.unregisterCallback(callback) }
-    }
-    val activeMediaTitle = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-    }
-    val activeMediaArtist = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-    }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2347,6 +2282,71 @@ internal fun ControlShade(
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
 ) {
+    val openSettingsWithPassword = rememberMasterPasswordAction(preferences, strings.hebrew) { onOpenSettings() }
+    val openSettingsAction = {
+        if (preferences.getBoolean("stage9_launcher_settings_password", false)) {
+            openSettingsWithPassword()
+        } else {
+            onOpenSettings()
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaComponent = remember(context) { ComponentName(context, ManulMediaNotificationListener::class.java) }
+    var mediaAccess by remember(mediaComponent) { mutableStateOf(hasMediaListenerAccess(context, mediaComponent)) }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, mediaComponent) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context, mediaAccess, mediaComponent) {
+        if (!mediaAccess) {
+            mediaController = null
+            onDispose { }
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            var registered = false
+            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
+                mediaController = sessions
+                    ?.firstOrNull {
+                        val state = it.playbackState?.state
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    }
+                    ?: sessions?.firstOrNull()
+            }
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
+                registered = true
+                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
+            } catch (security: SecurityException) {
+                mediaAccess = false
+                mediaController = null
+            }
+            onDispose {
+                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
+            }
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val callback = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
+            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
+        }
+        controller?.registerCallback(callback)
+        onDispose { controller?.unregisterCallback(callback) }
+    }
+    val activeMediaTitle = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    }
+    val activeMediaArtist = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
