@@ -10,12 +10,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal fun remoteProtectionRestriction(key: String): String? = when (key) {
-    "camera" -> UserManager.DISALLOW_CAMERA
-    "screen_capture" -> UserManager.DISALLOW_SCREEN_CAPTURE
     "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
     "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
     "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
-    "backup_service" -> UserManager.DISALLOW_BACKUP
     "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
     "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
     "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
@@ -46,20 +43,42 @@ internal suspend fun applyManagedCommand(
                 "Protection commands require Device Owner."
             }
             val key = payload.optString("key")
-            val restriction = requireNotNull(remoteProtectionRestriction(key)) {
-                "Unsupported remote protection."
-            }
             val enabled = payload.optBoolean("enabled")
-            val desired = preferences.getStringSet(
-                SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
-                emptySet(),
-            ).orEmpty().toMutableSet()
-            if (enabled) desired += restriction else desired -= restriction
-            SettingPolicyEnforcementManager.setSourceRestrictions(
-                context,
-                SettingRestrictionSource.REMOTE_PROTECTION,
-                desired,
-            )
+            when (key) {
+                "camera" -> {
+                    dpm.setCameraDisabled(admin, enabled)
+                    check(dpm.getCameraDisabled(admin) == enabled) {
+                        "Android did not apply the camera policy."
+                    }
+                }
+                "screen_capture" -> {
+                    dpm.setScreenCaptureDisabled(admin, enabled)
+                    check(dpm.getScreenCaptureDisabled(admin) == enabled) {
+                        "Android did not apply the screen-capture policy."
+                    }
+                }
+                "backup_service" -> {
+                    dpm.setBackupServiceEnabled(admin, !enabled)
+                    check(preferences.edit().putBoolean("backup_service", enabled).commit()) {
+                        "Could not save the backup policy state."
+                    }
+                }
+                else -> {
+                    val restriction = requireNotNull(remoteProtectionRestriction(key)) {
+                        "Unsupported remote protection."
+                    }
+                    val desired = preferences.getStringSet(
+                        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                        emptySet(),
+                    ).orEmpty().toMutableSet()
+                    if (enabled) desired += restriction else desired -= restriction
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        context,
+                        SettingRestrictionSource.REMOTE_PROTECTION,
+                        desired,
+                    )
+                }
+            }
             app.recordLog("INFO", "SUPABASE protection $key updated.")
         }
         "app_control" -> {
