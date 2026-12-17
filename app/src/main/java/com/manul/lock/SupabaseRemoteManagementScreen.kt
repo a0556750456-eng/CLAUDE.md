@@ -881,25 +881,43 @@ internal fun SupabaseRemoteManagementScreen(
                         val settings = selectedState.optJSONObject("settings") ?: JSONObject()
                         val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
                         Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
+                        val keywordCount = settings.optJSONArray("guard_keywords")?.length() ?: 0
                         for (rule in stageFiveGuardRules) {
-                            val enabled = pendingValues.optBoolean("guard:${rule.preferenceKey}", guards.optBoolean(rule.preferenceKey, false))
-                            val requiresLocal = rule.id in setOf("status_bar", "settings_owner_hidden", "anti_tamper", "on_screen_keyword")
+                            val key = rule.preferenceKey
+                            val enabled = pendingValues.optBoolean("guard:$key", guards.optBoolean(key, false))
+                            val canEdit = when (rule.id) {
+                                "status_bar" -> canApplyDevicePolicy
+                                "settings_owner_hidden" -> enabled
+                                "anti_tamper" -> false
+                                "on_screen_keyword" -> enabled || keywordCount > 0
+                                else -> true
+                            }
+                            val reason = when {
+                                rule.id == "status_bar" && !canApplyDevicePolicy ->
+                                    if (hebrew) "נדרשת הרשאת בעל מכשיר." else "Device Owner is required."
+                                rule.id == "settings_owner_hidden" ->
+                                    if (hebrew) "אפשר לכבות אם הופעל בעבר; הפעלה מרחוק חסומה לשמירת אפשרות שחזור." else "Can be turned off if previously enabled; remote enable is blocked to preserve recovery."
+                                rule.id == "anti_tamper" ->
+                                    if (hebrew) "הגנה עצמית מחייבת הפעלה מקומית במכשיר." else "Self-protection must be enabled locally on the device."
+                                rule.id == "on_screen_keyword" && keywordCount == 0 && !enabled ->
+                                    if (hebrew) "נדרשת לפחות מילת מפתח אחת שנשמרה במכשיר." else "At least one keyword must already be saved on the device."
+                                else -> null
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        if (hebrew) "לצפייה בלבד בשלב זה; שינוי מרחוק עדיין לא נתמך." else "Read-only for now; remote editing is not supported yet.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    if (reason != null) {
+                                        Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                                 Switch(
                                     checked = enabled,
-                                    enabled = false,
-                                    onCheckedChange = { },
+                                    enabled = !busy && canEdit,
+                                    onCheckedChange = { stageGuardToggle(key, it) },
                                 )
                             }
                         }
@@ -911,7 +929,7 @@ internal fun SupabaseRemoteManagementScreen(
                             Triple("checkbox_mode", if (hebrew) "מצב תיבות סימון" else "Checkbox mode", appearance.optBoolean("checkbox_mode", false)),
                             Triple("controls_on_right", if (hebrew) "הצגת בקרות בצד ימין" else "Controls on the right", appearance.optBoolean("controls_on_right", true)),
                         )
-                        Text(if (hebrew) "העדפות תצוגה מוצגות מהטלפון; עריכה מרחוק עדיין לא נתמכת." else "Display preferences are mirrored from the phone; remote editing is not supported yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (hebrew) "השינויים נשמרים בטיוטה ומשפיעים על המכשיר רק לאחר לחיצה על שמירה." else "Changes stay in the draft and affect the device only after Save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         for ((key, title, actualValue) in appearanceControls) {
                             val checked = pendingValues.optBoolean("preference:$key", actualValue)
                             Row(
@@ -922,8 +940,8 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = checked,
-                                    enabled = false,
-                                    onCheckedChange = { },
+                                    enabled = !busy,
+                                    onCheckedChange = { stagePreferenceToggle(key, it) },
                                 )
                             }
                         }
