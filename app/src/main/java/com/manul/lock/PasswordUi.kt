@@ -53,6 +53,11 @@ internal class EncryptedPasswordStore(private val preferences: SharedPreferences
             "Could not save password settings."
         }
     }
+    override fun removeStrings(keys: Set<String>) {
+        val editor = preferences.edit()
+        keys.forEach { editor.remove("password_$it") }
+        check(editor.commit()) { "Could not remove password settings." }
+    }
 }
 
 @Composable
@@ -123,15 +128,17 @@ internal fun PasswordModal(
 }
 
 @Composable
-internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
+internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPreferences, hebrew: Boolean) {
     var revision by remember { mutableStateOf(0) }
     var authorized by remember { mutableStateOf(!manager.hasMasterPassword) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     // Revision refreshes values read from the encrypted store after a successful change.
     val hasMaster = remember(revision) { manager.hasMasterPassword }
     val settingsLocked = remember(revision) { manager.settingsLocked }
     val access = remember(revision) { manager.appCenterAccess }
+    val protectionListLocked = remember(revision) { preferences.getBoolean("protection_list_requires_password", false) }
     Text(if (hebrew) "סיסמאות והרשאות" else "Passwords and access", style = MaterialTheme.typography.titleLarge)
     if (!authorized) {
         OutlinedButton(onClick = { dialog = "verify" }) {
@@ -146,6 +153,16 @@ internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
         OutlinedButton(onClick = { dialog = "kiosk" }, enabled = hasMaster) {
             Text(if (hebrew) "הגדרת קוד קיוסק נפרד" else "Set separate kiosk PIN")
         }
+        if (hasMaster) {
+            OutlinedButton(onClick = { dialog = "delete_master" }) {
+                Text(if (hebrew) "מחיקת סיסמת מנהל" else "Delete master password")
+            }
+        }
+        if (manager.hasKioskPin) {
+            OutlinedButton(onClick = { dialog = "delete_kiosk" }) {
+                Text(if (hebrew) "מחיקת סיסמת קיוסק" else "Delete kiosk PIN")
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "נעילת הגדרות בסיסמת מנהל" else "Lock settings with master password", Modifier.weight(1f))
             Switch(
@@ -158,6 +175,30 @@ internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
                         failure = null
                     } catch (error: Exception) {
                         Log.e("PasswordSettings", "Could not save setting", error)
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (hebrew) "דרישת סיסמה לצפייה ברשימת ההגנות" else "Require password to view protection list")
+                Text(
+                    if (hebrew) "כאשר האפשרות פעילה, רשימת ההגנות במסך הבית תיפתח רק לאחר אימות מנהל." else "When enabled, the dashboard protection list is shown only after master-password verification.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = protectionListLocked,
+                enabled = hasMaster,
+                onCheckedChange = { enabled ->
+                    try {
+                        check(preferences.edit().putBoolean("protection_list_requires_password", enabled).commit())
+                        revision++
+                        failure = null
+                    } catch (error: Exception) {
+                        Log.e("PasswordSettings", "Could not save protection-list access", error)
                         failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
                     }
                 },
@@ -194,16 +235,22 @@ internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
             title = when (current) {
                 "verify" -> if (hebrew) "אימות מנהל" else "Verify master password"
                 "master" -> if (hebrew) "סיסמת מנהל חדשה" else "New master password"
-                else -> if (hebrew) "קוד קיוסק חדש (4 ספרות לפחות)" else "New kiosk PIN (at least 4 digits)"
+                "kiosk" -> if (hebrew) "קוד קיוסק חדש (4 ספרות לפחות)" else "New kiosk PIN (at least 4 digits)"
+                "delete_master" -> if (hebrew) "אימות סיסמת מנהל למחיקה" else "Verify master password to delete"
+                else -> if (hebrew) "אימות קוד קיוסק למחיקה" else "Verify kiosk PIN to delete"
             },
             hebrew = hebrew,
-            setup = current != "verify",
-            initialNumeric = current == "kiosk",
+            setup = current == "master" || current == "kiosk",
+            initialNumeric = current == "kiosk" || current == "delete_kiosk",
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
                 when {
                     current == "verify" && !manager.verifyMasterPassword(secret) ->
                         if (hebrew) "סיסמה שגויה." else "Incorrect password."
+                    current == "delete_master" && !manager.verifyMasterPassword(secret) ->
+                        if (hebrew) "סיסמת מנהל שגויה." else "Incorrect master password."
+                    current == "delete_kiosk" && !manager.verifyKioskPin(secret) ->
+                        if (hebrew) "קוד קיוסק שגוי." else "Incorrect kiosk PIN."
                     current != "verify" && secret != confirmation ->
                         if (hebrew) "הערכים אינם תואמים." else "Entries do not match."
                     current == "master" && secret.isBlank() ->
@@ -215,6 +262,7 @@ internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
                             when (current) {
                                 "master" -> manager.setMasterPassword(secret, confirmation)
                                 "kiosk" -> manager.setKioskPin(secret, confirmation)
+                                "delete_master", "delete_kiosk" -> pendingDelete = current
                             }
                             authorized = true
                             revision++
@@ -226,6 +274,48 @@ internal fun PasswordSettings(manager: PasswordManager, hebrew: Boolean) {
                         }
                     }
                 }
+            },
+        )
+    }
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(if (hebrew) "אישור מחיקת סיסמה" else "Confirm password deletion") },
+            text = {
+                Text(
+                    if (target == "delete_master") {
+                        if (hebrew) "סיסמת המנהל תימחק. נעילת ההגדרות ודרישת הגישה למרכז האפליקציות יכובו. קוד הקיוסק, אם קיים, יישאר ללא שינוי."
+                        else "The master password will be deleted. Settings and App Center password locks will be turned off. Any kiosk PIN will remain unchanged."
+                    } else {
+                        if (hebrew) "קוד הקיוסק יימחק בלבד. סיסמת המנהל והגדרותיה לא ישתנו."
+                        else "Only the kiosk PIN will be deleted. The master password and its settings will remain unchanged."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        if (target == "delete_master") {
+                            check(preferences.edit().putBoolean("protection_list_requires_password", false).commit()) {
+                                "Could not release protection-list password gate."
+                            }
+                            manager.removeMasterPassword()
+                        } else {
+                            manager.removeKioskPin()
+                        }
+                        authorized = !manager.hasMasterPassword
+                        revision++
+                        failure = null
+                        pendingDelete = null
+                    } catch (error: Exception) {
+                        Log.e("PasswordSettings", "Could not delete credential", error)
+                        failure = if (hebrew) "מחיקת הסיסמה נכשלה." else "Could not delete the password."
+                        pendingDelete = null
+                    }
+                }) { Text(if (hebrew) "מחק" else "Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text(if (hebrew) "ביטול" else "Cancel") }
             },
         )
     }
