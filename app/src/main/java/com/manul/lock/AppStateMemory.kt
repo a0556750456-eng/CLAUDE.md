@@ -13,6 +13,61 @@ import org.json.JSONObject
 internal object AppStateMemory {
     private const val KEY = "app_state_memory_v1"
     private const val HISTORY_KEY = "app_action_history_v1"
+    private const val ORIGINAL_STATE_KEY = "app_action_original_state_v1"
+
+    /**
+     * Saves the exact Android/source state before Manul first enables one control.
+     * The first value is kept until that specific control is turned off successfully.
+     */
+    @Synchronized
+    fun rememberOriginalValue(
+        preferences: SharedPreferences,
+        packageName: String,
+        action: String,
+        value: String,
+    ) {
+        require(packageName.isNotBlank() && action.isNotBlank())
+        val root = runCatching {
+            JSONObject(preferences.getString(ORIGINAL_STATE_KEY, "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+        val packageEntry = root.optJSONObject(packageName) ?: JSONObject()
+        if (!packageEntry.has(action)) {
+            packageEntry.put(action, value)
+            root.put(packageName, packageEntry)
+            check(preferences.edit().putString(ORIGINAL_STATE_KEY, root.toString()).commit()) {
+                "Could not save the original $action state for $packageName."
+            }
+        }
+    }
+
+    @Synchronized
+    fun originalValue(
+        preferences: SharedPreferences,
+        packageName: String,
+        action: String,
+    ): String? = runCatching {
+        JSONObject(preferences.getString(ORIGINAL_STATE_KEY, "{}") ?: "{}")
+            .optJSONObject(packageName)
+            ?.takeIf { it.has(action) }
+            ?.getString(action)
+    }.getOrNull()
+
+    @Synchronized
+    fun clearOriginalValue(
+        preferences: SharedPreferences,
+        packageName: String,
+        action: String,
+    ) {
+        val root = runCatching {
+            JSONObject(preferences.getString(ORIGINAL_STATE_KEY, "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+        val packageEntry = root.optJSONObject(packageName) ?: return
+        packageEntry.remove(action)
+        if (packageEntry.length() == 0) root.remove(packageName)
+        check(preferences.edit().putString(ORIGINAL_STATE_KEY, root.toString()).commit()) {
+            "Could not clear the original $action state for $packageName."
+        }
+    }
     private const val MAX_HISTORY = 100
 
     data class State(
