@@ -59,6 +59,8 @@ internal object DnsFilterPolicy {
     const val PREF_WHITELIST = "dns_filter_whitelist"
     const val PREF_KEYWORDS = "dns_filter_keywords"
     const val PREF_LIST_UPDATED = "dns_filter_lists_updated"
+    const val PREF_LIST_REFRESH_STATE = "dns_filter_lists_refresh_state"
+    const val PREF_LIST_REFRESH_FAILED = "dns_filter_lists_refresh_failed"
 
     data class Category(val id: String, val titleHe: String, val titleEn: String, val domains: Set<String>) {
         val preferenceKey: String get() = "dns_filter_category_$id"
