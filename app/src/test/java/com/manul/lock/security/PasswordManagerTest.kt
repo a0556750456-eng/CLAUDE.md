@@ -10,7 +10,15 @@ class PasswordManagerTest {
         override fun getBoolean(key: String) = values[key] == "true"
         override fun putStrings(values: Map<String, String>) { this.values.putAll(values) }
         override fun putBoolean(key: String, value: Boolean) { values[key] = value.toString() }
-        override fun removeStrings(keys: Set<String>) { keys.forEach(values::remove) }
+        override fun removeMasterCredential() {
+            listOf("master_salt", "master_hash", "master_kdf_version").forEach(values::remove)
+            values["settings_locked"] = "false"
+            values["app_center_access"] = AppCenterAccess.OPEN.name
+            values["protection_list_requires_password"] = "false"
+        }
+        override fun removeKioskCredential() {
+            listOf("kiosk_salt", "kiosk_hash", "kiosk_kdf_version").forEach(values::remove)
+        }
     }
 
     private val store = MemoryStore()
