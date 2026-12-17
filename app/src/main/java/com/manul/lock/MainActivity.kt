@@ -2072,11 +2072,26 @@ internal fun protectionIsActive(
             .getBoolean("mobile_data", false)
         "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager) ||
             SettingPolicyEnforcementManager.isRestrictionEnabled(context, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+        "airplane", "lockscreen_notifications", "system_errors", "vpn", "private_dns",
+        "password_change", "remove_work_profile", "assist" -> {
+            val preferences = (context.applicationContext as ManulApplication).securePreferences
+            val restriction = when (protection.id) {
+                "airplane" -> "no_airplane_mode"
+                "lockscreen_notifications" -> "no_lock_screen_notifications"
+                "system_errors" -> "no_system_error_dialogs"
+                "vpn" -> "no_config_vpn"
+                "private_dns" -> "no_config_private_dns"
+                "password_change" -> "no_password_change"
+                "remove_work_profile" -> "no_remove_managed_profile"
+                "assist" -> "no_assist"
+                else -> null
+            }
+            preferences.getBoolean(protection.id, false) ||
+                (restriction?.let { SettingPolicyEnforcementManager.isRestrictionEnabled(context, it) } == true)
+        }
         "auto_rotate",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
-        "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
-        "lockscreen_notifications", "system_errors", "vpn", "private_dns",
-        "password_change", "remove_work_profile", "assist",
+        "watermark", "auto_time", "auto_timezone", "keyguard",
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(null)
