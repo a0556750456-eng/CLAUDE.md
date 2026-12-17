@@ -209,26 +209,26 @@ internal fun InstallationManagementScreen(
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "תיקון הרשאות" else "Permission actions", style = MaterialTheme.typography.titleMedium)
-                PermissionActionRow(if (hebrew) "שירות נגישות" else "Accessibility", accessibility, if (hebrew) "פתיחה" else "Open") {
+                PermissionActionRow(if (hebrew) "שירות נגישות" else "Accessibility", accessibility, hebrew, if (hebrew) "פתיחה" else "Open") {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
-                PermissionActionRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps", overlay, if (hebrew) "פתיחה" else "Open") {
+                PermissionActionRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps", overlay, hebrew, if (hebrew) "פתיחה" else "Open") {
                     context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).setData(Uri.parse("package:${context.packageName}")))
                 }
-                PermissionActionRow(if (hebrew) "חיסכון בסוללה" else "Battery optimization", battery, if (hebrew) "פתיחה" else "Open") {
+                PermissionActionRow(if (hebrew) "חיסכון בסוללה" else "Battery optimization", battery, hebrew, if (hebrew) "פתיחה" else "Open") {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(Uri.parse("package:${context.packageName}")))
                     }
                 }
-                PermissionActionRow(if (hebrew) "VPN מקומי" else "Local VPN", vpn, if (hebrew) "אישור" else "Approve") {
+                PermissionActionRow(if (hebrew) "VPN מקומי" else "Local VPN", vpn, hebrew, if (hebrew) "אישור" else "Approve") {
                     VpnService.prepare(context)?.let { context.startActivity(it) }
                 }
-                PermissionActionRow(if (hebrew) "גישה לכל הקבצים" else "All files access", allFiles, if (hebrew) "פתיחה" else "Open") {
+                PermissionActionRow(if (hebrew) "גישה לכל הקבצים" else "All files access", allFiles, hebrew, if (hebrew) "פתיחה" else "Open") {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).setData(Uri.parse("package:${context.packageName}")))
                     }
                 }
-                PermissionActionRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, if (hebrew) "פתיחה" else "Open") {
+                PermissionActionRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, hebrew, if (hebrew) "פתיחה" else "Open") {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).setData(Uri.parse("package:${context.packageName}")))
                     }
@@ -267,12 +267,12 @@ private fun PermissionStatusRow(title: String, granted: Boolean) {
 }
 
 @Composable
-private fun PermissionActionRow(title: String, granted: Boolean, actionLabel: String, action: () -> Unit) {
+private fun PermissionActionRow(title: String, granted: Boolean, hebrew: Boolean, actionLabel: String, action: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title)
             Text(
-                if (granted) "Granted" else "Not granted",
+                if (granted) { if (hebrew) "מאושר" else "Granted" } else { if (hebrew) "לא אושר" else "Not granted" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
