@@ -109,6 +109,7 @@ internal fun SupabaseRemoteManagementScreen(
     var unlockRequests by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
+    var localPendingCommands by remember { mutableStateOf(SupabaseLocalCommandQueue.read(preferences)) }
     var managedMessageDraft by remember { mutableStateOf("") }
     var selectedDeviceId by remember { mutableStateOf("") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
@@ -417,12 +418,85 @@ internal fun SupabaseRemoteManagementScreen(
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     managedMessages = repository.messages(deviceId)
+                    localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
                     repository.markMessagesRead(deviceId)
                 } else if (role == "admin") {
                     refreshAdmin()
                 }
             } catch (error: Exception) { reportError(error) }
-            delay(8_000L)
+            delay(4_000L)
+        }
+    }
+
+    fun decideLocalCommand(command: JSONObject, approve: Boolean) {
+        val commandId = command.optString("id")
+        if (commandId.isBlank()) return
+        scope.launch {
+            busy = true
+            try {
+                val source = command.optString("source")
+                if (!approve) {
+                    if (source == "remote_command") repository.acknowledgeCommand(commandId, "REJECTED")
+                    if (source == "unlock_request") {
+                        SupabaseLocalCommandQueue.markUnlockProcessed(preferences, command.optString("request_id"))
+                    }
+                    SupabaseLocalCommandQueue.remove(preferences, commandId)
+                    localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
+                    status = if (hebrew) "הפקודה נדחתה ולא בוצעה." else "Command rejected without execution."
+                    return@launch
+                }
+
+                val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
+                val issuedAt = payload.optLong("issuedAt", 0L)
+                require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+                    if (hebrew) "תוקף הפקודה פג. בקש מהמנהל לשלוח אותה מחדש." else "Command expired. Ask the administrator to send it again."
+                }
+                applyManagedCommand(
+                    context = context,
+                    app = app,
+                    preferences = preferences,
+                    dpm = devicePolicyManager,
+                    admin = adminComponent,
+                    payload = payload,
+                    onUnlinkApproved = { preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply() },
+                )
+                if (command.optString("command_type") == "app_control") {
+                    val packageName = payload.optString("package_name")
+                    if (packageName.isNotBlank()) {
+                        val appInfo = context.packageManager.getApplicationInfo(
+                            packageName,
+                            android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                        )
+                        val appName = runCatching {
+                            context.packageManager.getApplicationLabel(appInfo).toString()
+                        }.getOrDefault(packageName)
+                        repository.updateInstalledAppState(
+                            deviceId = deviceId,
+                            packageName = packageName,
+                            appName = appName,
+                            isHidden = devicePolicyManager.isApplicationHidden(adminComponent, packageName),
+                            isDisabled = devicePolicyManager.isPackageSuspended(adminComponent, packageName),
+                        )
+                    }
+                }
+                if (source == "remote_command") repository.acknowledgeCommand(commandId, "ACK")
+                if (source == "unlock_request") {
+                    SupabaseLocalCommandQueue.markUnlockProcessed(preferences, command.optString("request_id"))
+                }
+                SupabaseLocalCommandQueue.remove(preferences, commandId)
+                localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
+                status = if (hebrew) "הפקודה אושרה ובוצעה במכשיר." else "Command approved and applied on this device."
+            } catch (error: Exception) {
+                if (command.optString("source") == "remote_command") {
+                    runCatching { repository.acknowledgeCommand(commandId, "REJECTED") }
+                }
+                status = error.localizedMessage ?: if (hebrew) "הפקודה נכשלה." else "Command failed."
+                app.recordLog("WARN", "SUPABASE local command approval failed (${error.javaClass.simpleName}).")
+                runCatching { SupabaseLocalCommandQueue.remove(preferences, commandId) }
+                localPendingCommands = SupabaseLocalCommandQueue.read(preferences)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -508,6 +582,49 @@ internal fun SupabaseRemoteManagementScreen(
         }
 
         if (role == "managed") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "פקודות שממתינות לאישור במכשיר" else "Commands awaiting approval on this device", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (hebrew) "שום שינוי מרחוק לא יבוצע לפני אישור מפורש כאן. אפשר לדחות כל פקודה."
+                        else "Remote changes are not applied until explicitly approved here. You can reject any command.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (localPendingCommands.length() == 0) {
+                        Text(if (hebrew) "אין פקודות שממתינות לאישור." else "No commands awaiting approval.")
+                    } else {
+                        for (index in 0 until localPendingCommands.length()) {
+                            val command = localPendingCommands.optJSONObject(index) ?: continue
+                            val type = command.optString("command_type")
+                            val payload = command.optJSONObject("payload") ?: JSONObject()
+                            val detail = when (type) {
+                                "app_control" -> "${if (hebrew) "אפליקציה" else "App"}: ${payload.optString("package_name")} · ${payload.optString("operation")}"
+                                "protection_toggle" -> "${if (hebrew) "הגנה" else "Protection"}: ${payload.optString("key")} · ${if (payload.optBoolean("enabled")) (if (hebrew) "הפעלה" else "Enable") else (if (hebrew) "כיבוי" else "Disable")}"
+                                "restriction" -> "${if (hebrew) "הגבלה" else "Restriction"}: ${payload.optString("value")}"
+                                "schedule" -> "${if (hebrew) "לוחות זמנים" else "Schedules"}: ${payload.optString("value")}"
+                                "mode" -> "${if (hebrew) "מצב מסך הבית" else "Home mode"}: ${payload.optString("value")}"
+                                "maintenance" -> if (hebrew) "מצב תחזוקה ל־15 דקות" else "15-minute maintenance mode"
+                                "unlink_approve" -> if (hebrew) "אישור ניתוק ניהול מרחוק" else "Approve remote unlink"
+                                else -> "${if (hebrew) "פעולה" else "Action"}: $type"
+                            }
+                            Text(detail, style = MaterialTheme.typography.bodyMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = { decideLocalCommand(command, true) },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(if (hebrew) "אישור וביצוע" else "Approve and apply") }
+                                TextButton(
+                                    enabled = !busy,
+                                    onClick = { decideLocalCommand(command, false) },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(if (hebrew) "דחייה" else "Reject") }
+                            }
+                        }
+                    }
+                }
+            }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "פרטי המכשיר" else "Device details", style = MaterialTheme.typography.titleMedium)
