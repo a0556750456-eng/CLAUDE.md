@@ -1007,6 +1007,29 @@ internal fun SupabaseRemoteManagementScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val settings = previewState.optJSONObject("settings") ?: JSONObject()
+                        val capabilities = previewState.optJSONObject("capabilities") ?: JSONObject()
+                        val applicationSettings = settings.optJSONObject("application") ?: JSONObject()
+                        Text(if (hebrew) "גרסת אפליקציה ועדכונים" else "App version and updates", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (hebrew) "גרסה" else "Version"}: ${applicationSettings.optString("version_name", selectedState.optString("app_version", "—"))}")
+                        Text("${if (hebrew) "ערוץ עדכונים" else "Update channel"}: ${applicationSettings.optString("update_channel", "—")}")
+                        Text("${if (hebrew) "עדכונים אוטומטיים" else "Automatic updates"}: ${if (applicationSettings.optBoolean("updates_disabled")) (if (hebrew) "מושהים" else "Paused") else (if (hebrew) "פעילים" else "Enabled")}")
+                        Text(if (hebrew) "הרשאות ויכולות במכשיר" else "Device permissions and capabilities", style = MaterialTheme.typography.titleSmall)
+                        val capabilityLabels = listOf(
+                            "device_owner" to (if (hebrew) "בעל מכשיר" else "Device Owner"),
+                            "settings_accessibility" to (if (hebrew) "נגישות הגדרות" else "Settings accessibility"),
+                            "whatsapp_accessibility" to (if (hebrew) "נגישות WhatsApp" else "WhatsApp accessibility"),
+                            "media_accessibility" to (if (hebrew) "נגישות מדיה" else "Media accessibility"),
+                            "write_settings" to (if (hebrew) "שינוי הגדרות מערכת" else "Modify system settings"),
+                            "overlay_permission" to (if (hebrew) "הצגה מעל אפליקציות" else "Display over other apps"),
+                            "call_screening_role" to (if (hebrew) "תפקיד סינון שיחות" else "Call screening role"),
+                            "wifi_allowlist_supported" to (if (hebrew) "רשימת Wi-Fi נתמכת" else "Wi-Fi allowlist supported"),
+                            "bluetooth_sharing_supported" to (if (hebrew) "חסימת שיתוף Bluetooth נתמכת" else "Bluetooth sharing restriction supported"),
+                            "nfc_radio_policy_supported" to (if (hebrew) "מדיניות רדיו NFC נתמכת" else "NFC radio policy supported"),
+                        )
+                        for ((key, label) in capabilityLabels) {
+                            val supported = capabilities.optBoolean(key)
+                            Text("$label: ${if (supported) (if (hebrew) "כן" else "Yes") else (if (hebrew) "לא" else "No")}")
+                        }
                         val guards = settings.optJSONObject("guard_rules") ?: JSONObject()
                         Text(if (hebrew) "הגנות מערכת ונגישות" else "System and accessibility guards", style = MaterialTheme.typography.titleSmall)
                         val keywordCount = settings.optJSONArray("guard_keywords")?.length() ?: 0
