@@ -139,6 +139,9 @@ private val wallpaperBaseColors = listOf(
     Color(0xFF738E9C),
     Color(0xFF4B3970),
     Color(0xFF274A68),
+    Color(0xFF173F3B),
+    Color(0xFF0B3C5D),
+    Color(0xFF5B3A2D),
 )
 
 @Composable
@@ -2785,6 +2788,9 @@ private val wallpaperNames = listOf(
     "Misty Pine Forest",
     "Mountain Peaks Sunset",
     "Calm Desert Dunes",
+    "Green Valley",
+    "Ocean Coast",
+    "Golden Meadow",
 )
 private val hebrewWallpaperNames = listOf(
     "זריחה בהרי ירושלים",
@@ -2792,6 +2798,9 @@ private val hebrewWallpaperNames = listOf(
     "יער אורנים בערפל",
     "שקיעה בפסגות ההרים",
     "דיונות מדבר שקטות",
+    "עמק ירוק",
+    "חוף ים",
+    "אחו זהוב",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -2814,6 +2823,9 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
             listOf(Color(0xFF738E9C), Color(0xFFBAC6C3), Color(0xFF536B70), Color(0xFF1B3B3B)),
             listOf(Color(0xFF4B3970), Color(0xFFF28A63), Color(0xFF5C5067), Color(0xFF292F45)),
             listOf(Color(0xFF274A68), Color(0xFFE6A66F), Color(0xFFB36F4E), Color(0xFF684535)),
+            listOf(Color(0xFF173F3B), Color(0xFFB6D0A8), Color(0xFF527C56), Color(0xFF1D493D)),
+            listOf(Color(0xFF0B3C5D), Color(0xFF7CC5D8), Color(0xFF1D6B85), Color(0xFF0A344A)),
+            listOf(Color(0xFF5B3A2D), Color(0xFFF4C078), Color(0xFFB8794B), Color(0xFF4D4B32)),
         )[scene]
         drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
 
@@ -2883,6 +2895,21 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
                 ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), Color(0xFF4B4A61))
                 ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), Color(0xFF292F45))
                 ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), Color(0xFF192438))
+            }
+            4 -> {
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+            }
+            5 -> {
+                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), Color(0xFF527C56))
+                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), Color(0xFF285B46))
+                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), Color(0xFF173F35))
+            }
+            6 -> {
+                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), Color(0xFF1D6B85))
+                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), Color(0xFF0D506B))
+                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), Color(0xFF083C56))
             }
             else -> {
                 ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
