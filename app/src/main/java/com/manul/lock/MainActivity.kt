@@ -2067,7 +2067,7 @@ private fun HomeScreen(
     onEmergency: () -> Unit,
     onInfo: () -> Unit,
 ) {
-    val accent = if (owner) ManulGreen else ManulBlue
+    val accent = ManulBlue
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
