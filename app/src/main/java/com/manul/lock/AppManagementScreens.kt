@@ -761,12 +761,12 @@ fun AppCatalogScreen(
     }
 }
 
-private fun requireUserAppForRestriction(context: Context, packageName: String) {
+internal fun requireUserAppForRestriction(context: Context, packageName: String) {
     val info = context.packageManager.getApplicationInfo(packageName, 0)
     check(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be disabled or blocked." }
 }
 
-private fun requireNonessentialApp(context: Context, packageName: String) {
+internal fun requireNonessentialApp(context: Context, packageName: String) {
     val packageManager = context.packageManager
     val protectedPackages = mutableSetOf(
         context.packageName,
