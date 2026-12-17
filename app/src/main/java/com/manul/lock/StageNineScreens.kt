@@ -2185,14 +2185,11 @@ private fun KioskSettingsPanel(
                     onError(strings.ownerRequired)
                 } else {
                     try {
-                        val applied = devicePolicyManager.setStatusBarDisabled(
-                            adminComponent, statusBarDisabled(preferences, STATUS_BAR_DISABLED, enabled),
-                        )
-                        if (applied) {
-                            statusDisabled = enabled
-                            preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).apply()
+                        check(preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).commit()) {
+                            "Could not save the status-bar preference."
                         }
-                        if (!applied) onError(strings.policyNotApplied)
+                        statusDisabled = enabled
+                        ManulHomeLauncher.reconcile(context, preferences)
                     } catch (security: SecurityException) {
                         onError(strings.policyFailed(security.localizedMessage.orEmpty()))
                     } catch (failure: IllegalStateException) {
