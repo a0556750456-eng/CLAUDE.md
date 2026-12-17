@@ -77,7 +77,7 @@ class WeeklyScheduleRulesTest {
             appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
         )
         val now = Instant.parse("2024-01-01T11:00:00Z")
-        assertEquals(emptySet<String>(), resolveWeeklySchedules(listOf(rule), now, zone).blockedPackages)
+        assertEquals(setOf("app"), resolveWeeklySchedules(listOf(rule), now, zone).blockedPackages)
         val disabled = resolveWeeklySchedules(listOf(rule.copy(enabled = false)), now, zone)
         assertEquals(emptySet<String>(), disabled.blockedPackages)
         assertNull(disabled.nextBoundary)
@@ -269,6 +269,34 @@ class WeeklyScheduleRulesTest {
         assertEquals(emptySet<String>(), decision.quickControls)
         assertNull(decision.activeRuleId)
         assertNull(decision.homeMode)
+    }
+
+    @Test
+    fun legacyAllowOnlyDoesNotOverrideAHigherPriorityActiveRule() {
+        val legacy = WeeklyScheduleRule(
+            id = 1,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("10:00", "11:00")),
+            packages = setOf("legacy-app"),
+            appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+            priority = 3,
+        )
+        val active = WeeklyScheduleRule(
+            id = 2,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "12:00")),
+            packages = setOf("active-app"),
+            priority = 5,
+        )
+        val decision = resolveWeeklySchedules(
+            listOf(legacy, active),
+            Instant.parse("2024-01-01T09:30:00Z"),
+            zone,
+        )
+        assertEquals(2L, decision.activeRuleId)
+        assertEquals(setOf("active-app"), decision.blockedPackages)
     }
 
 }

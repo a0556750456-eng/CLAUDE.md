@@ -113,28 +113,47 @@ internal fun resolveWeeklySchedules(
         (-1L..7L).flatMap { day -> rule.windowsOn(today.plusDays(day), zone) }
     }
     val active = windows.filter { now >= it.start && now < it.end }
-    val winner = active.maxWithOrNull(
+    val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
+    val windowWinner = active.maxWithOrNull(
         compareBy<ScheduleWindow> { it.rule.priority }
             .thenBy { it.rule.updatedAtMillis }
             .thenBy { it.rule.id },
     )
-    val winningRule = winner?.rule
-    val actions = winningRule?.let { rule ->
-        rule.packages.associateWith { packageName ->
-            rule.appActions[packageName] ?: when (rule.appPolicy) {
+    // Keep the legacy ALLOW_ONLY behavior for schedules created by older app versions:
+    // selected apps are suspended outside their configured windows.
+    val inactiveAllowOnlyWinner = enabled.asSequence()
+        .filter { it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE && it.id !in activeIds }
+        .maxWithOrNull(
+            compareBy<WeeklyScheduleRule> { it.priority }
+                .thenBy { it.updatedAtMillis }
+                .thenBy { it.id },
+        )
+    val windowRule = windowWinner?.rule
+    val legacyOutsideRule = inactiveAllowOnlyWinner?.takeIf { legacy ->
+        windowRule == null || compareBy<WeeklyScheduleRule> { it.priority }
+            .thenBy { it.updatedAtMillis }
+            .thenBy { it.id }
+            .compare(legacy, windowRule) > 0
+    }
+    val appWinner = legacyOutsideRule ?: windowRule
+    val actions = when {
+        legacyOutsideRule != null -> legacyOutsideRule.packages.associateWith { ScheduledAppAction.SUSPEND }
+        appWinner != null -> appWinner.packages.associateWith { packageName ->
+            appWinner.appActions[packageName] ?: when (appWinner.appPolicy) {
                 ScheduledAppPolicy.BLOCK_DURING_RANGE -> ScheduledAppAction.SUSPEND
                 ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> ScheduledAppAction.NORMAL
             }
         }
-    }.orEmpty()
+        else -> emptyMap()
+    }
     val blocked = actions.filterValues { it == ScheduledAppAction.SUSPEND }.keys
     val hidden = actions.filterValues { it == ScheduledAppAction.HIDE }.keys
-    val launcherPackages = if (winningRule?.homeMode in setOf(
+    val launcherPackages = if (windowRule?.homeMode in setOf(
             ScheduledHomeMode.CONSOLE,
             ScheduledHomeMode.MULTI_KIOSK,
             ScheduledHomeMode.SINGLE_KIOSK,
         )
-    ) winningRule?.packages.orEmpty() else emptySet()
+    ) windowRule?.packages.orEmpty() else emptySet()
     val nextBoundary = windows.asSequence()
         .flatMap { sequenceOf(it.start, it.end) }
         .filter { it > now }
@@ -143,15 +162,15 @@ internal fun resolveWeeklySchedules(
         blockedPackages = blocked,
         hiddenPackages = hidden,
         launcherPackages = launcherPackages,
-        quickControls = if (winningRule?.homeMode == ScheduledHomeMode.NORMAL) emptySet()
-            else winningRule?.quickControls.orEmpty(),
-        activeRuleId = winningRule?.id,
-        activePriority = winningRule?.priority,
-        homeMode = winningRule?.homeMode,
-        activePresetIds = winningRule?.presetId?.let { setOf(it) }.orEmpty(),
-        activeScheduleIds = winningRule?.id?.let { setOf(it) }.orEmpty(),
-        homeScheduleId = winningRule?.id,
-        homeRangeDurationMinutes = winner?.range?.durationMinutes,
+        quickControls = if (windowRule?.homeMode == ScheduledHomeMode.NORMAL) emptySet()
+            else windowRule?.quickControls.orEmpty(),
+        activeRuleId = windowRule?.id,
+        activePriority = windowRule?.priority,
+        homeMode = windowRule?.homeMode,
+        activePresetIds = windowRule?.presetId?.let { setOf(it) }.orEmpty(),
+        activeScheduleIds = windowRule?.id?.let { setOf(it) }.orEmpty(),
+        homeScheduleId = windowRule?.id,
+        homeRangeDurationMinutes = windowWinner?.range?.durationMinutes,
         nextBoundary = nextBoundary,
     )
 }
