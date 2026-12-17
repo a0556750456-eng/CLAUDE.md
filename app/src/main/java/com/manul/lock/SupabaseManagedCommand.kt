@@ -1,0 +1,140 @@
+package com.manul.lock
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private val supabaseRemoteRestrictions = mapOf(
+    "wifi" to UserManager.DISALLOW_CONFIG_WIFI,
+    "bluetooth" to UserManager.DISALLOW_CONFIG_BLUETOOTH,
+)
+
+internal suspend fun applyManagedCommand(
+    context: Context,
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    dpm: DevicePolicyManager,
+    admin: ComponentName,
+    payload: JSONObject,
+    onUnlinkApproved: () -> Unit,
+) {
+    val issuedAt = payload.optLong("issuedAt", 0L)
+    require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+        "Expired or invalid remote command."
+    }
+    when (payload.optString("action")) {
+        "restriction" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "Restriction commands require Device Owner." }
+            val parts = payload.optString("value").split(':')
+            require(parts.size == 2 && parts[0] in supabaseRemoteRestrictions && parts[1] in setOf("block", "allow")) {
+                "Unsupported remote restriction."
+            }
+            val key = "remote_block_${parts[0]}"
+            val previous = preferences.getBoolean(key, false)
+            check(preferences.edit().putBoolean(key, parts[1] == "block").commit()) {
+                "Could not save remote restriction state."
+            }
+            try {
+                applySupabaseRemoteRestrictions(context, preferences)
+            } catch (error: Exception) {
+                check(preferences.edit().putBoolean(key, previous).commit()) {
+                    "Could not restore the previous remote restriction state."
+                }
+                throw error
+            }
+            app.recordLog("INFO", "SUPABASE restriction ${parts[0]}=${parts[1]}.")
+        }
+        "schedule" -> {
+            val pause = payload.optString("value") == "pause"
+            val dao = app.database.weeklyScheduleDao()
+            val schedules = withContext(Dispatchers.IO) { dao.getAll() }
+            if (pause) {
+                val enabledIds = schedules.filter { it.schedule.enabled }.map { it.schedule.id }.toSet()
+                check(preferences.edit().putStringSet("supabase_remote_schedule_restore_ids", enabledIds.map { it.toString() }.toSet()).commit()) {
+                    "Could not save schedule state."
+                }
+                withContext(Dispatchers.IO) {
+                    schedules.filter { it.schedule.enabled }.forEach { stored ->
+                        dao.save(stored.schedule.copy(enabled = false), stored.ranges, stored.apps)
+                    }
+                }
+            } else {
+                val restoreIds = preferences.getStringSet("supabase_remote_schedule_restore_ids", emptySet())
+                    .orEmpty().mapNotNull(String::toLongOrNull).toSet()
+                withContext(Dispatchers.IO) {
+                    schedules.filter { it.schedule.id in restoreIds }.forEach { stored ->
+                        dao.save(stored.schedule.copy(enabled = true), stored.ranges, stored.apps)
+                    }
+                }
+                check(preferences.edit().remove("supabase_remote_schedule_restore_ids").commit()) {
+                    "Could not clear saved schedule state."
+                }
+            }
+            app.recordLog("INFO", "SUPABASE schedules ${if (pause) "paused" else "resumed"}.")
+        }
+        "mode" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "Kiosk commands require Device Owner." }
+            when (payload.optString("value")) {
+                "console" -> {
+                    check(preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().isNotEmpty()) {
+                        "Choose approved Console apps before enabling Console mode."
+                    }
+                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, true)
+                }
+                "kiosk" -> {
+                    check(preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty().isNotEmpty()) {
+                        "Choose approved Kiosk apps before enabling Kiosk mode."
+                    }
+                    ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
+                }
+                "off" -> ManulHomeLauncher.exitAll(context, preferences)
+                else -> error("Unsupported remote Home mode.")
+            }
+            app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.optString("value")}.")
+        }
+        "maintenance" -> {
+            check(payload.optString("value") == "15") { "Unsupported maintenance duration." }
+            check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
+            val end = System.currentTimeMillis() + 15 * 60_000L
+            check(preferences.edit().putLong("supabase_remote_maintenance_end", end).commit()) {
+                "Could not save maintenance mode state."
+            }
+            SettingPolicyEnforcementManager.setSourceRestrictions(context, SettingRestrictionSource.REMOTE, emptySet())
+            app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
+        }
+        "unlink_approve" -> {
+            onUnlinkApproved()
+            app.recordLog("INFO", "SUPABASE unlink approved by Admin.")
+        }
+        else -> error("Unsupported remote command.")
+    }
+}
+
+internal fun restoreExpiredSupabaseMaintenance(context: Context, preferences: SharedPreferences) {
+    val end = preferences.getLong("supabase_remote_maintenance_end", 0L)
+    if (end <= 0L || end > System.currentTimeMillis()) return
+    applySupabaseRemoteRestrictions(context, preferences)
+    check(preferences.edit().remove("supabase_remote_maintenance_end").commit()) {
+        "Could not clear expired maintenance state."
+    }
+    (context.applicationContext as? ManulApplication)?.recordLog("INFO", "SUPABASE maintenance mode ended; restrictions restored.")
+}
+
+private fun applySupabaseRemoteRestrictions(context: Context, preferences: SharedPreferences) {
+    val maintenanceActive = preferences.getLong("supabase_remote_maintenance_end", 0L) > System.currentTimeMillis()
+    val desired = if (maintenanceActive) emptySet() else {
+        supabaseRemoteRestrictions.keys
+            .filter { preferences.getBoolean("remote_block_$it", false) }
+            .mapNotNullTo(mutableSetOf()) { supabaseRemoteRestrictions[it] }
+    }
+    SettingPolicyEnforcementManager.setSourceRestrictions(
+        context,
+        SettingRestrictionSource.REMOTE,
+        desired,
+    )
+}
