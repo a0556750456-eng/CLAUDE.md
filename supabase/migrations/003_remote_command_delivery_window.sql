@@ -11,7 +11,7 @@ alter table public.remote_commands
 
 alter table public.remote_commands
   add constraint remote_commands_status_check
-  check (status in ('PENDING', 'PROCESSING', 'ACK', 'FAILED', 'REJECTED', 'EXPIRED'));
+  check (status in ('PENDING', 'PROCESSING', 'ACK', 'FAILED', 'REJECTED', 'CANCELLED', 'EXPIRED'));
 
 create or replace function public.claim_remote_command(_command_id uuid)
 returns boolean
@@ -67,7 +67,7 @@ begin
       and a.admin_uid = r.admin_uid
   ) then
     update public.remote_commands
-    set status = 'REJECTED', completed_at = now(), processing_at = null
+    set status = 'CANCELLED', completed_at = now(), processing_at = null
     where id = _command_id;
     return false;
   end if;
@@ -163,7 +163,7 @@ begin
   end if;
 
   update public.remote_commands
-  set status = 'REJECTED', completed_at = now(), processing_at = null
+  set status = 'CANCELLED', completed_at = now(), processing_at = null
   where device_id = _device_id
     and admin_uid = _admin_uid
     and status in ('PENDING', 'PROCESSING');
