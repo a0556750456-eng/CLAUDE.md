@@ -140,13 +140,12 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var presetRestrictions by remember { mutableStateOf(emptySet<String>()) }
     var quotaName by remember { mutableStateOf("") }
     var quotaPackages by remember { mutableStateOf("") }
-    var quotaMinutes by remember { mutableStateOf("45") }
+    var quotaMinutes by remember { mutableStateOf("") }
     var zoneName by remember { mutableStateOf("") }
-    var zoneLatitude by remember { mutableStateOf("31.7683") }
-    var zoneLongitude by remember { mutableStateOf("35.2137") }
-    var zoneRadius by remember { mutableStateOf("250") }
+    var zoneLatitude by remember { mutableStateOf("") }
+    var zoneLongitude by remember { mutableStateOf("") }
+    var zoneRadius by remember { mutableStateOf("") }
     var zonePackages by remember { mutableStateOf("") }
-    var zonePresetId by remember { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
     var expandedSection by remember { mutableStateOf<String?>(null) }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
@@ -540,6 +539,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         app.database.dailyQuotaDao().insert(DailyQuotaEntity(name = quotaName.trim(), packageNames = packages, allowanceMinutes = minutes))
                         quotaName = ""
                         quotaPackages = ""
+                        quotaMinutes = ""
                         status = if (hebrew) "המכסה נשמרה כבויה." else "Quota saved disabled."
                     } catch (error: Exception) {
                         status = error.localizedMessage ?: "Could not save quota."
@@ -614,10 +614,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         OutlinedTextField(zoneRadius, { zoneRadius = it.filter { char -> char.isDigit() || char == '.' } }, label = { Text(if (hebrew) "רדיוס (מטרים)" else "Radius (meters)") })
         AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
         OutlinedTextField(
-            zonePresetId,
-            { zonePresetId = it.filter { char -> char == '-' || char.isDigit() } },
-            label = { Text(if (hebrew) "מזהה מסלול (אופציונלי)" else "Preset ID (optional)") },
-        )
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 null to if (hebrew) "ללא שינוי" else "No change",
@@ -639,7 +635,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     zoneRadius.toFloat(),
                     zonePackages.parsePackageList().encodePackageList(),
                     homeMode = zoneHomeMode,
-                    presetId = zonePresetId.toLongOrNull(),
+                    presetId = null,
                 )
                 require(zone.latitude.isFinite() && zone.latitude in -90.0..90.0)
                 require(zone.longitude.isFinite() && zone.longitude in -180.0..180.0)
@@ -648,6 +644,11 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     try {
                         app.database.geofenceZoneDao().insert(zone)
                         zoneName = ""
+                        zoneLatitude = ""
+                        zoneLongitude = ""
+                        zoneRadius = ""
+                        zonePackages = ""
+                        zoneHomeMode = null
                         status = if (hebrew) "האזור נשמר כבוי." else "Zone saved disabled."
                     } catch (error: Exception) {
                         status = error.localizedMessage ?: "Could not save zone."
