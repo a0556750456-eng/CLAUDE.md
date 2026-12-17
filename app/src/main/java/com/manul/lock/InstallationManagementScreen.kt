@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -218,13 +219,13 @@ internal fun InstallationManagementScreen(
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission checklist", style = MaterialTheme.typography.titleMedium)
-                PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner", owner)
-                PermissionStatusRow(if (hebrew) "שירות נגישות" else "Accessibility service", accessibility)
-                PermissionStatusRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps", overlay)
-                PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption", battery)
-                PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission", vpn)
-                PermissionStatusRow(if (hebrew) "גישה לכל הקבצים" else "All files access", allFiles)
-                PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages)
+                PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner" , hebrew, owner)
+                PermissionStatusRow(if (hebrew) "שירות נגישות" else "Accessibility service" , hebrew, accessibility)
+                PermissionStatusRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps" , hebrew, overlay)
+                PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption" , hebrew, battery)
+                PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission" , hebrew, vpn)
+                PermissionStatusRow(if (hebrew) "גישה לכל הקבצים" else "All files access" , hebrew, allFiles)
+                PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages" , hebrew, installPackages)
                 Button(onClick = onOpenWizard, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "פתיחת אשף התקנה ו־ADB" else "Open setup & ADB wizard")
                 }
@@ -296,12 +297,12 @@ internal fun InstallationManagementScreen(
 }
 
 @Composable
-private fun PermissionStatusRow(title: String, granted: Boolean) {
+private fun PermissionStatusRow(title: String, granted: Boolean, hebrew: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
         Text(
-            if (granted) "● פעיל" else "● חסר",
-            color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            if (granted) { if (hebrew) "● פעיל" else "● Active" } else { if (hebrew) "● חסר" else "● Missing" },
+            color = if (granted) Color(0xFF16A34A) else MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.labelLarge,
         )
     }
