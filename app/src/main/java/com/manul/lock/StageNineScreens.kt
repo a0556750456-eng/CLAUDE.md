@@ -1217,7 +1217,7 @@ internal fun ConsoleHud(
                 }
             }
         } else {
-            listOf(strings.all, strings.games, if (strings.hebrew) "מדיה" else "Media").forEachIndexed { index, label ->
+            listOf(strings.all, strings.games, if (strings.hebrew) "כלים" else "Tools").forEachIndexed { index, label ->
                 TextButton(
                     onClick = { onFilter(index) },
                     modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
