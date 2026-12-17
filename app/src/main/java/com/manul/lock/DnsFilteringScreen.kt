@@ -45,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +70,12 @@ internal fun DnsFilteringScreen(
     var status by remember { mutableStateOf("") }
     var pendingVpnAction by remember { mutableStateOf("master") }
     var preferencesRevision by remember { mutableStateOf(0) }
+    val refreshState = remember(preferencesRevision) {
+        preferences.getString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "").orEmpty()
+    }
+    val refreshFailures = remember(preferencesRevision) {
+        preferences.getString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "").orEmpty()
+    }
     var activeTab by remember { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
@@ -101,11 +110,13 @@ internal fun DnsFilteringScreen(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun startVpn() {
+    fun startVpn(reconfigure: Boolean = false) {
         try {
             ContextCompat.startForegroundService(
                 context,
-                Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_START),
+                Intent(context, ManulVpnService::class.java).setAction(
+                    if (reconfigure) ManulVpnService.ACTION_RECONFIGURE else ManulVpnService.ACTION_START,
+                ),
             )
         } catch (error: SecurityException) {
             status = error.localizedMessage ?: if (hebrew) "הפעלת VPN מקומי נכשלה." else "Could not start Local VPN."
@@ -217,9 +228,9 @@ internal fun DnsFilteringScreen(
         }
     }
 
-    fun restartVpnIfActive() {
+    fun restartVpnIfActive(reconfigure: Boolean = false) {
         if (masterEnabled || strictNetFree || alwaysOn || blockHotspot) {
-            startVpn()
+            startVpn(reconfigure)
         } else {
             context.startService(Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP))
         }
@@ -282,19 +293,60 @@ internal fun DnsFilteringScreen(
                 }
                 Button(
                     onClick = {
-                        WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<DnsFilterListWorker>().build())
-                        status = if (hebrew) "עדכון הרשימות הועבר לעבודה ברקע." else "List refresh queued in the background."
+                        preferences.edit()
+                            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
+                            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
+                            .apply()
+                        val request = OneTimeWorkRequestBuilder<DnsFilterListWorker>()
+                            .setConstraints(
+                                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+                            )
+                            .build()
+                        WorkManager.getInstance(context).enqueueUniqueWork(
+                            "manul-dns-filter-lists-manual",
+                            ExistingWorkPolicy.KEEP,
+                            request,
+                        )
+                        status = if (hebrew) "הרענון התחיל ברקע. אפשר להמשיך להשתמש באפליקציה." else "Refresh started in the background. You can keep using the app."
                     },
+                    enabled = refreshState != "running",
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (hebrew) "עדכן רשימות עכשיו" else "Update lists now") }
+                ) {
+                    Text(
+                        when (refreshState) {
+                            "running" -> if (hebrew) "מרענן רשימות..." else "Refreshing lists..."
+                            else -> if (hebrew) "רענן רשימות עכשיו" else "Refresh lists now"
+                        },
+                    )
+                }
+                if (refreshState == "success") {
+                    Text(if (hebrew) "הרענון הושלם בהצלחה." else "Refresh completed successfully.")
+                } else if (refreshState == "partial" || refreshState == "failed") {
+                    Text(
+                        if (hebrew) "חלק מהרשימות לא עודכנו: $refreshFailures. הרשימות הקודמות נשמרו." else
+                            "Some lists could not be refreshed: $refreshFailures. Previous lists were kept.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
 
                 DnsFilterPolicy.categories.forEach { category ->
-                    DnsSwitchRow(
-                        if (hebrew) category.titleHe else category.titleEn,
-                        categoryStates[category.preferenceKey] ?: false,
-                    ) { value ->
+                    val categoryEnabled = categoryStates[category.preferenceKey] ?: false
+                    val categoryDomainCount = DnsFilterPolicy.domainsForCategory(preferences, category).size
+                    val blockedCount = if (masterEnabled && categoryEnabled) categoryDomainCount else 0
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        DnsSwitchRow(
+                            if (hebrew) category.titleHe else category.titleEn,
+                            categoryEnabled,
+                        ) { value ->
                         categoryStates = categoryStates + (category.preferenceKey to value)
                         preferences.edit().putBoolean(category.preferenceKey, value).apply()
+                    }
+                        Text(
+                            if (hebrew) "חסומים ברשימה: $blockedCount מתוך $categoryDomainCount דומיינים" else
+                                "Blocked in list: $blockedCount of $categoryDomainCount domains",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch) {
@@ -531,7 +583,7 @@ internal fun DnsFilteringScreen(
                         hebrew = hebrew,
                         onModeChanged = {
                             preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), it.name).apply()
-                            restartVpnIfActive()
+                            restartVpnIfActive(reconfigure = true)
                         },
                     )
                 }
