@@ -33,7 +33,7 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun blockingWinsOverAllowOnlyAndShortestHomeRangeWins() {
+    fun priorityWinnerControlsTheEntireActiveRule() {
         val general = WeeklyScheduleRule(
             id = 1,
             enabled = true,
@@ -60,14 +60,14 @@ class WeeklyScheduleRulesTest {
         )
         assertEquals(setOf("app"), decision.blockedPackages)
         assertEquals(ScheduledHomeMode.SINGLE_KIOSK, decision.homeMode)
-        assertEquals(setOf(7L, 8L), decision.activePresetIds)
+        assertEquals(setOf(8L), decision.activePresetIds)
         assertEquals(2L, decision.homeScheduleId)
         assertEquals(60L, decision.homeRangeDurationMinutes)
         assertEquals(Instant.parse("2024-01-01T10:00:00Z"), decision.nextBoundary)
     }
 
     @Test
-    fun disabledRulesDoNothingAndAllowOnlyBlocksOutsideAllRanges() {
+    fun disabledRulesAndRulesOutsideTheirRangesHaveNoEffect() {
         val rule = WeeklyScheduleRule(
             id = 1,
             enabled = true,
@@ -77,7 +77,7 @@ class WeeklyScheduleRulesTest {
             appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
         )
         val now = Instant.parse("2024-01-01T11:00:00Z")
-        assertEquals(setOf("app"), resolveWeeklySchedules(listOf(rule), now, zone).blockedPackages)
+        assertEquals(emptySet<String>(), resolveWeeklySchedules(listOf(rule), now, zone).blockedPackages)
         val disabled = resolveWeeklySchedules(listOf(rule.copy(enabled = false)), now, zone)
         assertEquals(emptySet<String>(), disabled.blockedPackages)
         assertNull(disabled.nextBoundary)
@@ -160,4 +160,115 @@ class WeeklyScheduleRulesTest {
     fun rejectsAmbiguousEqualEndpoints() {
         range("09:00", "09:00")
     }
+    @Test
+    fun higherPriorityWinsEvenWhenItsTimeRangeIsLonger() {
+        val broadHighPriority = WeeklyScheduleRule(
+            id = 10,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("08:00", "18:00")),
+            packages = setOf("high-priority-app"),
+            homeMode = ScheduledHomeMode.CONSOLE,
+            priority = 9,
+            updatedAtMillis = 100,
+        )
+        val narrowLowPriority = WeeklyScheduleRule(
+            id = 11,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "10:00")),
+            packages = setOf("low-priority-app"),
+            homeMode = ScheduledHomeMode.MULTI_KIOSK,
+            priority = 2,
+            updatedAtMillis = 900,
+        )
+        val decision = resolveWeeklySchedules(
+            listOf(broadHighPriority, narrowLowPriority),
+            Instant.parse("2024-01-01T09:30:00Z"),
+            zone,
+        )
+        assertEquals(10L, decision.activeRuleId)
+        assertEquals(9, decision.activePriority)
+        assertEquals(ScheduledHomeMode.CONSOLE, decision.homeMode)
+        assertEquals(setOf("high-priority-app"), decision.blockedPackages)
+        assertEquals(setOf(10L), decision.activeScheduleIds)
+        assertEquals(Instant.parse("2024-01-01T10:00:00Z"), decision.nextBoundary)
+    }
+
+    @Test
+    fun equalPriorityUsesTheMostRecentlyUpdatedRule() {
+        val older = WeeklyScheduleRule(
+            id = 5,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "12:00")),
+            packages = setOf("older"),
+            homeMode = ScheduledHomeMode.CONSOLE,
+            priority = 4,
+            updatedAtMillis = 100,
+        )
+        val newer = WeeklyScheduleRule(
+            id = 3,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "12:00")),
+            packages = setOf("newer"),
+            homeMode = ScheduledHomeMode.MULTI_KIOSK,
+            priority = 4,
+            updatedAtMillis = 200,
+        )
+        val decision = resolveWeeklySchedules(
+            listOf(older, newer),
+            Instant.parse("2024-01-01T10:00:00Z"),
+            zone,
+        )
+        assertEquals(3L, decision.activeRuleId)
+        assertEquals(setOf("newer"), decision.blockedPackages)
+        assertEquals(ScheduledHomeMode.MULTI_KIOSK, decision.homeMode)
+    }
+
+    @Test
+    fun activeRuleAppliesPerAppActionsAndCombinedControls() {
+        val rule = WeeklyScheduleRule(
+            id = 8,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "12:00")),
+            packages = setOf("regular", "hidden", "suspended"),
+            appActions = mapOf(
+                "regular" to ScheduledAppAction.NORMAL,
+                "hidden" to ScheduledAppAction.HIDE,
+                "suspended" to ScheduledAppAction.SUSPEND,
+            ),
+            homeMode = ScheduledHomeMode.MULTI_KIOSK,
+            quickControls = setOf("MEDIA", "VOLUME", "WIFI"),
+        )
+        val decision = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T10:00:00Z"), zone)
+        assertEquals(setOf("suspended"), decision.blockedPackages)
+        assertEquals(setOf("hidden"), decision.hiddenPackages)
+        assertEquals(setOf("regular", "hidden", "suspended"), decision.launcherPackages)
+        assertEquals(setOf("MEDIA", "VOLUME", "WIFI"), decision.quickControls)
+    }
+
+    @Test
+    fun noActiveRuleProducesNoTemporaryScheduleEffects() {
+        val rule = WeeklyScheduleRule(
+            id = 8,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "10:00")),
+            packages = setOf("app"),
+            appActions = mapOf("app" to ScheduledAppAction.HIDE),
+            homeMode = ScheduledHomeMode.CONSOLE,
+            quickControls = setOf("MEDIA"),
+        )
+        val decision = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T11:00:00Z"), zone)
+        assertEquals(emptySet<String>(), decision.blockedPackages)
+        assertEquals(emptySet<String>(), decision.hiddenPackages)
+        assertEquals(emptySet<String>(), decision.launcherPackages)
+        assertEquals(emptySet<String>(), decision.quickControls)
+        assertNull(decision.activeRuleId)
+        assertNull(decision.homeMode)
+    }
+
 }

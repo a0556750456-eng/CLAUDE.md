@@ -107,4 +107,28 @@ class PolicyOwnershipRulesTest {
         )
         assertEquals(emptySet<String>(), plan.release)
     }
+    @Test
+    fun scheduledHideOnlyReleasesAppsOwnedByScheduleAndPreservesPermanentOrExternalHides() {
+        val plan = resolveScheduledHiddenOwnership(
+            desired = setOf("new", "permanent", "external"),
+            owned = setOf("old", "permanent"),
+            alreadyHidden = setOf("old", "permanent", "external"),
+            permanentlyHidden = setOf("permanent"),
+        )
+        assertEquals(setOf("new"), plan.hide)
+        assertEquals(setOf("old"), plan.unhide)
+        assertEquals(emptySet<String>(), plan.keep)
+    }
+
+    @Test
+    fun removingScheduleDoesNotReleaseManualSuspension() {
+        val plan = resolvePolicyOwnership(
+            sources = listOf(setOf("manually-blocked"), emptySet()),
+            owned = setOf("manually-blocked", "schedule-only"),
+            alreadySuspended = setOf("manually-blocked", "schedule-only"),
+        )
+        assertEquals(setOf("schedule-only"), plan.release)
+        assertEquals(emptySet<String>(), plan.suspend)
+    }
+
 }

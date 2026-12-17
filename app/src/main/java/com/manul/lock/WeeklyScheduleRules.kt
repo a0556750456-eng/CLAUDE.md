@@ -34,6 +34,23 @@ internal enum class ScheduledHomeMode {
     SINGLE_KIOSK,
 }
 
+internal enum class ScheduledAppAction {
+    NORMAL,
+    HIDE,
+    SUSPEND,
+}
+
+internal enum class ScheduledQuickControl {
+    MEDIA,
+    BRIGHTNESS,
+    VOLUME,
+    WIFI,
+    BLUETOOTH,
+    FLASHLIGHT,
+    LOCATION,
+    RAM,
+}
+
 internal data class WeeklyScheduleRule(
     val id: Long,
     val enabled: Boolean = false,
@@ -43,10 +60,19 @@ internal data class WeeklyScheduleRule(
     val appPolicy: ScheduledAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
     val homeMode: ScheduledHomeMode? = null,
     val presetId: Long? = null,
+    val priority: Int = 0,
+    val updatedAtMillis: Long = 0,
+    val appActions: Map<String, ScheduledAppAction> = emptyMap(),
+    val quickControls: Set<String> = emptySet(),
 )
 
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
+    val hiddenPackages: Set<String>,
+    val launcherPackages: Set<String>,
+    val quickControls: Set<String>,
+    val activeRuleId: Long?,
+    val activePriority: Int?,
     val homeMode: ScheduledHomeMode?,
     val activePresetIds: Set<Long>,
     val activeScheduleIds: Set<Long>,
@@ -87,35 +113,45 @@ internal fun resolveWeeklySchedules(
         (-1L..7L).flatMap { day -> rule.windowsOn(today.plusDays(day), zone) }
     }
     val active = windows.filter { now >= it.start && now < it.end }
-    val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
-    val blocked = enabled.asSequence()
-        .filter { rule ->
-            when (rule.appPolicy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
+    val winner = active.maxWithOrNull(
+        compareBy<ScheduleWindow> { it.rule.priority }
+            .thenBy { it.rule.updatedAtMillis }
+            .thenBy { it.rule.id },
+    )
+    val winningRule = winner?.rule
+    val actions = winningRule?.let { rule ->
+        rule.packages.associateWith { packageName ->
+            rule.appActions[packageName] ?: when (rule.appPolicy) {
+                ScheduledAppPolicy.BLOCK_DURING_RANGE -> ScheduledAppAction.SUSPEND
+                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> ScheduledAppAction.NORMAL
             }
         }
-        .flatMap { it.packages.asSequence() }
-        .toSet()
-    val homeWindow = active.asSequence()
-        .filter { it.rule.homeMode != null || it.rule.presetId != null }
-        .sortedWith(
-            compareBy<ScheduleWindow> { it.range.durationMinutes }
-                .thenByDescending { it.rule.homeMode?.ordinal ?: -1 }
-                .thenBy { it.rule.id },
+    }.orEmpty()
+    val blocked = actions.filterValues { it == ScheduledAppAction.SUSPEND }.keys
+    val hidden = actions.filterValues { it == ScheduledAppAction.HIDE }.keys
+    val launcherPackages = if (winningRule?.homeMode in setOf(
+            ScheduledHomeMode.CONSOLE,
+            ScheduledHomeMode.MULTI_KIOSK,
+            ScheduledHomeMode.SINGLE_KIOSK,
         )
-        .firstOrNull()
+    ) winningRule?.packages.orEmpty() else emptySet()
     val nextBoundary = windows.asSequence()
         .flatMap { sequenceOf(it.start, it.end) }
         .filter { it > now }
         .minOrNull()
     return WeeklyScheduleDecision(
         blockedPackages = blocked,
-        homeMode = homeWindow?.rule?.homeMode,
-        activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
-        activeScheduleIds = active.mapTo(mutableSetOf()) { it.rule.id },
-        homeScheduleId = homeWindow?.rule?.id,
-        homeRangeDurationMinutes = homeWindow?.range?.durationMinutes,
+        hiddenPackages = hidden,
+        launcherPackages = launcherPackages,
+        quickControls = if (winningRule?.homeMode == ScheduledHomeMode.NORMAL) emptySet()
+            else winningRule?.quickControls.orEmpty(),
+        activeRuleId = winningRule?.id,
+        activePriority = winningRule?.priority,
+        homeMode = winningRule?.homeMode,
+        activePresetIds = winningRule?.presetId?.let { setOf(it) }.orEmpty(),
+        activeScheduleIds = winningRule?.id?.let { setOf(it) }.orEmpty(),
+        homeScheduleId = winningRule?.id,
+        homeRangeDurationMinutes = winner?.range?.durationMinutes,
         nextBoundary = nextBoundary,
     )
 }

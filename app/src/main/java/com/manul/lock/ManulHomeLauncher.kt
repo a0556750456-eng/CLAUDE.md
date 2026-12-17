@@ -197,7 +197,11 @@ internal object ManulHomeLauncher {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     internal fun homeModeActive(single: Boolean, multi: Boolean, console: Boolean, scheduled: String?): Boolean =
-        single || multi || console || scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
+        if (scheduled != null) {
+            scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
+        } else {
+            single || multi || console
+        }
 
     internal fun scheduledHomeAfterExit(scheduled: String?, exitOverride: Boolean): String? =
         if (exitOverride && scheduled != null && scheduled != "NORMAL") null else scheduled

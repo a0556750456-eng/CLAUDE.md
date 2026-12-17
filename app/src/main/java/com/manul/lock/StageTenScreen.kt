@@ -848,25 +848,37 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
     }
     picker?.let { target ->
-        val selected = when (target) {
-            "weekly" -> selectedPackages
-            "preset" -> presetPackages.parsePackageList()
-            "quota" -> quotaPackages.parsePackageList()
-            "holiday" -> holidayPackages.parsePackageList()
-            else -> zonePackages.parsePackageList()
-        }
-        AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
-            when (target) {
-                "weekly" -> selectedPackages = updated
-                "preset" -> presetPackages = updated.encodePackageList()
-                "quota" -> quotaPackages = updated.encodePackageList()
-                "holiday" -> {
-                    holidayPackages = updated.encodePackageList()
-                    saveHolidaySettings(holidayEnabled)
-                }
-                else -> zonePackages = updated.encodePackageList()
+        if (target == "weekly") {
+            ScheduleAppPickerDialog(
+                apps = apps,
+                selectedActions = selectedAppActions,
+                launcherMode = homeMode != ScheduledHomeMode.NORMAL,
+                hebrew = hebrew,
+                onDismiss = { picker = null },
+            ) { updated ->
+                selectedAppActions = updated
+                selectedPackages = updated.keys
+                picker = null
             }
-            picker = null
+        } else {
+            val selected = when (target) {
+                "preset" -> presetPackages.parsePackageList()
+                "quota" -> quotaPackages.parsePackageList()
+                "holiday" -> holidayPackages.parsePackageList()
+                else -> zonePackages.parsePackageList()
+            }
+            AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+                when (target) {
+                    "preset" -> presetPackages = updated.encodePackageList()
+                    "quota" -> quotaPackages = updated.encodePackageList()
+                    "holiday" -> {
+                        holidayPackages = updated.encodePackageList()
+                        saveHolidaySettings(holidayEnabled)
+                    }
+                    else -> zonePackages = updated.encodePackageList()
+                }
+                picker = null
+            }
         }
     }
     protectedSystemPackage?.let { packageName ->
@@ -960,6 +972,108 @@ private fun AppPickerDialog(
         },
         confirmButton = { TextButton(onClick = { onConfirm(checked) }) { Text(if (hebrew) "אישור" else "Confirm") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") } },
+    )
+}
+
+@Composable
+private fun ScheduleAppPickerDialog(
+    apps: List<LauncherApp>,
+    selectedActions: Map<String, ScheduledAppAction>,
+    launcherMode: Boolean,
+    hebrew: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Map<String, ScheduledAppAction>) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var checked by remember { mutableStateOf(selectedActions) }
+    val matching = remember(apps, query) {
+        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (hebrew) "בחירת אפליקציות" else "Choose apps") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                if (!launcherMode) {
+                    Text(
+                        if (hebrew) "בחר פעולה לכל אפליקציה שסימנת." else "Choose an action for every selected app.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(matching, key = { it.packageName }) { item ->
+                        val action = checked[item.packageName]
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LauncherAppIcon(item, Modifier.size(40.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                    Text(item.label)
+                                    Text(item.packageName, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Checkbox(
+                                    checked = action != null,
+                                    onCheckedChange = { selected ->
+                                        checked = if (!selected) {
+                                            checked - item.packageName
+                                        } else {
+                                            checked + (item.packageName to if (launcherMode || item.system) {
+                                                ScheduledAppAction.NORMAL
+                                            } else {
+                                                ScheduledAppAction.SUSPEND
+                                            })
+                                        }
+                                    },
+                                )
+                            }
+                            if (action != null && !launcherMode) {
+                                if (item.system) {
+                                    Text(
+                                        if (hebrew) "אפליקציית מערכת: נבחר מצב רגיל בלבד." else "System app: normal mode only.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                } else {
+                                    FlowRow(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        listOf(
+                                            ScheduledAppAction.NORMAL to if (hebrew) "רגיל" else "Normal",
+                                            ScheduledAppAction.HIDE to if (hebrew) "הסתרה מלאה" else "Hide",
+                                            ScheduledAppAction.SUSPEND to if (hebrew) "הקפאה" else "Suspend",
+                                        ).forEach { (option, label) ->
+                                            FilterChip(
+                                                selected = action == option,
+                                                onClick = { checked = checked + (item.packageName to option) },
+                                                label = { Text(label) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(checked) }) {
+                Text(if (hebrew) "אישור" else "Confirm")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") }
+        },
     )
 }
 
