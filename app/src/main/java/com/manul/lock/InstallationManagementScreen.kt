@@ -219,13 +219,13 @@ internal fun InstallationManagementScreen(
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission checklist", style = MaterialTheme.typography.titleMedium)
-                PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner" , hebrew, owner)
-                PermissionStatusRow(if (hebrew) "שירות נגישות" else "Accessibility service" , hebrew, accessibility)
-                PermissionStatusRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps" , hebrew, overlay)
-                PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption" , hebrew, battery)
-                PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission" , hebrew, vpn)
-                PermissionStatusRow(if (hebrew) "גישה לכל הקבצים" else "All files access" , hebrew, allFiles)
-                PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages" , hebrew, installPackages)
+                PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner", owner, hebrew)
+                PermissionStatusRow(if (hebrew) "שירות נגישות" else "Accessibility service", accessibility, hebrew)
+                PermissionStatusRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps", overlay, hebrew)
+                PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption", battery, hebrew)
+                PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission", vpn, hebrew)
+                PermissionStatusRow(if (hebrew) "גישה לכל הקבצים" else "All files access", allFiles, hebrew)
+                PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, hebrew)
                 Button(onClick = onOpenWizard, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "פתיחת אשף התקנה ו־ADB" else "Open setup & ADB wizard")
                 }
