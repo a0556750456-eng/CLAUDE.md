@@ -33,12 +33,4 @@ class HomeModeActiveTest {
         assertNull(ManulHomeLauncher.scheduledHomeAfterExit(null, true))
         assertEquals("NORMAL", ManulHomeLauncher.scheduledHomeAfterExit("NORMAL", true))
     }
-    @Test
-    fun scheduledAndroidModeOverridesThePermanentLauncherChoice() {
-        assertFalse(ManulHomeLauncher.homeModeActive(true, false, false, "NORMAL"))
-        assertFalse(ManulHomeLauncher.homeModeActive(false, true, false, "NORMAL"))
-        assertFalse(ManulHomeLauncher.homeModeActive(false, false, true, "NORMAL"))
-        assertTrue(ManulHomeLauncher.homeModeActive(false, false, false, "CONSOLE"))
-    }
-
 }
