@@ -8,6 +8,7 @@ interface PasswordStore {
     fun getBoolean(key: String): Boolean
     fun putStrings(values: Map<String, String>)
     fun putBoolean(key: String, value: Boolean)
+    fun removeStrings(keys: Set<String>)
 }
 
 enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
@@ -39,6 +40,18 @@ class PasswordManager(private val store: PasswordStore) {
 
     fun verifyMasterPassword(password: String): Boolean = verify("master", password)
     fun verifyKioskPin(pin: String): Boolean = verify("kiosk", pin)
+
+    /** Removes only the master credential and releases every feature that depends on it. */
+    fun removeMasterPassword() {
+        store.removeStrings(setOf("master_salt", "master_hash", "master_kdf_version"))
+        store.putBoolean("settings_locked", false)
+        store.putStrings(mapOf("app_center_access" to AppCenterAccess.OPEN.name))
+    }
+
+    /** Removes only the kiosk PIN; the master credential remains untouched. */
+    fun removeKioskPin() {
+        store.removeStrings(setOf("kiosk_salt", "kiosk_hash", "kiosk_kdf_version"))
+    }
 
     fun setSettingsLocked(enabled: Boolean) {
         require(!enabled || hasMasterPassword) { "Set a master password first." }
