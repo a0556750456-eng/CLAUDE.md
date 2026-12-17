@@ -830,16 +830,16 @@ internal fun SupabaseRemoteManagementScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.bodyMedium)
-                                    if (requiresLocal) Text(
-                                        if (hebrew) "דורש הגדרה או אישור מקומי" else "Requires local setup or confirmation",
+                                    Text(
+                                        if (hebrew) "לצפייה בלבד בשלב זה; שינוי מרחוק עדיין לא נתמך." else "Read-only for now; remote editing is not supported yet.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 Switch(
                                     checked = enabled,
-                                    enabled = !busy && !requiresLocal,
-                                    onCheckedChange = { stageGuardToggle(rule.preferenceKey, it) },
+                                    enabled = false,
+                                    onCheckedChange = { },
                                 )
                             }
                         }
@@ -851,6 +851,7 @@ internal fun SupabaseRemoteManagementScreen(
                             Triple("checkbox_mode", if (hebrew) "מצב תיבות סימון" else "Checkbox mode", appearance.optBoolean("checkbox_mode", false)),
                             Triple("controls_on_right", if (hebrew) "הצגת בקרות בצד ימין" else "Controls on the right", appearance.optBoolean("controls_on_right", true)),
                         )
+                        Text(if (hebrew) "העדפות תצוגה מוצגות מהטלפון; עריכה מרחוק עדיין לא נתמכת." else "Display preferences are mirrored from the phone; remote editing is not supported yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         for ((key, title, actualValue) in appearanceControls) {
                             val checked = pendingValues.optBoolean("preference:$key", actualValue)
                             Row(
@@ -861,8 +862,8 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = checked,
-                                    enabled = !busy,
-                                    onCheckedChange = { stagePreferenceToggle(key, it) },
+                                    enabled = false,
+                                    onCheckedChange = { },
                                 )
                             }
                         }
@@ -895,9 +896,9 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
-                                        stageAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
-                                    }) { Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide")) }
+                                    TextButton(enabled = false, onClick = { }) {
+                                        Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצגה מרחוק לא זמינה" else "Remote unhide unavailable") else (if (hebrew) "הסתרה מרחוק לא זמינה" else "Remote hide unavailable"))
+                                    }
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
                                         stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
                                     }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }

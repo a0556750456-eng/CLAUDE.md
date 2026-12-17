@@ -9,6 +9,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal fun remoteProtectionRestriction(key: String): String? = when (key) {
+    "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
+    "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
+    "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
+    "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
+    "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
+    "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+    else -> null
+}
+
 private val supabaseRemoteRestrictions = mapOf(
     "wifi" to UserManager.DISALLOW_CONFIG_WIFI,
     "bluetooth" to UserManager.DISALLOW_CONFIG_BLUETOOTH,
@@ -28,6 +38,75 @@ internal suspend fun applyManagedCommand(
         "Expired or invalid remote command."
     }
     when (payload.optString("action")) {
+        "protection_toggle" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) {
+                "Protection commands require Device Owner."
+            }
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            when (key) {
+                "camera" -> {
+                    dpm.setCameraDisabled(admin, enabled)
+                    check(dpm.getCameraDisabled(admin) == enabled) {
+                        "Android did not apply the camera policy."
+                    }
+                }
+                "screen_capture" -> {
+                    dpm.setScreenCaptureDisabled(admin, enabled)
+                    check(dpm.getScreenCaptureDisabled(admin) == enabled) {
+                        "Android did not apply the screen-capture policy."
+                    }
+                }
+                "backup_service" -> {
+                    dpm.setBackupServiceEnabled(admin, !enabled)
+                    check(preferences.edit().putBoolean("backup_service", enabled).commit()) {
+                        "Could not save the backup policy state."
+                    }
+                }
+                else -> {
+                    val restriction = requireNotNull(remoteProtectionRestriction(key)) {
+                        "Unsupported remote protection."
+                    }
+                    val desired = preferences.getStringSet(
+                        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                        emptySet(),
+                    ).orEmpty().toMutableSet()
+                    if (enabled) desired += restriction else desired -= restriction
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        context,
+                        SettingRestrictionSource.REMOTE_PROTECTION,
+                        desired,
+                    )
+                }
+            }
+            app.recordLog("INFO", "SUPABASE protection $key updated.")
+        }
+        "app_control" -> {
+            check(dpm.isDeviceOwnerApp(context.packageName)) {
+                "App commands require Device Owner."
+            }
+            val packageName = payload.optString("package_name")
+            require(packageName.isNotBlank() && packageName != context.packageName) {
+                "Invalid app package."
+            }
+            requireUserAppForRestriction(context, packageName)
+            requireNonessentialApp(context, packageName)
+            val remotePackages = PolicyEnforcementManager.sourcePackages(
+                preferences,
+                RestrictionSource.REMOTE,
+            ).toMutableSet()
+            when (payload.optString("operation")) {
+                "suspend" -> remotePackages += packageName
+                "resume" -> remotePackages -= packageName
+                else -> error("Unsupported remote app operation.")
+            }
+            PolicyEnforcementManager.setSourcePackages(
+                context,
+                RestrictionSource.REMOTE,
+                remotePackages,
+            )
+            app.recordLog("INFO", "SUPABASE app suspension updated for $packageName.")
+        }
         "restriction" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Restriction commands require Device Owner." }
             val parts = payload.optString("value").split(':')

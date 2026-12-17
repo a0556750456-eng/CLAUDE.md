@@ -9,6 +9,7 @@ internal enum class SettingRestrictionSource(val preferenceKey: String) {
     MANUAL("setting_policy_manual"),
     PRESET("setting_policy_preset"),
     REMOTE("setting_policy_remote"),
+    REMOTE_PROTECTION("setting_policy_remote_protections"),
     HOTSPOT("setting_policy_hotspot"),
 }
 
