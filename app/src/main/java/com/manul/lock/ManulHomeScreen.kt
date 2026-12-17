@@ -470,7 +470,7 @@ private fun ConsoleHome(
         preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
             .mapNotNull { entry ->
                 val separator = entry.indexOf('|')
-                if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator)
+                if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
             }.toMap()
     }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
@@ -480,7 +480,7 @@ private fun ConsoleHome(
         val assigned = categoryAssignments[app.packageName] ?: "all"
         when (filter) {
             1 -> assigned == "games"
-            2 -> assigned == "media"
+            2 -> assigned == "tools"
             else -> true
         } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
