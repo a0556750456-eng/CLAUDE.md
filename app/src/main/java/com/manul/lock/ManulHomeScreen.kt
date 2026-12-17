@@ -481,15 +481,7 @@ private fun ConsoleHome(
                 )
                 else -> true
             } &&
-            (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true)) && when (filter) {
-            1 -> app.category == ApplicationInfo.CATEGORY_GAME
-            2 -> app.category != ApplicationInfo.CATEGORY_GAME
-            3 -> app.category in setOf(
-                ApplicationInfo.CATEGORY_PRODUCTIVITY, ApplicationInfo.CATEGORY_MAPS,
-                ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_SOCIAL, ApplicationInfo.CATEGORY_UNDEFINED,
-            )
-            else -> true
-        }
+            (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
