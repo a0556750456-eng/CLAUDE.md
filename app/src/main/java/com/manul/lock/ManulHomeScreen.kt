@@ -92,6 +92,11 @@ internal fun ManulHomeScreen(
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
     val strings = StageNineStrings(hebrew)
+    val scheduledHomeMode = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+    val scheduledQuickControls = remember(scheduledHomeMode, preferences) {
+        if (scheduledHomeMode == null || scheduledHomeMode == "NORMAL") null
+        else preferences.getStringSet(StageTenAutomation.PREF_ACTIVE_QUICK_CONTROLS, emptySet()).orEmpty().toSet()
+    }
     var shadeOpen by remember { mutableStateOf(false) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
@@ -243,6 +248,7 @@ internal fun ManulHomeScreen(
                 onClose = { shadeOpen = false },
                 onWifi = { shadeOpen = false; radioPanel = "wifi" },
                 onBluetooth = { shadeOpen = false; radioPanel = "bluetooth" },
+                visibleControls = scheduledQuickControls,
             )
         }
         when (radioPanel) {
@@ -432,8 +438,6 @@ private fun HomeHeader(hebrew: Boolean, preferences: SharedPreferences, onRadio:
                     Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
                 }
-                HomeHudButton("Wi-Fi") { onRadio("wifi") }
-                HomeHudButton("BT") { onRadio("bluetooth") }
                 HomeHudButton("⚙", onShade)
             }
             Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
