@@ -880,7 +880,7 @@ internal fun StageNineScreen(
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and website kiosk", multiEnabled),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", multiEnabled),
                         )
                         modes.forEach { (key, title, enabled) ->
                             Card(Modifier.fillMaxWidth()) {
@@ -2837,8 +2837,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and web kiosk"
-    val openMultiKiosk get() = if (hebrew) "פתח קיוסק מרובה אפליקציות" else "Open multi-app kiosk"
+    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val openMultiKiosk get() = if (hebrew) "פתח לאונצ'ר מינימלי" else "Open minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val heroTitle get() = if (hebrew) "הקונסולה שלך. בדרך שלך." else "Your console. Your way."
