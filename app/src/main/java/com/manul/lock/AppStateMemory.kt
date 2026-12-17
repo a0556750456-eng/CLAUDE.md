@@ -76,6 +76,7 @@ internal object AppStateMemory {
         val uninstallBlocked: Boolean?,
         val manuallySuspended: Boolean?,
         val remoteSuspended: Boolean?,
+        val enabledSetting: Int? = null,
     )
 
     @Synchronized
@@ -89,6 +90,7 @@ internal object AppStateMemory {
             uninstallBlocked = if (entry.has("uninstallBlocked")) entry.optBoolean("uninstallBlocked") else null,
             manuallySuspended = if (entry.has("manuallySuspended")) entry.optBoolean("manuallySuspended") else null,
             remoteSuspended = if (entry.has("remoteSuspended")) entry.optBoolean("remoteSuspended") else null,
+            enabledSetting = if (entry.has("enabledSetting")) entry.optInt("enabledSetting") else null,
         )
     }
 
@@ -97,8 +99,16 @@ internal object AppStateMemory {
         update(preferences, packageName, "hidden", previousValue, value) { it.put("hidden", value) }
 
     @Synchronized
-    fun setDisabled(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
-        update(preferences, packageName, "disabled", previousValue, value) { it.put("disabled", value) }
+    fun setDisabled(
+        preferences: SharedPreferences,
+        packageName: String,
+        value: Boolean,
+        previousValue: Boolean? = null,
+        enabledSetting: Int? = null,
+    ) = update(preferences, packageName, "disabled", previousValue, value) {
+        it.put("disabled", value)
+        if (enabledSetting != null) it.put("enabledSetting", enabledSetting)
+    }
 
     @Synchronized
     fun setUninstallBlocked(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
@@ -191,11 +201,7 @@ internal object AppStateMemory {
         state.disabled?.let { disabled ->
             // Reapply Manul's active choice after reinstall. The original Android
             // value is restored only by the explicit switch-off path in AppManagementScreens.
-            val targetEnabledSetting = if (disabled) {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            }
+            val targetEnabledSetting = resolveRememberedEnabledSetting(disabled, state.enabledSetting)
             context.packageManager.setApplicationEnabledSetting(packageName, targetEnabledSetting, 0)
             check(context.packageManager.getApplicationEnabledSetting(packageName) == targetEnabledSetting) {
                 "Android rejected restoring enabled state for $packageName."
