@@ -520,7 +520,7 @@ private fun ManulApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var protectionConsent by remember {
-        mutableStateOf(preferences.getBoolean("self_protection_consent", false))
+        mutableStateOf(true)
     }
     var categoryProtectionError by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf(emptyList<SetupCheck>()) }
@@ -963,7 +963,7 @@ private fun ManulApp(
     fun applySelfProtection() {
         if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val shouldProtectSelf = preferences.getBoolean("self_protection_consent", false)
+        val shouldProtectSelf = true
         if (shouldProtectSelf && !isUserAppFlags(context.applicationInfo.flags)) {
             protectionError = if (hebrew) "לא ניתן לחסום הסרה של אפליקציית מערכת." else "A system app cannot be blocked from uninstall."
             app.recordLog("ERROR", protectionError.orEmpty())
@@ -1352,11 +1352,6 @@ private fun ManulApp(
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
-                    onProtectionConsent = {
-                        protectionConsent = it
-                        preferences.edit().putBoolean("self_protection_consent", it).apply()
-                        applySelfProtection()
-                    },
                     protectionError = protectionError,
                     adbStatus = adbStatus,
                     adbBusy = adbBusy,
@@ -1459,11 +1454,6 @@ private fun ManulApp(
                     onHebrew = {
                         hebrew = it
                         preferences.edit().putBoolean("hebrew", it).apply()
-                    },
-                    onProtectionConsent = {
-                        protectionConsent = it
-                        preferences.edit().putBoolean("self_protection_consent", it).apply()
-                        applySelfProtection()
                     },
                     onBack = { screen = "home" },
                 )
@@ -2688,14 +2678,12 @@ private fun PreferencesScreen(
     checkboxMode: Boolean,
     hebrew: Boolean,
     controlsOnRight: Boolean,
-    protectionConsent: Boolean,
     protectionError: String?,
     onDeviceHealth: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onHebrew: (Boolean) -> Unit,
-    onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2760,40 +2748,13 @@ private fun PreferencesScreen(
                     val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                         devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
                     Text(
-                        if (hebrew) "אפשרות למנוע הסרה של מנעול" else "Prevent Manul from being uninstalled",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (hebrew) {
-                                if (selfUninstallBlocked) "חסימת הסרה פעילה" else "אפשר להסיר את מנעול"
-                            } else {
-                                if (selfUninstallBlocked) "Uninstall protection is on" else "Manul can be uninstalled"
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = selfUninstallBlocked,
-                            onCheckedChange = { enabled ->
-                                try {
-                                    onProtectionConsent(enabled)
-                                    adminStateRevision++
-                                } catch (error: SecurityException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשנות את הגנת ההסרה." else "Android did not allow changing uninstall protection.",
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            },
-                        )
-                    }
-                    Text(
-                        if (hebrew) "כשהאפשרות פתוחה, מנעול חוסמת את הסרת עצמה. כשהיא סגורה, מנעול משחררת את החסימה שלה. ההגדרה משפיעה רק על מנעול ולא על חסימות שמנהל Switch או SecureGuard הפעיל." else "When on, Manul blocks its own uninstall. When off, Manul releases its own block. This affects Manul only, not restrictions set by Switch or SecureGuard.",
+                        if (hebrew) {
+                            if (selfUninstallBlocked) "הגנת ההסרה של מנעול פעילה ואינה ניתנת לכיבוי מתוך האפליקציה."
+                            else "הגנת ההסרה של מנעול תופעל אוטומטית כאשר מנעול תהיה בעלת המכשיר."
+                        } else {
+                            if (selfUninstallBlocked) "Manul uninstall protection is active and cannot be disabled from inside the app."
+                            else "Manul uninstall protection will be enabled automatically when Manul is Device Owner."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
@@ -2929,15 +2890,6 @@ private fun PreferencesScreen(
             bootMessage = it
             preferences.edit().putBoolean("boot_message", it).apply()
         }
-        ToggleRow(
-            strings.selfProtectionConsent,
-            strings.selfProtectionDescription,
-            protectionConsent,
-            checkboxMode,
-            controlsOnRight,
-            onProtectionConsent,
-        )
-        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (protectionError != null) {
             Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
