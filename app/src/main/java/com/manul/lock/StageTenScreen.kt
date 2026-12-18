@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
@@ -120,14 +121,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
     }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
-    var status by remember { mutableStateOf("") }
+    var status by rememberSaveable { mutableStateOf("") }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
     var showScheduleEditor by remember { mutableStateOf(false) }
     var expandedScheduleId by remember { mutableStateOf<Long?>(null) }
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
     var ranges by remember { mutableStateOf(listOf("" to "")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
@@ -135,21 +136,21 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var picker by remember { mutableStateOf<String?>(null) }
     var timePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    var presetName by remember { mutableStateOf("") }
-    var presetPackages by remember { mutableStateOf("") }
+    var presetName by rememberSaveable { mutableStateOf("") }
+    var presetPackages by rememberSaveable { mutableStateOf("") }
     var presetPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var presetHomeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var presetRestrictions by remember { mutableStateOf(emptySet<String>()) }
-    var quotaName by remember { mutableStateOf("") }
-    var quotaPackages by remember { mutableStateOf("") }
-    var quotaMinutes by remember { mutableStateOf("") }
-    var zoneName by remember { mutableStateOf("") }
-    var zoneLatitude by remember { mutableStateOf("") }
-    var zoneLongitude by remember { mutableStateOf("") }
-    var zoneRadius by remember { mutableStateOf("") }
-    var zonePackages by remember { mutableStateOf("") }
+    var quotaName by rememberSaveable { mutableStateOf("") }
+    var quotaPackages by rememberSaveable { mutableStateOf("") }
+    var quotaMinutes by rememberSaveable { mutableStateOf("") }
+    var zoneName by rememberSaveable { mutableStateOf("") }
+    var zoneLatitude by rememberSaveable { mutableStateOf("") }
+    var zoneLongitude by rememberSaveable { mutableStateOf("") }
+    var zoneRadius by rememberSaveable { mutableStateOf("") }
+    var zonePackages by rememberSaveable { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
-    var expandedSection by remember { mutableStateOf<String?>(null) }
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -593,7 +594,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
 
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zones.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הרשאות מיקום ברקע נדרשות; עשויות להשפיע על הסוללה." else "Background location permission is required and may affect battery life.", modifier = Modifier.weight(1f))
+            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) בהגדרות האפליקציה בחרו מיקום ← אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. עשוי להשפיע על הסוללה." else "Location permission in two steps: 1) precise location here, 2) in app settings choose Location, Allow all the time. Without step 2 the zone stays disabled. May affect battery.", modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 locationPermissionLauncher.launch(
                     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),

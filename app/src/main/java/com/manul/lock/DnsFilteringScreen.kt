@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +87,7 @@ internal fun DnsFilteringScreen(
     val refreshFailures = remember(preferencesRevision) {
         preferences.getString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "").orEmpty()
     }
-    var activeTab by remember { mutableStateOf(0) }
+    var activeTab by rememberSaveable { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
@@ -103,10 +104,10 @@ internal fun DnsFilteringScreen(
             ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
         }
     }
-    var appSearchQuery by remember { mutableStateOf("") }
-    var blacklistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty().joinToString("\n")) }
-    var whitelistText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
-    var keywordText by remember { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
+    var appSearchQuery by rememberSaveable { mutableStateOf("") }
+    var blacklistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty().joinToString("\n")) }
+    var whitelistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
+    var keywordText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
     var domainCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
     var totalActiveUniqueDomains by remember { mutableStateOf(0) }
