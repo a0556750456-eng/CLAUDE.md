@@ -26,7 +26,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,8 +96,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -110,6 +108,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,7 +181,11 @@ internal data class LauncherApp(
     val category: Int,
     val system: Boolean = false,
 )
-private val wallpaperBaseColors = listOf(Color(0xFF0A1B5C), Color(0xFF122A7A), Color(0xFF1B2A7A), Color(0xFF2A2A7A), Color(0xFF3B2A7A), Color(0xFF0A2A6B), Color(0xFF16265E), Color(0xFF241B5C))
+internal const val MANUL_WALLPAPER_COUNT = 8
+private val wallpaperBaseColors = listOf(
+    Color(0xFF14104A), Color(0xFF061A3A), Color(0xFF06382B), Color(0xFF5A2410),
+    Color(0xFF0A1E4A), Color(0xFF4A1608), Color(0xFF1A1206), Color(0xFF33102E),
+)
 
 @Composable
 internal fun StageNineScreen(
@@ -265,7 +268,7 @@ internal fun StageNineScreen(
     }
     var webTiles by remember { mutableStateOf(savedWebTiles) }
     var newSite by remember { mutableStateOf("") }
-    var selectedWallpaper by remember { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0)) }
+    var selectedWallpaper by remember { mutableIntStateOf(Math.floorMod(preferences.getInt("stage9_wallpaper", 0), MANUL_WALLPAPER_COUNT)) }
     var settingsRevision by remember { mutableIntStateOf(0) }
     val torahPortion = remember(settingsRevision, hebrew) {
         weeklyTorahPortion(
@@ -524,6 +527,21 @@ internal fun StageNineScreen(
                 }
             },
     ) {
+        // Real built-in wallpaper image behind every launcher mode,
+        // including the multi-app kiosk home; settings pages stay plain.
+        if (page == "console" || page == "drawer" || page == "multi_home") {
+            ScenicWallpaper(selectedWallpaper, Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            ManulPalette.navyDeep.copy(alpha = 0.18f),
+                            ManulPalette.navyDeep.copy(alpha = 0.38f),
+                        ),
+                    ),
+                ),
+            )
+        }
         Column(
             Modifier.fillMaxSize().focusGroup()
                 .padding(top = if (page != "console" && preferences.getBoolean(NOTCH_SPACER, false)) 14.dp else 0.dp)
@@ -770,44 +788,20 @@ internal fun StageNineScreen(
                     )
                 }
                 "multi_home" -> {
-                    val exitKiosk = {
-                        try {
-                            ManulHomeLauncher.setMode(
-                                context,
-                                preferences,
-                                ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
-                                false,
-                            )
-                        } catch (failure: SecurityException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        } catch (failure: IllegalStateException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        }
-                        Unit
-                    }
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = exitKiosk,
-                            modifier = Modifier.controllerActivation(exitKiosk).stageNineFocusRing().focusable(),
-                        ) {
-                            Text(if (hebrew) "יציאה מהלאונצ'ר המינימלי" else "Exit minimal launcher")
-                        }
-                        Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(strings.approvedApps)
                         val approvedAppRows = apps.filter { it.packageName in multiApps }
                             .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
                         approvedAppRows.forEach { rowApps ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowApps.forEach { app ->
                                     OutlinedButton(
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                            contentColor = ManulPalette.text,
+                                        ),
                                         onClick = {
                                             multiSelectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
@@ -830,9 +824,13 @@ internal fun StageNineScreen(
                             val folderApps = apps.filter {
                                 it.packageName in members && it.packageName in multiApps
                             }
-                            Text(folderName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             folderApps.forEach { app ->
                                 OutlinedButton(
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                        contentColor = ManulPalette.text,
+                                    ),
                                     onClick = {
                                         multiSelectedPackage = app.packageName
                                         launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
@@ -851,6 +849,10 @@ internal fun StageNineScreen(
                         }
                         webTiles.sorted().forEach { url ->
                             OutlinedButton(
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                    contentColor = ManulPalette.text,
+                                ),
                                 onClick = {
                                     websiteUrl = url
                                     openWebsite = true
@@ -862,7 +864,7 @@ internal fun StageNineScreen(
                                     }.stageNineFocusRing().focusable(),
                             ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles)
+                        if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles, color = ManulPalette.text)
                     }
                 }
                 "settings" -> {
@@ -1388,7 +1390,8 @@ private fun ConsoleLauncherLayout(
     onPin: (LauncherApp) -> Unit,
     strings: StageNineStrings,
 ) {
-    // PS5 home: clean dark backdrop, one horizontal row of large rounded
+    // Console home: real wallpaper image behind (drawn by the caller),
+    // one horizontal row of large rounded
     // tiles with the apps' real icons. Top bar (physical sides): left =
     // only the two menus "All" / "Games"; right, from the edge inward =
     // Google account, settings, search. Nothing else up top: Wi-Fi,
@@ -1397,13 +1400,7 @@ private fun ConsoleLauncherLayout(
     val featured = apps.firstOrNull { it.packageName == focusedPackage }
         ?: apps.firstOrNull { it.packageName == selectedPackage }
         ?: apps.firstOrNull()
-    Box(
-        modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                listOf(ManulPalette.primaryContainer, ManulPalette.navy, ManulPalette.navyDeep),
-            ),
-        ),
-    ) {
+    Box(modifier.fillMaxSize()) {
         // Top bar. Forced LTR so the physical sides stay as specified in
         // Hebrew too: menus on the left, Google/settings/search on the right.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -1752,7 +1749,7 @@ private fun MultiKioskPanel(
     var selectedWallpaper by remember(preferences) {
         mutableIntStateOf(
             if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
-                preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)
+                Math.floorMod(preferences.getInt("stage9_wallpaper", 0), MANUL_WALLPAPER_COUNT)
             } else {
                 -1
             },
@@ -1824,7 +1821,7 @@ private fun MultiKioskPanel(
         )
         Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..7).toList()) { index ->
+            items((0 until MANUL_WALLPAPER_COUNT).toList()) { index ->
                 Column(
                     Modifier.width(116.dp).clickable {
                         selectedWallpaper = index
@@ -2340,7 +2337,7 @@ private fun KioskSettingsPanel(
         )
         Text(strings.wallpaperLabel)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..4).toList()) { index ->
+            items((0 until MANUL_WALLPAPER_COUNT).toList()) { index ->
                 Box(
                     Modifier.size(112.dp, 72.dp).clip(ManulShapes.small)
                         .border(if (index == selectedWallpaper) 3.dp else 1.dp,
@@ -3001,24 +2998,12 @@ private fun restoreGlobalLandscape(
 }
 
 private val wallpaperNames = listOf(
-    "Jerusalem Hills Sunrise",
-    "Starry Lake Night",
-    "Misty Pine Forest",
-    "Mountain Peaks Sunset",
-    "Calm Desert Dunes",
-    "Green Valley",
-    "Ocean Coast",
-    "Golden Meadow",
+    "Aurora Lake", "Silk Waves", "Forest Waterfall", "Sunset Beach",
+    "Snowy Mountain Night", "Autumn Lake", "Night Gold", "Rose Mist",
 )
 private val hebrewWallpaperNames = listOf(
-    "זריחה בהרי ירושלים",
-    "ליל אגם זרוע כוכבים",
-    "יער אורנים בערפל",
-    "שקיעה בפסגות ההרים",
-    "דיונות מדבר שקטות",
-    "עמק ירוק",
-    "חוף ים",
-    "אחו זהוב",
+    "אגם הזוהר", "גלי משי", "מפל ביער", "שקיעה בחוף",
+    "הר מושלג בלילה", "אגם סתיו", "זהב לילה", "ורוד ערפל",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -3029,112 +3014,64 @@ internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
 private fun wallpaperColor(index: Int): Color =
     wallpaperBaseColors[Math.floorMod(index, wallpaperBaseColors.size)]
 
+// Eight built-in wallpapers, each a different colour family: six real
+// images (aurora, silk, waterfall, sunset, snowy mountain, autumn) and
+// two code gradients (night gold, rose mist). Legacy indices wrap by count.
+// The photos ship as Base64 text assets (assets/wallpapers/*.b64.txt,
+// JPEG 1024px) instead of binary drawable resources, so they can be
+// pushed through text-only tooling; they are decoded once and cached.
+private val wallpaperAssetNames = listOf(
+    "manul_wallpaper_aurora_lake",
+    "manul_wallpaper_silk_waves",
+    "manul_wallpaper_waterfall",
+    "manul_wallpaper_sunset_beach",
+    "manul_wallpaper_snowy_mountain",
+    "manul_wallpaper_autumn_lake",
+)
+
+private val wallpaperBitmapCache = HashMap<String, android.graphics.Bitmap?>()
+
+private fun loadWallpaperBitmap(context: Context, assetName: String): android.graphics.Bitmap? =
+    synchronized(wallpaperBitmapCache) {
+        if (wallpaperBitmapCache.containsKey(assetName)) {
+            wallpaperBitmapCache[assetName]
+        } else {
+            val bitmap = runCatching {
+                val encoded = context.assets.open("wallpapers/$assetName.b64.txt")
+                    .bufferedReader().use { it.readText() }
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            wallpaperBitmapCache[assetName] = bitmap
+            bitmap
+        }
+    }
+
 @Composable
 internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
-    val scene = Math.floorMod(index, wallpaperNames.size)
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val palettes = listOf(
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.navy, ManulPalette.steel, ManulPalette.primaryContainer, ManulPalette.primaryContainer),
-            listOf(ManulPalette.steelLight, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.primaryContainer),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-        )[scene]
-        drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
-
-        if (scene == 1) {
-            val stars = listOf(
-                .08f to .12f, .18f to .22f, .31f to .10f, .43f to .18f, .57f to .09f,
-                .68f to .25f, .81f to .13f, .91f to .19f, .26f to .34f, .74f to .39f,
-            )
-            stars.forEach { (x, y) -> drawCircle(ManulPalette.secondaryText, size.minDimension * .006f, Offset(w * x, h * y)) }
-            drawCircle(ManulPalette.secondaryText, size.minDimension * .055f, Offset(w * .77f, h * .22f))
-            drawCircle(palettes[0], size.minDimension * .05f, Offset(w * .79f, h * .20f))
-        } else {
-            drawCircle(
-                if (scene == 4) ManulPalette.secondary else ManulPalette.secondaryText,
-                size.minDimension * if (scene == 2) .07f else .09f,
-                Offset(w * if (scene == 3) .72f else .24f, h * if (scene == 0) .43f else .30f),
-            )
+    val normalized = Math.floorMod(index, MANUL_WALLPAPER_COUNT)
+    val context = LocalContext.current
+    val bitmap = if (normalized < wallpaperAssetNames.size) {
+        remember(normalized) { loadWallpaperBitmap(context, wallpaperAssetNames[normalized]) }
+    } else {
+        null
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        // Code gradients for indices 6/7, and a graceful fallback if a
+        // photo asset ever fails to decode.
+        val colors = when (normalized) {
+            6 -> listOf(Color(0xFF050505), Color(0xFF2A1D05), Color(0xFF8A6414), Color(0xFF120C02))
+            7 -> listOf(Color(0xFF1D0A24), Color(0xFF5B1E4E), Color(0xFFC25E7E), Color(0xFFF2C4CE))
+            else -> listOf(wallpaperColor(normalized), Color(0xFF050510))
         }
-
-        fun ridge(points: List<Pair<Float, Float>>, color: Color) {
-            val path = Path().apply {
-                moveTo(0f, h * points.first().second)
-                points.forEach { (x, y) -> lineTo(w * x, h * y) }
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(path, color)
-        }
-
-        when (scene) {
-            0 -> {
-                ridge(listOf(0f to .65f, .17f to .58f, .34f to .66f, .53f to .55f, .73f to .63f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .76f, .22f to .68f, .48f to .75f, .72f to .66f, 1f to .73f), palettes[2])
-                for (i in 0..8) {
-                    val x = w * (.12f + i * .095f)
-                    val top = h * (.70f + ((i * 13) % 7) * .006f)
-                    drawRect(ManulPalette.secondary, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .13f))
-                    drawRect(ManulPalette.steelLight, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .012f))
-                }
-            }
-            1 -> {
-                ridge(listOf(0f to .60f, .18f to .39f, .32f to .59f, .52f to .34f, .71f to .58f, .86f to .43f, 1f to .61f), ManulPalette.primaryContainer)
-                ridge(listOf(0f to .68f, 1f to .67f), ManulPalette.steel)
-                for (i in 0..9) {
-                    val y = h * (.72f + i * .025f)
-                    drawLine(ManulPalette.background.copy(alpha = 0.33f), Offset(w * .38f, y), Offset(w * (.62f - i * .018f), y), size.minDimension * .003f)
-                }
-            }
-            2 -> {
-                ridge(listOf(0f to .60f, .25f to .34f, .49f to .61f, .70f to .39f, 1f to .62f), ManulPalette.steelLight)
-                ridge(listOf(0f to .72f, .24f to .55f, .54f to .76f, .78f to .53f, 1f to .71f), ManulPalette.steelLight)
-                for (i in 0..8) {
-                    val x = w * (i / 8f)
-                    val base = h * (.89f - (i % 3) * .035f)
-                    val top = base - h * (.23f + (i % 4) * .025f)
-                    val tree = Path().apply {
-                        moveTo(x, top)
-                        lineTo(x - w * .045f, base)
-                        lineTo(x + w * .045f, base)
-                        close()
-                    }
-                    drawPath(tree, if (i % 2 == 0) ManulPalette.steel else ManulPalette.steel)
-                }
-            }
-            3 -> {
-                ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), ManulPalette.steel)
-                ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), ManulPalette.steel)
-                ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), ManulPalette.primaryContainer)
-            }
-            4 -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
-            }
-            5 -> {
-                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), ManulPalette.steelLight)
-                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), ManulPalette.steel)
-            }
-            6 -> {
-                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), ManulPalette.steelLight)
-                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), ManulPalette.steel)
-                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), ManulPalette.steel)
-            }
-            else -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
-            }
-        }
+        Box(modifier.background(Brush.linearGradient(colors)))
     }
 }
 

@@ -510,7 +510,7 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
                 Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             if (dimOverlay) {
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.6f), ManulPalette.navyDeep.copy(alpha = 0.8f)))))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.18f), ManulPalette.navyDeep.copy(alpha = 0.38f)))))
             }
         }
     }
@@ -526,30 +526,33 @@ private fun HomeHeader(
     showDate: Boolean,
     showBattery: Boolean,
 ) {
+    // Clean, small top row for the multi-app kiosk too: one slim glass
+    // pill with clock/date (and battery only if enabled in kiosk
+    // settings). No Wi-Fi/mobile status or other clutter up top; those
+    // live in Settings and in the floating menu. End padding leaves
+    // room for the floating settings gear in the top corner.
     val context = LocalContext.current
-    var status by remember { mutableStateOf("") }
+    var batteryText by remember { mutableStateOf("") }
     DisposableEffect(context, showBattery) {
+        if (!showBattery) {
+            batteryText = ""
+            return@DisposableEffect onDispose { }
+        }
         fun update() {
             val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
-            val connectivity = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val transports = connectivity.allNetworks.mapNotNull(connectivity::getNetworkCapabilities)
-            val wifi = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) }
-            val mobile = transports.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) }
-            val parts = buildList {
-                if (showBattery) add(if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—")
-                add("Wi-Fi ${if (wifi) "✓" else "—"}")
-                add("${if (hebrew) "סלולרי" else "Mobile"} ${if (mobile) "✓" else "—"}")
-            }
-            status = parts.joinToString(" · ")
+            batteryText = if (level >= 0 && scale > 0) "${level * 100 / scale}%" else ""
         }
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: android.content.Context, intent: Intent) = update()
         }
-        ContextCompat.registerReceiver(context, receiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
-            addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)
-        }, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         update()
         onDispose { context.unregisterReceiver(receiver) }
     }
@@ -557,21 +560,36 @@ private fun HomeHeader(
     val parsha = remember(time, hebrew) {
         weeklyTorahPortion(LocalDate.now(), preferences.getBoolean("stage9_israel_calendar", Locale.getDefault().country.equals("IL", true)), hebrew)
     }
-    Card(
-        Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        shape = ManulShapes.medium,
-        border = BorderStroke(1.dp, ManulPalette.border),
-        colors = CardDefaults.cardColors(containerColor = ManulPalette.surface.copy(alpha = 0.9f)),
+    val details = buildList {
+        if (showDate) add("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}")
+        if (parsha != null) add("${if (hebrew) "פרשת" else "Parashat"} $parsha")
+    }.joinToString(" · ")
+    if (!showClock && details.isBlank() && batteryText.isBlank()) return
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp, end = 52.dp)
+            .background(ManulPalette.surface.copy(alpha = 0.55f), ManulShapes.large)
+            .border(1.dp, ManulPalette.border, ManulShapes.large)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (showClock) Text(time, color = ManulPalette.text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (showDate) Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
-                    if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = ManulPalette.primary, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            Text(status, color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
+        if (showClock) {
+            Text(time, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        if (details.isNotBlank()) {
+            Text(
+                details,
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Box(Modifier.weight(1f))
+        }
+        if (batteryText.isNotBlank()) {
+            Text(batteryText, color = ManulPalette.secondaryText, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
