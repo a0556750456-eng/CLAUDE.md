@@ -441,8 +441,39 @@ internal object DnsFilterPolicy {
             get() = fullTraffic || strictNetFree
     }
 
-    internal fun snapshot(preferences: android.content.SharedPreferences): PolicySnapshot {
-        val all = preferences.all
+    internal fun snapshot(
+        preferences: android.content.SharedPreferences,
+        packageNames: List<String> = emptyList(),
+    ): PolicySnapshot {
+        // getAll() is the fast path on a real preferences store. Some
+        // stores/proxies do not implement it; fall back to reading every
+        // known key (plus per-app keys for the packages being evaluated)
+        // through the individual getters instead of crashing the query.
+        val all: Map<String, *> = try {
+            preferences.all
+        } catch (e: Exception) {
+            val fallback = mutableMapOf<String, Any?>()
+            listOf(
+                PREF_MASTER, PREF_FULL_TRAFFIC, PREF_STRICT_NETFREE,
+                "dns_filter_safe_search",
+            ).forEach { key -> fallback[key] = preferences.getBoolean(key, false) }
+            listOf(PREF_BLACKLIST, PREF_WHITELIST, PREF_KEYWORDS).forEach { key ->
+                fallback[key] = preferences.getStringSet(key, null)
+            }
+            categories.forEach { category ->
+                fallback[category.preferenceKey] =
+                    preferences.getBoolean(category.preferenceKey, false)
+                fallback[category.listKey] =
+                    preferences.getStringSet(category.listKey, null)
+            }
+            packageNames.forEach { packageName ->
+                fallback[appModeKey(packageName)] =
+                    preferences.getString(appModeKey(packageName), null)
+                fallback[appBlockedDomainsKey(packageName)] =
+                    preferences.getStringSet(appBlockedDomainsKey(packageName), null)
+            }
+            fallback
+        }
         fun bool(key: String) = all[key] as? Boolean ?: false
         fun stringSet(key: String): Set<String> =
             (all[key] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
@@ -493,7 +524,7 @@ internal object DnsFilterPolicy {
         domain: String,
         netFreeDetected: Boolean?,
         activeBlocklistIndex: BlocklistIndex? = null,
-    ): DnsDecision = evaluate(snapshot(preferences), packageNames, domain, netFreeDetected, activeBlocklistIndex)
+    ): DnsDecision = evaluate(snapshot(preferences, packageNames), packageNames, domain, netFreeDetected, activeBlocklistIndex)
 
     fun evaluate(
         policy: PolicySnapshot,
