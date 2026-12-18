@@ -528,8 +528,13 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
 
         ScheduleSection(if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas", quotas.size, expandedSection == "quotas", { expandedSection = if (expandedSection == "quotas") null else "quotas" }) {
+        Text(
+            if (hebrew) "כדי למדוד זמן שימוש באפליקציות ולהפעיל מכסה, מנעול צריך הרשאת גישה לנתוני שימוש. לחצו על הכפתור, בחרו את מנעול ברשימה ואשרו."
+            else "To measure app usage and enforce quotas, Manul needs Usage Access. Tap the button, choose Manul in the list and allow it.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "Usage Access" else "Usage access", modifier = Modifier.weight(1f))
+            Text(if (hebrew) "גישה לנתוני שימוש" else "Usage access", modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 usagePermission = hasUsageAccess(context)
                 if (!usagePermission) context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -544,7 +549,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 Switch(checked = quota.enabled, onCheckedChange = { enabled ->
                     if (enabled && !hasUsageAccess(context)) {
                         usagePermission = false
-                        status = if (hebrew) "יש להעניק Usage Access לפני הפעלת מכסה." else "Grant Usage Access before enabling a quota."
+                        status = if (hebrew) "יש לאשר גישה לנתוני שימוש למנעול לפני הפעלת מכסה." else "Grant Usage Access before enabling a quota."
                         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } else {
                         scope.launch {
