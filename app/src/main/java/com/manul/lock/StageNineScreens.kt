@@ -1028,10 +1028,36 @@ internal fun StageNineScreen(
                         )
                         modes.forEach { (key, title, modeName) ->
                             val enabled = resolvedMode == modeName
-                            Card(Modifier.fillMaxWidth(), shape = ManulShapes.extraLarge, colors = manulCardColors()) {
+                            // Tapping the mode card itself (not just the
+                            // button below) opens that mode's options
+                            // menu: floating-menu icons, wallpapers and
+                            // apps. The switch still only turns the mode
+                            // on/off and consumes its own taps.
+                            val openModeOptions = {
+                                page = when (key) {
+                                    ManulHomeLauncher.CONSOLE_ENABLED -> "settings"
+                                    ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> "single"
+                                    else -> "multi"
+                                }
+                            }
+                            Card(
+                                Modifier.fillMaxWidth()
+                                    .clickable { openModeOptions() }
+                                    .controllerActivation { openModeOptions() }
+                                    .stageNineFocusRing().focusable(),
+                                shape = ManulShapes.extraLarge,
+                                colors = manulCardColors(),
+                            ) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(title, style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                if (hebrew) "לחץ לפתיחת אפשרויות המצב" else "Tap to open this mode's options",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                         Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { checked ->
                                             if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
                                                 singleSelectedPackage.isBlank() &&
@@ -1071,13 +1097,12 @@ internal fun StageNineScreen(
                                         ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> if (hebrew) "בחירת אפליקציה או כתובת אתר" else "Choose app or website"
                                         else -> if (hebrew) "בחירת אפליקציות, אתרים ורקע" else "Choose apps, websites and wallpaper"
                                     }
-                                    OutlinedButton(onClick = {
-                                        page = when (key) {
-                                            ManulHomeLauncher.CONSOLE_ENABLED -> "settings"
-                                            ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> "single"
-                                            else -> "multi"
-                                        }
-                                    }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                                    OutlinedButton(
+                                        onClick = { openModeOptions() },
+                                        modifier = Modifier.fillMaxWidth()
+                                            .controllerActivation { openModeOptions() }
+                                            .stageNineFocusRing().focusable(),
+                                    ) { Text(label) }
                                 }
                             }
                         }
@@ -1858,6 +1883,71 @@ private fun MultiKioskPanel(
             if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
             default = true,
         )
+        // Floating-menu icons for this mode: chosen here, before entering
+        // the multi-app kiosk. Only icons switched ON appear in the
+        // floating menu inside the mode.
+        var showFloatingIcons by remember { mutableStateOf(false) }
+        var floatingIconsRevision by remember { mutableIntStateOf(0) }
+        val enabledFloatingCount = remember(floatingIconsRevision) {
+            enabledKioskFloatingIcons(preferences).size
+        }
+        Text(
+            if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (hebrew) "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב הקיוסק. מה שלא הופעל לא יופיע."
+            else "Only icons switched on here are added automatically to the floating menu inside the kiosk. Anything left off never appears.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(
+            onClick = { showFloatingIcons = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showFloatingIcons = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אייקונים לתפריט הצף ($enabledFloatingCount פעילים)"
+                else "Add icons to the floating menu ($enabledFloatingCount on)",
+            )
+        }
+        if (showFloatingIcons) {
+            AlertDialog(
+                onDismissRequest = { showFloatingIcons = false },
+                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
+                            else "Switch on only what should appear in the floating menu inside the mode.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        kioskFloatingIcons.forEach { item ->
+                            KioskToggle(
+                                preferences,
+                                checkboxMode,
+                                true,
+                                "stage9_qs_tile_${item.key}",
+                                if (hebrew) item.titleHe else item.titleEn,
+                                strings.quickTileVisibilityDetail,
+                                default = false,
+                                onChanged = { floatingIconsRevision++ },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showFloatingIcons = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
+            )
+        }
         Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items((0 until MANUL_WALLPAPER_COUNT).toList()) { index ->
