@@ -23,7 +23,6 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
@@ -125,8 +124,14 @@ import com.manul.lock.security.PasswordManager
  * off never appears): Wi-Fi and Bluetooth on/off (with the existing radio
  * panels for network/device selection), cellular, location, Do Not
  * Disturb, flashlight, media, volume and brightness sliders, close-app,
- * and power/reboot (also shown when the older `stage9_allow_power_off`
- * preference is on).
+ * and power/reboot (only when `stage9_qs_tile_power` is on; there is no
+ * legacy power preference).
+ *
+ * Tiles that Android can only change from its own Settings (cellular,
+ * location, Do Not Disturb without policy access, brightness without
+ * write access, media without listener access) never open Android
+ * Settings from the kiosk shade: they report "unavailable in kiosk"
+ * instead, so an admin must grant access outside the kiosk first.
  *
  * Security rules: opening settings or exiting from this shade ALWAYS
  * requires a password. There is no direct path: tapping an option only
@@ -186,6 +191,12 @@ internal fun KioskFloatingMenu(
     modifier: Modifier = Modifier,
     showTopSettingsGear: Boolean = true,
     settingsRequest: Int = 0,
+    // External shade gestures/keys (edge drag, triple-tap, MODE, START)
+    // route here instead of the removed legacy control shade.
+    expandRequest: Int = 0,
+    // Hosts that already have their own chrome (StageNine settings) can
+    // hide the pill and open the shade only via expandRequest.
+    showFloatingPill: Boolean = true,
 ) {
     val context = LocalContext.current
     val passwordManager = remember(preferences) {
@@ -208,10 +219,6 @@ internal fun KioskFloatingMenu(
     val tileEnabled = remember(prefsRevision) {
         kioskFloatingIcons.associate { it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
     }
-    val allowPowerOff = remember(prefsRevision) {
-        preferences.getBoolean("stage9_allow_power_off", false)
-    }
-
     // Settings/exit go through the password gate. Nothing runs on tap.
     // Safe exit is admin-only, so without a master password there is
     // nothing to verify against and the shade refuses outright.
@@ -234,6 +241,10 @@ internal fun KioskFloatingMenu(
     // External top-row settings icon (console) uses this same gate.
     LaunchedEffect(settingsRequest) {
         if (settingsRequest > 0) requestAction(KioskGatedAction.SETTINGS)
+    }
+
+    LaunchedEffect(expandRequest) {
+        if (expandRequest > 0) expanded = true
     }
 
     fun exitKiosk() {
@@ -259,8 +270,9 @@ internal fun KioskFloatingMenu(
             )
         }
 
-        // The shade itself: slides down from the top like Quick Settings,
-        // independent of the gesture-opened control shade.
+        // The shade itself: slides down from the top like Quick Settings.
+        // This is the only quick-settings shade; the legacy control shade
+        // that bypassed the password gate was removed.
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + slideInVertically { -it / 3 },
@@ -271,7 +283,6 @@ internal fun KioskFloatingMenu(
                 preferences = preferences,
                 hebrew = hebrew,
                 tileEnabled = tileEnabled,
-                allowPowerOff = allowPowerOff,
                 flashlightOn = flashlightOn,
                 onToggleFlashlight = onToggleFlashlight,
                 onWifi = { expanded = false; onWifi() },
@@ -318,7 +329,7 @@ internal fun KioskFloatingMenu(
         }
 
         // Floating glass pill that opens/closes the shade.
-        Row(
+        if (showFloatingPill) Row(
             Modifier.align(Alignment.BottomEnd).padding(18.dp)
                 .shadow(18.dp, ManulShapes.large, clip = false)
                 .clip(ManulShapes.large)
@@ -486,6 +497,10 @@ internal fun KioskFloatingMenu(
     }
 }
 
+internal fun kioskUnavailableMessage(hebrew: Boolean): String =
+    if (hebrew) "לא זמין בקיוסק. נדרש מנהל כדי לפתוח הגדרות Android."
+    else "Unavailable in kiosk. An admin is required to open Android Settings."
+
 private fun rebootDevice(context: Context, hebrew: Boolean) {
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     if (!dpm.isDeviceOwnerApp(context.packageName)) {
@@ -522,7 +537,6 @@ private fun QuickSettingsShade(
     preferences: SharedPreferences,
     hebrew: Boolean,
     tileEnabled: Map<String, Boolean>,
-    allowPowerOff: Boolean,
     flashlightOn: Boolean,
     onToggleFlashlight: () -> Unit,
     onWifi: () -> Unit,
@@ -534,15 +548,10 @@ private fun QuickSettingsShade(
 ) {
     val context = LocalContext.current
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-    fun openSystem(action: String) {
-        try {
-            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (missing: ActivityNotFoundException) {
-            toast(if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.")
-        } catch (security: SecurityException) {
-            toast(security.localizedMessage ?: if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.")
-        }
-    }
+    // Cellular/location/DND can only be changed in Android Settings, and
+    // opening Android Settings from the kiosk without an admin is an
+    // escape hatch. Report unavailable instead of leaving the kiosk.
+    fun unavailableInKiosk() = toast(kioskUnavailableMessage(hebrew))
     fun onOff(active: Boolean) = if (hebrew) {
         if (active) "מופעל" else "כבוי"
     } else {
@@ -694,12 +703,12 @@ private fun QuickSettingsShade(
                 detail = if (cellularOn) {
                     if (hebrew) "מחובר" else "Connected"
                 } else {
-                    if (hebrew) "הגדרות רשת" else "Network settings"
+                    if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk"
                 },
                 active = cellularOn,
-                // Android gives no direct mobile-data toggle; same route as
-                // the existing control shade.
-                onClick = { openSystem(Settings.ACTION_DATA_ROAMING_SETTINGS) },
+                // Android gives no direct mobile-data toggle, and its
+                // Settings must not open from the kiosk without an admin.
+                onClick = { unavailableInKiosk() },
             ),
         )
         if (tileEnabled["location"] == true) add(
@@ -708,8 +717,9 @@ private fun QuickSettingsShade(
                 title = if (hebrew) "מיקום" else "Location",
                 detail = onOff(locationOn),
                 active = locationOn,
-                // Location can only be toggled in system settings.
-                onClick = { openSystem(Settings.ACTION_LOCATION_SOURCE_SETTINGS) },
+                // Location can only be toggled in Android Settings, which
+                // must not open from the kiosk without an admin.
+                onClick = { unavailableInKiosk() },
             ),
         )
         if (tileEnabled["dnd"] == true) add(
@@ -717,11 +727,13 @@ private fun QuickSettingsShade(
                 icon = Icons.Default.DoNotDisturb,
                 title = if (hebrew) "נא לא להפריע" else "Do Not Disturb",
                 detail = if (dndAccess) onOff(dndOn)
-                else if (hebrew) "נדרש אישור גישה" else "Access approval required",
+                else if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk",
                 active = dndOn,
                 onClick = {
                     if (!dndAccess) {
-                        openSystem(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        // Granting policy access lives in Android Settings;
+                        // never open it from the kiosk without an admin.
+                        unavailableInKiosk()
                     } else try {
                         notificationManager.setInterruptionFilter(
                             if (dndOn) NotificationManager.INTERRUPTION_FILTER_ALL
@@ -807,7 +819,7 @@ private fun QuickSettingsShade(
 
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
             tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
-            tileEnabled["power"] != true && !allowPowerOff
+            tileEnabled["power"] != true
         ) {
             Text(
                 if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
@@ -833,7 +845,7 @@ private fun QuickSettingsShade(
             QsBrightnessSlider(hebrew)
         }
 
-        if (tileEnabled["close_app"] == true || tileEnabled["power"] == true || allowPowerOff) {
+        if (tileEnabled["close_app"] == true || tileEnabled["power"] == true) {
             HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
         }
 
@@ -847,7 +859,7 @@ private fun QuickSettingsShade(
             ) { closeKioskApp(context, preferences, hebrew) }
         }
 
-        if (tileEnabled["power"] == true || allowPowerOff) {
+        if (tileEnabled["power"] == true) {
             QsActionRow(
                 icon = Icons.Default.PowerSettingsNew,
                 title = if (hebrew) "כיבוי / אתחול" else "Power / reboot",
@@ -1186,29 +1198,18 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
             }
         }
         if (!canWrite) {
+            // Granting write access lives in Android Settings; never open
+            // it from the kiosk without an admin.
+            Text(
+                if (hebrew) "שינוי בהירות לא זמין בקיוסק בלי אישור מנהל."
+                else "Brightness changes are unavailable in kiosk without admin approval.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+            )
             TextButton(onClick = {
-                try {
-                    context.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                            Uri.parse("package:${context.packageName}"),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                } catch (missing: ActivityNotFoundException) {
-                    Toast.makeText(
-                        context,
-                        if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } catch (security: SecurityException) {
-                    Toast.makeText(
-                        context,
-                        security.localizedMessage ?: "System settings are unavailable.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
             }) {
-                Text(if (hebrew) "אפשר גישה לשינוי בהירות" else "Allow brightness access")
+                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
             }
         }
     }
@@ -1222,7 +1223,7 @@ private fun qsHasMediaListenerAccess(context: Context, component: ComponentName)
     return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
 }
 
-/** Compact media card, same session handling as the control shade. */
+/** Compact media card for the floating shade. */
 @Composable
 private fun QsMediaCard(hebrew: Boolean) {
     val context = LocalContext.current
@@ -1317,32 +1318,17 @@ private fun QsMediaCard(hebrew: Boolean) {
         }
         if (!mediaAccess) {
             Text(
-                if (hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה."
-                else "Allow media access to show track details and control playback.",
+                if (hebrew) "גישה למדיה לא זמינה בקיוסק בלי אישור מנהל."
+                else "Media access is unavailable in kiosk without admin approval.",
                 color = ManulPalette.secondaryText,
                 style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = {
-                try {
-                    context.startActivity(
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                } catch (missing: ActivityNotFoundException) {
-                    Toast.makeText(
-                        context,
-                        if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } catch (security: SecurityException) {
-                    Toast.makeText(
-                        context,
-                        security.localizedMessage ?: "System settings are unavailable.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+                // Granting listener access lives in Android Settings; never
+                // open it from the kiosk without an admin.
+                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
             }) {
-                Text(if (hebrew) "אישור גישה למדיה" else "Allow media access")
+                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
             }
         } else {
             val controller = mediaController

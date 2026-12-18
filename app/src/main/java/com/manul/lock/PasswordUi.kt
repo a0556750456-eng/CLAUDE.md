@@ -139,7 +139,7 @@ internal fun PasswordModal(
                         )
                     }
                     OutlinedButton(onClick = { numeric = !numeric }) {
-                        Text(if (numeric) "ABC" else "123")
+                        Text(if (numeric) (if (hebrew) "הסיסמה כוללת אותיות? ABC" else "Password has letters? ABC") else "123")
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }

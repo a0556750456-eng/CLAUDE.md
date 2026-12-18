@@ -93,14 +93,16 @@ internal fun ManulHomeScreen(
     preferences: SharedPreferences,
     hebrew: Boolean,
     mode: String,
-    onOpenSettings: () -> Unit,
-    onOpenKioskSettings: (restricted: Boolean) -> Unit = { onOpenSettings() },
-    onOpenMainSettings: () -> Unit = onOpenSettings,
+    // Settings/exit are reachable only through the floating menu's
+    // password gate, which calls these after verification. There is no
+    // direct onOpenSettings path from the launcher any more.
+    onOpenKioskSettings: (restricted: Boolean) -> Unit,
+    onOpenMainSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
     val strings = StageNineStrings(hebrew)
-    var shadeOpen by remember { mutableStateOf(false) }
+    var floatingExpandRequest by remember { mutableIntStateOf(0) }
     var settingsRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
@@ -138,13 +140,14 @@ internal fun ManulHomeScreen(
             openUrl = if (singleTarget.isBlank() && validLockedUrl(singleUrl)) singleUrl else null
         }
     }
-    BackHandler(enabled = shadeOpen || (openUrl != null && mode != "single")) {
-        if (shadeOpen) shadeOpen = false else openUrl = null
+    BackHandler(enabled = openUrl != null && mode != "single") {
+        openUrl = null
     }
-    // The console's system Back action must open Manul's own settings instead of
-    // finishing the Home activity and dropping the user at the Android home screen.
-    BackHandler(enabled = mode == "console" && !shadeOpen && openUrl == null) {
-        onOpenSettings()
+    // The console's system Back action must not finish the Home activity
+    // and drop the user at the Android home screen. It opens the floating
+    // menu's password gate instead of settings directly.
+    BackHandler(enabled = mode == "console" && openUrl == null) {
+        settingsRequest++
     }
 
 
@@ -154,7 +157,7 @@ internal fun ManulHomeScreen(
                 if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE
                 ) {
-                    shadeOpen = true
+                    floatingExpandRequest++
                     true
                 } else false
             }
@@ -169,21 +172,21 @@ internal fun ManulHomeScreen(
                         taps = if (now - lastTap < 700L) taps + 1 else 1
                         lastTap = now
                         if (taps >= 3) {
-                            shadeOpen = true
+                            floatingExpandRequest++
                             taps = 0
                         }
                     }
                 }
             }
-            .pointerInput(shadeOpen) {
+            .pointerInput(Unit) {
                 var downwardDistance = 0f
                 detectVerticalDragGestures(
                     onDragStart = { downwardDistance = 0f },
                     onVerticalDrag = { change, dragAmount ->
-                        if (!shadeOpen && dragAmount > 0f) {
+                        if (dragAmount > 0f) {
                             downwardDistance += dragAmount
                             if (downwardDistance >= 56.dp.toPx()) {
-                                shadeOpen = true
+                                floatingExpandRequest++
                                 downwardDistance = 0f
                             }
                             change.consume()
@@ -204,11 +207,12 @@ internal fun ManulHomeScreen(
                 onBack = { if (mode != "single") openUrl = null },
             )
             mode == "single" -> SingleKioskBody(
-                singleTarget, androidTv, strings, hebrew, onOpenSettings,
+                singleTarget, androidTv, strings, hebrew,
+                onSettingsRequest = { settingsRequest++ },
                 websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
             )
             mode == "multi_home" -> MultiHome(
-                preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true },
+                preferences, hebrew, androidTv, strings, { radioPanel = it }, { floatingExpandRequest++ },
                 onSettingsRequest = { settingsRequest++ },
             ) { openUrl = it }
             else -> ConsoleHome(
@@ -217,7 +221,7 @@ internal fun ManulHomeScreen(
                 androidTv,
                 strings,
                 { radioPanel = it },
-                { shadeOpen = true },
+                { floatingExpandRequest++ },
                 { settingsRequest++ },
             )
         }
@@ -238,7 +242,7 @@ internal fun ManulHomeScreen(
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> drag += amount },
                             onDragEnd = {
-                                if (drag > 44f) shadeOpen = true
+                                if (drag > 44f) floatingExpandRequest++
                                 drag = 0f
                             },
                             onDragCancel = { drag = 0f },
@@ -252,7 +256,7 @@ internal fun ManulHomeScreen(
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, amount -> drag += amount },
                         onDragEnd = {
-                            if (drag > 44f) shadeOpen = true
+                            if (drag > 44f) floatingExpandRequest++
                             drag = 0f
                         },
                         onDragCancel = { drag = 0f },
@@ -260,11 +264,12 @@ internal fun ManulHomeScreen(
                 },
         )
         // Floating quick-settings shade plus a top settings gear over every
-        // launcher (console, single-app, multi-app). The gear and shade
-        // settings/exit actions are password-gated: master chooses kiosk
-        // or main settings and may exit; kiosk PIN reaches only restricted
-        // kiosk settings, never main settings or exit. The control shade
-        // and radio panels stay above it.
+        // launcher (console, single-app, multi-app). This is the only
+        // shade: every edge/triple-tap/MODE/START gesture routes here via
+        // expandRequest. The gear and shade settings/exit actions are
+        // password-gated: master chooses kiosk or main settings and may
+        // exit; kiosk PIN reaches only restricted kiosk settings, never
+        // main settings or exit.
         KioskFloatingMenu(
             preferences = preferences,
             hebrew = hebrew,
@@ -287,30 +292,8 @@ internal fun ManulHomeScreen(
             // to this same password gate, so no extra floating gear there.
             showTopSettingsGear = mode != "console",
             settingsRequest = settingsRequest,
+            expandRequest = floatingExpandRequest,
         )
-        if (shadeOpen) {
-            ControlShade(
-                strings = strings,
-                context = context,
-                preferences = preferences,
-                flashlightOn = flashlightOn,
-                onToggleFlashlight = {
-                    if (!flashlightOn &&
-                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
-                        PackageManager.PERMISSION_GRANTED
-                    ) {
-                        flashlightPermission.launch(android.Manifest.permission.CAMERA)
-                    } else {
-                        flashlightOn = setFlashlight(context, !flashlightOn, strings)
-                    }
-                },
-                onOpenSettings = { shadeOpen = false; onOpenSettings() },
-                onKioskSettings = { shadeOpen = false; onOpenSettings() },
-                onClose = { shadeOpen = false },
-                onWifi = { shadeOpen = false; radioPanel = "wifi" },
-                onBluetooth = { shadeOpen = false; radioPanel = "bluetooth" },
-            )
-        }
         when (radioPanel) {
             "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
             "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
@@ -325,7 +308,9 @@ private fun SingleKioskBody(
     androidTv: Boolean,
     strings: StageNineStrings,
     hebrew: Boolean,
-    onOpenSettings: () -> Unit,
+    // Choosing an app goes through the floating menu's password gate,
+    // never straight to settings.
+    onSettingsRequest: () -> Unit,
     websiteMode: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -373,7 +358,7 @@ private fun SingleKioskBody(
                         color = ManulPalette.text,
                         textAlign = TextAlign.Center,
                     )
-                    Button(onClick = onOpenSettings, modifier = Modifier.padding(top = 16.dp)) {
+                    Button(onClick = onSettingsRequest, modifier = Modifier.padding(top = 16.dp)) {
                         Text(if (hebrew) "בחירת אפליקציה" else "Choose an app")
                     }
                 }

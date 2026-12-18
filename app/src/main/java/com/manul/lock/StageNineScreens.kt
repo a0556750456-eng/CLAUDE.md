@@ -5,10 +5,6 @@ package com.manul.lock
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.Context
-import android.media.session.PlaybackState
-import android.media.MediaMetadata
-import android.media.session.MediaSessionManager
-import android.media.session.MediaController
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
@@ -62,7 +58,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -124,7 +119,6 @@ private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
 private const val GLOBAL_LANDSCAPE = "stage9_global_landscape"
 private const val TV_TILES = "stage9_tv_tiles"
 private const val NOTCH_SPACER = "stage9_notch_spacer"
-private const val ALLOW_POWER_OFF = "stage9_allow_power_off"
 private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
 private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
 private const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
@@ -254,7 +248,17 @@ internal fun StageNineScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    var page by remember(initialPage) { mutableStateOf(initialPage) }
+    // A restricted kiosk-PIN session lives in kiosk settings only: it
+    // starts there and is clamped there, so overview/drawer/console are
+    // unreachable even if a caller passes another initial page.
+    var page by remember(initialPage, kioskSettingsOnly) {
+        mutableStateOf(if (kioskSettingsOnly) "settings" else initialPage)
+    }
+    LaunchedEffect(kioskSettingsOnly, page) {
+        if (kioskSettingsOnly && page !in setOf("settings", "app_assignments", "console_editor")) {
+            page = "settings"
+        }
+    }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
     // The mode that actually opens (scheduled overlay included), so the
     // overview switches below never claim a launcher is on while another
@@ -281,14 +285,14 @@ internal fun StageNineScreen(
     // Minimal-launcher launches are not a persistent selection at all.
     var multiSelectedPackage by remember { mutableStateOf("") }
     var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
-    var openWebsite by remember(initialPage, homeLauncher) {
+    var openWebsite by remember(initialPage, homeLauncher, kioskSettingsOnly) {
         mutableStateOf(
-            homeLauncher && initialPage == "single" &&
+            !kioskSettingsOnly && homeLauncher && initialPage == "single" &&
                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                 validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()),
         )
     }
-    var openControlShade by remember { mutableStateOf(false) }
+    var floatingExpandRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -406,9 +410,14 @@ internal fun StageNineScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = openControlShade || openWebsite || page != "overview") {
+    BackHandler(enabled = kioskSettingsOnly || openWebsite || page != "overview") {
         when {
-            openControlShade -> openControlShade = false
+            // Restricted session: Back closes it (a settings subpage
+            // returns to settings first); it never escapes to overview.
+            kioskSettingsOnly -> {
+                if (page == "app_assignments" || page == "console_editor") page = "settings"
+                else onBack()
+            }
             openWebsite -> {
                 openWebsite = false
                 page = if (homeLauncher) initialPage else "overview"
@@ -453,7 +462,7 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(preferences, page, consoleEnabled, settingsRevision) {
+    DisposableEffect(preferences, page, consoleEnabled, settingsRevision, kioskSettingsOnly) {
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         val listener = object : android.hardware.display.DisplayManager.DisplayListener {
             private fun update() {
@@ -461,7 +470,7 @@ internal fun StageNineScreen(
                     it.displayId != android.view.Display.DEFAULT_DISPLAY &&
                         it.state != android.view.Display.STATE_OFF
                 }
-                if (preferences.getBoolean(AUTO_CONSOLE_ENABLED, false)) {
+                if (!kioskSettingsOnly && preferences.getBoolean(AUTO_CONSOLE_ENABLED, false)) {
                     if (externalDisplayConnected && page == "overview" &&
                         preferences.getBoolean(CONSOLE_ENABLED, false)
                     ) {
@@ -494,7 +503,7 @@ internal fun StageNineScreen(
             hebrew = hebrew,
             onBack = {
                 openWebsite = false
-                page = "overview"
+                page = if (kioskSettingsOnly) "settings" else "overview"
                 stopKioskLock(activity, strings) { error = it }
             },
         )
@@ -505,10 +514,12 @@ internal fun StageNineScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(preferences, page) {
+            .pointerInput(preferences, page, kioskSettingsOnly) {
                 // Only install the tap detector when the triple-tap shade is on;
                 // an always-on detector on the root Box can swallow tile clicks.
-                if (!preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
+                // It opens the floating menu only, and never in a restricted
+                // kiosk-PIN session.
+                if (kioskSettingsOnly || !preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
@@ -519,7 +530,7 @@ internal fun StageNineScreen(
                         taps = if (now - lastTap < 700L) taps + 1 else 1
                         lastTap = now
                         if (taps >= 3) {
-                            openControlShade = true
+                            floatingExpandRequest++
                             taps = 0
                         }
                     }
@@ -532,18 +543,39 @@ internal fun StageNineScreen(
                     return@onPreviewKeyEvent false
                 }
                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                // Restricted kiosk-PIN session: SELECT/MODE/L1/R1 are
+                // consumed and do nothing -- no drawer, no floating shade,
+                // no category switching out of kiosk settings.
+                if (kioskSettingsOnly && event.nativeKeyEvent.keyCode in setOf(
+                        KeyEvent.KEYCODE_BUTTON_SELECT,
+                        KeyEvent.KEYCODE_BUTTON_MODE,
+                        KeyEvent.KEYCODE_BUTTON_L1,
+                        KeyEvent.KEYCODE_BUTTON_R1,
+                    )
+                ) return@onPreviewKeyEvent true
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_BUTTON_MODE -> {
-                        openControlShade = true
+                        // Only the floating menu (password-gated settings/
+                        // exit); the legacy control shade is gone.
+                        floatingExpandRequest++
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_B -> {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        if (page != "overview") {
-                            page = "overview"
+                        if (kioskSettingsOnly) {
+                            if (page == "app_assignments" || page == "console_editor") {
+                                page = "settings"
+                            } else {
+                                onBack()
+                            }
                             true
                         } else {
-                            false
+                            if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                            if (page != "overview") {
+                                page = "overview"
+                                true
+                            } else {
+                                false
+                            }
                         }
                     }
                     // All/Games categories exist only in the console
@@ -613,11 +645,21 @@ internal fun StageNineScreen(
                 // through the floating gear / floating menu.
             } else {
                 OutlinedButton(onClick = {
-                    if (page == "overview") {
-                        onBack()
-                    } else {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
+                    when {
+                        // Restricted session: Back closes it (subpage ->
+                        // settings first), never overview.
+                        kioskSettingsOnly -> {
+                            if (page == "app_assignments" || page == "console_editor") {
+                                page = "settings"
+                            } else {
+                                onBack()
+                            }
+                        }
+                        page == "overview" -> onBack()
+                        else -> {
+                            if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                            page = "overview"
+                        }
                     }
                 }) { Text(strings.back) }
             }
@@ -767,6 +809,7 @@ internal fun StageNineScreen(
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
                         },
+                        hebrew = hebrew,
                         strings = strings,
                     )
                 }
@@ -1111,15 +1154,18 @@ internal fun StageNineScreen(
             }
         }
 
-        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
+        // Edge/top gestures open only the floating menu (below), never a
+        // legacy shade with direct settings/exit. In a restricted
+        // kiosk-PIN session there are no shade gestures at all.
+        if (!kioskSettingsOnly && preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
             Box(
                 Modifier.align(Alignment.CenterStart).width(18.dp).fillMaxHeight()
-                    .pointerInput(openControlShade) {
+                    .pointerInput(Unit) {
                         var dragAmount = 0f
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> dragAmount += amount },
                             onDragEnd = {
-                                if (dragAmount > 44f) openControlShade = true
+                                if (dragAmount > 44f) floatingExpandRequest++
                                 dragAmount = 0f
                             },
                             onDragCancel = { dragAmount = 0f },
@@ -1127,25 +1173,28 @@ internal fun StageNineScreen(
                     },
             )
         }
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
-                .pointerInput(openControlShade) {
-                    var dragAmount = 0f
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, amount -> dragAmount += amount },
-                        onDragEnd = {
-                            if (dragAmount > 44f) openControlShade = true
-                            dragAmount = 0f
-                        },
-                        onDragCancel = { dragAmount = 0f },
-                    )
-                },
-        )
-        if (openControlShade) {
-            ControlShade(
-                strings = strings,
-                context = context,
+        if (!kioskSettingsOnly) {
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+                    .pointerInput(Unit) {
+                        var dragAmount = 0f
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, amount -> dragAmount += amount },
+                            onDragEnd = {
+                                if (dragAmount > 44f) floatingExpandRequest++
+                                dragAmount = 0f
+                            },
+                            onDragCancel = { dragAmount = 0f },
+                        )
+                    },
+            )
+            // The only shade here: settings/exit inside it are
+            // password-gated (master chooses kiosk/main and may exit;
+            // kiosk PIN reaches kiosk settings only). No pill/gear over
+            // these settings pages -- gestures/MODE open it.
+            KioskFloatingMenu(
                 preferences = preferences,
+                hebrew = hebrew,
                 flashlightOn = flashlightOn,
                 onToggleFlashlight = {
                     if (!flashlightOn &&
@@ -1159,12 +1208,13 @@ internal fun StageNineScreen(
                         if (flashlightOn != enabled) error = strings.flashlightUnavailable
                     }
                 },
-                onOpenSettings = onOpenSettings,
-                onKioskSettings = { page = "settings"; openControlShade = false },
-                kioskSettingsOnly = kioskSettingsOnly,
-                onClose = { openControlShade = false },
-                onWifi = { openControlShade = false; radioPanel = "wifi" },
-                onBluetooth = { openControlShade = false; radioPanel = "bluetooth" },
+                onWifi = { radioPanel = "wifi" },
+                onBluetooth = { radioPanel = "bluetooth" },
+                onOpenKioskSettings = { page = "settings" },
+                onOpenMainSettings = onOpenSettings,
+                showTopSettingsGear = false,
+                showFloatingPill = false,
+                expandRequest = floatingExpandRequest,
             )
         }
         when (radioPanel) {
@@ -1724,6 +1774,7 @@ private fun SingleKioskPanel(
     onStartWebsite: () -> Unit,
     onStartApp: () -> Unit,
     onEndLockTask: () -> Unit,
+    hebrew: Boolean,
     strings: StageNineStrings,
 ) {
     var appSearch by remember { mutableStateOf("") }
@@ -2225,7 +2276,6 @@ private fun KioskSettingsPanel(
             }
         }
     }
-    var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -2641,291 +2691,6 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
 }
 
 @Composable
-internal fun ControlShade(
-    strings: StageNineStrings,
-    context: Context,
-    preferences: SharedPreferences,
-    flashlightOn: Boolean,
-    onToggleFlashlight: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onKioskSettings: () -> Unit,
-    kioskSettingsOnly: Boolean = false,
-    onClose: () -> Unit,
-    onWifi: () -> Unit,
-    onBluetooth: () -> Unit,
-) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val mediaComponent = remember(context) {
-        ComponentName(context, ManulMediaNotificationListener::class.java)
-    }
-    var mediaAccess by remember(mediaComponent) {
-        mutableStateOf(hasMediaListenerAccess(context, mediaComponent))
-    }
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var mediaRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(lifecycleOwner, mediaComponent) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    DisposableEffect(context, mediaAccess, mediaComponent) {
-        if (!mediaAccess) {
-            mediaController = null
-            onDispose { }
-        } else {
-            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            var registered = false
-            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
-                mediaController = sessions
-                    ?.firstOrNull {
-                        val state = it.playbackState?.state
-                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
-                    }
-                    ?: sessions?.firstOrNull()
-            }
-            try {
-                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
-                registered = true
-                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
-            } catch (security: SecurityException) {
-                mediaAccess = false
-                mediaController = null
-            }
-            onDispose {
-                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
-            }
-        }
-    }
-    DisposableEffect(mediaController) {
-        val controller = mediaController
-        val callback = object : MediaController.Callback() {
-            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
-            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
-        }
-        controller?.registerCallback(callback)
-        onDispose { controller?.unregisterCallback(callback) }
-    }
-    val activeMediaTitle = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-    }
-    val activeMediaArtist = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-    }
-
-    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-    val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    var volume by remember {
-        mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
-    }
-    var brightness by remember {
-        mutableFloatStateOf(
-            runCatching {
-                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100f / 255f
-            }.getOrDefault(50f),
-        )
-    }
-    Box(
-        Modifier.fillMaxSize().background(ManulPalette.background.copy(alpha = 0.80f)).clickable(onClick = onClose),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Card(
-            Modifier.fillMaxWidth().heightIn(max = 680.dp).clickable(onClick = {}).padding(10.dp),
-            shape = ManulShapes.medium,
-            colors = manulCardColors(),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                if (!kioskSettingsOnly) {
-                    ExitKioskButton(context, preferences, strings.hebrew)
-                    Button(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
-                    ) {
-                        Text(strings.manulSettings)
-                    }
-                }
-                OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
-
-                if (kioskFloatingIconEnabled(preferences, "media")) {
-                    Card(
-                        Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(if (strings.hebrew) "נגן מדיה" else "Media player", fontWeight = FontWeight.SemiBold)
-                            if (!mediaAccess) {
-                                Text(
-                                    if (strings.hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה."
-                                    else "Allow media access to show track details and control playback.",
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        openSystemSettings(
-                                            context,
-                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                                            strings,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                                ) { Text(if (strings.hebrew) "אישור גישה למדיה" else "Allow media access") }
-                            } else {
-                                val controller = mediaController
-                                if (controller == null) {
-                                    Text(if (strings.hebrew) "אין כרגע נגן פעיל." else "No active media session.")
-                                } else {
-                                    Text(
-                                        activeMediaTitle.ifBlank { if (strings.hebrew) "ניגון פעיל" else "Now playing" },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (activeMediaArtist.isNotBlank()) {
-                                        Text(
-                                            activeMediaArtist,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedButton(onClick = {
-                                            runCatching { controller.transportControls.skipToPrevious() }
-                                        }) { Text("⏮") }
-                                        OutlinedButton(onClick = {
-                                            runCatching {
-                                                if (playing) controller.transportControls.pause()
-                                                else controller.transportControls.play()
-                                            }
-                                        }) { Text(if (playing) "⏸" else "▶") }
-                                        OutlinedButton(onClick = {
-                                            runCatching { controller.transportControls.skipToNext() }
-                                        }) { Text("⏭") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (kioskFloatingIconEnabled(preferences, "flashlight")) {
-                    OutlinedButton(
-                        onClick = onToggleFlashlight,
-                        modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
-                    ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
-                }
-                listOf(
-                    Triple("wifi", strings.wifi, Settings.Panel.ACTION_WIFI),
-                    Triple("bluetooth", strings.bluetooth, Settings.ACTION_BLUETOOTH_SETTINGS),
-                    Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
-                    Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
-                    Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                ).filter { (tile, _, _) -> kioskFloatingIconEnabled(preferences, tile) }
-                    .forEach { (tile, label, action) ->
-                    val open = {
-                        when {
-                            tile == "wifi" -> onWifi()
-                            tile == "bluetooth" -> onBluetooth()
-                            else -> openSystemSettings(context, Intent(action), strings)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = open,
-                        modifier = Modifier.fillMaxWidth()
-                            .controllerActivation(open).stageNineFocusRing().focusable(),
-                    ) { Text(label) }
-                }
-                if (kioskFloatingIconEnabled(preferences, "volume")) {
-                    Text(strings.volume)
-                    Slider(
-                        value = volume,
-                        onValueChange = {
-                            volume = it
-                            audio.setStreamVolume(
-                                android.media.AudioManager.STREAM_MUSIC,
-                                (it * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
-                                0,
-                            )
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.stageNineFocusRing().focusable(),
-                    )
-                }
-                if (kioskFloatingIconEnabled(preferences, "brightness")) {
-                    Text(strings.brightness)
-                    if (!Settings.System.canWrite(context)) {
-                        OutlinedButton(
-                            onClick = {
-                                openSystemSettings(
-                                    context,
-                                    Intent(
-                                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                                        Uri.parse("package:${context.packageName}"),
-                                    ),
-                                    strings,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                        ) { Text(strings.grantBrightnessAccess) }
-                    }
-                    Slider(
-                        value = brightness,
-                        onValueChange = { value ->
-                            if (Settings.System.canWrite(context)) {
-                                try {
-                                    val written = Settings.System.putInt(
-                                        context.contentResolver,
-                                        Settings.System.SCREEN_BRIGHTNESS,
-                                        (value * 255f / 100f).toInt().coerceIn(0, 255),
-                                    )
-                                    check(written) { strings.policyNotApplied }
-                                    brightness = value
-                                } catch (security: SecurityException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        security.localizedMessage ?: strings.policyNotApplied,
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                } catch (failure: IllegalStateException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        failure.localizedMessage ?: strings.policyNotApplied,
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            }
-                        },
-                        enabled = Settings.System.canWrite(context),
-                        valueRange = 0f..100f,
-                        modifier = Modifier.stageNineFocusRing().focusable(),
-                    )
-                }
-                Text(strings.flashlightDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(strings.ramDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(strings.brightnessDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun LockedWebTile(url: String, hebrew: Boolean, showHeader: Boolean = true, onBack: () -> Unit) {
     val context = LocalContext.current
     val strings = StageNineStrings(hebrew)
@@ -3044,14 +2809,6 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
         )
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
-}
-
-private fun hasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
-    val enabled = Settings.Secure.getString(
-        context.contentResolver,
-        "enabled_notification_listeners",
-    ).orEmpty()
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
 }
 
 private fun stopKioskLock(
@@ -3345,13 +3102,11 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val androidTvModeDetail get() = if (hebrew) "משתמש בכוונת Leanback כשהאפליקציה מספקת אחת." else "Uses a Leanback launch intent when the app provides one."
     val notchSpacer get() = if (hebrew) "ריווח למצלמה קדמית" else "Notch spacer"
     val notchSpacerDetail get() = if (hebrew) "שומר ריווח עליון במסך הקונסולה." else "Adds spacing above the console content."
-    val leftEdge get() = if (hebrew) "פתיחה מקצה שמאל" else "Open shade from left edge"
+    val leftEdge get() = if (hebrew) "פתיחת התפריט הצף מקצה שמאל" else "Open floating menu from left edge"
     val leftEdgeDetail get() = if (hebrew) "המחווה מופעלת רק כאשר ההגדרה פעילה." else "Enable the left-edge gesture."
     val tripleTap get() = if (hebrew) "הקשה משולשת בפינה העליונה" else "Triple-tap top corner"
-    val tripleTapDetail get() = if (hebrew) "פותחת את תריס השליטה המותאם." else "Opens the custom control shade."
+    val tripleTapDetail get() = if (hebrew) "פותחת את התפריט הצף." else "Opens the floating menu."
     val consoleEnabled get() = if (hebrew) "הפעלת מצב קונסולה" else "Enable console mode"
-    val allowPowerOff get() = if (hebrew) "אפשר כיבוי המכשיר" else "Allow device power-off"
-    val powerMenuDisclosure get() = if (hebrew) "Android ויצרן המכשיר שולטים בתפריט הכיבוי; מתג זה הוא העדפה בלבד." else "Android and the device maker control the power menu; this switch is a preference only."
     val buttonGlyphs get() = if (hebrew) "סמלי כפתורים" else "Button glyphs"
     val launchButton get() = if (hebrew) "כפתור הפעלה" else "Launch button"
     val disableSystemShade get() = if (hebrew) "השבתת תריס המערכת" else "Disable system status shade"
@@ -3363,18 +3118,13 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val customWallpaperSelected get() = if (hebrew) "תמונת רקע מותאמת נשמרה." else "Custom wallpaper image saved."
     val imagePermissionFailure get() = if (hebrew) "לא ניתן לשמור גישה לתמונה שנבחרה." else "Could not retain access to the selected image."
     val startLockTask get() = if (hebrew) "התחל הצמדה" else "Start screen pinning"
-    val controlShade get() = if (hebrew) "תריס שליטה מותאם אישית" else "Custom control shade"
-    val manulSettings get() = if (hebrew) "הגדרות מנעול" else "Manul settings"
-    val kioskManagement get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val wifi get() = if (hebrew) "Wi-Fi" else "Wi-Fi"
     val cellular get() = if (hebrew) "רשת סלולרית" else "Cellular"
     val location get() = if (hebrew) "מיקום" else "Location"
     val brightness get() = if (hebrew) "בהירות" else "Brightness"
     val killApp get() = if (hebrew) "סגירת אפליקציה" else "Kill app"
     val powerMenu get() = if (hebrew) "כיבוי / אתחול" else "Power / reboot"
-    val grantBrightnessAccess get() = if (hebrew) "אפשר גישה לשינוי בהירות" else "Allow brightness access"
     val doNotDisturb get() = if (hebrew) "נא לא להפריע" else "Do Not Disturb"
-    val flashlightDisclosure get() = if (hebrew) "פנס דורש הרשאת מצלמה; לא הופעלה הרשאה אוטומטית." else "Flashlight requires camera permission; none is granted automatically."
     val flashlightOn get() = if (hebrew) "הפעלת הפנס" else "Turn flashlight on"
     val flashlightOff get() = if (hebrew) "כיבוי הפנס" else "Turn flashlight off"
     val flashlightLabel get() = if (hebrew) "פנס" else "Flashlight"
@@ -3382,10 +3132,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val flashlightPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצלמה כדי להפעיל את הפנס." else "Camera permission is required to use the flashlight."
     val signalPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצב הטלפון להצגת עוצמת האות הסלולרי." else "Phone permission is required to show cellular signal strength."
     val cellularLabel get() = if (hebrew) "סלולר" else "Cell"
-    val ramDisclosure get() = if (hebrew) "ניקוי RAM/עצירת אפליקציות אחרות אינו זמין לאפליקציה רגילה." else "RAM cleaning and force-stopping other apps are unavailable to regular apps."
     val ramCleaner get() = if (hebrew) "ניקוי RAM ואפליקציות רקע" else "RAM cleaner and background apps"
     val ramCleanerUnavailable get() = if (hebrew) "ניקוי RAM אינו זמין ללא הרשאות מערכת." else "RAM cleaning unavailable without system privileges."
-    val brightnessDisclosure get() = if (hebrew) "בהירות דורשת הרשאה לשינוי הגדרות מערכת." else "Brightness control requires Modify System Settings access."
     val exitKiosk get() = if (hebrew) "יציאה" else "Exit"
     val noParsha get() = if (hebrew) "לא נקבעה פרשה לקריאה בתאריך זה." else "No weekly portion is scheduled for this date."
     val parsha: (String) -> String = { if (hebrew) "פרשת השבוע: $it" else "Weekly Torah portion: $it" }
@@ -3401,7 +3149,7 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val folderName get() = if (hebrew) "שם התיקייה" else "Folder name"
     val createFolder get() = if (hebrew) "יצירת תיקייה" else "Create folder"
     val quickTileVisibility get() = if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons"
-    val quickTileVisibilityDetail get() = if (hebrew) "יופיע בתפריט הצף ובתריס בתוך המצב." else "Appears in the floating menu and shade inside the mode."
+    val quickTileVisibilityDetail get() = if (hebrew) "יופיע בתפריט הצף בתוך המצב." else "Appears in the floating menu inside the mode."
     val noApps get() = if (hebrew) "אין אפליקציות זמינות." else "No apps available."
     val pinned get() = if (hebrew) "נוסף למועדפים." else "Pinned."
     val unpinned get() = if (hebrew) "הוסר מהמועדפים." else "Unpinned."

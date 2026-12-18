@@ -1440,7 +1440,6 @@ private fun ManulApp(
                         native.repeatCount == 0 &&
                         (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
                             keyCode == AndroidKeyEvent.KEYCODE_BACK ||
-                            (keyCode == AndroidKeyEvent.KEYCODE_DEL && screen != "browser_sites") ||
                             keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
                     ) {
                         when {
@@ -2342,8 +2341,8 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
+                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
                 // Single Settings entry is the Settings card below; the top-left
                 // menu (info) opens without a password.
@@ -2351,7 +2350,7 @@ private fun HomeScreen(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = strings.info)
+                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = ManulPalette.text)
                 }
             }
 

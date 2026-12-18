@@ -180,7 +180,6 @@ internal fun AnalogTimePickerDialog(
                         Text(if (hebrew) "חזרה לשעה" else "Back to hour")
                     }
                     TextButton(
-                        enabled = minuteSelected,
                         onClick = { onConfirm("%02d:%02d".format(hour, minute)) },
                     ) {
                         Text(if (hebrew) "אישור" else "Confirm")

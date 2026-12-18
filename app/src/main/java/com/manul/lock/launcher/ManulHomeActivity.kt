@@ -142,12 +142,6 @@ class ManulHomeActivity : ComponentActivity() {
                         preferences = preferences,
                         hebrew = hebrew,
                         mode = mode,
-                        onOpenSettings = {
-                            startActivity(
-                                Intent(this, MainActivity::class.java)
-                                    .putExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, true),
-                            )
-                        },
                         // Floating-menu settings, already password-verified
                         // there. A one-time in-memory token carries the
                         // destination and rights, so the exported

@@ -13,10 +13,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -40,10 +43,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField as MaterialOutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +75,8 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
 import java.util.UUID
+import kotlin.math.exp
+import kotlin.math.ln
 
 @Composable
 internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
@@ -100,7 +111,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
     var status by rememberSaveable { mutableStateOf("") }
-    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
+    var protectedSystemPackage by remember { mutableStateOf<String?>("weekly") }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
@@ -112,24 +123,34 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
-    var picker by remember { mutableStateOf<String?>(null) }
+    var picker by remember { mutableStateOf<String?>("weekly") }
     var timePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    var presetName by rememberSaveable { mutableStateOf("") }
-    var presetPackages by rememberSaveable { mutableStateOf("") }
-    var presetPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
-    var presetHomeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
-    var presetRestrictions by remember { mutableStateOf(emptySet<String>()) }
+    // Personal-mode restrictions live in the same editor as the weekly
+    // schedule; they are stored on the linked preset row (existing data).
+    var scheduleRestrictions by remember { mutableStateOf(emptySet<String>()) }
     var quotaName by rememberSaveable { mutableStateOf("") }
     var quotaPackages by rememberSaveable { mutableStateOf("") }
     var quotaMinutes by rememberSaveable { mutableStateOf("") }
+    var showQuotaTimePicker by remember { mutableStateOf(false) }
     var zoneName by rememberSaveable { mutableStateOf("") }
-    var zoneLatitude by rememberSaveable { mutableStateOf("") }
-    var zoneLongitude by rememberSaveable { mutableStateOf("") }
-    var zoneRadius by rememberSaveable { mutableStateOf("") }
+    var zoneLatitude by rememberSaveable { mutableStateOf("31.7767") }
+    var zoneLongitude by rememberSaveable { mutableStateOf("35.2345") }
+    var zoneRadius by rememberSaveable { mutableStateOf("500") }
     var zonePackages by rememberSaveable { mutableStateOf("") }
-    var zoneHomeMode by remember { mutableStateOf<String?>(null) }
-    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var zoneHomeMode by remember { mutableStateOf<String?>("weekly") }
+    var expandedSection by rememberSaveable { mutableStateOf<String?>("weekly") }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        status = if (granted) {
+            if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
+        } else if (hebrew) {
+            "בחרו מיקום ← אפשר תמיד, ואז חזרו לכאן."
+        } else {
+            "Choose Location, Allow all the time, then return here."
+        }
+    }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
@@ -139,11 +160,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
             ) {
-                status = if (hebrew) "אפשרו מיקום ברקע בהגדרות האפליקציה." else "Allow background location in app settings."
-                context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+                // In-task system request only. Opening app-details in a new
+                // task cancelled the pending Home-app role request.
+                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             } else {
                 scope.launch {
                     try {
@@ -158,6 +177,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             status = if (hebrew) "נדרשת הרשאת מיקום מדויק." else "Precise location permission is required."
         }
     }
+
 
     fun refreshAutomation() {
         ScheduleBoundaryReceiver.requestRefresh(context)
@@ -175,7 +195,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         ) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
-        ScheduleSection(if (hebrew) "לוחות זמנים שבועיים" else "Weekly schedules", schedules.size, expandedSection == "weekly", { expandedSection = if (expandedSection == "weekly") null else "weekly" }) {
+        ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
         Button(onClick = {
             editingScheduleId = null
             preservedLegacyPresetId = null
@@ -186,13 +206,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             selectedPackages = emptySet()
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             homeMode = null
+            scheduleRestrictions = emptySet()
             status = ""
             showScheduleEditor = true
-        }) { Text(if (hebrew) "+ הוסף לוח זמנים חדש" else "+ Add new schedule") }
+        }) { Text(if (hebrew) "+ הוסף לוח / מצב אישי" else "+ Add schedule / personal mode") }
         if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
             Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp).heightIn(max = 650.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי חדש" else "New weekly schedule" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
+                Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
                 if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(name, { name = it }, label = { Text(if (hebrew) "שם (אופציונלי)" else "Name (optional)") }, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -261,7 +282,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
-                        null to if (hebrew) "ללא שינוי" else "No change",
+                        null to if (hebrew) "השאר מצב קיים" else "Keep current mode",
                         ScheduledHomeMode.NORMAL to if (hebrew) "רגיל" else "Normal",
                         ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
@@ -275,6 +296,24 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 // like in kiosk settings.
                 if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
                     FloatingMenuIconsButton(preferences, hebrew)
+                }
+                                Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
+                presetSettingRestrictionOptions.forEach { (restriction, englishLabel) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = restriction in scheduleRestrictions,
+                            onCheckedChange = { checked ->
+                                scheduleRestrictions = if (checked) scheduleRestrictions + restriction else scheduleRestrictions - restriction
+                            },
+                        )
+                        Text(
+                            when (restriction) {
+                                android.os.UserManager.DISALLOW_CONFIG_WIFI -> if (hebrew) "נעילת הגדרות Wi-Fi" else englishLabel
+                                android.os.UserManager.DISALLOW_CONFIG_BLUETOOTH -> if (hebrew) "נעילת הגדרות Bluetooth" else englishLabel
+                                else -> if (hebrew) "נעילת הגדרות תאריך ושעה" else englishLabel
+                            },
+                        )
+                    }
                 }
                 AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 Button(onClick = {
@@ -296,8 +335,51 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             WeeklyTimeRange(start, end)
                             WeeklyScheduleRangeEntity(0, i, start.toSecondOfDay() / 60, end.toSecondOfDay() / 60)
                         }
+                        require(scheduleRestrictions.all { restriction -> presetSettingRestrictionOptions.any { it.first == restriction } }) {
+                            if (hebrew) "נבחרה הגבלת הגדרות לא נתמכת." else "An unsupported settings restriction was selected."
+                        }
                         scope.launch {
                             try {
+                                // One editor, existing storage: restrictions
+                                // stay on the linked personal-mode (preset)
+                                // row so saved data and automation are kept.
+                                val linkedPresetId = when {
+                                    scheduleRestrictions.isEmpty() && preservedLegacyPresetId == null -> null
+                                    preservedLegacyPresetId != null -> {
+                                        val existing = app.database.automationPresetDao().get(preservedLegacyPresetId!!)
+                                        if (existing == null) {
+                                            app.database.automationPresetDao().insert(
+                                                AutomationPresetEntity(
+                                                    name = name.trim(),
+                                                    packageNames = selectedPackages.encodePackageList(),
+                                                    appPolicy = appPolicy.name,
+                                                    homeMode = homeMode?.name,
+                                                    userRestrictions = scheduleRestrictions.encodePackageList(),
+                                                ),
+                                            )
+                                        } else {
+                                            app.database.automationPresetDao().update(
+                                                existing.copy(
+                                                    name = name.trim().ifBlank { existing.name },
+                                                    packageNames = selectedPackages.encodePackageList(),
+                                                    appPolicy = appPolicy.name,
+                                                    homeMode = homeMode?.name,
+                                                    userRestrictions = scheduleRestrictions.encodePackageList(),
+                                                ),
+                                            )
+                                            existing.id
+                                        }
+                                    }
+                                    else -> app.database.automationPresetDao().insert(
+                                        AutomationPresetEntity(
+                                            name = name.trim(),
+                                            packageNames = selectedPackages.encodePackageList(),
+                                            appPolicy = appPolicy.name,
+                                            homeMode = homeMode?.name,
+                                            userRestrictions = scheduleRestrictions.encodePackageList(),
+                                        ),
+                                    )
+                                }
                                 val scheduleEntity = WeeklyScheduleEntity(
                                     id = editingScheduleId ?: 0,
                                     name = name.trim(),
@@ -305,22 +387,24 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                                     appPolicy = appPolicy.name,
                                     homeMode = homeMode?.name,
-                                    presetId = preservedLegacyPresetId,
+                                    presetId = linkedPresetId,
                                 )
                                 app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
                                     parsed,
                                     selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
                                 )
+                                val savedEnabled = editingScheduleEnabled
                                 name = ""
                                 days = emptySet()
                                 selectedPackages = emptySet()
                                 editingScheduleId = null
                                 preservedLegacyPresetId = null
                                 editingScheduleEnabled = false
+                                scheduleRestrictions = emptySet()
                                 ranges = listOf("" to "")
                                 showScheduleEditor = false
-                                status = if (hebrew) "לוח הזמנים נשמר." else "Schedule saved."
+                                status = if (savedEnabled) (if (hebrew) "לוח הזמנים נשמר ופעיל." else "Schedule saved and on.") else (if (hebrew) "לוח הזמנים נשמר כבוי — הפעילו אותו במתג." else "Schedule saved off — turn it on with the switch.")
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save schedule."
@@ -339,6 +423,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     days = emptySet()
                     ranges = listOf("" to "")
                     selectedPackages = emptySet()
+                    scheduleRestrictions = emptySet()
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
             }
             }
@@ -361,6 +446,20 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             } else {
                 timePickerTarget = null
             }
+        }
+        if (showQuotaTimePicker) {
+            val total = quotaMinutes.toIntOrNull() ?: 60
+            AnalogTimePickerDialog(
+                initialTime = "%02d:%02d".format((total / 60).coerceIn(0, 23), total % 60),
+                hebrew = hebrew,
+                onDismiss = { showQuotaTimePicker = false },
+                onConfirm = { selected ->
+                    val parts = selected.split(":")
+                    val minutes = parts[0].toInt() * 60 + parts[1].toInt()
+                    quotaMinutes = minutes.coerceIn(1, 1440).toString()
+                    showQuotaTimePicker = false
+                },
+            )
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
         schedules.forEach { stored ->
@@ -402,6 +501,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             selectedPackages = rule.packages
                             appPolicy = rule.appPolicy
                             homeMode = rule.homeMode
+                            scheduleRestrictions = presets.firstOrNull { it.id == stored.schedule.presetId }
+                                ?.userRestrictions?.parsePackageList().orEmpty()
                             showScheduleEditor = true
                             status = if (hebrew) "עריכת לוח ${stored.schedule.id}" else "Editing schedule ${stored.schedule.id}"
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
@@ -418,9 +519,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 }
             }
         }
-        }
-        ScheduleSection(if (hebrew) "מסלולים אישיים" else "Your custom presets", presets.size, expandedSection == "presets", { expandedSection = if (expandedSection == "presets") null else "presets" }) {
-        presets.forEach { preset ->
+        // Saved personal modes that are not attached to a schedule stay
+        // in this same list (existing data, apply/delete unchanged);
+        // attached ones are edited through their schedule above, so
+        // nothing is shown twice. New ones are created in the one
+        // editor above.
+        if (presets.any { preset -> schedules.none { it.schedule.presetId == preset.id } }) {
+            Text(if (hebrew) "מצבים אישיים שמורים" else "Saved personal modes", style = MaterialTheme.typography.titleMedium)
+        presets.filter { preset -> schedules.none { it.schedule.presetId == preset.id } }.forEach { preset ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(preset.name)
@@ -445,82 +551,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 }) { Text(if (hebrew) "מחיקה" else "Delete") }
             }
         }
-        OutlinedTextField(presetName, { presetName = it }, label = { Text(if (hebrew) "שם מסלול אישי" else "Custom preset name") }, modifier = Modifier.fillMaxWidth())
-        AppPickerButton(presetPackages.parsePackageList().size, hebrew) { picker = "preset" }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = presetPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-                onCheckedChange = {
-                    presetPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                },
-            )
-            Text(if (hebrew) "רק האפליקציות שנבחרו מותרות" else "Allow only these apps")
         }
-        Text(if (hebrew) "הגבלות הגדרות מערכת במסלול" else "System settings restrictions in this preset")
-        presetSettingRestrictionOptions.forEach { (restriction, englishLabel) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = restriction in presetRestrictions,
-                    onCheckedChange = { checked ->
-                        presetRestrictions = if (checked) presetRestrictions + restriction else presetRestrictions - restriction
-                    },
-                )
-                Text(
-                    when (restriction) {
-                        android.os.UserManager.DISALLOW_CONFIG_WIFI -> if (hebrew) "נעילת הגדרות Wi-Fi" else englishLabel
-                        android.os.UserManager.DISALLOW_CONFIG_BLUETOOTH -> if (hebrew) "נעילת הגדרות Bluetooth" else englishLabel
-                        else -> if (hebrew) "נעילת הגדרות תאריך ושעה" else englishLabel
-                    },
-                )
-            }
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                null to if (hebrew) "ללא שינוי" else "No change",
-                ScheduledHomeMode.NORMAL to if (hebrew) "רגיל" else "Normal",
-                ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
-                ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
-                ScheduledHomeMode.SINGLE_KIOSK to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-            ).forEach { (mode, label) ->
-                FilterChip(selected = presetHomeMode == mode, onClick = { presetHomeMode = mode }, label = { Text(label) })
-            }
-        }
-        if (presetHomeMode != null && presetHomeMode != ScheduledHomeMode.NORMAL) {
-            FloatingMenuIconsButton(preferences, hebrew)
-        }
-        Button(onClick = {
-            try {
-                val encoded = presetPackages.parsePackageList().encodePackageList()
-                require(presetName.isNotBlank() && encoded.isNotBlank())
-                require(presetRestrictions.all { restriction -> presetSettingRestrictionOptions.any { it.first == restriction } }) {
-                    if (hebrew) "נבחרה הגבלת הגדרות לא נתמכת." else "An unsupported settings restriction was selected."
-                }
-                scope.launch {
-                    try {
-                        app.database.automationPresetDao().insert(
-                            AutomationPresetEntity(
-                                name = presetName.trim(),
-                                packageNames = encoded,
-                                appPolicy = presetPolicy.name,
-                                homeMode = presetHomeMode?.name,
-                                userRestrictions = presetRestrictions.encodePackageList(),
-                            ),
-                        )
-                        presetName = ""
-                        presetPackages = ""
-                        presetHomeMode = null
-                        presetRestrictions = emptySet()
-                        status = if (hebrew) "המסלול האישי נשמר כבוי." else "Custom preset saved disabled."
-                    } catch (error: Exception) {
-                        status = error.localizedMessage ?: "Could not save preset."
-                    }
-                }
-            } catch (error: Exception) {
-                status = error.localizedMessage ?: "Invalid preset."
-            }
-        }) { Text(if (hebrew) "שמור מסלול" else "Save preset") }
-        }
-
         ScheduleSection(if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas", quotas.size, expandedSection == "quotas", { expandedSection = if (expandedSection == "quotas") null else "quotas" }) {
         Text(
             if (hebrew) "כדי למדוד זמן שימוש באפליקציות ולהפעיל מכסה, מנעול צריך הרשאת גישה לנתוני שימוש. לחצו על הכפתור, בחרו את מנעול ברשימה ואשרו."
@@ -557,7 +589,22 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
         OutlinedTextField(quotaName, { quotaName = it }, label = { Text(if (hebrew) "שם מכסה" else "Quota name") })
         AppPickerButton(quotaPackages.parsePackageList().size, hebrew) { picker = "quota" }
-        OutlinedTextField(quotaMinutes, { quotaMinutes = it.filter(Char::isDigit) }, label = { Text(if (hebrew) "דקות ביום" else "Minutes per day") })
+        // Quota duration is picked on the analog clock wheel
+        // (hours -> minutes -> automatic confirm), never typed.
+        Column(
+            Modifier.fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, ManulShapes.extraSmall)
+                .clickable { showQuotaTimePicker = true }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(if (hebrew) "משך ביום" else "Duration per day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                quotaMinutes.toIntOrNull()?.let { total ->
+                    if (hebrew) "${total / 60} שעות ו-${total % 60} דקות" else "${total / 60}h ${total % 60}m"
+                } ?: if (hebrew) "בחר בגלגל השעון" else "Pick on the clock wheel",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
         Button(onClick = {
             try {
                 val packages = quotaPackages.parsePackageList().encodePackageList()
@@ -593,7 +640,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(zone.name)
-                    Text("${zone.latitude}, ${zone.longitude} · ${zone.radiusMeters}m", style = MaterialTheme.typography.bodySmall)
+                    Text(if (hebrew) "אזור על מפת ישראל" else "Zone on the Israel map", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = zone.enabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                     if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -606,11 +653,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     if (enabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
                     ) {
-                        status = if (hebrew) "אפשרו מיקום ברקע בהגדרות האפליקציה ואז הפעילו שוב." else "Allow background location in app settings, then enable the zone again."
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
+                        status = if (hebrew) "אפשרו מיקום תמיד ואז הפעילו שוב." else "Allow location all the time, then enable the zone again."
+                        backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                         return@Switch
                     }
                     scope.launch {
@@ -638,13 +682,18 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         OutlinedTextField(zoneName, { zoneName = it }, label = { Text(if (hebrew) "שם אזור" else "Zone name") })
-        OutlinedTextField(zoneLatitude, { zoneLatitude = it }, label = { Text(if (hebrew) "קו רוחב" else "Latitude") })
-        OutlinedTextField(zoneLongitude, { zoneLongitude = it }, label = { Text(if (hebrew) "קו אורך" else "Longitude") })
-        OutlinedTextField(zoneRadius, { zoneRadius = it.filter { char -> char.isDigit() || char == '.' } }, label = { Text(if (hebrew) "רדיוס (מטרים)" else "Radius (meters)") })
+        IsraelMapPicker(
+            hebrew = hebrew,
+            latitude = zoneLatitude.toDoubleOrNull() ?: 31.7767,
+            longitude = zoneLongitude.toDoubleOrNull() ?: 35.2345,
+            radiusMeters = zoneRadius.toFloatOrNull() ?: 500f,
+            onPoint = { lat, lon -> zoneLatitude = lat.toString(); zoneLongitude = lon.toString() },
+            onRadius = { zoneRadius = it.toString() },
+        )
         AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
-                null to if (hebrew) "ללא שינוי" else "No change",
+                null to if (hebrew) "השאר מצב קיים" else "Keep current mode",
                 ScheduledHomeMode.NORMAL.name to if (hebrew) "רגיל" else "Normal",
                 ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
                 ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
@@ -675,9 +724,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     try {
                         app.database.geofenceZoneDao().insert(zone)
                         zoneName = ""
-                        zoneLatitude = ""
-                        zoneLongitude = ""
-                        zoneRadius = ""
+                        zoneLatitude = "31.7767"
+                        zoneLongitude = "35.2345"
+                        zoneRadius = "500"
                         zonePackages = ""
                         zoneHomeMode = null
                         status = if (hebrew) "האזור נשמר כבוי." else "Zone saved disabled."
@@ -706,14 +755,12 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     picker?.let { target ->
         val selected = when (target) {
             "weekly" -> selectedPackages
-            "preset" -> presetPackages.parsePackageList()
             "quota" -> quotaPackages.parsePackageList()
             else -> zonePackages.parsePackageList()
         }
         AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
             when (target) {
                 "weekly" -> selectedPackages = updated
-                "preset" -> presetPackages = updated.encodePackageList()
                 "quota" -> quotaPackages = updated.encodePackageList()
                 else -> zonePackages = updated.encodePackageList()
             }
@@ -762,7 +809,7 @@ private fun FloatingMenuIconsButton(
     }
     Text(
         if (hebrew) {
-            "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב קונסולה/קיוסק. מה שלא הופעל לא יופיע."
+            "הגדרה כללית לכל מצבי קונסולה/קיוסק, חלה מיד. רק אייקון שהופעל כאן יופיע בתפריט הצף; מה שלא הופעל לא יופיע."
         } else {
             "Only icons switched on here are added automatically to the floating menu inside console/kiosk mode. Anything left off never appears."
         },
@@ -967,3 +1014,124 @@ private val englishCityNames = mapOf(
     "באר שבע" to "Beersheba",
     "אילת" to "Eilat",
 )
+
+
+/**
+ * Lightweight offline Israel map: a drawn outline with major cities.
+ * Tap to place the zone, slide to size it. No numeric entry, no tiles,
+ * no extra weight in the APK.
+ */
+@Composable
+private fun IsraelMapPicker(
+    hebrew: Boolean,
+    latitude: Double,
+    longitude: Double,
+    radiusMeters: Float,
+    onPoint: (Double, Double) -> Unit,
+    onRadius: (Float) -> Unit,
+) {
+    // Bounding box covering Israel.
+    val minLat = 29.45; val maxLat = 33.35; val minLon = 34.20; val maxLon = 35.95
+    val outline = listOf(
+        33.28 to 35.57, 33.10 to 35.65, 32.85 to 35.57, 32.60 to 35.57,
+        32.45 to 35.60, 32.20 to 35.55, 31.95 to 35.55, 31.75 to 35.50,
+        31.45 to 35.45, 31.20 to 35.40, 30.95 to 35.20, 30.70 to 35.10,
+        30.45 to 35.05, 30.20 to 35.00, 29.95 to 34.95, 29.55 to 34.95,
+        29.50 to 34.90, 29.90 to 34.60, 30.30 to 34.45, 30.70 to 34.35,
+        31.05 to 34.30, 31.35 to 34.25, 31.60 to 34.55, 31.85 to 34.65,
+        32.05 to 34.75, 32.30 to 34.85, 32.55 to 34.95, 32.80 to 35.00,
+        33.00 to 35.10, 33.28 to 35.57,
+    )
+    val cities = listOf(
+        Triple(if (hebrew) "חיפה" else "Haifa", 32.79, 34.99),
+        Triple(if (hebrew) "תל אביב" else "Tel Aviv", 32.08, 34.78),
+        Triple(if (hebrew) "ירושלים" else "Jerusalem", 31.78, 35.21),
+        Triple(if (hebrew) "באר שבע" else "Beer Sheva", 31.25, 34.79),
+        Triple(if (hebrew) "אילת" else "Eilat", 29.56, 34.95),
+    )
+    val land = MaterialTheme.colorScheme.surfaceVariant
+    val border = MaterialTheme.colorScheme.primary
+    val marker = MaterialTheme.colorScheme.error
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            if (hebrew) "לחצו על המפה לבחירת האזור" else "Tap the map to choose the zone",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().aspectRatio(0.72f)
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val lon = minLon + (offset.x / size.width) * (maxLon - minLon)
+                        val lat = maxLat - (offset.y / size.height) * (maxLat - minLat)
+                        onPoint(lat.coerceIn(minLat, maxLat), lon.coerceIn(minLon, maxLon))
+                    }
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                fun point(lat: Double, lon: Double) = Offset(
+                    ((lon - minLon) / (maxLon - minLon) * size.width).toFloat(),
+                    ((maxLat - lat) / (maxLat - minLat) * size.height).toFloat(),
+                )
+                val path = Path()
+                outline.forEachIndexed { index, (lat, lon) ->
+                    val p = point(lat, lon)
+                    if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                }
+                path.close()
+                drawPath(path, land)
+                drawPath(path, border, style = Stroke(width = 3f))
+                cities.forEach { (_, lat, lon) ->
+                    drawCircle(border, radius = 5f, center = point(lat, lon))
+                }
+                val center = point(latitude, longitude)
+                // ~111 km per latitude degree; map height spans maxLat-minLat.
+                val radiusPx = (radiusMeters / 1000f / 111f / (maxLat - minLat) * size.height).toFloat()
+                    .coerceAtLeast(14f)
+                drawCircle(marker.copy(alpha = 0.22f), radius = radiusPx, center = center)
+                drawCircle(marker, radius = radiusPx, center = center, style = Stroke(width = 3f))
+                drawCircle(marker, radius = 9f, center = center)
+            }
+            cities.forEach { (name, lat, lon) ->
+                Text(
+                    name,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(
+                            start = maxWidth * ((lon - minLon) / (maxLon - minLon)).toFloat(),
+                            top = maxHeight * ((maxLat - lat) / (maxLat - minLat)).toFloat(),
+                        ),
+                )
+            }
+        }
+        val sliderValue = remember(radiusMeters) {
+            mutableFloatStateOf(
+                ((ln(radiusMeters.coerceIn(100f, 50_000f)) - ln(100f)) / (ln(50_000f) - ln(100f))).toFloat(),
+            )
+        }
+        Text(
+            when {
+                radiusMeters < 400f -> if (hebrew) "גודל אזור: בית" else "Zone size: home"
+                radiusMeters < 2_000f -> if (hebrew) "גודל אזור: שכונה" else "Zone size: neighborhood"
+                radiusMeters < 10_000f -> if (hebrew) "גודל אזור: עיר" else "Zone size: city"
+                else -> if (hebrew) "גודל אזור: אזור רחב" else "Zone size: wide area"
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Slider(
+            value = sliderValue.floatValue,
+            onValueChange = { value ->
+                sliderValue.floatValue = value
+                onRadius(exp(ln(100f) + value * (ln(50_000f) - ln(100f))).toFloat())
+            },
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(if (hebrew) "בית" else "Home", style = MaterialTheme.typography.labelSmall)
+            Text(if (hebrew) "שכונה" else "Neighborhood", style = MaterialTheme.typography.labelSmall)
+            Text(if (hebrew) "עיר" else "City", style = MaterialTheme.typography.labelSmall)
+            Text(if (hebrew) "אזור רחב" else "Wide", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}

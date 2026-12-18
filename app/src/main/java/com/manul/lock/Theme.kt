@@ -43,7 +43,7 @@ internal object ManulPalette {
     val surface = Color(0xFF141B3D)
     val surfaceSecondary = Color(0xFF1E2652)
     val border = Color(0xFF4C5FD5)
-    val primary = Color(0xFF4F8CFF)
+    val primary = Color(0xFF2563EB)
     val secondary = Color(0xFF9B7BFF)
     val secondaryBorder = Color(0xFF4C5FD5)
     val text = Color(0xFFF8FAFC)
@@ -64,7 +64,7 @@ internal object ManulPalette {
     val lightText = Color(0xFF0F172A)
     val lightSecondaryText = Color(0xFF475569)
     val lightBorder = Color(0xFFCBD5E1)
-    val lightPrimary = Color(0xFF3B6DFF)
+    val lightPrimary = Color(0xFF2563EB)
     val success = Color(0xFF15803D)
     val warning = Color(0xFFD97706)
     val danger = Color(0xFFDC2626)
@@ -96,7 +96,7 @@ internal val ManulTypography = Typography(
     bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
 )
 
 private val ManulSecondaryContainer = ManulPalette.surfaceSecondary
@@ -113,8 +113,8 @@ internal fun Button(
     colors: ButtonColors = ButtonDefaults.buttonColors(
         containerColor = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        disabledContainerColor = MaterialTheme.colorScheme.primary,
-        disabledContentColor = MaterialTheme.colorScheme.onPrimary,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
     elevation: ButtonElevation? = ButtonDefaults.buttonElevation(),
     border: BorderStroke? = null,
@@ -141,10 +141,10 @@ internal fun Button(
 
 @Composable
 private fun manulSecondaryButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
-    containerColor = ManulSecondaryContainer,
-    contentColor = ManulSecondaryText,
-    disabledContainerColor = ManulSecondaryContainer,
-    disabledContentColor = ManulDisabledText,
+    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )
 
 @Composable
@@ -236,7 +236,7 @@ internal fun FilledTonalButton(
 
 @Composable
 internal fun manulSwitchColors() = SwitchDefaults.colors(
-    checkedTrackColor = Color(0xFF4F8CFF),
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
     checkedBorderColor = Color(0xFF9B7BFF),
     checkedThumbColor = ManulPalette.onPrimary,
     uncheckedTrackColor = ManulPalette.surfaceSecondary,
@@ -286,7 +286,13 @@ internal fun manulColorScheme(darkMode: Boolean): ColorScheme = if (darkMode) {
     } else {
         lightColorScheme(
             primary = ManulPalette.lightPrimary,
+            onPrimary = ManulPalette.onPrimary,
+            primaryContainer = ManulPalette.lightContainer,
+            onPrimaryContainer = ManulPalette.lightText,
             secondary = ManulPalette.secondary,
+            onSecondary = ManulPalette.onPrimary,
+            tertiary = ManulPalette.warning,
+            onTertiary = ManulPalette.onPrimary,
             background = ManulPalette.lightBackground,
             surface = ManulPalette.lightSurface,
             onBackground = ManulPalette.lightText,
