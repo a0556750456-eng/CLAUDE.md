@@ -418,7 +418,6 @@ internal object FullRestore {
                 RestrictionSource.SHABBAT,
                 RestrictionSource.GEOFENCE,
                 RestrictionSource.REMOTE,
-                RestrictionSource.REMOTE_PROTECTION,
                 RestrictionSource.ACCESSIBILITY_WATCHDOG,
             ).forEach { source ->
                 try {

@@ -215,9 +215,12 @@ object NetFreeCertificateManager {
             }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
             attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
             onProgress(removed + 1, maxOf(total, removed + 1))
+            // Do not rely on the call's return type: success is decided by
+            // the fresh-scan verification below, not by this Boolean.
             val accepted: Boolean = try {
                 withContext<Boolean>(Dispatchers.IO) {
                     devicePolicyManager.uninstallCaCert(adminComponent, target.encoded)
+                    true
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -280,9 +283,11 @@ object NetFreeCertificateManager {
         }
         val totalSteps = oldCount + 1
         onProgress(1, totalSteps)
+        // Same as removal: the verified re-scan below decides success.
         val accepted: Boolean = try {
             withContext<Boolean>(Dispatchers.IO) {
                 devicePolicyManager.installCaCert(adminComponent, certificate.bytes)
+                true
             }
         } catch (error: CancellationException) {
             throw error
