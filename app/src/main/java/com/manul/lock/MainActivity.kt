@@ -715,8 +715,10 @@ private fun ManulApp(
                     val restoreWifiKey = "wifi_lock_restore_enabled"
                     if (enabled) {
                         // Remember the original state; unlocking restores Wi-Fi only if it was on before.
-                        check(preferences.edit().putBoolean(restoreWifiKey, wifi.isWifiEnabled).commit()) {
-                            "Could not remember the original Wi-Fi state."
+                        if (!preferences.contains(restoreWifiKey)) {
+                            check(preferences.edit().putBoolean(restoreWifiKey, wifi.isWifiEnabled).commit()) {
+                                "Could not remember the original Wi-Fi state."
+                            }
                         }
                         if (wifi.isWifiEnabled && !wifi.setWifiEnabled(false)) {
                             preferences.edit().remove(restoreWifiKey).apply()
@@ -785,6 +787,11 @@ private fun ManulApp(
                         .putBoolean("mobile_data", enabled)
                         .apply()
                     if (enabled) {
+                        if (!preferences.contains("mobile_data_restore_enabled")) {
+                            val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+                            val original = runCatching { telephony?.isDataEnabled }.getOrNull()
+                            if (original != null) preferences.edit().putBoolean("mobile_data_restore_enabled", original).commit()
+                        }
                         val attempt = requestMobileDataOff(context)
                         warning = if (hebrew) {
                             when (attempt) {
@@ -800,8 +807,14 @@ private fun ManulApp(
                             }
                         }
                     } else {
-                        warning = if (hebrew) "הנתונים הסלולריים לא הופעלו מחדש אוטומטית." else
-                            "Mobile data was not automatically turned back on."
+                        val shouldRestore = preferences.getBoolean("mobile_data_restore_enabled", false)
+                        preferences.edit().remove("mobile_data_restore_enabled").apply()
+                        warning = if (shouldRestore) {
+                            when (requestMobileDataOn(context)) {
+                                MobileDataAttempt.DISABLED -> if (hebrew) "הנתונים הסלולריים הוחזרו למצב הקודם." else "Mobile data was restored to its previous state."
+                                else -> if (hebrew) "נשלחה בקשת הפעלה מחדש של הנתונים; ודאו במכשיר." else "A mobile data restore request was sent; verify on the device."
+                            }
+                        } else null
                     }
                 }
                 "mobile_networks" -> {
@@ -819,7 +832,14 @@ private fun ManulApp(
                     }
                     preferences.edit().putBoolean("mobile_networks", enabled).apply()
                 }
-                "camera" -> devicePolicyManager.setCameraDisabled(adminComponent, enabled)
+                "camera" -> {
+                    if (enabled && !preferences.contains("camera_restore_disabled")) {
+                        preferences.edit().putBoolean("camera_restore_disabled", devicePolicyManager.getCameraDisabled(adminComponent)).commit()
+                    }
+                    val target = if (enabled) true else preferences.getBoolean("camera_restore_disabled", false)
+                    devicePolicyManager.setCameraDisabled(adminComponent, target)
+                    if (!enabled) preferences.edit().remove("camera_restore_disabled").apply()
+                }
                 "screen_capture", "third_party_capture" -> {
                     val current = CaptureRestrictions(
                         screen = preferences.getBoolean(
@@ -862,14 +882,29 @@ private fun ManulApp(
                         context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
                         throw SecurityException("אנדרואיד דורשת אישור שינוי הגדרות מערכת.")
                     }
-                    check(Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (enabled) 0 else 1)) {
-                        if (hebrew) "Android לא אישר את שינוי הסיבוב." else "Android did not apply the rotation change."
+                    if (enabled && !preferences.contains("auto_rotate_restore_value")) {
+                        val original = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+                        preferences.edit().putInt("auto_rotate_restore_value", original).commit()
                     }
+                    val targetRotation = if (enabled) 0 else preferences.getInt("auto_rotate_restore_value", 1)
+                    check(Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, targetRotation)) {
+                        if (hebrew) "Android לא אישר את שינוי הסיבוב האוטומטי." else "Android rejected the auto-rotate change."
+                    }
+                    if (!enabled) preferences.edit().remove("auto_rotate_restore_value").apply()
                     preferences.edit().putBoolean("auto_rotate", enabled).apply()
                 }
                 "auto_time" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        if (enabled) devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
+                        if (enabled) {
+                            if (!preferences.contains("auto_time_restore_enabled")) {
+                                val original = Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 1) == 1
+                                preferences.edit().putBoolean("auto_time_restore_enabled", original).commit()
+                            }
+                            devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
+                        } else if (preferences.contains("auto_time_restore_enabled")) {
+                            devicePolicyManager.setAutoTimeEnabled(adminComponent, preferences.getBoolean("auto_time_restore_enabled", true))
+                            preferences.edit().remove("auto_time_restore_enabled").apply()
+                        }
                         setRestriction(
                             context,
                             devicePolicyManager,
@@ -889,7 +924,16 @@ private fun ManulApp(
                                 "Requiring automatic timezone needs Android 11 or later.",
                         )
                     }
-                    if (enabled) devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
+                    if (enabled) {
+                        if (!preferences.contains("auto_timezone_restore_enabled")) {
+                            val original = Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME_ZONE, 1) == 1
+                            preferences.edit().putBoolean("auto_timezone_restore_enabled", original).commit()
+                        }
+                        devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
+                    } else if (preferences.contains("auto_timezone_restore_enabled")) {
+                        devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, preferences.getBoolean("auto_timezone_restore_enabled", true))
+                        preferences.edit().remove("auto_timezone_restore_enabled").apply()
+                    }
                     setRestriction(
                         context,
                         devicePolicyManager,
@@ -922,7 +966,12 @@ private fun ManulApp(
                     }
                 }
                 "backup_service" -> {
-                    devicePolicyManager.setBackupServiceEnabled(adminComponent, !enabled)
+                    if (enabled && !preferences.contains("backup_restore_enabled")) {
+                        preferences.edit().putBoolean("backup_restore_enabled", devicePolicyManager.isBackupServiceEnabled(adminComponent)).commit()
+                    }
+                    val targetBackup = if (enabled) false else preferences.getBoolean("backup_restore_enabled", true)
+                    devicePolicyManager.setBackupServiceEnabled(adminComponent, targetBackup)
+                    if (!enabled) preferences.edit().remove("backup_restore_enabled").apply()
                     preferences.edit().putBoolean("backup_service", enabled).apply()
                 }
                 "frp" -> {
