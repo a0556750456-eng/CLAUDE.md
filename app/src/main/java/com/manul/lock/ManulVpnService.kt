@@ -40,6 +40,8 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+internal typealias ContentCategory = DnsFilterPolicy.Category
+
 internal enum class DnsAppMode {
     FILTERED,
     EXCLUDED,
@@ -608,32 +610,42 @@ internal object DnsFilterPolicy {
     fun isNetFreeAllowed(domain: String, netFreeDetected: Boolean?): Boolean =
         netFreeDetected == true || isNetFreeAllowed(domain)
 
-    /** True when [category]'s seed rules block [domain] (suffix match). */
-    fun categoryBlocksDomain(category: Category, domain: String): Boolean {
+    /**
+     * True when any of [categories] blocks [domain] by suffix match,
+     * unless [domain] is explicitly allowed by [allowedDomains].
+     * This is the only (String, Set<ContentCategory>, ...) signature, so
+     * a two-argument call cannot be ambiguous with a defaulted overload.
+     */
+    fun categoryBlocksDomain(
+        domain: String,
+        categories: Set<ContentCategory>,
+        allowedDomains: Set<String> = emptySet(),
+    ): Boolean {
+        val normalized = normalizeDomain(domain)
+        if (allowedDomains.any { matchesDomain(normalized, it) }) return false
+        return categories.any { category -> categoryBlocksDomain(category, normalized) }
+    }
+
+    /**
+     * True when [rules] for [category] block [domain] by suffix match.
+     * Essential-connectivity domains bypass only the ads/trackers
+     * category; every other category still blocks them. [rules] defaults
+     * to the category's seed domains.
+     */
+    fun categoryBlocksDomain(
+        category: Category,
+        domain: String,
+        rules: Set<String> = category.domains,
+    ): Boolean {
         val normalized = normalizeDomain(domain)
         if (category.id == "ads_trackers" &&
             essentialConnectivityDomains.any { matchesDomain(normalized, it) }
         ) {
             return false
         }
-        return category.domains.any { matchesDomain(normalized, it) }
+        return rules.any { matchesDomain(normalized, it) }
     }
 
-    fun categoryBlocksDomain(categoryId: String, domain: String): Boolean {
-        val category = categories.firstOrNull { it.id == categoryId }
-        return if (category != null) {
-            categoryBlocksDomain(category, domain)
-        } else {
-            // Tolerate (domain, categoryId) argument order.
-            val swapped = categories.firstOrNull { it.id == domain } ?: return false
-            categoryBlocksDomain(swapped, categoryId)
-        }
-    }
-
-    fun categoryBlocksDomain(domains: Set<String>, domain: String): Boolean {
-        val normalized = normalizeDomain(domain)
-        return domains.any { matchesDomain(normalized, it) }
-    }
 
     fun parseQuestion(packet: ByteArray, length: Int, allowResponse: Boolean = false): DnsQuestion? {
         if (length < 17) return null
