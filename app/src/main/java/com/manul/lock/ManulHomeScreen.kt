@@ -90,6 +90,8 @@ internal fun ManulHomeScreen(
     hebrew: Boolean,
     mode: String,
     onOpenSettings: () -> Unit,
+    onOpenKioskSettings: (restricted: Boolean) -> Unit = { onOpenSettings() },
+    onOpenMainSettings: () -> Unit = onOpenSettings,
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
@@ -244,14 +246,35 @@ internal fun ManulHomeScreen(
                 },
         )
         // Floating kiosk-mode menu over every launcher (console, single-app,
-        // multi-app). Switching/exiting from it always requires the kiosk
-        // PIN or master password (see KioskFloatingMenu); the control shade
-        // and radio panels stay above it.
+        // multi-app). Master password: mode switch, safe exit, and a choice
+        // of kiosk or main settings. Kiosk PIN: mode switch and restricted
+        // kiosk settings only, never main settings or exit. The control
+        // shade and radio panels stay above it.
         KioskFloatingMenu(
             preferences = preferences,
             hebrew = hebrew,
             currentMode = mode,
-            onOpenSettings = onOpenSettings,
+            onOpenKioskSettings = onOpenKioskSettings,
+            onOpenMainSettings = onOpenMainSettings,
+            onFloatingIcon = { key ->
+                when (key) {
+                    "wifi" -> radioPanel = "wifi"
+                    "bluetooth" -> radioPanel = "bluetooth"
+                    "flashlight" -> {
+                        if (!flashlightOn &&
+                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            flashlightPermission.launch(android.Manifest.permission.CAMERA)
+                        } else {
+                            flashlightOn = setFlashlight(context, !flashlightOn, strings)
+                        }
+                    }
+                    // Location/cellular/DND/brightness/volume/media live in
+                    // the control shade, which shows only enabled icons.
+                    else -> shadeOpen = true
+                }
+            },
         )
         if (shadeOpen) {
             ControlShade(

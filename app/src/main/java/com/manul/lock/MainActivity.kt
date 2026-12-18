@@ -400,10 +400,40 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 )
 
 class MainActivity : ComponentActivity() {
+    /**
+     * Rights granted by the floating kiosk menu after password verification.
+     * KIOSK_RESTRICTED (kiosk PIN): kiosk settings only, no main settings and
+     * no safe exit. KIOSK_ADMIN / MAIN_ADMIN (master password): kiosk or main
+     * settings respectively, with full admin rights.
+     */
+    enum class SettingsAccess { KIOSK_RESTRICTED, KIOSK_ADMIN, MAIN_ADMIN }
+
     companion object {
         const val EXTRA_OPEN_STAGE_NINE = "com.manul.lock.extra.OPEN_STAGE_NINE"
+        const val EXTRA_SETTINGS_ACCESS_TOKEN = "com.manul.lock.extra.SETTINGS_ACCESS_TOKEN"
         private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
         internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
+
+        // One-time, short-lived, in-memory tokens. MainActivity is exported,
+        // so a plain boolean/string extra could be spoofed by another app
+        // into an admin session; only this process can issue a valid token,
+        // and each token is consumed on first use.
+        private val pendingSettingsAccess =
+            java.util.concurrent.ConcurrentHashMap<String, Pair<SettingsAccess, Long>>()
+
+        internal fun issueSettingsAccess(access: SettingsAccess): String {
+            val now = System.currentTimeMillis()
+            pendingSettingsAccess.entries.removeIf { it.value.second < now }
+            val token = java.util.UUID.randomUUID().toString()
+            pendingSettingsAccess[token] = access to (now + 60_000L)
+            return token
+        }
+
+        private fun consumeSettingsAccess(token: String?): SettingsAccess? {
+            if (token.isNullOrBlank()) return null
+            val pending = pendingSettingsAccess.remove(token) ?: return null
+            return pending.first.takeIf { pending.second >= System.currentTimeMillis() }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -412,12 +442,16 @@ class MainActivity : ComponentActivity() {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val settingsAccess = consumeSettingsAccess(
+            intent?.getStringExtra(EXTRA_SETTINGS_ACCESS_TOKEN),
+        )
         setContent {
             ManulApp(
                 app = app,
                 preferences = preferences,
                 devicePolicyManager = dpm,
                 initialAdminComponent = manulAdminComponent(this),
+                settingsAccess = settingsAccess,
             )
         }
     }
@@ -468,11 +502,19 @@ private fun ManulApp(
     preferences: android.content.SharedPreferences,
     devicePolicyManager: DevicePolicyManager,
     initialAdminComponent: ComponentName,
+    settingsAccess: MainActivity.SettingsAccess? = null,
 ) {
     val context = LocalContext.current
     val passwordManager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
     val openStageNine = (context as? ComponentActivity)
         ?.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, false) == true
+    // Floating-menu rights, verified there by password and carried by a
+    // one-time token. Restricted kiosk sessions must never reach the main
+    // settings or safe-exit; admin sessions were already master-verified.
+    val kioskSettingsOnly = settingsAccess == MainActivity.SettingsAccess.KIOSK_RESTRICTED
+    val openKioskSettings = settingsAccess == MainActivity.SettingsAccess.KIOSK_RESTRICTED ||
+        settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN
+    val openMainSettings = settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN
     var adminComponent by remember { mutableStateOf(initialAdminComponent) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -498,6 +540,8 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(
             when {
+                openKioskSettings -> "stage_nine"
+                openMainSettings -> "preferences"
                 openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
@@ -514,7 +558,10 @@ private fun ManulApp(
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var isAdminSessionUnlocked by remember { mutableStateOf(false) }
+    var isAdminSessionUnlocked by remember {
+        mutableStateOf(settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN ||
+            settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN)
+    }
     var protectionListUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
     fun requireMaster(action: () -> Unit) {
@@ -537,7 +584,19 @@ private fun ManulApp(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+            if (kioskSettingsOnly) {
+                // Kiosk-PIN session: stay inside kiosk settings across
+                // stop/start; never fall back to home/main settings and
+                // never demand the master password for this screen.
+                if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) {
+                    screen = "stage_nine"
+                    showInfo = false
+                    showEmergency = false
+                    pendingPasswordAction = null
+                    isAdminSessionUnlocked = false
+                    protectionListUnlocked = false
+                }
+            } else if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
                 requireMaster { if (openStageNine) screen = "stage_nine" }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
@@ -1333,7 +1392,7 @@ private fun ManulApp(
                 selectedCategory = null
             }
             screen == "stage_nine" -> {
-                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
             screen == "remote_management" -> screen = categoryReturnScreen
@@ -1404,7 +1463,7 @@ private fun ManulApp(
                                 selectedCategory = null
                             }
                             screen == "stage_nine" -> {
-                                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
                             }
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
@@ -1780,12 +1839,29 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = {
-                        if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                        if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
                     },
-                    onOpenSettings = { openSettings { screen = "preferences" } },
+                    // Restricted kiosk-PIN sessions stay in kiosk settings:
+                    // main settings and the Google/updates flow are closed.
+                    onOpenSettings = {
+                        if (kioskSettingsOnly) {
+                            android.widget.Toast.makeText(
+                                context,
+                                if (hebrew) "סיסמת קיוסק מאפשרת רק הגדרות קיוסק. להגדרות הראשיות נדרשת סיסמת מנהל."
+                                else "The kiosk PIN allows kiosk settings only. Main settings require the master password.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            openSettings { screen = "preferences" }
+                        }
+                    },
                     // Google account button in the PS5 launcher top bar:
                     // same connection flow as the Updates Center.
-                    onConnectGoogleAccount = { screen = "app_center" },
+                    onConnectGoogleAccount = {
+                        if (!kioskSettingsOnly) screen = "app_center"
+                    },
+                    initialPage = if (openKioskSettings) "settings" else "overview",
+                    kioskSettingsOnly = kioskSettingsOnly,
                 )
 
                 "stage_five" -> StageFiveSettingsScreen(

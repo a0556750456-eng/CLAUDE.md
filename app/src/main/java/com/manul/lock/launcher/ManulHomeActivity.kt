@@ -148,6 +148,37 @@ class ManulHomeActivity : ComponentActivity() {
                                     .putExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, true),
                             )
                         },
+                        // Floating-menu settings, already password-verified
+                        // there. A one-time in-memory token carries the
+                        // destination and rights, so the exported
+                        // MainActivity cannot be spoofed into an admin or
+                        // restricted-kiosk session by another app.
+                        onOpenKioskSettings = { restricted ->
+                            startActivity(
+                                Intent(this, MainActivity::class.java)
+                                    .putExtra(
+                                        MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                                        MainActivity.issueSettingsAccess(
+                                            if (restricted) {
+                                                MainActivity.SettingsAccess.KIOSK_RESTRICTED
+                                            } else {
+                                                MainActivity.SettingsAccess.KIOSK_ADMIN
+                                            },
+                                        ),
+                                    ),
+                            )
+                        },
+                        onOpenMainSettings = {
+                            startActivity(
+                                Intent(this, MainActivity::class.java)
+                                    .putExtra(
+                                        MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                                        MainActivity.issueSettingsAccess(
+                                            MainActivity.SettingsAccess.MAIN_ADMIN,
+                                        ),
+                                    ),
+                            )
+                        },
                     )
                 }
             }

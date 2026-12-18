@@ -199,6 +199,10 @@ internal fun StageNineScreen(
     onConnectGoogleAccount: () -> Unit = onOpenSettings,
     initialPage: String = "overview",
     homeLauncher: Boolean = false,
+    // Restricted kiosk-PIN session from the floating menu: kiosk settings
+    // only. Safe exit and main settings are hidden here as well as blocked
+    // by the callbacks, so there is no path outside.
+    kioskSettingsOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -894,6 +898,7 @@ internal fun StageNineScreen(
                         strings = strings,
                         onFeatureChanged = { settingsRevision += 1 },
                         onError = { error = it },
+                        showExit = !kioskSettingsOnly,
                     )
                 }
                 "app_assignments" -> {
@@ -959,7 +964,7 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ExitKioskButton(context, preferences, hebrew)
+                        if (!kioskSettingsOnly) ExitKioskButton(context, preferences, hebrew)
                         // Exactly one switch can be on: the resolved mode.
                         // A scheduled mode therefore shows as the active
                         // launcher instead of hiding behind the manual
@@ -1080,6 +1085,7 @@ internal fun StageNineScreen(
                 },
                 onOpenSettings = onOpenSettings,
                 onKioskSettings = { page = "settings"; openControlShade = false },
+                kioskSettingsOnly = kioskSettingsOnly,
                 onClose = { openControlShade = false },
                 onWifi = { openControlShade = false; radioPanel = "wifi" },
                 onBluetooth = { openControlShade = false; radioPanel = "bluetooth" },
@@ -2240,6 +2246,7 @@ private fun KioskSettingsPanel(
     strings: StageNineStrings,
     onFeatureChanged: () -> Unit,
     onError: (String) -> Unit,
+    showExit: Boolean = true,
 ) {
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -2280,7 +2287,7 @@ private fun KioskSettingsPanel(
             style = MaterialTheme.typography.bodySmall,
         )
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        ExitKioskButton(context, preferences, hebrew)
+        if (showExit) ExitKioskButton(context, preferences, hebrew)
         KioskToggle(
             preferences,
             checkboxMode,
@@ -2311,27 +2318,69 @@ private fun KioskSettingsPanel(
             default = Locale.getDefault().country.equals("IL", ignoreCase = true),
             onChanged = onFeatureChanged,
         )
+        // Floating-menu icons: chosen here, before entering console/kiosk
+        // mode. Only icons switched ON are added automatically to the
+        // floating menu inside the mode; anything left off never appears.
+        var showFloatingIcons by remember { mutableStateOf(false) }
+        var floatingIconsRevision by remember { mutableIntStateOf(0) }
+        val enabledFloatingCount = remember(floatingIconsRevision) {
+            enabledKioskFloatingIcons(preferences).size
+        }
         Text(strings.quickTileVisibility, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        listOf(
-            "wifi" to strings.wifi,
-            "cellular" to strings.cellular,
-            "bluetooth" to strings.bluetooth,
-            "location" to strings.location,
-            "dnd" to strings.doNotDisturb,
-            "flashlight" to strings.flashlightLabel,
-            "brightness" to strings.brightness,
-            "volume" to strings.volume,
-            "media" to if (hebrew) "מדיה" else "Media",
-        ).forEach { (tile, label) ->
-            KioskToggle(
-                preferences,
-                checkboxMode,
-                controlsOnRight,
-                "stage9_qs_tile_$tile",
-                label,
-                strings.quickTileVisibilityDetail,
-                default = true,
-                onChanged = onFeatureChanged,
+        Text(
+            if (hebrew) {
+                "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב קונסולה/קיוסק. מה שלא הופעל לא יופיע."
+            } else {
+                "Only icons switched on here are added automatically to the floating menu inside console/kiosk mode. Anything left off never appears."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(
+            onClick = { showFloatingIcons = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showFloatingIcons = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אייקונים לתפריט הצף ($enabledFloatingCount פעילים)"
+                else "Add icons to the floating menu ($enabledFloatingCount on)",
+            )
+        }
+        if (showFloatingIcons) {
+            AlertDialog(
+                onDismissRequest = { showFloatingIcons = false },
+                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
+                            else "Switch on only what should appear in the floating menu inside the mode.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        kioskFloatingIcons.forEach { item ->
+                            KioskToggle(
+                                preferences,
+                                checkboxMode,
+                                controlsOnRight,
+                                "stage9_qs_tile_${item.key}",
+                                if (hebrew) item.titleHe else item.titleEn,
+                                strings.quickTileVisibilityDetail,
+                                default = false,
+                                onChanged = { floatingIconsRevision++; onFeatureChanged() },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showFloatingIcons = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
             )
         }
         var globalLandscape by remember {
@@ -2624,6 +2673,7 @@ internal fun ControlShade(
     onToggleFlashlight: () -> Unit,
     onOpenSettings: () -> Unit,
     onKioskSettings: () -> Unit,
+    kioskSettingsOnly: Boolean = false,
     onClose: () -> Unit,
     onWifi: () -> Unit,
     onBluetooth: () -> Unit,
@@ -2717,19 +2767,21 @@ internal fun ControlShade(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                ExitKioskButton(context, preferences, strings.hebrew)
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
-                ) {
-                    Text(strings.manulSettings)
+                if (!kioskSettingsOnly) {
+                    ExitKioskButton(context, preferences, strings.hebrew)
+                    Button(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
+                    ) {
+                        Text(strings.manulSettings)
+                    }
                 }
                 OutlinedButton(
                     onClick = onKioskSettings,
                     modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
                 ) { Text(strings.kioskManagement) }
 
-                if (preferences.getBoolean("stage9_qs_tile_media", true)) {
+                if (kioskFloatingIconEnabled(preferences, "media")) {
                     Card(
                         Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -2797,7 +2849,7 @@ internal fun ControlShade(
                         }
                     }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
+                if (kioskFloatingIconEnabled(preferences, "flashlight")) {
                     OutlinedButton(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
@@ -2809,7 +2861,7 @@ internal fun ControlShade(
                     Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
                     Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
                     Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
+                ).filter { (tile, _, _) -> kioskFloatingIconEnabled(preferences, tile) }
                     .forEach { (tile, label, action) ->
                     val open = {
                         when {
@@ -2824,7 +2876,7 @@ internal fun ControlShade(
                             .controllerActivation(open).stageNineFocusRing().focusable(),
                     ) { Text(label) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
+                if (kioskFloatingIconEnabled(preferences, "volume")) {
                     Text(strings.volume)
                     Slider(
                         value = volume,
@@ -2840,7 +2892,7 @@ internal fun ControlShade(
                         modifier = Modifier.stageNineFocusRing().focusable(),
                     )
                 }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
+                if (kioskFloatingIconEnabled(preferences, "brightness")) {
                     Text(strings.brightness)
                     if (!Settings.System.canWrite(context)) {
                         OutlinedButton(
@@ -3432,8 +3484,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val folders get() = if (hebrew) "תיקיות מותאמות אישית" else "Custom folders"
     val folderName get() = if (hebrew) "שם התיקייה" else "Folder name"
     val createFolder get() = if (hebrew) "יצירת תיקייה" else "Create folder"
-    val quickTileVisibility get() = if (hebrew) "אריחים ומחוונים בתריס" else "Quick-shade tiles and sliders"
-    val quickTileVisibilityDetail get() = if (hebrew) "קובע אילו בקרות יוצגו בתריס המותאם." else "Choose which controls appear in the custom shade."
+    val quickTileVisibility get() = if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons"
+    val quickTileVisibilityDetail get() = if (hebrew) "יופיע בתפריט הצף ובתריס בתוך המצב." else "Appears in the floating menu and shade inside the mode."
     val noApps get() = if (hebrew) "אין אפליקציות זמינות." else "No apps available."
     val pinned get() = if (hebrew) "נוסף למועדפים." else "Pinned."
     val unpinned get() = if (hebrew) "הוסר מהמועדפים." else "Unpinned."

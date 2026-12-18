@@ -16,6 +16,9 @@ interface PasswordStore {
 
 enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
 
+/** Which credential matched, for gates where master and kiosk have different rights. */
+enum class PasswordCredential { MASTER, KIOSK }
+
 class PasswordManager(
     private val store: PasswordStore,
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -55,6 +58,29 @@ class PasswordManager(
 
     fun verifyMasterPassword(password: String): Boolean = verify("master", password)
     fun verifyKioskPin(pin: String): Boolean = verify("kiosk", pin)
+
+    /**
+     * Verifies a secret against both credentials and reports which one matched.
+     * Master wins when the same secret is set for both, so an admin is never
+     * downgraded to kiosk rights. A correct kiosk PIN does not count as a
+     * failed master attempt (and vice versa): failures are recorded only
+     * when the secret matches neither credential, for each unlocked one.
+     * Locked credentials are skipped, so one lockout cannot block the other.
+     */
+    fun verifyMasterOrKiosk(secret: String): PasswordCredential? {
+        if (secret.isEmpty()) return null
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L && matches("master", secret)) {
+            accept("master", secret)
+            return PasswordCredential.MASTER
+        }
+        if (hasKioskPin && kioskLockRemainingMillis() == 0L && matches("kiosk", secret)) {
+            accept("kiosk", secret)
+            return PasswordCredential.KIOSK
+        }
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L) recordFailedAttempt("master")
+        if (hasKioskPin && kioskLockRemainingMillis() == 0L) recordFailedAttempt("kiosk")
+        return null
+    }
 
     /** Milliseconds until master-password attempts are accepted again (0 = not locked). */
     fun masterLockRemainingMillis(): Long = lockRemainingMillis("master")
@@ -128,12 +154,22 @@ class PasswordManager(
         // accidental empty tap cannot lock the user out.
         if (secret.isEmpty()) return false
         if (lockRemainingMillis(prefix) > 0L) return false
+        val verified = matches(prefix, secret)
+        if (verified) {
+            accept(prefix, secret)
+        } else {
+            recordFailedAttempt(prefix)
+        }
+        return verified
+    }
+
+    /** Hash comparison only: no attempt recording, no lockout handling. */
+    private fun matches(prefix: String, secret: String): Boolean {
         val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
         val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
         if (salt.size != 32 || expected.size != HASH_BYTES) return false
-        val version = store.getString("${prefix}_kdf_version")
-        val verified = try {
-            when (version) {
+        return try {
+            when (store.getString("${prefix}_kdf_version")) {
                 KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
                 null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
                 else -> false
@@ -142,14 +178,12 @@ class PasswordManager(
             // Any other PBKDF2 rejection must fail closed, never crash the caller.
             false
         }
-        if (verified) {
-            resetAttempts(prefix)
-            // Migrate a valid legacy SHA-256 credential immediately after successful verification.
-            if (version == null) save(prefix, secret)
-        } else {
-            recordFailedAttempt(prefix)
-        }
-        return verified
+    }
+
+    private fun accept(prefix: String, secret: String) {
+        resetAttempts(prefix)
+        // Migrate a valid legacy SHA-256 credential immediately after successful verification.
+        if (store.getString("${prefix}_kdf_version") == null) save(prefix, secret)
     }
 
     private fun deriveKey(salt: ByteArray, secret: String): ByteArray {
