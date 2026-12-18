@@ -10,6 +10,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -60,11 +61,71 @@ internal data class DnsDecision(
     val reason: String = "",
 )
 
+/**
+ * Bounded access-order LRU cache with a per-entry TTL.
+ *
+ * Replaces the old ConcurrentHashMaps that were cleared wholesale when
+ * full (every cached answer lost at once, then a re-query storm) and, for
+ * UID/package and log-throttle entries, grew without bound or expiry.
+ * All operations are short synchronized map touches; no background
+ * expiry thread/polling — expired entries are dropped lazily on access
+ * and the eldest entry is evicted on insert past [maxEntries].
+ */
+internal class LruTtlCache<K, V>(private val maxEntries: Int) {
+    private class Entry<V>(val value: V, val expiresAtMillis: Long)
+
+    private val entries = object : LinkedHashMap<K, Entry<V>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Entry<V>>): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(key: K): V? {
+        val entry = entries[key] ?: return null
+        if (entry.expiresAtMillis <= System.currentTimeMillis()) {
+            entries.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    @Synchronized
+    fun put(key: K, value: V, ttlMillis: Long) {
+        if (ttlMillis <= 0L) {
+            entries.remove(key)
+            return
+        }
+        entries[key] = Entry(value, System.currentTimeMillis() + ttlMillis)
+    }
+
+    @Synchronized
+    fun remove(key: K) {
+        entries.remove(key)
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = entries.size
+}
+
 internal object DnsFilterPolicy {
     const val PREF_MASTER = "dns_filter_master"
-    // Full-traffic engine: route 0.0.0.0/0 + ::/0 through the tunnel and
-    // proxy TCP/UDP in userspace, checking every connection (per-app mode,
-    // DNS-learned domain, TLS SNI / HTTP Host) instead of DNS only.
+    // Strict full-traffic engine (opt-in, default off). Default mode is
+    // split-tunnel: only the DNS server address is routed into the tunnel
+    // and every other packet bypasses it untouched. With this on, the
+    // tunnel routes 0.0.0.0/0 + ::/0 but ONLY for browsers, known
+    // high-risk/content apps and apps the user explicitly blocked or gave
+    // per-app domain rules (addAllowedApplication); all other apps bypass
+    // the tunnel entirely, DNS included, so the userspace proxy cost is
+    // paid only where DNS-only filtering is not enough. Exception: with
+    // Strict NetFree also on, every app enters the tunnel (the strict
+    // guarantee wins over the focus) and EXCLUDED apps are not bypassed.
+    // QUIC / DoH / DNS-over-TLS (853) bypass blocking applies only in
+    // this strict mode (or Strict NetFree), never in default split mode.
     const val PREF_FULL_TRAFFIC = "dns_filter_full_traffic"
     const val PREF_STRICT_NETFREE = "dns_filter_strict_netfree"
     const val PREF_BLOCK_HOTSPOT = "dns_filter_block_hotspot"
@@ -107,6 +168,57 @@ internal object DnsFilterPolicy {
         Category("whatsapp_media", "מדיית WhatsApp", "WhatsApp media", setOf("mmg.whatsapp.net")),
     )
 
+    /**
+     * Known browser packages for the strict full-traffic focus. The
+     * service also resolves installed browsers dynamically (ACTION_VIEW /
+     * BROWSABLE), so this list is a fallback for browsers that package
+     * visibility hides from the intent query, not the only source.
+     */
+    val knownBrowserPackages = setOf(
+        "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary",
+        "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fennec_fdroid",
+        "com.brave.browser", "com.brave.browser_beta",
+        "com.opera.browser", "com.opera.mini.native", "com.opera.touch",
+        "com.microsoft.emmx", "com.sec.android.app.sbrowser",
+        "com.duckduckgo.mobile.android", "com.vivaldi.browser",
+        "org.torproject.torbrowser", "com.kiwibrowser.browser",
+        "com.yandex.browser", "com.ecosia.android", "org.cromite.cromite",
+        "org.bromite.bromite", "com.mi.globalbrowser", "com.huawei.browser",
+    )
+
+    /**
+     * Known high-risk / content-bearing apps for the strict focus: social,
+     * video and shopping apps whose in-app CDN content DNS-only filtering
+     * cannot see. Apps the user marks BLOCKED or gives per-app domain
+     * rules are added to the focus dynamically, whatever they are.
+     */
+    val knownRiskPackages = setOf(
+        "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+        "com.instagram.android", "com.google.android.youtube",
+        "com.snapchat.android", "com.facebook.katana", "com.facebook.lite",
+        "com.twitter.android", "com.x.android", "com.reddit.frontpage",
+        "com.alibaba.aliexpresshd", "com.amazon.mShop.android.shopping",
+        "com.ebay.mobile", "com.shein.android", "com.pinterest",
+        // Messaging/voice apps are deliberately not in the default focus:
+        // proxying their UDP calls would risk breaking them. The user can
+        // still pull any of them in by blocking it or giving it rules.
+    )
+
+    /**
+     * Well-known DNS-over-HTTPS endpoints. Blocked by name (DNS query or
+     * TLS SNI / HTTP Host) only in strict mode — strict full-traffic or
+     * Strict NetFree — so default split-tunnel browsing is never broken
+     * by bypass blocking the user did not opt into. The user-enabled
+     * anti_bypass category list still applies in any mode, as before.
+     */
+    val dohEndpointDomains = setOf(
+        "dns.google", "dns.google.com", "cloudflare-dns.com",
+        "mozilla.cloudflare-dns.com", "one.one.one.one", "quad9.net",
+        "dns.quad9.net", "dns.nextdns.io", "dns.adguard-dns.com",
+        "doh.opendns.com", "doh.cleanbrowsing.org", "dns0.eu",
+        "dns.alidns.com", "doh.pub",
+    )
+
     private val essentialConnectivityDomains = setOf(
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
@@ -114,38 +226,118 @@ internal object DnsFilterPolicy {
         "lh3.googleusercontent.com",
     )
 
-    internal fun categoryBlocksDomain(category: Category, domain: String, rules: Set<String>): Boolean =
-        matchedCategoryRule(category, domain, rules) != null
+    /**
+     * Merged hash index over every enabled category list, built once in
+     * the background when lists/policy change — never on the packet path.
+     *
+     * One map from normalized rule domain to a bitmask of the categories
+     * that contain it. Lookup probes the queried domain's own suffixes:
+     * O(labels) hash lookups total, independent of list size (hundreds of
+     * thousands of rules) and of how many categories are enabled. A
+     * reversed-label trie was rejected: in Kotlin objects it costs far
+     * more memory than this hash map for the same lookup speed.
+     * Rules are normalized once at build time (legacy "*.example.com"
+     * entries included), so lookup never scans or re-normalizes rules.
+     */
+    internal class BlocklistIndex(rulesByCategoryId: Map<String, Set<String>>) {
+        /** Categories this index was built from (bit per [categories] index). */
+        val coveredCategoryMask: Int
+
+        private val categoryMaskByRule: Map<String, Int>
+
+        init {
+            var covered = 0
+            val merged = HashMap<String, Int>()
+            for ((categoryId, rules) in rulesByCategoryId) {
+                val categoryIndex = categories.indexOfFirst { it.id == categoryId }
+                if (categoryIndex < 0) continue
+                val bit = 1 shl categoryIndex
+                covered = covered or bit
+                for (rule in rules) {
+                    val normalized = normalizeDomain(rule)
+                    if (normalized.isNotEmpty()) {
+                        merged[normalized] = (merged[normalized] ?: 0) or bit
+                    }
+                }
+            }
+            coveredCategoryMask = covered
+            categoryMaskByRule = merged
+        }
+
+        val ruleCount: Int get() = categoryMaskByRule.size
+
+        /**
+         * First category (in [categories] order, as before) whose rules
+         * block [domain] among [enabledCategoryMask], with the rule that
+         * matched; null when nothing blocks. The ads/trackers exemption
+         * for essential connectivity domains is preserved per category.
+         */
+        fun lookup(domain: String, enabledCategoryMask: Int): Pair<Category, String>? {
+            val wanted = enabledCategoryMask and coveredCategoryMask
+            if (wanted == 0) return null
+            var bestCategoryIndex = Int.MAX_VALUE
+            var bestRule: String? = null
+            var suffix = domain
+            while (true) {
+                val mask = categoryMaskByRule[suffix]
+                if (mask != null) {
+                    var candidates = mask and wanted
+                    while (candidates != 0) {
+                        val bit = candidates and -candidates
+                        val categoryIndex = Integer.numberOfTrailingZeros(bit)
+                        candidates = candidates xor bit
+                        if (categoryIndex >= bestCategoryIndex) continue
+                        val category = categories[categoryIndex]
+                        if (category.id == "ads_trackers" &&
+                            essentialConnectivityDomains.any { matchesDomain(domain, it) }
+                        ) {
+                            continue
+                        }
+                        bestCategoryIndex = categoryIndex
+                        bestRule = suffix
+                        if (bestCategoryIndex == 0) {
+                            return categories[0] to suffix
+                        }
+                    }
+                }
+                val dot = suffix.indexOf('.')
+                if (dot < 0) break
+                suffix = suffix.substring(dot + 1)
+                if (suffix.isEmpty()) break
+            }
+            val rule = bestRule ?: return null
+            return categories[bestCategoryIndex] to rule
+        }
+    }
+
+    internal fun categoryMask(categoryIds: Set<String>): Int {
+        var mask = 0
+        categories.forEachIndexed { index, category ->
+            if (category.id in categoryIds) mask = mask or (1 shl index)
+        }
+        return mask
+    }
 
     /**
-     * Returns the rule that blocks [domain], or null. Downloaded lists hold
-     * tens/hundreds of thousands of already-normalized domains; scanning all
-     * of them (normalizing each rule) for every single query was the main
-     * reason browsing felt like a turtle. Instead probe the domain's own
-     * suffixes in the set: O(labels) hash lookups per category.
+     * Suffix-probe match against a normalized rule set (personal
+     * blacklist/whitelist, per-app domains, DoH endpoints): O(labels)
+     * hash lookups instead of scanning every rule with matchesDomain.
+     * Callers must pass rules already normalized with [normalizeDomain].
      */
-    internal fun matchedCategoryRule(category: Category, domain: String, rules: Set<String>): String? {
-        if (category.id == "ads_trackers" && essentialConnectivityDomains.any { matchesDomain(domain, it) }) {
-            return null
-        }
+    internal fun matchedRule(domain: String, normalizedRules: Set<String>): String? {
         var suffix = domain
         while (true) {
-            if (suffix in rules) return suffix
+            if (suffix in normalizedRules) return suffix
             val dot = suffix.indexOf('.')
             if (dot < 0) break
             suffix = suffix.substring(dot + 1)
             if (suffix.isEmpty()) break
         }
-        // Small sets (bundled seeds / legacy preference lists) may contain
-        // un-normalized rules such as "*.example.com"; keep the exact scan
-        // for those only, where it is cheap.
-        if (rules.size < SMALL_RULE_SET_LIMIT) {
-            return rules.firstOrNull { matchesDomain(domain, it) }?.let(::normalizeDomain)
-        }
         return null
     }
 
-    private const val SMALL_RULE_SET_LIMIT = 1_000
+    internal fun normalizedRuleSet(rules: Set<String>): Set<String> =
+        rules.asSequence().map(::normalizeDomain).filter(String::isNotEmpty).toHashSet()
 
     fun appMode(preferences: android.content.SharedPreferences, packageName: String): DnsAppMode {
         val savedMode = preferences.getString(appModeKey(packageName), DnsAppMode.FILTERED.name)
@@ -162,7 +354,10 @@ internal object DnsFilterPolicy {
      * Immutable copy of every DNS preference the packet path needs. Reading
      * EncryptedSharedPreferences (decrypt + copy of each set) for every query
      * was another per-packet tax; the service refreshes this snapshot in the
-     * background on a periodic tick / shortly after a preference change.
+     * background when a preference-change event arrives (no polling).
+     * Personal/per-app rules are stored pre-normalized for hash suffix
+     * probes, and the fallback category lists as a ready [BlocklistIndex]
+     * used until the downloaded lists finish loading in the background.
      */
     internal data class PolicySnapshot(
         val masterEnabled: Boolean,
@@ -173,13 +368,19 @@ internal object DnsFilterPolicy {
         val whitelist: Set<String>,
         val keywords: List<String>,
         val enabledCategoryIds: Set<String>,
-        val categoryFallbackDomains: Map<String, Set<String>>,
+        val fallbackBlocklistIndex: BlocklistIndex,
         val appModes: Map<String, DnsAppMode>,
         val appBlockedDomains: Map<String, Set<String>>,
     ) {
         val hasPerAppRules: Boolean
             get() = appBlockedDomains.values.any { it.isNotEmpty() } ||
                 appModes.values.any { it != DnsAppMode.FILTERED }
+
+        val enabledCategoryMask: Int = categoryMask(enabledCategoryIds)
+
+        /** Strict bypass blocking (QUIC/DoH/853) applies only here. */
+        val strictBypassBlocking: Boolean
+            get() = fullTraffic || strictNetFree
     }
 
     internal fun snapshot(preferences: android.content.SharedPreferences): PolicySnapshot {
@@ -196,7 +397,9 @@ internal object DnsFilterPolicy {
                     if (mode != null) appModes[key.removePrefix("dns_filter_app_mode_")] = mode
                 }
                 key.startsWith("dns_filter_app_domains_") -> {
-                    val domains = (value as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
+                    val domains = normalizedRuleSet(
+                        (value as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+                    )
                     if (domains.isNotEmpty()) {
                         appBlocked[key.removePrefix("dns_filter_app_domains_")] = domains
                     }
@@ -208,14 +411,19 @@ internal object DnsFilterPolicy {
             fullTraffic = bool(PREF_FULL_TRAFFIC),
             strictNetFree = bool(PREF_STRICT_NETFREE),
             safeSearch = bool("dns_filter_safe_search"),
-            blacklist = stringSet(PREF_BLACKLIST),
-            whitelist = stringSet(PREF_WHITELIST),
+            blacklist = normalizedRuleSet(stringSet(PREF_BLACKLIST)),
+            whitelist = normalizedRuleSet(stringSet(PREF_WHITELIST)),
             keywords = stringSet(PREF_KEYWORDS).map { it.trim().lowercase() }.filter { it.isNotEmpty() },
             enabledCategoryIds = categories.filter { bool(it.preferenceKey) }.map { it.id }.toSet(),
-            categoryFallbackDomains = categories.associate { category ->
-                category.id to ((all[category.listKey] as? Set<*>)
-                    ?.filterIsInstance<String>()?.toSet() ?: category.domains)
-            },
+            // Only enabled categories enter the fallback index; the
+            // downloaded-list index replaces it per category once loaded
+            // (see evaluate: uncovered categories fall back to this).
+            fallbackBlocklistIndex = BlocklistIndex(
+                categories.filter { bool(it.preferenceKey) }.associate { category ->
+                    category.id to ((all[category.listKey] as? Set<*>)
+                        ?.filterIsInstance<String>()?.toSet() ?: category.domains)
+                },
+            ),
             appModes = appModes,
             appBlockedDomains = appBlocked,
         )
@@ -226,20 +434,20 @@ internal object DnsFilterPolicy {
         packageNames: List<String>,
         domain: String,
         netFreeDetected: Boolean?,
-        activeBlocklists: Map<String, Set<String>>? = null,
-    ): DnsDecision = evaluate(snapshot(preferences), packageNames, domain, netFreeDetected, activeBlocklists)
+        activeBlocklistIndex: BlocklistIndex? = null,
+    ): DnsDecision = evaluate(snapshot(preferences), packageNames, domain, netFreeDetected, activeBlocklistIndex)
 
     fun evaluate(
         policy: PolicySnapshot,
         packageNames: List<String>,
         domain: String,
-        // null = the periodic NetFree check has not reported yet for this
+        // null = the event-driven NetFree check has not reported yet for this
         // network. Unknown must never be treated as "not NetFree": doing so
         // answered NXDOMAIN ("IP address could not be found") for every
         // domain from VPN start / every network change until the HTTP check
         // finished, and forever if that check kept failing.
         netFreeDetected: Boolean?,
-        activeBlocklists: Map<String, Set<String>>? = null,
+        activeBlocklistIndex: BlocklistIndex? = null,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
         val blockedApp = packageNames.firstOrNull { policy.appModes[it] == DnsAppMode.BLOCKED }
@@ -263,41 +471,59 @@ internal object DnsFilterPolicy {
         }
 
         for (packageName in packageNames) {
-            val rule = policy.appBlockedDomains[packageName]
-                ?.firstOrNull { matchesDomain(normalized, it) }
+            val rules = policy.appBlockedDomains[packageName] ?: continue
+            val rule = matchedRule(normalized, rules)
             if (rule != null) {
                 return DnsDecision(
                     true, normalized, "חסום",
-                    "דומיין חסום לאפליקציה $packageName (כלל: ${normalizeDomain(rule)})",
+                    "דומיין חסום לאפליקציה $packageName (כלל: $rule)",
                 )
             }
         }
 
         // Explicit user blocks take precedence over personal allow rules.
-        policy.blacklist.firstOrNull { matchesDomain(normalized, it) }?.let { rule ->
-            return DnsDecision(true, normalized, "חסום", "רשימה שחורה אישית (כלל: ${normalizeDomain(rule)})")
+        matchedRule(normalized, policy.blacklist)?.let { rule ->
+            return DnsDecision(true, normalized, "חסום", "רשימה שחורה אישית (כלל: $rule)")
         }
 
-        policy.whitelist.firstOrNull { matchesDomain(normalized, it) }?.let { rule ->
-            return DnsDecision(false, normalized, "מותר", "רשימה לבנה אישית (כלל: ${normalizeDomain(rule)})")
+        matchedRule(normalized, policy.whitelist)?.let { rule ->
+            return DnsDecision(false, normalized, "מותר", "רשימה לבנה אישית (כלל: $rule)")
+        }
+
+        // DoH endpoints are blocked by name only in strict mode (strict
+        // full-traffic / Strict NetFree); in default split-tunnel mode
+        // they resolve normally unless the user enabled anti_bypass.
+        if (policy.strictBypassBlocking) {
+            matchedRule(normalized, dohEndpointDomains)?.let { rule ->
+                return DnsDecision(
+                    true, normalized, "חסום",
+                    "מצב Strict: DNS מוצפן (DoH) חסום (כלל: $rule)",
+                )
+            }
         }
 
         policy.keywords.firstOrNull { normalized.contains(it) }?.let { keyword ->
             return DnsDecision(true, normalized, "חסום", "מילת מפתח חסומה: $keyword")
         }
 
-        for (category in categories) {
-            if (category.id !in policy.enabledCategoryIds) continue
-            val rules = activeBlocklists?.get(category.id)
-                ?: policy.categoryFallbackDomains[category.id]
-                ?: category.domains
-            val rule = matchedCategoryRule(category, normalized, rules)
-            if (rule != null) {
-                return DnsDecision(
-                    true, normalized, "חסום",
-                    "קטגוריית ${category.titleHe} (${category.titleEn}), כלל: $rule",
-                )
-            }
+        // One merged hash-index lookup for all enabled categories.
+        // Categories the downloaded-list index does not cover yet (still
+        // loading, or enabled after the last load) fall back to the
+        // snapshot's fallback index, exactly as the old per-category
+        // fallback did — but without scanning any list per query.
+        val activeMatch = activeBlocklistIndex?.lookup(normalized, policy.enabledCategoryMask)
+        val uncoveredMask = policy.enabledCategoryMask and
+            (activeBlocklistIndex?.coveredCategoryMask?.inv() ?: -1)
+        val fallbackMatch = if (uncoveredMask == 0) null
+            else policy.fallbackBlocklistIndex.lookup(normalized, uncoveredMask)
+        val categoryMatch = listOfNotNull(activeMatch, fallbackMatch)
+            .minByOrNull { (category, _) -> categories.indexOf(category) }
+        if (categoryMatch != null) {
+            val (category, rule) = categoryMatch
+            return DnsDecision(
+                true, normalized, "חסום",
+                "קטגוריית ${category.titleHe} (${category.titleEn}), כלל: $rule",
+            )
         }
 
         val forcedSearchDomain = if (policy.safeSearch) safeSearchTarget(normalized) else null
@@ -375,11 +601,11 @@ class ManulVpnService : VpnService() {
 
     private data class Upstream(val network: Network?, val servers: List<InetAddress>)
 
-    private data class CachedDnsResponse(val bytes: ByteArray, val expiresAtMillis: Long)
-
     private val networkLock = Any()
     private val dnsByNetwork = mutableMapOf<Network, List<InetAddress>>()
-    @Volatile private var activeBlocklists: Map<String, Set<String>> = emptyMap()
+    // Merged hash index of the downloaded lists, built in the background
+    // on load; the packet path only probes it (see BlocklistIndex).
+    @Volatile private var activeBlocklistIndex: DnsFilterPolicy.BlocklistIndex? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val blocklistRevision = AtomicLong()
     private var startJob: Job? = null
@@ -387,34 +613,37 @@ class ManulVpnService : VpnService() {
     private var blocklistPreferencesListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     @Volatile private var session: TunnelSession? = null
     @Volatile private var upstream = Upstream(null, emptyList())
-    @Volatile private var lastNetFreeCheckMillis = 0L
     // null = not checked yet on this network (see DnsFilterPolicy.evaluate).
     @Volatile private var cachedNetFreeDetected: Boolean? = null
     @Volatile private var lastOwnerUidWarningMillis = 0L
     @Volatile private var lastCapacityWarningMillis = 0L
     @Volatile private var lastUpstreamWarningMillis = 0L
+    @Volatile private var lastPacketWarningMillis = 0L
 
     // Background-refreshed policy/blocklist state. Nothing heavy (disk list
     // loading, encrypted-preference decryption, NetFree HTTP check) runs on
-    // VPN opening or on the packet path; a periodic loop owns all of it.
+    // VPN opening or on the packet path, and there is no periodic polling
+    // loop and no wake lock: refreshes are triggered by events only —
+    // tunnel start, a preference-change callback (debounced once), and
+    // network-change callbacks for the NetFree check.
     @Volatile private var policySnapshot: DnsFilterPolicy.PolicySnapshot? = null
     private val policyDirty = AtomicBoolean(true)
     private val policyRefreshRunning = AtomicBoolean(false)
-    @Volatile private var lastPolicyRefreshMillis = 0L
+    private val policyRefreshScheduled = AtomicBoolean(false)
     private val blocklistsDirty = AtomicBoolean(true)
-    @Volatile private var lastBlocklistLoadMillis = 0L
+    private val blocklistReloadRunning = AtomicBoolean(false)
 
-    // Upstream answer cache + in-flight coalescing: a page load fires many
-    // duplicate/near-duplicate queries; each one used to wait for its own
-    // round trip to the resolver.
-    private val responseCache = ConcurrentHashMap<String, CachedDnsResponse>()
+    // Bounded LRU+TTL caches (see LruTtlCache) + in-flight coalescing: a
+    // page load fires many duplicate/near-duplicate queries; each one used
+    // to wait for its own round trip to the resolver.
+    private val responseCache = LruTtlCache<String, ByteArray>(MAX_CACHED_RESPONSES)
     private val inFlightQueries = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
-    private val uidPackagesCache = ConcurrentHashMap<Int, List<String>>()
-    private val dnsLogThrottle = ConcurrentHashMap<String, Long>()
+    private val uidPackagesCache = LruTtlCache<Int, List<String>>(MAX_CACHED_UID_PACKAGES)
+    private val dnsLogThrottle = LruTtlCache<String, Boolean>(MAX_LOG_THROTTLE_ENTRIES)
     // IP -> domain learned from DNS answers we forwarded. Lets the
     // full-traffic engine name a connection even before/without SNI
     // (e.g. an app connecting to a CDN address it resolved through us).
-    private val ipDomainCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val ipDomainCache = LruTtlCache<String, String>(MAX_CACHED_IP_DOMAINS)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -433,11 +662,12 @@ class ManulVpnService : VpnService() {
                 startJob = serviceScope.launch {
                     try {
                         // Establish the tunnel immediately. Blocklists, the
-                        // policy snapshot and the NetFree check are loaded by
-                        // the periodic background loop, not at opening: with
-                        // always-on VPN, delaying establish() behind a huge
-                        // list load left the device with no DNS at all, and
-                        // until the first load the bundled seed lists apply.
+                        // policy snapshot and the NetFree check load in the
+                        // background right after establish(), never before
+                        // it: with always-on VPN, delaying establish()
+                        // behind a huge list load left the device with no
+                        // DNS at all, and until the first load the bundled
+                        // seed lists apply.
                         startFiltering(startId)
                     } catch (cancelled: CancellationException) {
                         // A newer start/reconfigure request owns the service now. Never let an
@@ -475,9 +705,9 @@ class ManulVpnService : VpnService() {
         val preferences = (application as ManulApplication).securePreferences
         blocklistPreferences = preferences
         blocklistPreferencesListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            // Only mark dirty here. The periodic loop (and a throttled
-            // background refresh from the packet path) applies changes, so
-            // toggling switches never triggers a synchronous list reload.
+            // Event-driven refresh: mark dirty and schedule one debounced
+            // background reload. No polling loop and nothing synchronous
+            // here, so toggling switches never blocks on a list reload.
             if (key == null || key.startsWith("dns_filter_")) {
                 policyDirty.set(true)
                 if (key == null || key.startsWith("dns_filter_category_") ||
@@ -485,23 +715,36 @@ class ManulVpnService : VpnService() {
                 ) {
                     blocklistsDirty.set(true)
                 }
+                scheduleBackgroundRefresh()
             }
         }.also(preferences::registerOnSharedPreferenceChangeListener)
     }
 
     private suspend fun reloadBlocklists(preferences: android.content.SharedPreferences) {
+        if (!blocklistReloadRunning.compareAndSet(false, true)) return
+        try {
+            reloadBlocklistsLocked(preferences)
+        } finally {
+            blocklistReloadRunning.set(false)
+            if (blocklistsDirty.get()) scheduleBackgroundRefresh()
+        }
+    }
+
+    private suspend fun reloadBlocklistsLocked(preferences: android.content.SharedPreferences) {
         blocklistsDirty.set(false)
         while (true) {
             val revision = blocklistRevision.incrementAndGet()
-            val loaded = withContext(Dispatchers.IO) {
-                DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences)
+            val loadedIndex = withContext(Dispatchers.IO) {
+                // Build the merged hash index here, off the packet path.
+                DnsFilterPolicy.BlocklistIndex(
+                    DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences),
+                )
             }
-            // A preference change may land while disk I/O is in flight; the
-            // dirty flag (set by the listener) makes the next periodic tick
-            // reload again instead of keeping a stale snapshot.
+            // A preference change may land while disk I/O is in flight; it
+            // sets the dirty flag and schedules another refresh, so loop
+            // only while this load is still the newest request.
             if (blocklistRevision.get() == revision) {
-                activeBlocklists = loaded
-                lastBlocklistLoadMillis = System.currentTimeMillis()
+                activeBlocklistIndex = loadedIndex
                 return
             }
         }
@@ -513,49 +756,56 @@ class ManulVpnService : VpnService() {
             policyDirty.set(false)
             policySnapshot = withContext(Dispatchers.IO) { DnsFilterPolicy.snapshot(preferences) }
         } finally {
-            lastPolicyRefreshMillis = System.currentTimeMillis()
             policyRefreshRunning.set(false)
+            // A change that landed mid-refresh re-set the dirty flag and
+            // its scheduled refresh may have been coalesced into this
+            // one; run once more so no change is lost.
+            if (policyDirty.get()) scheduleBackgroundRefresh()
         }
     }
 
     /**
-     * Periodic background maintenance, deliberately not run at opening:
-     * first tick after [INITIAL_PERIODIC_DELAY_MILLIS], then every
-     * [PERIODIC_INTERVAL_MILLIS] — NetFree check, policy snapshot refresh
-     * when preferences changed, and blocklist reload when dirty or stale
-     * (picks up the nightly list refresh without a VPN restart).
+     * One debounced background refresh, triggered by events only (tunnel
+     * start, preference change). A burst of switch toggles coalesces into
+     * a single policy-snapshot rebuild and, when lists changed, a single
+     * blocklist reload + index build. There is deliberately no periodic
+     * loop: the nightly list worker writes preferences, which fires the
+     * change listener, and network callbacks drive the NetFree check.
      */
-    private fun startPeriodicMaintenance(current: TunnelSession) {
-        current.scope.launch {
-            delay(INITIAL_PERIODIC_DELAY_MILLIS)
-            while (isActive && current.active.get()) {
+    private fun scheduleBackgroundRefresh() {
+        // No background work while the tunnel is off; dirty flags stay set
+        // and the next tunnel start refreshes once.
+        if (session?.active?.get() != true) return
+        if (!policyRefreshScheduled.compareAndSet(false, true)) return
+        serviceScope.launch {
+            try {
+                delay(REFRESH_DEBOUNCE_MILLIS)
+                policyRefreshScheduled.set(false)
                 val preferences = (application as ManulApplication).securePreferences
-                try {
-                    if (policySnapshot == null || policyDirty.get()) {
+                if (policySnapshot == null || policyDirty.get()) {
+                    try {
                         refreshPolicySnapshot(preferences)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        (application as ManulApplication).recordLog(
+                            "WARN", "רענון הגדרות DNS ברקע נכשל: ${error.message}",
+                        )
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    (application as ManulApplication).recordLog(
-                        "WARN", "רענון הגדרות DNS ברקע נכשל: ${error.message}",
-                    )
                 }
-                launchNetFreeCheck(current)
-                try {
-                    if (blocklistsDirty.get() ||
-                        System.currentTimeMillis() - lastBlocklistLoadMillis >= BLOCKLIST_RELOAD_INTERVAL_MILLIS
-                    ) {
+                if (blocklistsDirty.get()) {
+                    try {
                         reloadBlocklists(preferences)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        (application as ManulApplication).recordLog(
+                            "WARN", "טעינת רשימות DNS ברקע נכשלה, הרשימה הקודמת נשארת: ${error.message}",
+                        )
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    (application as ManulApplication).recordLog(
-                        "WARN", "טעינת רשימות DNS ברקע נכשלה, הרשימה הקודמת נשארת: ${error.message}",
-                    )
                 }
-                delay(PERIODIC_INTERVAL_MILLIS)
+            } finally {
+                policyRefreshScheduled.set(false)
             }
         }
     }
@@ -566,7 +816,7 @@ class ManulVpnService : VpnService() {
         }
         blocklistPreferencesListener = null
         blocklistPreferences = null
-        activeBlocklists = emptyMap()
+        activeBlocklistIndex = null
         policySnapshot = null
         responseCache.clear()
         inFlightQueries.clear()
@@ -592,69 +842,136 @@ class ManulVpnService : VpnService() {
             (application as ManulApplication).recordLog("WARN", "שיוך DNS לאפליקציות דורש Android 10 ומעלה; VPN מקומי נשאר זמין.")
         }
         val selectedUnderlyingNetworks = refreshUnderlyingNetworks()
-        val snapshot = policySnapshot
-        val fullTraffic = snapshot?.fullTraffic
-            ?: preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
-        val strictNetFree = snapshot?.strictNetFree
-            ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
-        fun makeBuilder(withIpv6: Boolean): Builder {
+        // Mode switches are read directly: a reconfigure right after a
+        // toggle must not resurrect the stale snapshot's mode. A dirty
+        // snapshot is likewise ignored for app modes below.
+        val snapshot = policySnapshot?.takeIf { !policyDirty.get() }
+        val requestedFullTraffic =
+            preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+        val strictNetFree =
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        // Prefer the background snapshot; only the very first start (before
+        // the first background refresh) scans encrypted preferences.
+        val appModes = snapshot?.appModes ?: preferences.all.entries
+            .filter { it.key.startsWith("dns_filter_app_mode_") }
+            .mapNotNull { (key, value) ->
+                DnsAppMode.entries.firstOrNull { it.name == value }
+                    ?.let { key.removePrefix("dns_filter_app_mode_") to it }
+            }.toMap()
+        val appRulePackages = snapshot?.appBlockedDomains?.keys ?: preferences.all.keys
+            .filter { it.startsWith("dns_filter_app_domains_") }
+            .map { it.removePrefix("dns_filter_app_domains_") }.toSet()
+        val excludedPackages = appModes.filterValues { it == DnsAppMode.EXCLUDED }.keys
+        // Strict full-traffic focus: browsers + known risk apps + apps the
+        // user blocked or gave per-app rules. EXCLUDED apps stay out.
+        // With Strict NetFree on there is no focus: every app enters, so
+        // nothing can walk around the strict guarantee.
+        val focusedPackages: Set<String> = if (requestedFullTraffic && !strictNetFree) {
+            (DnsFilterPolicy.knownBrowserPackages + DnsFilterPolicy.knownRiskPackages +
+                installedBrowserPackages() +
+                appModes.filterValues { it == DnsAppMode.BLOCKED }.keys +
+                appRulePackages - excludedPackages - packageName)
+        } else {
+            emptySet()
+        }
+
+        // Returns the builder and how many focused apps were accepted.
+        // Android treats "no allowed apps" as "all apps", so a strict
+        // tunnel with zero accepted apps must never be established: the
+        // caller downgrades to split-tunnel DNS instead of silently
+        // proxying every app.
+        fun makeBuilder(fullTraffic: Boolean, withIpv6: Boolean): Pair<Builder, Int> {
             val builder = Builder()
-                .setSession(if (fullTraffic) "Manul Full Traffic" else "Manul DNS")
+                .setSession(if (fullTraffic) "Manul Strict Full Traffic" else "Manul DNS")
                 .setMtu(1500)
                 .addAddress(TUN_ADDRESS, 32)
                 .addDnsServer(DNS_ADDRESS)
+            var focusedAdded = 0
             if (fullTraffic) {
-                // Every packet enters the tunnel: TCP/UDP are proxied in
-                // userspace by FullTrafficEngine and checked per connection
-                // (app mode + domain), not only at DNS time. IPv6 included
-                // so apps cannot walk around the filter on a v6 network.
+                // Focused apps' packets enter the tunnel and are proxied
+                // in userspace by FullTrafficEngine, checked per
+                // connection (app mode + domain), not only at DNS time.
+                // IPv6 included so they cannot walk around the filter on
+                // a v6 network. Non-focused apps bypass entirely.
                 builder.addRoute("0.0.0.0", 0)
                 if (withIpv6) {
                     builder.addAddress(TUN_ADDRESS_V6, 128)
                     builder.addDnsServer(DNS_ADDRESS_V6)
                     builder.addRoute("::", 0)
                 }
+                if (!strictNetFree) {
+                    focusedPackages.forEach { focusedPackage ->
+                        try {
+                            builder.addAllowedApplication(focusedPackage)
+                            focusedAdded++
+                        } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
+                            // Known browser/risk package not installed: skip.
+                        }
+                    }
+                }
             } else {
+                // Default split-tunnel: only the DNS server address is
+                // routed into the tunnel; all other traffic (TCP, UDP,
+                // QUIC, direct IPs) bypasses it untouched.
                 builder.addRoute(DNS_ADDRESS, 32)
-            }
-            if (!strictNetFree) {
-                // Prefer the background snapshot; only the very first start
-                // (before the first periodic tick) scans encrypted preferences.
-                val excludedPackages = snapshot?.appModes
-                    ?.filterValues { it == DnsAppMode.EXCLUDED }?.keys
-                    ?: preferences.all.keys
-                        .filter { it.startsWith("dns_filter_app_mode_") }
-                        .filter { preferences.getString(it, DnsAppMode.FILTERED.name) == DnsAppMode.EXCLUDED.name }
-                        .map { it.removePrefix("dns_filter_app_mode_") }
-                excludedPackages.forEach { packageName ->
-                    try {
-                        builder.addDisallowedApplication(packageName)
-                    } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
-                        (application as ManulApplication).recordLog("WARN", "דילוג על אפליקציה שאינה מותקנת: $packageName")
+                if (!strictNetFree) {
+                    excludedPackages.forEach { excludedPackage ->
+                        try {
+                            builder.addDisallowedApplication(excludedPackage)
+                        } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
+                            (application as ManulApplication).recordLog(
+                                "WARN", "דילוג על אפליקציה שאינה מותקנת: $excludedPackage",
+                            )
+                        }
                     }
                 }
             }
-            return builder
+            return builder to focusedAdded
         }
-        // Some devices/networks reject an IPv6 tunnel; fall back to
-        // IPv4-only full traffic instead of losing the VPN entirely.
-        val descriptor = try {
-            makeBuilder(withIpv6 = true).establish()
-        } catch (error: Exception) {
-            null
-        } ?: if (fullTraffic) {
-            (application as ManulApplication).recordLog(
-                "WARN", "מנהרת IPv6 נדחתה; מנוע תנועה מלא ממשיך ב-IPv4 בלבד.",
-            )
-            makeBuilder(withIpv6 = false).establish()
-        } else {
-            null
-        } ?: error("Android refused to establish the Local VPN.")
 
-        val newSession = TunnelSession(descriptor, startId, fullTraffic)
-        if (fullTraffic) {
+        fun establish(fullTraffic: Boolean, withIpv6: Boolean): ParcelFileDescriptor? {
+            val (builder, focusedAdded) = makeBuilder(fullTraffic, withIpv6)
+            if (fullTraffic && !strictNetFree && focusedAdded == 0) return null
+            return try {
+                builder.establish()
+            } catch (error: Exception) {
+                null
+            }
+        }
+
+        // Some devices/networks reject an IPv6 tunnel; fall back to
+        // IPv4-only strict traffic, and if even that cannot open, to
+        // split-tunnel DNS, instead of losing the VPN entirely.
+        var effectiveFullTraffic = requestedFullTraffic
+        var descriptor: ParcelFileDescriptor? = null
+        if (requestedFullTraffic) {
+            descriptor = establish(fullTraffic = true, withIpv6 = true)
+            if (descriptor == null) {
+                (application as ManulApplication).recordLog(
+                    "WARN", "מנהרת Strict עם IPv6/מיקוד אפליקציות נדחתה; מנסה IPv4 בלבד.",
+                )
+                descriptor = establish(fullTraffic = true, withIpv6 = false)
+            }
+            if (descriptor == null) {
+                (application as ManulApplication).recordLog(
+                    "WARN", "מנוע מלא Strict לא נפתח; חוזר לסינון DNS בלבד (split-tunnel).",
+                )
+                effectiveFullTraffic = false
+            }
+        }
+        if (!effectiveFullTraffic) {
+            descriptor = establish(fullTraffic = false, withIpv6 = false)
+        }
+        val establishedDescriptor = descriptor
+            ?: error("Android refused to establish the Local VPN.")
+
+        val newSession = TunnelSession(establishedDescriptor, startId, effectiveFullTraffic)
+        if (effectiveFullTraffic) {
             newSession.trafficEngine = FullTrafficEngine(
                 scope = newSession.scope,
+                // The engine exists only in opt-in strict mode, which is
+                // the only mode that blocks QUIC / DoH / 853 bypass.
+                strictBypassBlocking = true,
                 writePacket = { packet -> writeRawPacket(newSession, packet) },
                 protectSocket = { socket -> protect(socket) },
                 protectDatagram = { socket -> protect(socket) },
@@ -682,7 +999,23 @@ class ManulVpnService : VpnService() {
         }
         registerNetworkMonitor(newSession)
         refreshNetworkStatus(newSession, null)
-        startPeriodicMaintenance(newSession)
+        // Event-driven background load after establish (policy, lists,
+        // NetFree state); no periodic polling from here on.
+        scheduleBackgroundRefresh()
+        launchNetFreeCheck(newSession)
+    }
+
+    /** Installed browsers, resolved dynamically for the strict focus. */
+    private fun installedBrowserPackages(): Set<String> = try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        @Suppress("DEPRECATION")
+        packageManager.queryIntentActivities(
+            intent,
+            android.content.pm.PackageManager.MATCH_ALL,
+        ).mapNotNull { it.activityInfo?.packageName }.toSet()
+    } catch (error: RuntimeException) {
+        emptySet()
     }
 
     private fun readPackets(current: TunnelSession, preferences: android.content.SharedPreferences) {
@@ -703,7 +1036,7 @@ class ManulVpnService : VpnService() {
                 val question = DnsFilterPolicy.parseQuestion(query.dns, query.dns.size) ?: continue
                 if (!current.permits.tryAcquire()) {
                     val now = System.currentTimeMillis()
-                    if (now - lastCapacityWarningMillis >= NETFREE_CHECK_INTERVAL_MILLIS) {
+                    if (now - lastCapacityWarningMillis >= WARNING_THROTTLE_MILLIS) {
                         lastCapacityWarningMillis = now
                         (application as ManulApplication).recordLog("WARN", "DNS forwarding capacity reached.")
                     }
@@ -718,7 +1051,7 @@ class ManulVpnService : VpnService() {
                         processIpv4Packet(current, query, question, preferences)
                     } catch (error: RuntimeException) {
                         if (current.active.get()) {
-                            (application as ManulApplication).recordLog("ERROR", "עיבוד חבילת DNS נכשל: ${error.message}")
+                            reportPacketProblem("עיבוד חבילת DNS נכשל: ${error.message}")
                             writeResponse(current, query, VpnPacketCodec.dnsResponse(query.dns, question.questionEnd, 2))
                         }
                     } finally {
@@ -731,12 +1064,21 @@ class ManulVpnService : VpnService() {
                 }
                 break
             } catch (error: RuntimeException) {
-                (application as ManulApplication).recordLog("ERROR", "עיבוד חבילת DNS נכשל: ${error.message}")
+                reportPacketProblem("עיבוד חבילת DNS נכשל: ${error.message}")
             }
         }
         if (current.active.get()) {
             (application as ManulApplication).recordLog("ERROR", "DNS tunnel reader stopped unexpectedly.")
             stopSelf(current.startId)
+        }
+    }
+
+    /** Packet-path errors are logged at most once per throttle window. */
+    private fun reportPacketProblem(message: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastPacketWarningMillis >= WARNING_THROTTLE_MILLIS) {
+            lastPacketWarningMillis = now
+            (application as ManulApplication).recordLog("ERROR", message)
         }
     }
 
@@ -758,30 +1100,22 @@ class ManulVpnService : VpnService() {
         } else {
             emptyList()
         }
-        // Apply switch changes within seconds, in the background, without
-        // ever blocking this packet on preference decryption.
-        if ((policy == null || policyDirty.get()) &&
-            System.currentTimeMillis() - lastPolicyRefreshMillis >= POLICY_REFRESH_THROTTLE_MILLIS
-        ) {
-            current.scope.launch {
-                try {
-                    refreshPolicySnapshot(preferences)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    (application as ManulApplication).recordLog(
-                        "WARN", "רענון הגדרות DNS ברקע נכשל: ${error.message}",
-                    )
-                }
-            }
-        }
+        // Switch changes are applied by the preference-change listener's
+        // debounced background refresh; the packet path never triggers
+        // preference decryption or list loading.
         val netFreeDetected = cachedNetFreeDetected
         val decision = if (policy != null) {
-            DnsFilterPolicy.evaluate(policy, packageNames, question.domain, netFreeDetected, activeBlocklists)
+            DnsFilterPolicy.evaluate(policy, packageNames, question.domain, netFreeDetected, activeBlocklistIndex)
         } else {
-            DnsFilterPolicy.evaluate(preferences, packageNames, question.domain, netFreeDetected, activeBlocklists)
+            DnsFilterPolicy.evaluate(preferences, packageNames, question.domain, netFreeDetected, activeBlocklistIndex)
         }
-        var logAction = "${decision.action} — ${decision.reason}"
+        // No logging per packet: only blocks and errors are recorded
+        // (throttled in logDns); allowed queries never touch Room.
+        var logAction: String? = if (decision.blocked) {
+            "${decision.action} — ${decision.reason}"
+        } else {
+            null
+        }
         val dnsResponse = if (decision.blocked) {
             DnsFilterPolicy.nxDomain(query.dns, question)
         } else if (decision.forwardedDomain != question.domain) {
@@ -798,10 +1132,10 @@ class ManulVpnService : VpnService() {
             }
         }
         writeResponse(current, query, dnsResponse)
-        // Logging is off the packet path (it used to hold a forwarding
-        // permit during a Room insert) and repeats are throttled.
-        val logPackage = packageNames.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "—"
-        current.scope.launch { logDns(current, logPackage, question.domain, logAction) }
+        logAction?.let { action ->
+            val logPackage = packageNames.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "—"
+            current.scope.launch { logDns(current, logPackage, question.domain, action) }
+        }
     }
 
     /**
@@ -820,11 +1154,8 @@ class ManulVpnService : VpnService() {
         val strict = policySnapshot?.strictNetFree
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
         val key = "${question.domain}|${question.qtype}|$qclass|strict=$strict|netfree=$netFreeDetected"
-        responseCache[key]?.let { cached ->
-            if (cached.expiresAtMillis > System.currentTimeMillis()) {
-                return withTransactionId(cached.bytes, query)
-            }
-            responseCache.remove(key, cached)
+        responseCache.get(key)?.let { cached ->
+            return withTransactionId(cached, query)
         }
         val mine = CompletableDeferred<ByteArray?>()
         val existing = inFlightQueries.putIfAbsent(key, mine)
@@ -857,11 +1188,8 @@ class ManulVpnService : VpnService() {
 
     private fun cacheResponse(key: String, response: ByteArray, question: DnsQuestion) {
         val ttlSeconds = cacheTtlSeconds(response, question.questionEnd) ?: return
-        if (responseCache.size >= MAX_CACHED_RESPONSES) responseCache.clear()
-        responseCache[key] = CachedDnsResponse(
-            response,
-            System.currentTimeMillis() + ttlSeconds * 1_000L,
-        )
+        // LRU eviction past the bound; TTL is the answer's own (capped).
+        responseCache.put(key, response, ttlSeconds * 1_000L)
     }
 
     /** Min answer TTL (capped), 30s for NXDOMAIN/NODATA, null = do not cache. */
@@ -928,32 +1256,35 @@ class ManulVpnService : VpnService() {
                 reportUnknownOwnerUid("לא ניתן לזהות את האפליקציה ששלחה בקשת DNS.")
                 return emptyList()
             }
-            uidPackagesCache[uid] ?: packageManager.getPackagesForUid(uid)?.toList().orEmpty().also {
-                if (it.isEmpty()) {
-                    reportUnknownOwnerUid("לא נמצאה אפליקציה עבור UID של בקשת DNS.")
-                } else {
-                    uidPackagesCache[uid] = it
+            uidPackagesCache.get(uid)
+                ?: packageManager.getPackagesForUid(uid)?.toList().orEmpty().also {
+                    if (it.isEmpty()) {
+                        reportUnknownOwnerUid("לא נמצאה אפליקציה עבור UID של בקשת DNS.")
+                    } else {
+                        // TTL: a UID can be reused after uninstall/reinstall.
+                        uidPackagesCache.put(uid, it, UID_PACKAGES_CACHE_TTL_MILLIS)
+                    }
                 }
-            }
         } catch (error: IllegalArgumentException) {
             reportUnknownOwnerUid("לא ניתן לשייך בקשת DNS לאפליקציה: ${error.message}")
             emptyList()
         } catch (error: SecurityException) {
-            (application as ManulApplication).recordLog("ERROR", "אין הרשאה לזהות אפליקציית DNS: ${error.message}")
+            reportPacketProblem("אין הרשאה לזהות אפליקציית DNS: ${error.message}")
             emptyList()
         }
     }
 
     private fun reportUnknownOwnerUid(message: String) {
         val now = System.currentTimeMillis()
-        if (now - lastOwnerUidWarningMillis >= NETFREE_CHECK_INTERVAL_MILLIS) {
+        if (now - lastOwnerUidWarningMillis >= WARNING_THROTTLE_MILLIS) {
             lastOwnerUidWarningMillis = now
             (application as ManulApplication).recordLog("WARN", message)
         }
     }
 
-    // NetFree state is refreshed only by the periodic background loop;
-    // queries never trigger a check.
+    // NetFree state is refreshed only by events (tunnel start and
+    // network-change callbacks); queries never trigger a check and
+    // there is no polling loop.
 
     private fun registerNetworkMonitor(current: TunnelSession) {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -1033,16 +1364,18 @@ class ManulVpnService : VpnService() {
         updatedNetwork: Network? = null,
         properties: LinkProperties? = null,
     ) {
+        var upstreamChanged = false
         synchronized(networkLock) {
             if (session !== current || !current.active.get()) return
             val previous = upstream
             val underlyingNetworks = refreshUnderlyingNetworks(activeNetwork, lost, updatedNetwork, properties)
             if (previous != upstream) {
+                upstreamChanged = true
                 current.networkRevision.incrementAndGet()
-                // Unknown until the next periodic check — not "not NetFree",
-                // which used to NXDOMAIN everything after each network change.
+                // Unknown until the event-driven check below reports — not
+                // "not NetFree", which used to NXDOMAIN everything after
+                // each network change.
                 cachedNetFreeDetected = null
-                lastNetFreeCheckMillis = 0
                 responseCache.clear()
                 synchronized(current.sockets) { current.sockets.forEach { it.close() } }
                 updateHotspotRestriction(false)
@@ -1052,6 +1385,11 @@ class ManulVpnService : VpnService() {
                     (application as ManulApplication).recordLog("WARN", "Android did not accept the updated VPN underlay.")
                 }
             }
+        }
+        // Network event: re-check NetFree state for the new underlay (or
+        // retry a check whose result was discarded) without polling.
+        if (upstreamChanged || cachedNetFreeDetected == null) {
+            launchNetFreeCheck(current)
         }
     }
 
@@ -1072,14 +1410,17 @@ class ManulVpnService : VpnService() {
                 synchronized(networkLock) {
                     if (session === current && current.active.get() && revision == current.networkRevision.get()) {
                         cachedNetFreeDetected = isNetFree
-                        lastNetFreeCheckMillis = System.currentTimeMillis()
                         updateHotspotRestriction(isNetFree)
                     }
                 }
             } finally {
-                // If the network changed mid-check the result was discarded;
-                // the next periodic tick re-checks. No immediate retry burst.
                 current.netFreeCheckRunning.set(false)
+                // If the network changed mid-check the result was
+                // discarded; that change event re-checks once for the new
+                // network instead of waiting for a polling tick.
+                if (current.active.get() && revision != current.networkRevision.get()) {
+                    launchNetFreeCheck(current)
+                }
             }
         }
     }
@@ -1230,23 +1571,23 @@ class ManulVpnService : VpnService() {
 
     private fun reportUpstreamProblem(message: String) {
         val now = System.currentTimeMillis()
-        if (now - lastUpstreamWarningMillis >= PERIODIC_INTERVAL_MILLIS) {
+        if (now - lastUpstreamWarningMillis >= WARNING_THROTTLE_MILLIS) {
             lastUpstreamWarningMillis = now
             (application as ManulApplication).recordLog("WARN", message)
         }
     }
 
+    /**
+     * Records a block/error only — allowed packets are never logged.
+     * Apps retry blocked/failed names aggressively; keep the first
+     * occurrence of each domain+outcome per throttle window (bounded
+     * LRU+TTL, so the throttle itself cannot grow without limit).
+     */
     private suspend fun logDns(current: TunnelSession, packageName: String, domain: String, action: String) {
         if (!current.active.get()) return
-        // Apps retry blocked/failed names aggressively; logging every retry
-        // flooded Room and made the on-screen log unreadable. Keep the first
-        // occurrence of each domain+outcome per throttle window.
         val throttleKey = "$domain|$action"
-        val now = System.currentTimeMillis()
-        val lastLogged = dnsLogThrottle[throttleKey]
-        if (lastLogged != null && now - lastLogged < DNS_LOG_THROTTLE_MILLIS) return
-        if (dnsLogThrottle.size >= MAX_CACHED_RESPONSES) dnsLogThrottle.clear()
-        dnsLogThrottle[throttleKey] = now
+        if (dnsLogThrottle.get(throttleKey) != null) return
+        dnsLogThrottle.put(throttleKey, true, DNS_LOG_THROTTLE_MILLIS)
         val app = application as ManulApplication
         try {
             app.database.dnsTrafficLogDao().insert(
@@ -1274,7 +1615,7 @@ class ManulVpnService : VpnService() {
                 current.output.write(packet)
             } catch (error: java.io.IOException) {
                 if (current.active.get()) {
-                    (application as ManulApplication).recordLog("ERROR", "כתיבת חבילת תנועה נכשלה: ${error.message}")
+                    reportPacketProblem("כתיבת חבילת תנועה נכשלה: ${error.message}")
                 }
             }
         }
@@ -1315,9 +1656,9 @@ class ManulVpnService : VpnService() {
         }
         if (domain != null) {
             return if (policy != null) {
-                DnsFilterPolicy.evaluate(policy, packages, domain, netFreeDetected, activeBlocklists)
+                DnsFilterPolicy.evaluate(policy, packages, domain, netFreeDetected, activeBlocklistIndex)
             } else {
-                DnsFilterPolicy.evaluate(preferences, packages, domain, netFreeDetected, activeBlocklists)
+                DnsFilterPolicy.evaluate(preferences, packages, domain, netFreeDetected, activeBlocklistIndex)
             }
         }
         if (trafficAppMode(preferences, packages) == DnsAppMode.BLOCKED) {
@@ -1333,12 +1674,7 @@ class ManulVpnService : VpnService() {
 
     private fun domainForIp(ip: InetAddress): String? {
         val key = ip.hostAddress ?: return null
-        val entry = ipDomainCache[key] ?: return null
-        if (entry.second <= System.currentTimeMillis()) {
-            ipDomainCache.remove(key, entry)
-            return null
-        }
-        return entry.first
+        return ipDomainCache.get(key)
     }
 
     private fun learnDnsAnswers(response: ByteArray, question: DnsQuestion) {
@@ -1359,10 +1695,11 @@ class ManulVpnService : VpnService() {
                 if (rdata + rdLength > response.size) return
                 if ((type == 1 && rdLength == 4) || (type == 28 && rdLength == 16)) {
                     val ip = InetAddress.getByAddress(response.copyOfRange(rdata, rdata + rdLength))
-                    if (ipDomainCache.size >= MAX_CACHED_RESPONSES * 2) ipDomainCache.clear()
-                    ipDomainCache[ip.hostAddress ?: return@repeat] =
-                        question.domain to System.currentTimeMillis() +
-                        ttl.coerceIn(MIN_CACHE_SECONDS, MAX_CACHE_SECONDS) * 1_000L
+                    ipDomainCache.put(
+                        ip.hostAddress ?: return@repeat,
+                        question.domain,
+                        ttl.coerceIn(MIN_CACHE_SECONDS, MAX_CACHE_SECONDS) * 1_000L,
+                    )
                 }
                 index = rdata + rdLength
             }
@@ -1385,21 +1722,33 @@ class ManulVpnService : VpnService() {
         val question = DnsFilterPolicy.parseQuestion(payload, payload.size) ?: return null
         val policy = policySnapshot
         val decision = if (policy != null) {
-            DnsFilterPolicy.evaluate(policy, packages, question.domain, cachedNetFreeDetected, activeBlocklists)
+            DnsFilterPolicy.evaluate(policy, packages, question.domain, cachedNetFreeDetected, activeBlocklistIndex)
         } else {
-            DnsFilterPolicy.evaluate(preferences, packages, question.domain, cachedNetFreeDetected, activeBlocklists)
+            DnsFilterPolicy.evaluate(preferences, packages, question.domain, cachedNetFreeDetected, activeBlocklistIndex)
+        }
+        var logAction: String? = if (decision.blocked) {
+            "${decision.action} — ${decision.reason}"
+        } else {
+            null
         }
         val response = when {
             decision.blocked -> DnsFilterPolicy.nxDomain(payload, question)
             decision.forwardedDomain != question.domain ->
                 VpnPacketCodec.safeSearchResponse(payload, question.questionEnd, question.qtype, decision.forwardedDomain)
-                    ?: VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+                    ?: run {
+                        logAction = "שגיאת DNS — יעד חיפוש בטוח לא מוכר: ${decision.forwardedDomain}"
+                        VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+                    }
             else -> forwardDnsCached(current, payload, question, preferences, cachedNetFreeDetected)
-                ?: VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+                ?: run {
+                    logAction = "שגיאת DNS — שרת ה-DNS לא הגיב בזמן (לא חסימת מדיניות)"
+                    VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+                }
         }
-        val logPackage = packages.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "—"
-        current.scope.launch {
-            logDns(current, logPackage, question.domain, "${decision.action} — ${decision.reason}")
+        // Blocks/errors only; allowed DNS is never logged per packet.
+        logAction?.let { action ->
+            val logPackage = packages.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "—"
+            current.scope.launch { logDns(current, logPackage, question.domain, action) }
         }
         return response
     }
@@ -1407,7 +1756,7 @@ class ManulVpnService : VpnService() {
     private fun writeResponse(current: TunnelSession, query: VpnDnsPacket, dns: ByteArray) {
         val packet = VpnPacketCodec.ipv4Response(query, dns)
         if (packet == null) {
-            (application as ManulApplication).recordLog("ERROR", "DNS response exceeds the IPv4 packet limit.")
+            reportPacketProblem("DNS response exceeds the IPv4 packet limit.")
             return
         }
         synchronized(current.writeLock) {
@@ -1416,7 +1765,7 @@ class ManulVpnService : VpnService() {
                 current.output.write(packet)
             } catch (error: java.io.IOException) {
                 if (current.active.get()) {
-                    (application as ManulApplication).recordLog("ERROR", "כתיבת תשובת DNS נכשלה: ${error.message}")
+                    reportPacketProblem("כתיבת תשובת DNS נכשלה: ${error.message}")
                 }
             }
         }
@@ -1428,7 +1777,6 @@ class ManulVpnService : VpnService() {
             session = null
             old?.active?.set(false)
             cachedNetFreeDetected = null
-            lastNetFreeCheckMillis = 0
             responseCache.clear()
             upstream = Upstream(null, emptyList())
             dnsByNetwork.clear()
@@ -1490,12 +1838,15 @@ class ManulVpnService : VpnService() {
         private const val MAX_PENDING_QUERIES = 128
         private const val DNS_TIMEOUT_MILLIS = 1_600L
         private const val PER_RESOLVER_TIMEOUT_MILLIS = 700L
-        private const val NETFREE_CHECK_INTERVAL_MILLIS = 60_000L
-        private const val INITIAL_PERIODIC_DELAY_MILLIS = 15_000L
-        private const val PERIODIC_INTERVAL_MILLIS = 60_000L
-        private const val BLOCKLIST_RELOAD_INTERVAL_MILLIS = 30 * 60_000L
-        private const val POLICY_REFRESH_THROTTLE_MILLIS = 3_000L
+        // Event-driven refresh debounce + warning throttle. There is no
+        // periodic polling interval anymore, and no wake lock is held.
+        private const val REFRESH_DEBOUNCE_MILLIS = 300L
+        private const val WARNING_THROTTLE_MILLIS = 60_000L
         private const val MAX_CACHED_RESPONSES = 2_048
+        private const val MAX_CACHED_IP_DOMAINS = 4_096
+        private const val MAX_CACHED_UID_PACKAGES = 512
+        private const val MAX_LOG_THROTTLE_ENTRIES = 1_024
+        private const val UID_PACKAGES_CACHE_TTL_MILLIS = 10 * 60_000L
         private const val MIN_CACHE_SECONDS = 5L
         private const val MAX_CACHE_SECONDS = 300L
         private const val NEGATIVE_CACHE_SECONDS = 30L

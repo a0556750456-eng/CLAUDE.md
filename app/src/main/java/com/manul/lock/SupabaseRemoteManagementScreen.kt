@@ -577,6 +577,7 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
+            RemoteControlManagedCard(hebrew = hebrew)
             Text(if (hebrew) "מנהלים שאושרו" else "Approved administrators", style = MaterialTheme.typography.titleMedium)
             if (approvedAdmins.length() == 0) Text(if (hebrew) "אין מנהלים מאושרים." else "No approved administrators.")
             for (index in 0 until approvedAdmins.length()) {
@@ -871,11 +872,26 @@ internal fun SupabaseRemoteManagementScreen(
                 val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = { adminPanel = "settings" }, modifier = Modifier.weight(1f)) {
-                        Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות המכשיר" else "Device settings")
+                        Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות" else "Settings")
                     }
                     Button(onClick = { adminPanel = "chat" }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "chat") "✓ " else "") + if (hebrew) "צ׳אט (${messages.length()})" else "Chat (${messages.length()})")
                     }
+                    Button(onClick = { adminPanel = "remote" }, modifier = Modifier.weight(1f)) {
+                        Text((if (adminPanel == "remote") "✓ " else "") + if (hebrew) "שליטה" else "Control")
+                    }
+                }
+                if (adminPanel == "remote") {
+                    // On-demand only: capture/control start after explicit
+                    // approval on the managed device, never from this tap.
+                    RemoteControlAdminPanel(
+                        preferences = preferences,
+                        repository = repository,
+                        selectedDeviceId = selectedDeviceId,
+                        adminDisplayName = displayName,
+                        hebrew = hebrew,
+                        onStatus = { status = it },
+                    )
                 }
                 if (adminPanel == "settings") {
                 Card(Modifier.fillMaxWidth()) {
@@ -1350,6 +1366,7 @@ internal fun SupabaseRemoteManagementScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
+                RemoteControlManager.requestEnd()
                 scope.launch {
                     repository.signOut()
                     signedIn = false

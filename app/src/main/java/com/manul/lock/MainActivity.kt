@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
@@ -1395,7 +1396,7 @@ private fun ManulApp(
                 if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-            screen == "remote_management" -> screen = categoryReturnScreen
+            screen == "remote_management" || screen == "nfc_unlock" -> screen = categoryReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "uninstall_picker" -> screen = "category"
             screen == "manul_browser" -> screen = "category"
@@ -1446,7 +1447,7 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-                            screen == "remote_management" -> screen = categoryReturnScreen
+                            screen == "remote_management" || screen == "nfc_unlock" -> screen = categoryReturnScreen
                             screen == "stage_five" -> screen = "category"
                             screen == "uninstall_picker" -> screen = "category"
                             screen == "manul_browser" -> screen = "category"
@@ -1822,6 +1823,18 @@ private fun ManulApp(
                                     }
                                 },
                             )
+                            ManulCard(
+                                title = if (hebrew) "פתיחה ב־NFC (NTAG 424 DNA)"
+                                    else "NFC unlock (NTAG 424 DNA)",
+                                subtitle = if (hebrew) "רק תג NTAG 424 DNA עם SUN דינמי ואימות שרת; UID וקוד קבוע נדחים."
+                                    else "NTAG 424 DNA dynamic SUN with server verification only; UID and static codes are rejected.",
+                                icon = "N",
+                                vectorIcon = Icons.Default.Nfc,
+                                onClick = {
+                                    categoryReturnScreen = "category"
+                                    screen = "nfc_unlock"
+                                },
+                            )
                         }
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
@@ -1976,6 +1989,12 @@ private fun ManulApp(
                     preferences = preferences,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
+                    hebrew = hebrew,
+                    onBack = { screen = categoryReturnScreen },
+                )
+
+                "nfc_unlock" -> NfcUnlockScreen(
+                    preferences = preferences,
                     hebrew = hebrew,
                     onBack = { screen = categoryReturnScreen },
                 )

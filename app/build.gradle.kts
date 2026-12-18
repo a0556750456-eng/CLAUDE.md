@@ -10,6 +10,9 @@ fun manulQuotedBuildConfig(value: String): String =
 
 val supabaseUrl = manulConfigValue("MANUL_SUPABASE_URL", "https://gzhtftejgothblhahkqo.supabase.co")
 val supabasePublishableKey = manulConfigValue("MANUL_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq")
+// NTAG 424 DNA SUN verifier endpoint (HTTPS). Empty = not deployed yet;
+// NFC unlock then fails closed. Never put tag AES keys in the app.
+val nfcSunVerifyUrl = manulConfigValue("MANUL_NFC_SUN_VERIFY_URL", "")
 
 plugins {
     id("com.android.application")
@@ -55,6 +58,7 @@ android {
         versionName = "1.3.2"
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
+        buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
     }
 
     signingConfigs {
@@ -119,6 +123,12 @@ dependencies {
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the
+    // org.webrtc package; the old org.webrtc:google-webrtc artifact is gone
+    // from reachable repositories. Note the AAR is large (~47 MB) — revisit
+    // with the stripped/prefixed variant if APK size becomes a problem.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

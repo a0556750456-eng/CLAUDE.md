@@ -1,6 +1,7 @@
 package com.manul.lock
 
 import android.net.Network
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,12 +23,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Full-traffic local VPN engine.
+ * Strict full-traffic local VPN engine (opt-in only).
  *
- * With the full-traffic preference on, the tunnel routes 0.0.0.0/0 and ::/0,
- * so every app packet enters here instead of only DNS queries. TCP and UDP
- * are proxied in userspace through protected sockets bound to the physical
- * network, and every connection is checked before it is opened:
+ * Default mode is split-tunnel DNS-only and this engine does not run at
+ * all. With the strict preference on, the tunnel routes 0.0.0.0/0 and
+ * ::/0 only for browsers, known risk apps and user-blocked/per-app-rule
+ * apps (all apps when Strict NetFree is also on; see ManulVpnService),
+ * so only those apps' packets enter here. TCP and UDP are proxied in
+ * userspace through protected sockets bound to the physical network,
+ * and every connection is checked before it is opened:
  *
  *  - per-app mode: BLOCKED (no internet at all), EXCLUDED (open; normally
  *    kept out of the tunnel entirely by addDisallowedApplication) and
@@ -40,15 +44,21 @@ import java.util.concurrent.atomic.AtomicLong
  *    AliExpress, whose images come from the app's own CDN domains.
  *
  * Honest limits: encrypted payloads are never opened — blocking is by
- * connection domain, not by inspecting content. QUIC (UDP/443) is refused
- * for filtered apps so they fall back to TCP where SNI is visible; DNS is
- * forced through the filter on any resolver address and DNS-over-TLS
- * (853) is refused for filtered apps. ICMP and fragmented packets are
+ * connection domain, not by inspecting content. Only in this strict
+ * mode ([strictBypassBlocking]) are QUIC (UDP/443), DNS-over-TLS (853),
+ * DNS-over-TCP and known DoH endpoints refused for filtered apps, so
+ * they fall back to paths where the domain is visible; default
+ * split-tunnel mode blocks none of them. DNS is forced through the
+ * filter on any resolver address. ICMP and fragmented packets are
  * dropped. This is a userspace proxy: it costs more CPU/battery than
- * DNS-only mode, which is why it is a separate opt-in switch.
+ * DNS-only mode, which is why it is a separate opt-in switch, focused
+ * on browsers/risk apps. No wake lock, no polling loops (socket
+ * timeouts and ACK-signalled window waits instead), and no per-packet
+ * or per-connection allowed-traffic logging — blocks/errors only.
  */
 internal class FullTrafficEngine(
     private val scope: CoroutineScope,
+    private val strictBypassBlocking: Boolean,
     private val writePacket: (ByteArray) -> Unit,
     private val protectSocket: (Socket) -> Boolean,
     private val protectDatagram: (DatagramSocket) -> Boolean,
@@ -74,9 +84,11 @@ internal class FullTrafficEngine(
     private val closed = AtomicBoolean(false)
     private val random = SecureRandom()
 
-    // Short-lived decision cache: a page/app burst opens many connections
-    // to the same domain; policy is re-read at most every 30s per domain.
-    private val decisionCache = ConcurrentHashMap<String, Pair<DnsDecision, Long>>()
+    // Short-lived LRU+TTL decision cache: a page/app burst opens many
+    // connections to the same domain; policy is re-read at most every
+    // 30s per domain, and the cache evicts least-recently-used entries
+    // instead of clearing wholesale when full.
+    private val decisionCache = LruTtlCache<String, DnsDecision>(MAX_DECISION_CACHE)
 
     fun handlePacket(packet: ByteArray) {
         if (closed.get() || !isActive()) return
@@ -111,9 +123,12 @@ internal class FullTrafficEngine(
         val mutex = Mutex()
         val serverIsn: Long = (random.nextInt().toLong() and 0xFFFF_FFFFL)
         var expectedClientSeq: Long = TrafficPacketCodec.tcpSequencePlus(clientIsn, 1)
-        var serverSeqNext: Long = TrafficPacketCodec.tcpSequencePlus(serverIsn, 1)
-        var ackedByClient: Long = serverSeqNext
-        var clientWindow: Int = 65535
+        @Volatile var serverSeqNext: Long = TrafficPacketCodec.tcpSequencePlus(serverIsn, 1)
+        @Volatile var ackedByClient: Long = serverSeqNext
+        @Volatile var clientWindow: Int = 65535
+        // Signalled by onClientAck when the send window opens; replaces
+        // the old delay(20) window polling in the upstream pump.
+        @Volatile var windowSignal: CompletableDeferred<Unit>? = null
         var packages: List<String> = emptyList()
         var mode: DnsAppMode = DnsAppMode.FILTERED
         var domain: String? = null
@@ -129,7 +144,6 @@ internal class FullTrafficEngine(
         var duplicateAcks: Int = 0
         val lastActivityMillis = AtomicLong(System.currentTimeMillis())
         var connectTimer: Job? = null
-        var housekeeping: Job? = null
         val flowClosed = AtomicBoolean(false)
 
         fun touch() = lastActivityMillis.set(System.currentTimeMillis())
@@ -153,7 +167,7 @@ internal class FullTrafficEngine(
         fun close(sendRst: Boolean) {
             if (!flowClosed.compareAndSet(false, true)) return
             connectTimer?.cancel()
-            housekeeping?.cancel()
+            windowSignal?.complete(Unit)
             if (sendRst) {
                 runCatching {
                     writePacket(
@@ -218,16 +232,27 @@ internal class FullTrafficEngine(
             flow.mode = appMode(flow.packages)
             flow.domain = domainForIp(flow.serverAddress.toInetAddress())
             val decision = cachedDecide(flow.packages, flow.domain)
-            if (flow.serverPort == DNS_PORT && flow.mode == DnsAppMode.FILTERED) {
-                // DNS-over-TCP to an arbitrary resolver would bypass the
-                // forced DNS path; apps fall back to UDP DNS through us.
+            if (strictBypassBlocking && flow.serverPort == DNS_PORT &&
+                flow.mode == DnsAppMode.FILTERED
+            ) {
+                // Strict only: DNS-over-TCP to an arbitrary resolver would
+                // bypass the forced DNS path; apps fall back to UDP DNS
+                // through us.
                 log(flow.packages.joinToString(",").ifEmpty { "—" }, flow.domain ?: "DNS/TCP",
-                    "חסום — DNS דרך TCP במנוע תנועה מלא (עברו ל-DNS רגיל דרך הסינון)")
+                    "חסום — מצב Strict: DNS דרך TCP חסום (עברו ל-DNS רגיל דרך הסינון)")
                 flow.close(sendRst = true)
                 return
             }
-            if (decision.blocked || flow.serverPort == DNS_OVER_TLS_PORT && flow.mode == DnsAppMode.FILTERED) {
+            if (decision.blocked) {
                 logBlocked(flow.packages, flow.domain, decision)
+                flow.close(sendRst = true)
+                return
+            }
+            if (strictBypassBlocking && flow.serverPort == DNS_OVER_TLS_PORT &&
+                flow.mode == DnsAppMode.FILTERED
+            ) {
+                log(flow.packages.joinToString(",").ifEmpty { "—" }, flow.domain ?: "DoT",
+                    "חסום — מצב Strict: DNS מוצפן (DoT/853) חסום")
                 flow.close(sendRst = true)
                 return
             }
@@ -243,7 +268,6 @@ internal class FullTrafficEngine(
                 delay(SNI_WAIT_MILLIS)
                 flow.mutex.withLock { maybeConnect(flow, force = true) }
             }
-            flow.housekeeping = scope.launch { tcpHousekeeping(flow) }
             val payload = syn.payloadBytes()
             if (payload.isNotEmpty()) acceptClientData(flow, syn.tcp!!.sequenceNumber + 1, payload)
         }
@@ -270,6 +294,8 @@ internal class FullTrafficEngine(
                 return
             }
             flow.clientWindow = tcp.windowSize.coerceAtLeast(8192)
+            // A window update may arrive without the ACK advancing.
+            flow.windowSignal?.complete(Unit)
             if (tcp.flags.ack) onClientAck(flow, tcp.acknowledgementNumber)
             val payload = parsed.payloadBytes()
             if (payload.isNotEmpty()) {
@@ -362,15 +388,15 @@ internal class FullTrafficEngine(
                         return
                     }
                     flow.decided = true
-                    logAllowed(flow)
+                    // Allowed connections are not logged (no per-packet /
+                    // per-connection logging); blocks only.
                 }
                 result != null && result.needsMoreData && !force &&
                     buffered.size < MAX_SNI_BYTES -> return // wait for more bytes
                 force || buffered.size >= MAX_SNI_BYTES -> {
                     // No hostname visible: DNS-learned domain (if any) was
-                    // already checked at SYN; allow and log honestly.
+                    // already checked at SYN; allow without logging.
                     flow.decided = true
-                    logAllowed(flow)
                 }
                 else -> return
             }
@@ -387,6 +413,9 @@ internal class FullTrafficEngine(
                 }
                 runCatching { underlyingNetwork()?.bindSocket(socket) }
                 socket.tcpNoDelay = true
+                // Idle expiry via blocking-read timeout in the pump; no
+                // per-flow housekeeping polling loop.
+                socket.soTimeout = TCP_IDLE_TIMEOUT_MILLIS.toInt()
                 withContext(Dispatchers.IO) {
                     socket.connect(
                         InetSocketAddress(flow.serverAddress.toInetAddress(), flow.serverPort),
@@ -427,17 +456,38 @@ internal class FullTrafficEngine(
         try {
             val input = withContext(Dispatchers.IO) { socket.getInputStream() }
             while (isActive() && !flow.flowClosed.get()) {
-                val read = withContext(Dispatchers.IO) { input.read(buffer) }
+                val read = try {
+                    withContext(Dispatchers.IO) { input.read(buffer) }
+                } catch (timeout: java.net.SocketTimeoutException) {
+                    // Blocking-read timeout (no polling): expire the flow
+                    // only when the client has also been idle that long.
+                    if (System.currentTimeMillis() - flow.lastActivityMillis.get() >
+                        TCP_IDLE_TIMEOUT_MILLIS
+                    ) {
+                        break
+                    }
+                    continue
+                }
                 if (read < 0) break
                 if (read == 0) continue
                 flow.touch()
                 var offset = 0
                 while (offset < read) {
-                    // Respect the client's advertised window.
+                    // Respect the client's advertised window, waiting on
+                    // an ACK signal instead of polling with delay().
                     while (!flow.flowClosed.get() &&
                         seqDistance(flow.ackedByClient, flow.serverSeqNext) >= flow.clientWindow
                     ) {
-                        delay(20)
+                        val signal = CompletableDeferred<Unit>()
+                        flow.windowSignal = signal
+                        // Re-check after publishing the signal so an ACK
+                        // that raced us cannot be missed.
+                        if (flow.flowClosed.get() ||
+                            seqDistance(flow.ackedByClient, flow.serverSeqNext) < flow.clientWindow
+                        ) {
+                            break
+                        }
+                        signal.await()
                     }
                     if (flow.flowClosed.get()) return
                     val chunkSize = minOf(MAX_SEGMENT_BYTES, read - offset)
@@ -483,6 +533,7 @@ internal class FullTrafficEngine(
             seqDistance(ack, flow.serverSeqNext) >= 0
         ) {
             flow.ackedByClient = ack
+            flow.windowSignal?.complete(Unit)
             flow.duplicateAcks = 0
             while (flow.unacked.isNotEmpty()) {
                 val (seq, data) = flow.unacked.first()
@@ -504,29 +555,9 @@ internal class FullTrafficEngine(
         }
     }
 
-    private suspend fun tcpHousekeeping(flow: TcpFlow) {
-        var lastRetransmit = 0L
-        while (isActive() && !flow.flowClosed.get()) {
-            delay(1_000)
-            val now = System.currentTimeMillis()
-            if (now - flow.lastActivityMillis.get() > TCP_IDLE_TIMEOUT_MILLIS) {
-                flow.close(sendRst = true)
-                return
-            }
-            flow.mutex.withLock {
-                if (flow.unacked.isNotEmpty() && now - lastRetransmit >= 2_000) {
-                    lastRetransmit = now
-                    val (seq, data) = flow.unacked.first()
-                    flow.sendToClient(
-                        TrafficPacketCodec.TcpFlags.PSH_ACK,
-                        seq = seq,
-                        ack = flow.expectedClientSeq,
-                        payload = data,
-                    )
-                }
-            }
-        }
-    }
+    // No per-flow housekeeping polling: idle expiry is the upstream
+    // socket's blocking-read timeout in the pump, and retransmission is
+    // driven by duplicate ACKs (fast retransmit in onClientAck).
 
     private fun sendAck(flow: TcpFlow) {
         flow.sendToClient(
@@ -628,29 +659,36 @@ internal class FullTrafficEngine(
                     flow.close()
                 }
                 udp.destinationPort == DNS_PORT -> processUdpDatagram(flow, payload)
-                udp.destinationPort == DNS_OVER_TLS_PORT && mode == DnsAppMode.FILTERED -> {
+                strictBypassBlocking && udp.destinationPort == DNS_OVER_TLS_PORT &&
+                    mode == DnsAppMode.FILTERED -> {
                     log(
                         packages.joinToString(",").ifEmpty { "—" }, domain ?: "DoT",
-                        "חסום — DNS מוצפן (DoT) במנוע תנועה מלא",
-                    )
-                    flow.close()
-                }
-                udp.destinationPort == QUIC_PORT && mode == DnsAppMode.FILTERED -> {
-                    // Refuse QUIC so the app falls back to TCP, where the
-                    // SNI domain check applies. Logged once per flow.
-                    log(
-                        packages.joinToString(",").ifEmpty { "—" }, domain ?: "QUIC",
-                        "חסום — QUIC נחסם לאפליקציה מסוננת כדי לאכוף בדיקת דומיין (מעבר ל-TCP)",
+                        "חסום — מצב Strict: DNS מוצפן (DoT/853) חסום",
                     )
                     flow.close()
                 }
                 else -> {
+                    // Domain decision first: a known blocked domain is
+                    // refused on any port, QUIC included.
                     val decision = cachedDecide(packages, domain)
-                    if (decision.blocked) {
-                        logBlocked(packages, domain, decision)
-                        flow.close()
-                    } else {
-                        processUdpDatagram(flow, payload)
+                    when {
+                        decision.blocked -> {
+                            logBlocked(packages, domain, decision)
+                            flow.close()
+                        }
+                        strictBypassBlocking && udp.destinationPort == QUIC_PORT &&
+                            mode == DnsAppMode.FILTERED -> {
+                            // Strict only: refuse QUIC so the app falls
+                            // back to TCP, where the SNI domain check
+                            // applies. Logged once per flow (throttled
+                            // again in the service log).
+                            log(
+                                packages.joinToString(",").ifEmpty { "—" }, domain ?: "QUIC",
+                                "חסום — מצב Strict: QUIC חסום לאפליקציה מסוננת כדי לאכוף בדיקת דומיין (מעבר ל-TCP)",
+                            )
+                            flow.close()
+                        }
+                        else -> processUdpDatagram(flow, payload)
                     }
                 }
             }
@@ -737,14 +775,9 @@ internal class FullTrafficEngine(
     private fun cachedDecide(packages: List<String>, domain: String?): DnsDecision {
         if (domain == null) return decide(packages, null)
         val key = packages.joinToString(",") + "|" + domain
-        val now = System.currentTimeMillis()
-        decisionCache[key]?.let { (decision, expires) ->
-            if (expires > now) return decision
-            decisionCache.remove(key)
-        }
+        decisionCache.get(key)?.let { return it }
         val decision = decide(packages, domain)
-        if (decisionCache.size >= MAX_DECISION_CACHE) decisionCache.clear()
-        decisionCache[key] = decision to now + DECISION_CACHE_MILLIS
+        decisionCache.put(key, decision, DECISION_CACHE_MILLIS)
         return decision
     }
 
@@ -752,15 +785,7 @@ internal class FullTrafficEngine(
         log(
             packages.joinToString(",").ifEmpty { "—" },
             domain ?: "—",
-            "חסום (תנועה מלאה) — ${decision.reason}",
-        )
-    }
-
-    private fun logAllowed(flow: TcpFlow) {
-        log(
-            flow.packages.joinToString(",").ifEmpty { "—" },
-            flow.domain ?: flow.serverAddress.toString(),
-            "מותר (תנועה מלאה)",
+            "חסום (מנוע מלא Strict) — ${decision.reason}",
         )
     }
 
@@ -781,7 +806,8 @@ internal class FullTrafficEngine(
         const val FIN_CLOSE_DELAY_MILLIS = 5_000L
         const val TCP_IDLE_TIMEOUT_MILLIS = 180_000L
         const val UDP_IDLE_TIMEOUT_MILLIS = 60_000L
-        const val UDP_SOCKET_TIMEOUT_MILLIS = 30_000
+        // Blocking-receive timeout = idle expiry; no polling loop.
+        const val UDP_SOCKET_TIMEOUT_MILLIS = 60_000
         const val DECISION_CACHE_MILLIS = 30_000L
         const val MAX_DECISION_CACHE = 2_048
     }
