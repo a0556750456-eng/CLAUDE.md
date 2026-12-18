@@ -72,7 +72,7 @@ class PasswordManagerTest {
         assertFalse(manager.verifyMasterPassword("wrong"))
     }
 
-    @Test fun removingMasterPasswordClearsOnlyMasterAndResetsPasswordGates() {
+    @Test fun removingMasterPasswordAlsoClearsKioskPinAndResetsPasswordGates() {
         manager.setMasterPassword("master", "master")
         manager.setKioskPin("1234", "1234")
         manager.setSettingsLocked(true)
@@ -81,11 +81,26 @@ class PasswordManagerTest {
         manager.clearMasterPassword()
 
         assertFalse(manager.hasMasterPassword)
-        assertTrue(manager.hasKioskPin)
+        assertFalse(manager.hasKioskPin)
         assertFalse(manager.settingsLocked)
         assertEquals(AppCenterAccess.OPEN, manager.appCenterAccess)
         assertFalse(manager.verifyMasterPassword("master"))
-        assertTrue(manager.verifyKioskPin("1234"))
+        assertFalse(manager.verifyKioskPin("1234"))
+    }
+
+    @Test fun repeatedFailuresLockAttemptsWithBackoffAndSuccessResets() {
+        var now = 1_000_000L
+        val timed = PasswordManager(store) { now }
+        timed.setMasterPassword("secret", "secret")
+        repeat(5) { assertFalse(timed.verifyMasterPassword("wrong")) }
+        assertTrue(timed.masterLockRemainingMillis() > 0L)
+        assertFalse(timed.verifyMasterPassword("secret"))
+        now += 31_000L
+        assertEquals(0L, timed.masterLockRemainingMillis())
+        assertTrue(timed.verifyMasterPassword("secret"))
+        repeat(4) { assertFalse(timed.verifyMasterPassword("wrong")) }
+        assertEquals(0L, timed.masterLockRemainingMillis())
+        assertTrue(timed.verifyMasterPassword("secret"))
     }
 
     @Test fun removingKioskPinLeavesMasterPasswordIntact() {
