@@ -43,13 +43,14 @@ $$;
 do $$
 begin
   if exists (select 1 from cron.job where jobname = 'manul-chat-retention-cleanup') then
-    update cron.job
-    set schedule = '*/15 * * * *',
-        command = $job$
-          delete from public.chat_messages
-          where created_at < now() - interval '48 hours';
-        $job$
-    where jobname = 'manul-chat-retention-cleanup';
+    perform cron.alter_job(
+      (select jobid from cron.job where jobname = 'manul-chat-retention-cleanup'),
+      schedule := '*/15 * * * *',
+      command := $job$
+        delete from public.chat_messages
+        where created_at < now() - interval '48 hours';
+      $job$
+    );
   else
     perform cron.schedule(
       'manul-chat-retention-cleanup',
