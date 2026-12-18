@@ -2914,22 +2914,6 @@ private fun PreferencesScreen(
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
     var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
-    var showLauncherAppCategories by remember { mutableStateOf(false) }
-    var launcherAppCategories by remember {
-        mutableStateOf(
-            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
-                .mapNotNull { entry ->
-                    val separator = entry.indexOf('|')
-                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "games" || it == "none") it else "all" }
-                }.toMap()
-        )
-    }
-    val launcherAppsForCategories by androidx.compose.runtime.produceState(
-        initialValue = emptyList<LauncherApp>(),
-        context,
-    ) {
-        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase(Locale.ROOT) } }
-    }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -3148,54 +3132,6 @@ private fun PreferencesScreen(
                 ) {
                     largeLauncherTiles = it
                     preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
-                }
-            }
-        }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (hebrew) "בחירת משחקים לתפריטי הקונסולה" else "Choose apps for console menus", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד. ברירת המחדל לכל אפליקציה היא תפריט הכול. ההגדרה אינה משפיעה על קיוסק כמה אפליקציות, אפליקציה אחת, אתר נעול, מגירה או תזמונים." else "Choose where each app appears in the console launcher only. Every app defaults to All. This does not affect the multi-app kiosk, single-app kiosk, locked website, drawer, or scheduled-mode selections.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ManulButton(
-                    if (showLauncherAppCategories) { if (hebrew) "סגור רשימת אפליקציות" else "Close app list" }
-                    else { if (hebrew) "פתח רשימת אפליקציות" else "Open app list" },
-                    onClick = { showLauncherAppCategories = !showLauncherAppCategories },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showLauncherAppCategories) {
-                    Text(if (hebrew) "כל האפליקציות (${launcherAppsForCategories.size})" else "All apps (${launcherAppsForCategories.size})", style = MaterialTheme.typography.titleSmall)
-                    launcherAppsForCategories.forEach { appEntry ->
-                        val category = launcherAppCategories[appEntry.packageName] ?: "all"
-                        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(appEntry.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                listOf(
-                                    "all" to if (hebrew) "הכול" else "All",
-                                    "games" to if (hebrew) "משחקים" else "Games",
-                                    "none" to if (hebrew) "כלום" else "None",
-                                ).forEach { (value, label) ->
-                                    Button(
-                                        onClick = {
-                                            val updated = launcherAppCategories.toMutableMap()
-                                            if (value == "all") updated.remove(appEntry.packageName) else updated[appEntry.packageName] = value
-                                            launcherAppCategories = updated
-                                            val encoded = updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet()
-                                            preferences.edit().putStringSet("stage9_launcher_app_categories", encoded).apply()
-                                        },
-                                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                        colors = if (category == value) ButtonDefaults.buttonColors() else ButtonDefaults.outlinedButtonColors(),
-                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                    }
                 }
             }
         }

@@ -974,7 +974,7 @@ internal fun StageNineScreen(
                     ) {
                         OutlinedButton(onClick = { page = "settings" }) { Text(strings.back) }
                         Text(
-                            if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps",
+                            if (hebrew) "אפליקציות במסך הבית של הקונסולה" else "Apps on the console Home screen",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1735,6 +1735,11 @@ private fun SingleKioskPanel(
         // No All/Games categories in single-app kiosk (console only):
         // the picker below is just the full searchable app list.
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (hebrew) "בחירת האפליקציה לקיוסק" else "Choose the kiosk app",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
         OutlinedTextField(
             value = appSearch,
@@ -1810,6 +1815,7 @@ private fun MultiKioskPanel(
 ) {
     val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var showApprovedApps by remember { mutableStateOf(false) }
     var selectedWallpaper by remember(preferences) {
         mutableIntStateOf(
             if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
@@ -1841,6 +1847,74 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Approved apps are chosen here, at the top of this mode's panel:
+        // only apps switched on in this list appear in the multi-app
+        // kiosk. (Console assignment and single-app choice live in their
+        // own panels and do not affect this list.)
+        Text(
+            if (hebrew) "אפליקציות מאושרות לקיוסק" else "Approved apps for this kiosk",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        OutlinedButton(
+            onClick = { showApprovedApps = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showApprovedApps = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אפליקציות מאושרות (${selectedApps.size} נבחרו)"
+                else "Add approved apps (${selectedApps.size} selected)",
+            )
+        }
+        if (showApprovedApps) {
+            AlertDialog(
+                onDismissRequest = { showApprovedApps = false },
+                title = { Text(if (hebrew) "אפליקציות מאושרות" else "Approved apps") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "רק אפליקציה שהופעלה כאן תופיע בקיוסק לכמה אפליקציות."
+                            else "Only apps switched on here appear in the multi-app kiosk.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = appSearch,
+                            onValueChange = { appSearch = it },
+                            label = { Text(strings.searchApps) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        apps.filter {
+                            it.label.contains(appSearch, true) ||
+                                it.packageName.contains(appSearch, true)
+                        }.forEach { app ->
+                            MultiAppChoice(
+                                app = app,
+                                checked = app.packageName in selectedApps,
+                                checkboxMode = checkboxMode,
+                                modifier = Modifier.fillMaxWidth(),
+                                onCheckedChange = { checked ->
+                                    onSelectedApps(
+                                        if (checked) selectedApps + app.packageName
+                                        else selectedApps - app.packageName,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showApprovedApps = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
+            )
+        }
         KioskToggle(
             preferences, checkboxMode, true,
             "stage9_minimal_hide_app_names",
@@ -1992,37 +2066,6 @@ private fun MultiKioskPanel(
                     onClick = { onColumns(columns + 1) },
                     modifier = Modifier.controllerActivation { onColumns(columns + 1) }.stageNineFocusRing().focusable(),
                 ) { Text("+") }
-            }
-        }
-        Text(strings.approvedApps)
-        OutlinedTextField(
-            value = appSearch,
-            onValueChange = { appSearch = it },
-            label = { Text(strings.searchApps) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-        )
-        val matchingApps = apps.filter {
-            it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true)
-        }
-        val appRows = if (grid) matchingApps.chunked(columns) else matchingApps.map { listOf(it) }
-        appRows.forEach { rowApps ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowApps.forEach { app ->
-                    MultiAppChoice(
-                        app = app,
-                        checked = app.packageName in selectedApps,
-                        checkboxMode = checkboxMode,
-                        modifier = Modifier.weight(1f),
-                        onCheckedChange = { checked ->
-                            onSelectedApps(
-                                if (checked) selectedApps + app.packageName
-                                else selectedApps - app.packageName,
-                            )
-                        },
-                    )
-                }
-                repeat((if (grid) columns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
             }
         }
         Text(strings.folders, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -2193,13 +2236,20 @@ private fun KioskSettingsPanel(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
-            Text(if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps")
-        }
-        // "Apps" entry: opens the full app list where each app is assigned
-        // to All / Games / None. The list itself is not shown here.
+        Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // Console apps live here, inside the console/kiosk settings panel
+        // (not duplicated in general Settings): assignment to the console
+        // menus, and which apps are pinned to the console Home row.
+        Text(
+            if (hebrew) "אפליקציות במצב קונסולה" else "Apps in console mode",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         OutlinedButton(onClick = onOpenAppAssignments, modifier = Modifier.fillMaxWidth()) {
-            Text(if (hebrew) "אפליקציות" else "Apps")
+            Text(
+                if (hebrew) "הוספת אפליקציות ושיוך להכול / משחקים / כלום"
+                else "Add apps and assign to All / Games / None",
+            )
         }
         Text(
             if (hebrew) "סידור האפליקציות בתפריטי הקונסולה בלבד: הכול, משחקים או כלום."
@@ -2207,7 +2257,12 @@ private fun KioskSettingsPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
-        Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                if (hebrew) "בחירת אפליקציות למסך הבית של הקונסולה"
+                else "Choose apps for the console Home screen",
+            )
+        }
         if (showExit) ExitKioskButton(context, preferences, hebrew)
         KioskToggle(
             preferences,
