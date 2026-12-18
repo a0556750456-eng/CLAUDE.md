@@ -31,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -1266,11 +1267,8 @@ private fun ManulApp(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        shapes = androidx.compose.material3.Shapes(
-            small = RoundedCornerShape(14.dp),
-            medium = RoundedCornerShape(16.dp),
-            large = RoundedCornerShape(16.dp),
-        ),
+        typography = ManulTypography,
+        shapes = ManulShapes,
     ) {
       androidx.compose.runtime.CompositionLocalProvider(
         LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
@@ -2133,9 +2131,9 @@ private fun HomeScreen(
                 .fillMaxSize()
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .padding(horizontal = ManulSpacing.screen, vertical = ManulSpacing.section)
                 .focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(ManulSpacing.section),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -2164,11 +2162,11 @@ private fun HomeScreen(
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (darkMode) DarkSurface else LightSurface),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
                 border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(18.dp),
+                    Modifier.fillMaxWidth().padding(ManulSpacing.cardPadding),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
@@ -2234,12 +2232,16 @@ private fun HomeScreen(
             )
 
             if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                        .padding(vertical = 6.dp),
+                ) {
                     protectionItems.forEach { (protection, active) ->
                         Row(
                             Modifier.fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -4131,19 +4133,34 @@ private fun ManulCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(16.dp),
+            Modifier.fillMaxWidth().padding(ManulSpacing.cardPadding),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            Box(
+                Modifier.size(48.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
             }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "‹",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.headlineSmall,
+            )
         }
     }
 }
@@ -4925,3 +4942,4 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override fun categoryStage(stage: String) = "קטגוריה $stage"
     override fun accountsFound(count: Int) = "זוהו $count חשבונות Google"
 }
+
