@@ -65,6 +65,56 @@ internal class SupabaseRemoteRepository(
             prefer = "return=minimal")
     }
 
+    /** Root Admin layer: a manager must be approved before pairing (migration 012). */
+    suspend fun createManagerAccessRequest(deviceId: String, requesterName: String): JSONObject {
+        val created = request(
+            "POST", "/rest/v1/manager_access_requests",
+            JSONObject().put("device_id", deviceId).put("requester_uid", userId)
+                .put("requester_name", requesterName).put("status", "PENDING"),
+            prefer = "return=representation",
+        )
+        val row = (created as? JSONArray)?.optJSONObject(0) ?: (created as? JSONObject)
+            ?: error("Supabase did not return the manager access request.")
+        val requestId = row.optString("id").takeIf { it.isNotBlank() }
+            ?: error("Supabase created a manager access request without returning its ID.")
+        // Email notification is best-effort but never silent: failures surface to the UI.
+        request(
+            "POST", "/functions/v1/notify-manager-request",
+            JSONObject().put("requestId", requestId),
+        )
+        return row
+    }
+
+    suspend fun myManagerAccessRequest(deviceId: String): JSONArray =
+        getArray(
+            "/rest/v1/manager_access_requests?device_id=eq.${enc(deviceId)}" +
+                "&requester_uid=eq.${enc(userId)}&select=id,status,notification_status,created_at" +
+                "&order=created_at.desc&limit=1",
+        )
+
+    suspend fun isRootAdmin(): Boolean {
+        val result = request("POST", "/rest/v1/rpc/is_root_admin", JSONObject())
+        return when (result) {
+            is Boolean -> result
+            is String -> result.trim().equals("true", ignoreCase = true)
+            else -> false
+        }
+    }
+
+    suspend fun pendingManagerRequests(): JSONArray =
+        getArray(
+            "/rest/v1/manager_access_requests?status=eq.PENDING" +
+                "&select=id,device_id,requester_uid,requester_name,created_at,notification_status" +
+                "&order=created_at.asc",
+        )
+
+    suspend fun decideManagerAccessRequest(requestId: String, approve: Boolean) {
+        rpc(
+            "decide_manager_access_request",
+            JSONObject().put("_request_id", requestId).put("_approve", approve),
+        )
+    }
+
     suspend fun createPairingRequest(deviceId: String, adminName: String) {
         request("POST", "/rest/v1/pairing_requests",
             JSONObject().put("device_id", deviceId).put("admin_uid", userId)
