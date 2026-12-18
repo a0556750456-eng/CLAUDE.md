@@ -428,6 +428,11 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
         const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
         const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
+
+        // Same call-screening answer key/limit as the top-level
+        // constants in ManulCallScreeningConstants.kt.
+        const val ANSWER_TEXT = "com.manul.lock.extra.ANSWER_TEXT"
+        const val TIMEOUT_MS = 4_000L
         const val EXTRA_SETTINGS_ACCESS_TOKEN = "com.manul.lock.extra.SETTINGS_ACCESS_TOKEN"
         private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
         internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
