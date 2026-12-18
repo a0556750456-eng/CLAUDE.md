@@ -97,6 +97,7 @@ internal fun ManulHomeScreen(
     val layoutDirection = LocalLayoutDirection.current
     val strings = StageNineStrings(hebrew)
     var shadeOpen by remember { mutableStateOf(false) }
+    var settingsRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
     val androidTv = preferences.getBoolean("stage9_android_tv_mode", false)
@@ -204,7 +205,7 @@ internal fun ManulHomeScreen(
                 strings,
                 { radioPanel = it },
                 { shadeOpen = true },
-                onOpenSettings,
+                { settingsRequest++ },
             )
         }
         if (url != null && mode != "single") {
@@ -269,6 +270,10 @@ internal fun ManulHomeScreen(
             onBluetooth = { radioPanel = "bluetooth" },
             onOpenKioskSettings = onOpenKioskSettings,
             onOpenMainSettings = onOpenMainSettings,
+            // Console top row already carries a small settings icon wired
+            // to this same password gate, so no extra floating gear there.
+            showTopSettingsGear = mode != "console",
+            settingsRequest = settingsRequest,
         )
         if (shadeOpen) {
             ControlShade(
@@ -565,9 +570,6 @@ private fun HomeHeader(
                     if (showDate) Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
                     if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = ManulPalette.primary, style = MaterialTheme.typography.labelSmall)
                 }
-                HomeHudButton("Wi-Fi") { onRadio("wifi") }
-                HomeHudButton("BT") { onRadio("bluetooth") }
-                HomeHudButton("⚙", onShade)
             }
             Text(status, color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
         }
@@ -726,17 +728,16 @@ private fun ConsoleHome(
     ) {
         ConsoleHud(
             strings = strings,
-            page = if (drawer) "drawer" else "overview",
             filter = filter,
             onFilter = { filter = it },
-            onBack = { drawer = false; query = "" },
-            onQuickSettings = onShade,
             onSearch = { drawer = true; filter = 0 },
-            onWifi = { onRadio("wifi") },
-            onBluetooth = { onRadio("bluetooth") },
-            consoleMode = true,
+            // Settings in the top row goes through the floating menu's
+            // password gate (master: kiosk or main; kiosk PIN: kiosk only).
             onSettings = onSettings,
-            onExit = onSettings,
+            googleAccountEmail = preferences
+                .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
+                .orEmpty(),
+            onConnectGoogleAccount = onSettings,
         )
         if (drawer) {
             OutlinedTextField(

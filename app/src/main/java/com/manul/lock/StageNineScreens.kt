@@ -534,23 +534,19 @@ internal fun StageNineScreen(
             verticalArrangement = Arrangement.spacedBy(if (page == "console") 0.dp else 12.dp),
         ) {
             if (page == "console") {
-                // PS5 home: nothing on top except the small clock inside
-                // ConsoleLauncherLayout. No branding, filters, search,
-                // Wi-Fi/Bluetooth/settings buttons or disclaimer text.
+                // Console home top row lives in ConsoleLauncherLayout:
+                // only All/Games, search, settings and Google account.
             } else if (homeLauncher) {
                 ConsoleHud(
                     strings = strings,
-                    page = page,
                     filter = filter,
                     onFilter = { filter = it },
-                    onBack = {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    },
-                    onQuickSettings = { openControlShade = true },
                     onSearch = { page = "drawer" },
-                    onWifi = { radioPanel = "wifi" },
-                    onBluetooth = { radioPanel = "bluetooth" },
+                    onSettings = { page = "settings" },
+                    googleAccountEmail = preferences
+                        .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
+                        .orEmpty(),
+                    onConnectGoogleAccount = onConnectGoogleAccount,
                 )
             } else {
                 OutlinedButton(onClick = {
@@ -1117,256 +1113,81 @@ internal fun StageNineScreen(
 @Composable
 internal fun ConsoleHud(
     strings: StageNineStrings,
-    page: String,
     filter: Int,
     onFilter: (Int) -> Unit,
-    onBack: () -> Unit,
-    onQuickSettings: () -> Unit,
     onSearch: () -> Unit,
-    onWifi: () -> Unit,
-    onBluetooth: () -> Unit,
-    consoleMode: Boolean = false,
-    onSettings: (() -> Unit)? = null,
-    onExit: (() -> Unit)? = null,
+    onSettings: () -> Unit,
+    googleAccountEmail: String = "",
+    onConnectGoogleAccount: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    var statusLabel by remember {
-        val status = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val charging = status?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
-            listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
-        mutableStateOf(if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}")
-    }
-    var clock by remember { mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())) }
-    DisposableEffect(context) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
-                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                    val charging = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
-                        listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
-                    statusLabel = if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}"
-                } else {
-                    clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-                }
-            }
-        }
-        val filter = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        onDispose { context.unregisterReceiver(receiver) }
-    }
-    var wifiConnected by remember { mutableStateOf(false) }
-    DisposableEffect(context) {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val wifiRequest = android.net.NetworkRequest.Builder()
-            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        fun hasWifiNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
-            connectivityManager.getNetworkCapabilities(network)
-                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
-        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                wifiConnected = true
-            }
-
-            override fun onLost(network: android.net.Network) {
-                wifiConnected = hasWifiNetwork()
-            }
-        }
-        connectivityManager.registerNetworkCallback(
-            wifiRequest,
-            callback,
-            android.os.Handler(context.mainLooper),
-        )
-        wifiConnected = hasWifiNetwork()
-        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
-    }
-    var gamepadConnected by remember {
-        mutableStateOf(android.view.InputDevice.getDeviceIds().any { id ->
-            android.view.InputDevice.getDevice(id)?.let { device ->
-                device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-                    device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
-            } ?: false
-        })
-    }
-    var cellularConnected by remember { mutableStateOf(false) }
-    DisposableEffect(context) {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val cellularRequest = android.net.NetworkRequest.Builder()
-            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
-            .build()
-        fun hasCellularNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
-            connectivityManager.getNetworkCapabilities(network)
-                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        }
-        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                cellularConnected = true
-            }
-
-            override fun onLost(network: android.net.Network) {
-                cellularConnected = hasCellularNetwork()
-            }
-        }
-        connectivityManager.registerNetworkCallback(
-            cellularRequest,
-            callback,
-            android.os.Handler(context.mainLooper),
-        )
-        cellularConnected = hasCellularNetwork()
-        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
-    }
-    var hasPhoneStatePermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_PHONE_STATE) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
-    }
-    var cellularSignalLevel by remember { mutableIntStateOf(-1) }
-    val phoneStatePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasPhoneStatePermission = granted
-        if (!granted) {
-            android.widget.Toast.makeText(context, strings.signalPermissionDenied, android.widget.Toast.LENGTH_LONG).show()
-        }
-    }
-    LaunchedEffect(Unit) {
-        if (!hasPhoneStatePermission) {
-            phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
-        }
-    }
-    DisposableEffect(context, hasPhoneStatePermission) {
-        if (hasPhoneStatePermission) {
-            val telephonyManager =
-                context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
-            val listener = object : android.telephony.PhoneStateListener() {
-                override fun onSignalStrengthsChanged(signalStrength: android.telephony.SignalStrength) {
-                    cellularSignalLevel = signalStrength.level
-                }
-            }
-            try {
-                telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
-                onDispose { telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_NONE) }
-            } catch (security: SecurityException) {
-                hasPhoneStatePermission = false
-                onDispose { }
-            }
-        } else {
-            cellularSignalLevel = -1
-            onDispose { }
-        }
-    }
-    DisposableEffect(context) {
-        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
-        fun refreshGamepadState() {
-            gamepadConnected = android.view.InputDevice.getDeviceIds().any { id ->
-                android.view.InputDevice.getDevice(id)?.let { device ->
-                    device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-                        device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
-                } ?: false
-            }
-        }
-        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(deviceId: Int) = refreshGamepadState()
-            override fun onInputDeviceRemoved(deviceId: Int) = refreshGamepadState()
-            override fun onInputDeviceChanged(deviceId: Int) = refreshGamepadState()
-        }
-        inputManager.registerInputDeviceListener(listener, android.os.Handler(context.mainLooper))
-        onDispose {
-            inputManager.unregisterInputDeviceListener(listener)
-        }
-    }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        if (consoleMode) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(clock, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(statusLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (wifiConnected) "Wi-Fi ●" else "Wi-Fi ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    // Clean, small launcher top row (physical sides, forced LTR so it stays
+    // put in Hebrew too): left = only the two categories All / Games;
+    // right, from the edge inward = Google account, settings, search.
+    // Nothing else lives up here: Wi-Fi, Bluetooth and every other control
+    // belong in Settings and in the floating menu only.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp).focusGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(0 to if (strings.hebrew) "הכול" else "All", 1 to strings.games).forEach { (value, label) ->
                 Text(
-                    if (cellularConnected) {
-                        if (cellularSignalLevel >= 0) "Cellular ${"▮".repeat((cellularSignalLevel + 1).coerceIn(1, 4))}" else "Cellular ●"
-                    } else "Cellular ○",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    label,
+                    color = if (filter == value) ManulPalette.text
+                    else ManulPalette.text.copy(alpha = 0.45f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (filter == value) FontWeight.SemiBold else FontWeight.Light,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (filter == value) ManulPalette.text.copy(alpha = 0.16f)
+                            else Color.Transparent,
+                        )
+                        .controllerActivation { onFilter(value) }
+                        .stageNineFocusRing()
+                        .clickable { onFilter(value) }
+                        .focusable()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
-                val bluetoothOn = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
-                Text(if (bluetoothOn) "Bluetooth ●" else "Bluetooth ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (gamepadConnected) "Controller ●" else "Controller ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
             }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            onSettings?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.deviceSettings)
-                }
-            }
-            onExit?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.exitKiosk)
-                }
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
-            }
-        } else {
-            listOf(strings.all, strings.games, if (strings.hebrew) "כלים" else "Tools").forEachIndexed { index, label ->
-                TextButton(
-                    onClick = { onFilter(index) },
-                    modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
-                ) {
-                    Text(if (filter == index) "• $label" else label)
-                }
-            }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            TextButton(
-                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
-                modifier = Modifier.controllerActivation {
-                    openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
-                }.stageNineFocusRing().focusable(),
-            ) { Text(strings.deviceSettings) }
-            TextButton(
-                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
-                modifier = Modifier.controllerActivation {
-                    openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
-                }.stageNineFocusRing().focusable(),
-            ) { Text(strings.linkedAccount) }
-            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
-                Text(strings.bluetooth)
-            }
-            TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
-            TextButton(onClick = onQuickSettings, modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable()) {
-                Text("⚙")
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
+            Spacer(Modifier.weight(1f))
+            Icon(
+                Icons.Default.Search,
+                contentDescription = strings.searchApps,
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSearch).stageNineFocusRing()
+                    .clickable { onSearch() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
+            Icon(
+                Icons.Default.Settings,
+                contentDescription = if (strings.hebrew) "הגדרות" else "Settings",
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSettings).stageNineFocusRing()
+                    .clickable { onSettings() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
+            // Google account at the right edge: avatar initial when
+            // connected, "G" to connect otherwise.
+            Box(
+                Modifier.size(30.dp).clip(CircleShape)
+                    .background(
+                        if (googleAccountEmail.isNotBlank()) ManulPalette.steelLight
+                        else ManulPalette.text.copy(alpha = 0.16f),
+                    )
+                    .controllerActivation(onConnectGoogleAccount).stageNineFocusRing()
+                    .clickable { onConnectGoogleAccount() }.focusable(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    googleAccountEmail.firstOrNull()?.uppercase() ?: "G",
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -1568,33 +1389,14 @@ private fun ConsoleLauncherLayout(
     strings: StageNineStrings,
 ) {
     // PS5 home: clean dark backdrop, one horizontal row of large rounded
-    // tiles with the apps' real icons. Top bar (physical sides, like PS5):
-    // left = the two menus "All" / "Games"; right, from the edge inward =
-    // Google account, launcher settings, app search, then the small clock.
+    // tiles with the apps' real icons. Top bar (physical sides): left =
+    // only the two menus "All" / "Games"; right, from the edge inward =
+    // Google account, settings, search. Nothing else up top: Wi-Fi,
+    // Bluetooth and the rest live in Settings and the floating menu.
     var focusedPackage by remember(selectedPackage) { mutableStateOf(selectedPackage) }
     val featured = apps.firstOrNull { it.packageName == focusedPackage }
         ?: apps.firstOrNull { it.packageName == selectedPackage }
         ?: apps.firstOrNull()
-    var clock by remember {
-        mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
-    }
-    val clockContext = LocalContext.current
-    DisposableEffect(clockContext) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-            }
-        }
-        val clockFilter = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
-        ContextCompat.registerReceiver(
-            clockContext, receiver, clockFilter, ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        onDispose { clockContext.unregisterReceiver(receiver) }
-    }
     Box(
         modifier.fillMaxSize().background(
             Brush.verticalGradient(
@@ -1607,7 +1409,7 @@ private fun ConsoleLauncherLayout(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Left: the two menus.
@@ -1619,7 +1421,7 @@ private fun ConsoleLauncherLayout(
                         label,
                         color = if (menu == value) ManulPalette.text
                         else ManulPalette.text.copy(alpha = 0.45f),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (menu == value) FontWeight.SemiBold
                         else FontWeight.Light,
                         modifier = Modifier
@@ -1630,39 +1432,32 @@ private fun ConsoleLauncherLayout(
                             )
                             .clickable { onMenu(value) }
                             .focusable()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 // Right, from the edge inward: Google, settings, search.
-                Text(
-                    clock,
-                    color = ManulPalette.text.copy(alpha = 0.75f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Light,
-                )
-                Spacer(Modifier.width(18.dp))
                 Icon(
                     Icons.Default.Search,
                     contentDescription = if (hebrew) "חיפוש אפליקציות" else "Search apps",
                     tint = if (searchOpen) ManulPalette.text else ManulPalette.text.copy(alpha = 0.75f),
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(22.dp)
                         .clip(CircleShape).clickable { onToggleSearch() }.focusable(),
                 )
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(16.dp))
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = if (hebrew) "הגדרות הלאונצ׳ר" else "Launcher settings",
                     tint = ManulPalette.text.copy(alpha = 0.75f),
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(22.dp)
                         .clip(CircleShape).clickable { onOpenLauncherSettings() }.focusable(),
                 )
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(16.dp))
                 // Google account, same connection as the Updates Center:
                 // avatar initial when connected, "G" to connect otherwise.
                 Box(
-                    Modifier.size(34.dp).clip(CircleShape)
+                    Modifier.size(30.dp).clip(CircleShape)
                         .background(
                             if (googleAccountEmail.isNotBlank()) ManulPalette.steelLight
                             else ManulPalette.text.copy(alpha = 0.16f),

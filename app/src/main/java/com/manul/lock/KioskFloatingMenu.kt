@@ -88,6 +88,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -183,6 +184,8 @@ internal fun KioskFloatingMenu(
     onOpenKioskSettings: (restricted: Boolean) -> Unit,
     onOpenMainSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    showTopSettingsGear: Boolean = true,
+    settingsRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val passwordManager = remember(preferences) {
@@ -226,6 +229,11 @@ internal fun KioskFloatingMenu(
         } else {
             pendingAction = action
         }
+    }
+
+    // External top-row settings icon (console) uses this same gate.
+    LaunchedEffect(settingsRequest) {
+        if (settingsRequest > 0) requestAction(KioskGatedAction.SETTINGS)
     }
 
     fun exitKiosk() {
@@ -280,10 +288,10 @@ internal fun KioskFloatingMenu(
         // directly: it goes through the same password gate as the shade —
         // master chooses kiosk or main settings, kiosk PIN reaches only
         // restricted kiosk settings, and with no password set it refuses.
-        if (!expanded) {
+        if (!expanded && showTopSettingsGear) {
             IconButton(
                 onClick = { requestAction(KioskGatedAction.SETTINGS) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).size(52.dp)
+                modifier = Modifier.align(Alignment.TopEnd).padding(14.dp).size(40.dp)
                     .shadow(18.dp, CircleShape, clip = false)
                     .clip(CircleShape)
                     .background(
@@ -304,7 +312,7 @@ internal fun KioskFloatingMenu(
                     Icons.Default.Settings,
                     contentDescription = if (hebrew) "הגדרות" else "Settings",
                     tint = ManulPalette.text,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
