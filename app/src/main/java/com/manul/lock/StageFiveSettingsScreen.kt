@@ -244,10 +244,13 @@ fun StageFiveSettingsScreen(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "שירותי נגישות ייעודיים" else "Dedicated Accessibility services", style = MaterialTheme.typography.titleMedium)
-                    Text(if (hebrew) "הפעלת שירותים נעשית רק דרך מסך האישור של Android. יש להפעיל רק שירותים הדרושים לכללים שבחרתם." else "Services can only be enabled through Android's own approval screen. Enable only services needed by your selected rules.")
+                    Text(if (hebrew) "יש שלושה שירותים נפרדים, וכל אחד מאושר בנפרד במסך האישור של Android — אישור אחד לא מפעיל את האחרים. יש להפעיל רק שירותים הדרושים לכללים שבחרתם. הסטטוס מתרענן בחזרה למסך זה." else "There are three separate services, each approved separately in Android's own approval screen — approving one does not enable the others. Enable only services needed by your selected rules. Status refreshes when you return here.")
                     Text(if (hebrew) "הגדרות ומגירה: ${if (serviceStatus.settings) "פעיל" else "כבוי"} · WhatsApp: ${if (serviceStatus.whatsapp) "פעיל" else "כבוי"} · מדיה ומילות מפתח: ${if (serviceStatus.media) "פעיל" else "כבוי"}" else "Settings/shade: ${if (serviceStatus.settings) "On" else "Off"} · WhatsApp: ${if (serviceStatus.whatsapp) "On" else "Off"} · Media/keyword: ${if (serviceStatus.media) "On" else "Off"}")
                     Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                         Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open Accessibility Settings")
+                    }
+                    TextButton(onClick = { serviceStatus = readServiceStatus(context) }) {
+                        Text(if (hebrew) "רענון סטטוס" else "Refresh status")
                     }
                 }
 
@@ -316,7 +319,7 @@ private data class AccessibilityServiceStatus(
 )
 
 private fun readServiceStatus(context: android.content.Context) = AccessibilityServiceStatus(
-    settings = isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java),
-    whatsapp = isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java),
-    media = isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java),
+    settings = isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java),
+    whatsapp = isManulAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java),
+    media = isManulAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java),
 )

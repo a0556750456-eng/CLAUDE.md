@@ -629,7 +629,7 @@ private fun ManulApp(
             devicePolicyProtections.associate {
                 it.id to protectionIsActive(context, devicePolicyManager, it)
             } + stageFiveGuardRules.associate {
-                it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+                it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
             }
         }
         protectionStates = initialProtectionStates
@@ -652,7 +652,7 @@ private fun ManulApp(
         protectionStates = devicePolicyProtections.associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
         } + stageFiveGuardRules.associate {
-            it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+            it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
         }
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         if (protectionStates["wifi_lock"] == true && wifi.isWifiEnabled) {
@@ -665,7 +665,7 @@ private fun ManulApp(
 
     fun applyStageFiveGuard(rule: StageFiveGuardRule, enabled: Boolean): Boolean {
         if (enabled && rule.id != "status_bar" && rule.id != "settings_owner_hidden" &&
-            !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
         ) {
             categoryProtectionError = if (hebrew) {
                 "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
@@ -741,7 +741,7 @@ private fun ManulApp(
                 protection.id == ParentalControlPreferences.WHATSAPP_STATUS
             val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
                 else MediaAndKeywordAccessibilityService::class.java
-            if (enabled && !isAccessibilityServiceEnabled(context, requiredService)) {
+            if (enabled && !isManulAccessibilityServiceEnabled(context, requiredService)) {
                 categoryProtectionError = if (hebrew) {
                     "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
                 } else {
@@ -820,7 +820,7 @@ private fun ManulApp(
                     )
                 }
                 "mobile_data" -> {
-                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
                         throw IllegalStateException(
                             if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
                                 "Enable the Settings Accessibility service before using this guard.",
@@ -921,7 +921,7 @@ private fun ManulApp(
                 }
                 "nfc" -> {
                     if (enabled && Build.VERSION.SDK_INT < 35 &&
-                        !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                        !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
                     ) {
                         throw IllegalStateException(
                             if (hebrew) "בגרסה זו נדרש שירות הנגישות של מנעול; הוא אינו מבטיח כיבוי NFC." else
@@ -1085,7 +1085,7 @@ private fun ManulApp(
                     preferences.edit().putBoolean("incoming_calls", enabled).apply()
                 }
                 "disable_archive", "force_stop_clear", "open_app" -> {
-                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
                         throw IllegalStateException(
                             if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
                                 "Enable the Settings Accessibility service before using this guard.",
@@ -2139,8 +2139,11 @@ private inline fun <T> safeCheck(default: T, block: () -> T): T =
     try { block() } catch (_: Throwable) { default }
 
 private fun collectSetupChecks(context: Context, accountCount: Int?): List<SetupCheck> {
+    // The global accessibility flag alone proves nothing about Manul: it is
+    // on when ANY app's service is enabled. Check Manul's own three
+    // dedicated services (each approved separately in Android Settings).
     val accessibility = safeCheck(false) {
-        Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+        isAnyManulAccessibilityServiceEnabled(context)
     }
     val notifications = safeCheck(false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2176,6 +2179,27 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     )
 }
 
+/**
+ * A Stage Five guard is only truly active when its switch is on AND the
+ * Settings accessibility service it depends on is enabled. Reporting the
+ * preference alone made Home show guards as active while Android had the
+ * service off (and vice versa confused the inactive/active list).
+ * status_bar / settings_owner_hidden are Device Owner based and do not
+ * depend on Accessibility.
+ */
+internal fun stageFiveProtectionIsActive(
+    context: Context,
+    preferences: SharedPreferences,
+    rule: StageFiveGuardRule,
+): Boolean {
+    if (!preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)) return false
+    if (rule.id == "status_bar" || rule.id == "settings_owner_hidden") return true
+    return isManulAccessibilityServiceEnabled(
+        context,
+        SettingsAndShadeAccessibilityService::class.java,
+    )
+}
+
 internal fun protectionIsActive(
     context: Context,
     devicePolicyManager: DevicePolicyManager,
@@ -2188,12 +2212,12 @@ internal fun protectionIsActive(
             protection.id == ParentalControlPreferences.WHATSAPP_STATUS
         val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
             else MediaAndKeywordAccessibilityService::class.java
-        return isAccessibilityServiceEnabled(context, requiredService)
+        return isManulAccessibilityServiceEnabled(context, requiredService)
     }
     if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
         val prefs = (context.applicationContext as ManulApplication).securePreferences
         return prefs.getBoolean(protection.id, false) &&
-            isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
     }
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
@@ -2630,7 +2654,7 @@ private fun DevicePolicyScreen(
             )
             if (protection.id == "nfc" && protectionStates[protection.id] == true &&
                 Build.VERSION.SDK_INT < 35 &&
-                !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
             ) {
                 Text(
                     if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
@@ -3199,11 +3223,11 @@ private fun DeviceHealthScreen(
         listOf(
             (if (hebrew) "בעל מכשיר" else "Device Owner") to state(dpm.isDeviceOwnerApp(context.packageName)),
             (if (hebrew) "נגישות הגדרות ומסך" else "Settings and screen accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)),
             (if (hebrew) "נגישות WhatsApp" else "WhatsApp accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)),
             (if (hebrew) "נגישות מדיה ומילות מפתח" else "Media and keyword accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
             (if (hebrew) "אישור VPN" else "VPN permission granted") to state(android.net.VpnService.prepare(context) == null),
             (if (hebrew) "VPN מקומי (Local VPN) מוגדר כפועל" else "Local VPN configured on") to
                 state(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)),

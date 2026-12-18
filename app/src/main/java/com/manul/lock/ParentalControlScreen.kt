@@ -91,13 +91,13 @@ fun ParentalControlScreen(
         mutableStateOf(preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
     }
     var settingsServiceEnabled by remember {
-        mutableStateOf(isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java))
+        mutableStateOf(isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java))
     }
     var whatsappServiceEnabled by remember {
-        mutableStateOf(isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java))
+        mutableStateOf(isManulAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java))
     }
     var mediaServiceEnabled by remember {
-        mutableStateOf(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java))
+        mutableStateOf(isManulAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java))
     }
     val accessibilityWatchdogWarning =
         (enabledSettings.isNotEmpty() && !settingsServiceEnabled) ||
@@ -161,6 +161,28 @@ fun ParentalControlScreen(
                 },
                 color = if (accessibilityWatchdogWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
+            Text(
+                if (hebrew) {
+                    "שלושת השירותים מאושרים בנפרד בהגדרות הנגישות של Android. הסטטוס מתרענן בחזרה למסך זה."
+                } else {
+                    "The three services are approved separately in Android Accessibility settings. Status refreshes when you return here."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = {
+                settingsServiceEnabled = isManulAccessibilityServiceEnabled(
+                    context, SettingsAndShadeAccessibilityService::class.java,
+                )
+                whatsappServiceEnabled = isManulAccessibilityServiceEnabled(
+                    context, WhatsAppGuardAccessibilityService::class.java,
+                )
+                mediaServiceEnabled = isManulAccessibilityServiceEnabled(
+                    context, MediaAndKeywordAccessibilityService::class.java,
+                )
+            }) {
+                Text(if (hebrew) "רענון סטטוס" else "Refresh status")
+            }
         }
         if (accessibilityWatchdogWarning) item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -468,11 +490,11 @@ fun ParentalControlScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 settingsServiceEnabled =
-                    isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                    isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
                 whatsappServiceEnabled =
-                    isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)
+                    isManulAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)
                 mediaServiceEnabled =
-                    isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)
+                    isManulAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

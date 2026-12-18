@@ -17,7 +17,7 @@ import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
 import com.manul.lock.SettingsAndShadeAccessibilityService
-import com.manul.lock.isAccessibilityServiceEnabled
+import com.manul.lock.isManulAccessibilityServiceEnabled
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
@@ -104,7 +104,7 @@ class ManulHomeActivity : ComponentActivity() {
         activeLaunchConfig = launchConfig(mode, preferences)
         if (mode == "single" &&
             !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
-            !isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
+            !isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
         ) {
             android.widget.Toast.makeText(
                 this,
