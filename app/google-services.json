@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "599975063843",
+    "project_id": "manul-3e080",
+    "storage_bucket": "manul-3e080.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:599975063843:android:cdbb8c18a2c6c66fa29c96",
+        "android_client_info": {
+          "package_name": "com.manul.lock"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB9TFugQ9Xg1Xu4cahciRBlCY_p0-ikND8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
