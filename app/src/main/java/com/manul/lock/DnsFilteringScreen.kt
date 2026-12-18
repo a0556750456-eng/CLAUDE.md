@@ -109,37 +109,20 @@ internal fun DnsFilteringScreen(
     var whitelistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
-    var domainCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
-    var totalActiveUniqueDomains by remember { mutableStateOf(0) }
-    var domainCountsLoading by remember { mutableStateOf(true) }
-    LaunchedEffect(preferencesRevision, masterEnabled, categoryStates) {
-        domainCountsLoading = true
-        try {
-            val counts = withContext(Dispatchers.IO) {
-                val allLists = DnsFilterPolicy.categories.associate { category ->
-                    category.id to DnsBlocklistStore.read(
-                        context,
-                        category.id,
-                        DnsFilterPolicy.domainsForCategory(preferences, category),
-                    )
-                }
-                val activeIds = DnsFilterPolicy.categories.asSequence()
-                    .filter { category -> masterEnabled && categoryStates[category.preferenceKey] == true }
-                    .map { it.id }.toSet()
-                allLists.mapValues { (_, domains) -> domains.size } to
-                    allLists.filterKeys { it in activeIds }.values.asSequence().flatten().toSet().size
-            }
-            domainCounts = counts.first
-            totalActiveUniqueDomains = counts.second
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            status = error.localizedMessage ?: if (hebrew) "חישוב רשימות DNS נכשל." else "Could not calculate DNS list counts."
-            app.recordLog("ERROR", "חישוב רשימות DNS נכשל: ${error.message}")
-        } finally {
-            domainCountsLoading = false
+    // Display numbers only: read the count stored when each list was
+    // loaded. Never scan/count list contents here (that read every list
+    // and built a unique set on each open/toggle). null = a downloaded
+    // list exists but its number was not stored yet; next refresh stores it.
+    val domainCounts = remember(preferencesRevision) {
+        DnsFilterPolicy.categories.associate { category ->
+            category.id to DnsBlocklistStore.storedCount(context, preferences, category)
         }
     }
+    val activeCounts = DnsFilterPolicy.categories
+        .filter { masterEnabled && categoryStates[it.preferenceKey] == true }
+        .map { domainCounts[it.id] }
+    val totalActiveDomains: Int? =
+        if (activeCounts.any { it == null }) null else activeCounts.filterNotNull().sum()
     var installedApps by remember { mutableStateOf(emptyList<DnsAppInfo>()) }
     var appsLoading by remember { mutableStateOf(false) }
     var appsLoaded by remember { mutableStateOf(false) }
@@ -406,20 +389,18 @@ internal fun DnsFilteringScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(if (hebrew) "סה״כ דומיינים חסומים" else "Total blocked domains", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (domainCountsLoading) "…" else totalActiveUniqueDomains.toString(),
+                            totalActiveDomains?.toString() ?: "—",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            if (hebrew) "דומיינים ייחודיים בקטגוריות הפעילות" else "Unique domains across enabled categories",
+                            if (hebrew) "דומיינים בקטגוריות הפעילות" else "Domains in enabled categories",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (!domainCountsLoading && masterEnabled &&
-                    categoryStates.values.any { it } && totalActiveUniqueDomains == 0
-                ) {
+                if (masterEnabled && categoryStates.values.any { it } && totalActiveDomains == 0) {
                     Card(Modifier.fillMaxWidth()) {
                         Text(
                             if (hebrew) "⚠ אזהרה: הסינון פעיל אבל 0 דומיינים חסומים בפועל. רעננו את הרשימות או בדקו חיבור לאינטרנט."
@@ -432,7 +413,7 @@ internal fun DnsFilteringScreen(
                 }
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
-                    val activeCount = domainCounts[category.id] ?: 0
+                    val activeCount = domainCounts[category.id]
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DnsSwitchRow(
@@ -444,8 +425,9 @@ internal fun DnsFilteringScreen(
                                 preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
                             }
                             Text(
-                                if (domainCountsLoading) {
-                                    if (hebrew) "סופר דומיינים…" else "Counting domains…"
+                                if (activeCount == null) {
+                                    if (hebrew) "דומיינים ברשימה: — (יוצג אחרי רענון רשימות)"
+                                    else "Domains in list: — (shown after a list refresh)"
                                 } else if (hebrew) {
                                     "דומיינים ברשימה: $activeCount" +
                                         if (categoryEnabled && masterEnabled) " (פעיל)" else ""
@@ -456,7 +438,7 @@ internal fun DnsFilteringScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (!domainCountsLoading && categoryEnabled && activeCount == 0) {
+                            if (categoryEnabled && activeCount == 0) {
                                 Text(
                                     if (hebrew) "⚠ הקטגוריה פעילה אבל הרשימה ריקה — אין חסימה בפועל. רעננו רשימות."
                                     else "Warning: category is on but its list is empty — nothing is blocked. Refresh lists.",

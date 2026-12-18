@@ -72,6 +72,13 @@ internal object DnsFilterPolicy {
     const val PREF_LIST_REFRESH_STATE = "dns_filter_lists_refresh_state"
     const val PREF_LIST_REFRESH_FAILED = "dns_filter_lists_refresh_failed"
 
+    /**
+     * Display-only domain counter for a category. Written once when a list
+     * is downloaded/saved (see DnsFilterListWorker); the UI only reads this
+     * stored number and never scans or counts the list itself.
+     */
+    fun listCountKey(categoryId: String) = "dns_filter_list_count_$categoryId"
+
     data class Category(val id: String, val titleHe: String, val titleEn: String, val domains: Set<String>) {
         val preferenceKey: String get() = "dns_filter_category_$id"
         val listKey: String get() = "dns_filter_list_$id"
