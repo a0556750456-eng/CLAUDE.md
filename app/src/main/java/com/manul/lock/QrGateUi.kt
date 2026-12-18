@@ -91,10 +91,21 @@ import java.util.Date
 internal const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
 internal const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
 
+/**
+ * Intent-extra key asking a gate/consent activity to force an answer
+ * instead of waiting for its usual timeout. The key alone grants
+ * nothing: a consumer must still verify whatever credential or
+ * session the intent belongs to, exactly like the QR/NFC extras
+ * above, and strip the extra so it cannot linger or be replayed
+ * through intent retention.
+ */
+internal const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
+
 /** Qualified access to the gate extra keys, for callers that prefer it. */
 internal object PasswordGate {
     const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
     const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+    const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
 }
 
 /**

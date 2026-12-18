@@ -28,6 +28,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         // consumed by the password gate like a typed password.
         const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
         const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+        const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
     }
 
     private lateinit var preferences: SharedPreferences

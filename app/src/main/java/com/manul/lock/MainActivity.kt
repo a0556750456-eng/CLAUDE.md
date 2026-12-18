@@ -427,6 +427,7 @@ class MainActivity : ComponentActivity() {
         // like a typed password (see PasswordGate / GateAlternatives).
         const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
         const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+        const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
         const val EXTRA_SETTINGS_ACCESS_TOKEN = "com.manul.lock.extra.SETTINGS_ACCESS_TOKEN"
         private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
         internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
