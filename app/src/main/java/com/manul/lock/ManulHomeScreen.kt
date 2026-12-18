@@ -775,9 +775,9 @@ private fun ConsoleHome(
                     items(apps, key = { it.packageName }) { app ->
                         val isSelected = app.packageName == selected?.packageName
                         Card(
-                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 138.dp else 112.dp)
+                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 176.dp else 150.dp)
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
-                                .clickable { selectConsoleApp(app.packageName) }
+                                .clickable { if (isSelected) launchApp(context, app.packageName, androidTv, strings) else selectConsoleApp(app.packageName) }
                                 .stageNineFocusRing().focusable(),
                             shape = ManulShapes.medium,
                             border = BorderStroke(if (isSelected) 2.dp else 1.dp,
@@ -807,76 +807,17 @@ private fun ConsoleHome(
                                     textAlign = TextAlign.Center,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                 )
+                                if (isSelected) {
+                                    Button(
+                                        onClick = { launchApp(context, app.packageName, androidTv, strings) },
+                                        modifier = Modifier.stageNineFocusRing(),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                    ) { Text(if (hebrew) "כניסה" else "Enter") }
+                                }
                         }
                     }
                 }
             }
-            Card(
-                Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
-                shape = ManulShapes.large,
-                border = BorderStroke(1.dp, ManulPalette.steel),
-                colors = manulCardColors(),
-            ) {
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.linearGradient(
-                            listOf(ManulPalette.primaryContainer, ManulPalette.surface, ManulPalette.navy)
-                        )
-                    )
-                ) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd).size(220.dp)
-                            .background(ManulPalette.primary.copy(alpha = 0.13f), RoundedCornerShape(110.dp))
-                    )
-                    Row(
-                        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    ) {
-                        Box(
-                            Modifier.size(if (large) 116.dp else 92.dp)
-                                .background(ManulPalette.primary.copy(alpha = 0.33f), ManulShapes.large)
-                                .border(1.dp, ManulPalette.primary.copy(alpha = 0.4f), ManulShapes.large),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 68.dp))
-                        }
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                if (hebrew) "מוכן להפעלה" else "READY TO PLAY",
-                                color = ManulPalette.primary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                selected.label,
-                                color = ManulPalette.text,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                if (hebrew) "לחץ להפעלה · בחר משחק אחר מהשורה למטה" else "Press launch · Choose another title below",
-                                color = ManulPalette.secondaryText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Button(
-                                onClick = { launchApp(context, selected.packageName, androidTv, strings) },
-                                modifier = Modifier.stageNineFocusRing(),
-                            ) {
-                                Text(if (hebrew) "▶  הפעל עכשיו" else "▶  PLAY NOW")
-                            }
-                        }
-                    }
-                }
-            }
-
         }
     }
 }

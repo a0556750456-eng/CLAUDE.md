@@ -1485,15 +1485,7 @@ private fun ConsoleLauncherLayout(
             Modifier.fillMaxSize().padding(horizontal = 40.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                featured?.label ?: strings.noApps,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Light,
-                color = ManulPalette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(30.dp))
+
             if (apps.isEmpty()) {
                 Text(strings.noApps, color = ManulPalette.secondary)
             } else {
@@ -1561,6 +1553,16 @@ private fun ConsoleLauncherLayout(
                                 modifier = Modifier.width(tile + 28.dp).height(20.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
+                            Spacer(Modifier.height(6.dp))
+                            if (focused) {
+                                Button(
+                                    onClick = { onLaunch(app) },
+                                    modifier = Modifier.height(36.dp).focusable(),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+                                ) { Text(if (hebrew) "כניסה" else "Enter") }
+                            } else {
+                                Spacer(Modifier.height(36.dp))
+                            }
                         }
                     }
                 }
