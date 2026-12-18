@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -380,6 +381,14 @@ internal fun DnsFilteringScreen(
                             .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
                             .apply()
                         val request = OneTimeWorkRequestBuilder<DnsFilterListWorker>()
+                            // Same retry spacing as the nightly job: a
+                            // failed manual refresh must not re-download
+                            // all lists every ~30s in the background.
+                            .setBackoffCriteria(
+                                BackoffPolicy.EXPONENTIAL,
+                                1,
+                                java.util.concurrent.TimeUnit.HOURS,
+                            )
                             .setConstraints(
                                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
                             )

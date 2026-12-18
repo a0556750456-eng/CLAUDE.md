@@ -1,11 +1,14 @@
 package com.manul.lock
 
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import android.content.pm.PackageManager as AndroidPackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -236,10 +240,11 @@ fun AppCatalogScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             busy = true
-            status = if (hebrew) "ההתקנה נשלחה לאישור Android." else "Installation submitted for Android confirmation."
+            status = if (hebrew) "קורא את הקובץ שנבחר…" else "Reading the selected file…"
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) { installSelectedApk(context, uri) }
+                    status = if (hebrew) "הבקשה נשלחה ל־Android — ממתין לתוצאה." else "Sent to Android — waiting for the result."
                 } catch (error: Exception) {
                     status = error.localizedMessage ?: if (hebrew) "התקנת APK נכשלה." else "APK installation failed."
                 } finally {
@@ -250,7 +255,7 @@ fun AppCatalogScreen(
     }
 
     fun refreshApps() {
-        if (refreshJob?.isActive == true) return
+        refreshJob?.cancel()
         parentalProtectedPackages = buildSet {
             addAll(preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty())
             ParentalControlPreferences.settingsActions.forEach { action ->
@@ -265,6 +270,8 @@ fun AppCatalogScreen(
                 apps = withContext(Dispatchers.IO) {
                     loadManagedApps(context, devicePolicyManager, adminComponent, owner)
                 }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 status = error.localizedMessage ?: strings.refreshFailed
             }
@@ -281,6 +288,8 @@ fun AppCatalogScreen(
                 }
                 apps = refreshedApps
                 selectedApp = refreshedApps.firstOrNull { it.packageName == packageName }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 status = error.localizedMessage ?: strings.actionFailed
             } finally {
@@ -289,6 +298,29 @@ fun AppCatalogScreen(
         }
     }
     LaunchedEffect(Unit) { refreshApps() }
+    DisposableEffect(context, hebrew) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                val result = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                status = when (result) {
+                    PackageInstaller.STATUS_SUCCESS ->
+                        if (hebrew) "הפעולה הושלמה בהצלחה." else "Completed successfully."
+                    PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                        if (hebrew) "נדרש אישור במסך Android." else "Confirmation is required in Android."
+                    else -> (if (hebrew) "הפעולה נכשלה" else "The operation failed") +
+                        detail?.takeIf(String::isNotBlank)?.let { ": $it" }.orEmpty()
+                }
+                refreshApps()
+            }
+        }
+        ContextCompat.registerReceiver(
+            context, receiver,
+            IntentFilter(UpdateInstallReceiver.ACTION_APP_RESULT),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { context.unregisterReceiver(receiver) }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) refreshApps()
@@ -299,9 +331,9 @@ fun AppCatalogScreen(
 
     val filteredApps = apps.filter { app ->
         val matchesFilter = when (filter) {
-            // Hidden apps stay out of ordinary views and remain recoverable in Hidden.
+            // Hidden apps stay out of Launcher, but ALL/Hidden keep them manageable.
             AppFilter.LAUNCHER -> app.launcher && !app.hidden
-            AppFilter.ALL -> !app.hidden
+            AppFilter.ALL -> true
             AppFilter.USER -> app.userInstalled && !app.hidden
             AppFilter.SYSTEM -> app.system && !app.hidden
             AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
@@ -406,7 +438,7 @@ fun AppCatalogScreen(
                                                 AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                                             } else {
                                                 (AppStateMemory.originalValue(appStatePreferences, "com.android.vending", "disabled")
-                                                    ?: error("לא נשמר מצב ההפעלה המקורי של החנות.")).toInt()
+                                                    ?: AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT.toString()).toInt()
                                             }
                                             context.packageManager.setApplicationEnabledSetting("com.android.vending", targetState, 0)
                                             check(context.packageManager.getApplicationEnabledSetting("com.android.vending") == targetState) {
@@ -439,7 +471,7 @@ fun AppCatalogScreen(
                                                 true
                                             } else {
                                                 (AppStateMemory.originalValue(appStatePreferences, "com.android.vending", "hidden")
-                                                    ?: error("לא נשמר מצב ההסתרה המקורי של החנות.")).toBooleanStrict()
+                                                    ?: "false").toBooleanStrict()
                                             }
                                             check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", targetHidden))
                                             targetHidden
@@ -539,7 +571,7 @@ fun AppCatalogScreen(
                                             true
                                         } else {
                                             (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")
-                                                ?: error("לא נשמר המצב המקורי של ההסתרה; לא שיניתי את האפליקציה.")).toBooleanStrict()
+                                                ?: "false").toBooleanStrict()
                                         }
                                         check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, targetHidden)) {
                                             strings.actionFailed
@@ -566,7 +598,7 @@ fun AppCatalogScreen(
                                             AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                                         } else {
                                             (AppStateMemory.originalValue(statePreferences, app.packageName, "disabled")
-                                                ?: error("לא נשמר מצב ההפעלה המקורי; לא שיניתי את האפליקציה.")).toInt()
+                                                ?: AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT.toString()).toInt()
                                         }
                                         context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
                                         check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
@@ -585,7 +617,7 @@ fun AppCatalogScreen(
                                     }
                                 }
                             },
-                        ) { Text(if (hebrew) "השבתה" else "Disable") }
+                        ) { Text(if (app.disabled) { if (hebrew) "הפעלה" else "Enable" } else { if (hebrew) "השבתה" else "Disable" }) }
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
@@ -667,7 +699,7 @@ fun AppCatalogScreen(
                                             true
                                         } else {
                                             (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")
-                                                ?: error("לא נשמר המצב המקורי של ההסתרה; לא שיניתי את האפליקציה.")).toBooleanStrict()
+                                                ?: "false").toBooleanStrict()
                                         }
                                         val updated = devicePolicyManager.setApplicationHidden(
                                             adminComponent,
@@ -741,7 +773,7 @@ fun AppCatalogScreen(
                                         AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                                     } else {
                                         (AppStateMemory.originalValue(statePreferences, app.packageName, "disabled")
-                                            ?: error("לא נשמר מצב ההפעלה המקורי; לא שיניתי את האפליקציה.")).toInt()
+                                            ?: AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT.toString()).toInt()
                                     }
                                     context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
                                     check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {

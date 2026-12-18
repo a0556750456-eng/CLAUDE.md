@@ -159,6 +159,18 @@ object GitHubUpdateManager {
             val archive = context.packageManager.getPackageArchiveInfo(destination.absolutePath, 0)
                 ?: throw IllegalStateException("Android could not parse the downloaded APK")
             require(archive.packageName == context.packageName) { "Downloaded APK has the wrong package name" }
+            // A newer tag with a same/lower versionCode cannot update the
+            // installed app (Android rejects it, or it reinstalls and the
+            // update prompt loops). Fail here with a clear reason instead.
+            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archive.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archive.versionCode.toLong()
+            }
+            require(archiveVersionCode > BuildConfig.VERSION_CODE) {
+                "Downloaded APK versionCode $archiveVersionCode is not newer than installed ${BuildConfig.VERSION_CODE}"
+            }
             if (release.expectedSha256 != null) {
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha256.equals(release.expectedSha256, ignoreCase = true)) {
@@ -270,19 +282,26 @@ fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolea
 
     val installer = context.packageManager.packageInstaller
     val sessionId = installer.createSession(params)
-    installer.openSession(sessionId).use { session ->
-        apkFile.inputStream().use { input ->
-            session.openWrite("manul-update.apk", 0, apkFile.length()).use { output ->
-                input.copyTo(output)
-                session.fsync(output)
+    try {
+        installer.openSession(sessionId).use { session ->
+            apkFile.inputStream().use { input ->
+                session.openWrite("manul-update.apk", 0, apkFile.length()).use { output ->
+                    input.copyTo(output)
+                    session.fsync(output)
+                }
             }
+            val intent = Intent(context, UpdateInstallReceiver::class.java)
+                .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val statusIntent = PendingIntent.getBroadcast(context, sessionId, intent, flags)
+            session.commit(statusIntent.intentSender)
         }
-        val intent = Intent(context, UpdateInstallReceiver::class.java)
-            .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-        val statusIntent = PendingIntent.getBroadcast(context, sessionId, intent, flags)
-        session.commit(statusIntent.intentSender)
+    } catch (error: Exception) {
+        // Like the other installers: never leak an orphan session
+        // (it holds the staged APK) when writing/committing fails.
+        installer.abandonSession(sessionId)
+        throw error
     }
 }
 
@@ -322,11 +341,23 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 )
             }
         }
+        if (isAppInstall) {
+            context.sendBroadcast(
+                Intent(ACTION_APP_RESULT)
+                    .setPackage(context.packageName)
+                    .putExtra(PackageInstaller.EXTRA_STATUS, status)
+                    .putExtra(
+                        PackageInstaller.EXTRA_STATUS_MESSAGE,
+                        intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
+                    ),
+            )
+        }
     }
 
     companion object {
         const val ACTION_INSTALL_STATUS = "com.manul.lock.UPDATE_INSTALL_STATUS"
         const val EXTRA_INSTALL_KIND = "install_kind"
         const val KIND_APP = "app"
+        const val ACTION_APP_RESULT = "com.manul.lock.APP_INSTALL_RESULT"
     }
 }

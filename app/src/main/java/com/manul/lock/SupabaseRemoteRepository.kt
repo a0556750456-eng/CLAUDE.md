@@ -1,6 +1,8 @@
 package com.manul.lock
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -69,16 +71,34 @@ internal class SupabaseRemoteRepository(
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).apply()
     }
 
-    suspend fun refreshSession(): Boolean {
-        val refresh = preferences.getString(KEY_REFRESH_TOKEN, "").orEmpty()
-        if (refresh.isBlank()) return false
-        return runCatching {
-            val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
-                JSONObject().put("refresh_token", refresh), authenticated = false)
-            saveSession(result as JSONObject)
-            true
-        }.getOrDefault(false)
-    }
+    /**
+     * Refreshes the session, serialized across every repository instance
+     * (screen polls + background service share the same preferences).
+     * Supabase rotates the refresh token, so two concurrent refreshes with
+     * the same token would make one fail and could strand the device
+     * signed-out. When [staleAccessToken] no longer matches the stored
+     * token, another caller already refreshed and this is a no-op success.
+     */
+    suspend fun refreshSession(staleAccessToken: String? = null): Boolean =
+        refreshMutex.withLock {
+            if (staleAccessToken != null && accessToken.isNotBlank() &&
+                accessToken != staleAccessToken
+            ) {
+                return@withLock true
+            }
+            val refresh = preferences.getString(KEY_REFRESH_TOKEN, "").orEmpty()
+            if (refresh.isBlank()) return@withLock false
+            try {
+                val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
+                    JSONObject().put("refresh_token", refresh), authenticated = false)
+                saveSession(result as JSONObject)
+                true
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                false
+            }
+        }
 
     suspend fun registerDevice(deviceId: String, displayName: String, appVersion: String) {
         val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
@@ -323,9 +343,10 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun recentCommands(deviceId: String): JSONArray {
-        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        // Expiry sweep is cleanup only; never let it hide the history.
+        bestEffortRpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
         return getArray(
-            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
+            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at,expires_at&order=created_at.desc&limit=20",
         )
     }
 
@@ -338,7 +359,9 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun pendingCommands(deviceId: String): JSONArray {
-        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        // The expires_at filter below (and claim) enforce the 48-hour queue
+        // even if this cleanup sweep fails.
+        bestEffortRpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
         return getArray(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=in.(PENDING,PROCESSING)" +
                 "&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=created_at.asc",
@@ -372,12 +395,40 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun messages(deviceId: String): JSONArray {
-        rpc("prune_chat_messages", JSONObject().put("_device_id", deviceId))
+        // 48-hour deletion is enforced by the query filter below even if the
+        // prune RPC fails; a prune failure must not break chat or sync.
+        bestEffortRpc("prune_chat_messages", JSONObject().put("_device_id", deviceId))
         val cutoff = enc(java.time.Instant.now().minusSeconds(48 * 60 * 60L).toString())
-        return getArray(
+        // Newest first with a limit, then reversed back to chronological:
+        // ascending+limit returned the OLDEST 200, so once a chat passed 200
+        // messages in 48 hours the newest ones never appeared at all.
+        val recent = getArray(
             "/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&or=(created_at.gte.$cutoff,is_pinned.eq.true)" +
-                "&select=*&order=created_at.asc&limit=200",
+                "&select=*&order=created_at.desc&limit=200",
         )
+        // Pinned messages older than 48 hours survive deletion and must stay
+        // visible even when 200 newer messages fill the window above.
+        val pinned = try {
+            getArray(
+                "/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&is_pinned=eq.true" +
+                    "&select=*&order=created_at.desc&limit=50",
+            )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            JSONArray()
+        }
+        val byId = LinkedHashMap<String, JSONObject>()
+        for (index in 0 until recent.length()) {
+            val item = recent.optJSONObject(index) ?: continue
+            byId[item.optString("id").ifBlank { "recent-$index" }] = item
+        }
+        for (index in 0 until pinned.length()) {
+            val item = pinned.optJSONObject(index) ?: continue
+            byId.putIfAbsent(item.optString("id").ifBlank { "pinned-$index" }, item)
+        }
+        val chronological = byId.values.sortedBy { it.optString("created_at") }
+        return JSONArray().also { result -> chronological.forEach(result::put) }
     }
 
     suspend fun setMessagePinned(deviceId: String, messageId: String, pinned: Boolean) {
@@ -411,6 +462,17 @@ internal class SupabaseRemoteRepository(
 
     private suspend fun rpc(name: String, body: JSONObject) {
         request("POST", "/rest/v1/rpc/$name", body, prefer = "return=minimal")
+    }
+
+    /** Cleanup RPCs (prune/expire) whose failure must not block the read. */
+    private suspend fun bestEffortRpc(name: String, body: JSONObject) {
+        try {
+            rpc(name, body)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // The caller's own filters still enforce the 48-hour windows.
+        }
     }
 
     /**
@@ -462,7 +524,11 @@ internal class SupabaseRemoteRepository(
         retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(isConfigured) { "יש להדביק מפתח Supabase Publishable שמתחיל ב-sb_publishable_ לפני ההתחברות." }
-        if (authenticated && accessToken.isBlank()) {
+        // Capture the token this attempt uses, so a 401 can tell whether
+        // another caller already refreshed it (then just retry) instead of
+        // refreshing again with a rotated refresh token.
+        val tokenUsed = accessToken
+        if (authenticated && tokenUsed.isBlank()) {
             throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
         }
         val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
@@ -472,7 +538,7 @@ internal class SupabaseRemoteRepository(
             setRequestProperty("apikey", publishableKey)
             setRequestProperty("Accept", "application/json")
             if (authenticated) {
-                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Authorization", "Bearer $tokenUsed")
             }
             if (body != null) {
                 doOutput = true
@@ -489,7 +555,9 @@ internal class SupabaseRemoteRepository(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && authenticated && retryAfterRefresh && refreshSession()) {
+                if (code == 401 && authenticated && retryAfterRefresh &&
+                    refreshSession(staleAccessToken = tokenUsed)
+                ) {
                     connection.disconnect()
                     return@withContext request(
                         method = method,
@@ -537,6 +605,9 @@ internal class SupabaseRemoteRepository(
             "supabase_pending_manager_notification_request_id"
         private const val KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID =
             "supabase_pending_manager_notification_device_id"
+
+        /** Serializes token refresh across all repository instances. */
+        private val refreshMutex = Mutex()
 
         /** Tables already proven (this process) to have no expires_at column yet. */
         private val tablesWithoutExpiresAt: MutableSet<String> =

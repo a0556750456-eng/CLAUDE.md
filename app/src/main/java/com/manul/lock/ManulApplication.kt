@@ -95,8 +95,16 @@ interface LogDao {
     @Insert
     suspend fun insert(entry: LogEntity)
 
-    @Query("SELECT * FROM logs ORDER BY timestampMillis DESC, id DESC")
+    // Bounded: an unbounded observeAll re-emits (and the logs screen
+    // recomposes) the whole history on every new entry.
+    @Query("SELECT * FROM logs ORDER BY timestampMillis DESC, id DESC LIMIT 500")
     fun observeAll(): Flow<List<LogEntity>>
+
+    @Query(
+        "DELETE FROM logs WHERE id NOT IN " +
+            "(SELECT id FROM logs ORDER BY timestampMillis DESC, id DESC LIMIT 1000)",
+    )
+    suspend fun pruneToNewest()
 
     @Query("DELETE FROM logs")
     suspend fun clear()
@@ -202,6 +210,11 @@ class ManulApplication : Application() {
             }
         }
         loggingScope.launch {
+            // Logs are appended forever (every protection toggle, error
+            // and update check); keep only the newest entries so the DB
+            // and the logs screen stay bounded on long-lived installs.
+            runCatching { database.logDao().pruneToNewest() }
+                .onFailure { Log.w("ManulLogs", "Could not prune old log entries", it) }
             val traceFile = getFileStreamPath(CRASH_FILE)
             val modifiedAt = traceFile.lastModified()
             val crashPreferences = getSharedPreferences("manul_crash", MODE_PRIVATE)

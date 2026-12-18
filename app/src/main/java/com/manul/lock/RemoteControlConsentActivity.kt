@@ -107,7 +107,7 @@ class RemoteControlConsentActivity : ComponentActivity() {
                     finish()
                 }
             }
-            manulHomeTheme(darkMode = preferences.getBoolean("dark_mode", false), hebrew = hebrew) {
+            manulHomeTheme(darkMode = preferences.getBoolean("dark_mode", true), hebrew = hebrew) {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {

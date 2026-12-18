@@ -239,9 +239,11 @@ internal fun manulSwitchColors() = SwitchDefaults.colors(
     checkedTrackColor = MaterialTheme.colorScheme.primary,
     checkedBorderColor = Color(0xFF9B7BFF),
     checkedThumbColor = ManulPalette.onPrimary,
-    uncheckedTrackColor = ManulPalette.surfaceSecondary,
-    uncheckedBorderColor = ManulPalette.border,
-    uncheckedThumbColor = ManulPalette.secondaryText,
+    // Scheme colors (identical values in Dark) so an unchecked switch
+    // stays light in Light mode instead of a dark navy track.
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
     disabledCheckedTrackColor = ManulPalette.steel,
     disabledCheckedThumbColor = ManulPalette.secondaryText,
     disabledUncheckedTrackColor = ManulPalette.surface,

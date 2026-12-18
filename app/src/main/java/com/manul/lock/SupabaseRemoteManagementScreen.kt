@@ -290,7 +290,9 @@ internal fun SupabaseRemoteManagementScreen(
         }
         if (selectedDeviceId.isNotBlank()) {
             messages = repository.messages(selectedDeviceId)
-            repository.markMessagesRead(selectedDeviceId)
+            // Only mark read while the chat is actually open; the periodic
+            // refresh must not silently mark unseen messages as read.
+            if (adminPanel == "chat") repository.markMessagesRead(selectedDeviceId)
             val stateRows = repository.state(selectedDeviceId)
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             if (pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
@@ -308,7 +310,13 @@ internal fun SupabaseRemoteManagementScreen(
                 else "Your manager access for this device has expired. Changes cannot be sent."
             return
         }
-        if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
+        // Rotate the batch ID on every draft mutation, not only when the
+        // draft was empty: after a save that timed out (but may have reached
+        // the server), editing the draft and saving again must not reuse the
+        // old batch ID with different contents, or the server's idempotency
+        // would return/reject the old batch and the new change never sends.
+        // Retrying Save without editing keeps the same ID, as intended.
+        pendingBatchId = java.util.UUID.randomUUID().toString()
         val previewPath = when {
             key.startsWith("protection:") -> "settings.protections.${key.removePrefix("protection:")}"
             key.startsWith("guard:") -> "settings.guard_rules.${key.removePrefix("guard:")}"
@@ -366,7 +374,10 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageAppCommand(packageName: String, operation: String) {
-        stageChange("app:$packageName", "app_control",
+        // Visibility and suspension are separate intents: keying both by
+        // package alone made staging suspend silently drop a staged hide.
+        val group = if (operation in setOf("hide", "unhide")) "visibility" else "suspension"
+        stageChange("app:$packageName:$group", "app_control",
             JSONObject().put("package_name", packageName).put("operation", operation).put("issuedAt", System.currentTimeMillis()))
     }
 
@@ -559,7 +570,7 @@ internal fun SupabaseRemoteManagementScreen(
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     managedMessages = repository.messages(deviceId)
-                    repository.markMessagesRead(deviceId)
+                    if (managedPanel == "chat") repository.markMessagesRead(deviceId)
                 } else if (role == "admin") {
                     refreshAdmin()
                 }
@@ -830,7 +841,13 @@ internal fun SupabaseRemoteManagementScreen(
                     try {
                         repository.sendMessage(deviceId, "MANAGED", managedMessageDraft)
                         managedMessageDraft = ""
-                        managedMessages = repository.messages(deviceId)
+                        // A refresh failure after a successful send must not
+                        // look like a send failure (duplicate resend).
+                        try {
+                            managedMessages = repository.messages(deviceId)
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                        }
                     } catch (error: Exception) { reportError(error) }
                     finally { busy = false }
                 }
@@ -1636,6 +1653,14 @@ internal fun SupabaseRemoteManagementScreen(
                         Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
                         for (index in 0 until schedules.length()) {
                             val schedule = schedules.optJSONObject(index) ?: continue
+                            // Show the staged draft value, not only the last
+                            // device report, or the switch flips straight back
+                            // and the same value gets staged again.
+                            val stagedEnabled = pendingChanges
+                                .optJSONObject("schedule:${schedule.optLong("id")}")
+                                ?.optJSONObject("payload")
+                                ?.takeIf { it.has("enabled") }
+                                ?.optBoolean("enabled")
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1644,7 +1669,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(schedule.optString("name"), modifier = Modifier.weight(1f))
                                 Switch(
                                     colors = manulSwitchColors(),
-                                    checked = schedule.optBoolean("enabled"),
+                                    checked = stagedEnabled ?: schedule.optBoolean("enabled"),
                                     enabled = !busy && schedule.optLong("id", -1L) > 0L,
                                     onCheckedChange = { stageScheduleToggle(schedule.optLong("id"), it) },
                                 )
@@ -1675,6 +1700,27 @@ internal fun SupabaseRemoteManagementScreen(
                         for (index in 0 until selectedApps.length()) {
                             val item = selectedApps.optJSONObject(index) ?: continue
                             val packageName = item.optString("package_name")
+                            // Reflect a staged operation in the buttons, so a
+                            // staged hide/suspend can be undone in the draft
+                            // instead of staging the same operation again.
+                            val stagedVisibility = pendingChanges
+                                .optJSONObject("app:$packageName:visibility")
+                                ?.optJSONObject("payload")
+                                ?.optString("operation")
+                            val stagedSuspension = pendingChanges
+                                .optJSONObject("app:$packageName:suspension")
+                                ?.optJSONObject("payload")
+                                ?.optString("operation")
+                            val effectiveHidden = when (stagedVisibility) {
+                                "hide" -> true
+                                "unhide" -> false
+                                else -> item.optBoolean("is_hidden")
+                            }
+                            val effectiveDisabled = when (stagedSuspension) {
+                                "suspend" -> true
+                                "resume" -> false
+                                else -> item.optBoolean("is_disabled")
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1682,14 +1728,14 @@ internal fun SupabaseRemoteManagementScreen(
                                     TextButton(
                                         enabled = !busy && selectedState.optBoolean("device_owner"),
                                         onClick = {
-                                            stageAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
+                                            stageAppCommand(packageName, if (effectiveHidden) "unhide" else "hide")
                                         },
                                     ) {
-                                        Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide"))
+                                        Text(if (effectiveHidden) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide"))
                                     }
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
-                                        stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
-                                    }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
+                                        stageAppCommand(packageName, if (effectiveDisabled) "resume" else "suspend")
+                                    }) { Text(if (effectiveDisabled) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
                                 }
                             }
                         }
@@ -1747,7 +1793,15 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft); messageDraft = ""; messages = repository.messages(selectedDeviceId) }
+                        try {
+                            repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft)
+                            messageDraft = ""
+                            try {
+                                messages = repository.messages(selectedDeviceId)
+                            } catch (error: Exception) {
+                                if (error is kotlinx.coroutines.CancellationException) throw error
+                            }
+                        }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }

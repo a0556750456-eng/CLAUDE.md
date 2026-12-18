@@ -88,9 +88,9 @@ private data class ZonePlaceDraft(
 
 @Composable
 internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
-    MaterialTheme(colorScheme = manulColorScheme(darkMode = true), typography = ManulTypography, shapes = ManulShapes) {
-        StageTenContent(app, hebrew, onBack)
-    }
+    // Inherit the caller's theme (Dark/Light + RTL) instead of forcing
+    // Dark: this screen is only shown inside MainActivity's theme.
+    StageTenContent(app, hebrew, onBack)
 }
 
 @Composable
@@ -119,6 +119,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
     var status by rememberSaveable { mutableStateOf("") }
+    var activePresetId by remember {
+        mutableStateOf(preferences.getLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE })
+    }
     var protectedSystemPackage by remember { mutableStateOf<String?>("weekly") }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
@@ -534,8 +537,26 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
                         TextButton(onClick = {
                             scope.launch {
-                                app.database.weeklyScheduleDao().delete(stored.schedule.id)
-                                ScheduleBoundaryReceiver.requestRefresh(context)
+                                try {
+                                    val presetId = stored.schedule.presetId
+                                    app.database.weeklyScheduleDao().delete(stored.schedule.id)
+                                    // The linked personal preset belongs to this
+                                    // schedule; leaving it would resurrect the
+                                    // deleted mode in the personal list below.
+                                    if (presetId != null &&
+                                        schedules.none { it.schedule.id != stored.schedule.id && it.schedule.presetId == presetId } &&
+                                        zones.none { it.presetId == presetId }
+                                    ) {
+                                        app.database.automationPresetDao().delete(presetId)
+                                        if (activePresetId == presetId) {
+                                            activePresetId = null
+                                            preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                                        }
+                                    }
+                                    ScheduleBoundaryReceiver.requestRefresh(context)
+                                } catch (error: Exception) {
+                                    status = error.localizedMessage ?: "Could not delete schedule."
+                                }
                             }
                         }) { Text(if (hebrew) "מחיקה" else "Delete") }
                     }
@@ -563,16 +584,32 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     )
                 }
                 TextButton(onClick = {
-                    preferences.edit().putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id).apply()
+                    if (activePresetId == preset.id) {
+                        activePresetId = null
+                        preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                    } else {
+                        activePresetId = preset.id
+                        preferences.edit().putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id).apply()
+                    }
                     refreshAutomation()
-                }) { Text(if (hebrew) "החל" else "Apply") }
+                }) {
+                    Text(
+                        if (activePresetId == preset.id) { if (hebrew) "עצירה" else "Stop" }
+                        else { if (hebrew) "החל" else "Apply" },
+                    )
+                }
                 TextButton(onClick = {
                     scope.launch {
-                        app.database.automationPresetDao().delete(preset.id)
-                        if (preferences.getLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE) == preset.id) {
-                            preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                        try {
+                            app.database.automationPresetDao().delete(preset.id)
+                            if (activePresetId == preset.id) {
+                                activePresetId = null
+                                preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                            }
+                            refreshAutomation()
+                        } catch (error: Exception) {
+                            status = error.localizedMessage ?: "Could not delete personal mode."
                         }
-                        refreshAutomation()
                     }
                 }) { Text(if (hebrew) "מחיקה" else "Delete") }
             }

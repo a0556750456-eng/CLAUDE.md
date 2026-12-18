@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.content.Context
 import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -207,9 +208,14 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
             val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS)
                 .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+                // Result.retry() with the default 30s backoff would
+                // re-download all six lists again and again on a server
+                // outage; space retries out and skip a nearly-empty battery.
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .setRequiresBatteryNotLow(true)
                         .build(),
                 )
                 .build()

@@ -35,7 +35,10 @@ internal object RemotePushWakeup {
      * pass if it is already running idle.
      */
     fun wake(context: Context) {
-        requestSync()
+        // Do not queue a trigger before starting: a freshly created service
+        // already syncs in onCreate, and a running one syncs from
+        // onStartCommand — queueing here too made every push wake run the
+        // whole sync twice.
         runCatching {
             ContextCompat.startForegroundService(
                 context,
@@ -43,9 +46,11 @@ internal object RemotePushWakeup {
                     .setAction(SupabaseRemoteManagementService.ACTION_SYNC),
             )
         }.onFailure {
-            // Background-start restriction on some OEM builds: the queued
-            // trigger still applies on next service start / app open, and
-            // the 48-hour command queue keeps the change safe meanwhile.
+            // Background-start restriction on some OEM builds: if the service
+            // is already running idle this trigger still reaches it; if not,
+            // the next service start / app open syncs, and the 48-hour
+            // command queue keeps the change safe meanwhile.
+            requestSync()
             Log.w("ManulRemotePush", "Could not start remote service from push", it)
         }
     }

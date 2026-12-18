@@ -131,8 +131,13 @@ internal object RemoteSettingsMirror {
     )
 
     init {
+        // "protection_list_requires_password" is only a boolean flag saying a
+        // password is required; it holds no password material. Without this
+        // exact exception the "password" fragment check below throws on first
+        // access and breaks every mirror snapshot / sync.
         check(catalog.none { entry ->
-            secretKeyFragments.any { entry.preferenceKey.contains(it) }
+            entry.preferenceKey != "protection_list_requires_password" &&
+                secretKeyFragments.any { entry.preferenceKey.contains(it) }
         }) { "Remote mirror catalog must not contain secret preferences." }
         check(byId.size == catalog.size) { "Remote mirror catalog IDs must be unique." }
     }

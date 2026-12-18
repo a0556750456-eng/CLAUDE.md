@@ -88,8 +88,12 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                 return
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarms.canScheduleExactAlarms()) {
-                alarms.cancel(pending)
-                throw IllegalStateException("Exact alarm access is required for schedules.")
+                // No exact-alarm permission: keep boundaries working
+                // approximately instead of dropping them until the next
+                // manual refresh (e.g. after a restart).
+                Log.w(TAG, "Exact alarms unavailable; using inexact schedule boundary")
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
+                return
             }
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
         }

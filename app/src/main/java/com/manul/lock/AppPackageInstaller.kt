@@ -72,7 +72,12 @@ private fun installArchive(context: Context, archiveUri: Uri) {
                     var apkCount = 0
                     while (entry != null) {
                         if (!entry.isDirectory && entry.name.lowercase().endsWith(".apk")) {
-                            val fileName = entry.name.substringAfterLast('/').ifBlank { "split-$apkCount.apk" }
+                            // Index-prefix: archives can contain the same
+                            // basename in different folders (e.g. two
+                            // base.apk splits); openWrite with a duplicate
+                            // name would overwrite the earlier split.
+                            val fileName = "$apkCount-" +
+                                entry.name.substringAfterLast('/').ifBlank { "split.apk" }
                             session.openWrite(fileName, 0, -1).use { output ->
                                 zip.copyTo(output)
                                 session.fsync(output)

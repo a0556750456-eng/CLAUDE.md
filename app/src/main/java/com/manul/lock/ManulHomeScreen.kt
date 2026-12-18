@@ -552,8 +552,11 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val uri = remember(wallpaperRevision) { preferences.getString("stage9_custom_wallpaper_uri", null) }
-    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
-        value = if (uri == null) null else withContext(Dispatchers.IO) {
+    val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, uri, amoledBlack) {
+        // AMOLED replaces the wallpaper, so do not decode (and hold in
+        // memory) a full-size custom bitmap that will never be shown.
+        value = if (uri == null || amoledBlack) null else withContext(Dispatchers.IO) {
             try {
                 val parsed = Uri.parse(uri)
                 val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -568,14 +571,19 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
             } catch (error: SecurityException) {
                 android.util.Log.w("ManulHome", "Wallpaper access denied", error)
                 null
+            } catch (error: OutOfMemoryError) {
+                // A huge/corrupt custom wallpaper must not crash Home.
+                android.util.Log.w("ManulHome", "Wallpaper too large to decode", error)
+                null
             }
         }
     }
     val wallpaper = remember(wallpaperRevision) { preferences.getInt("stage9_wallpaper", 0) }
-    val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
     val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
-        if (amoledBlack) Box(Modifier.fillMaxSize().background(ManulPalette.navyDeep))
+        // The setting promises pure black AMOLED; navyDeep (#03051A)
+        // still lights pixels and is not AMOLED black.
+        if (amoledBlack) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black))
         else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
         if (!amoledBlack) {
             bitmap?.let {
