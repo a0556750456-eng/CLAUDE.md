@@ -127,7 +127,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -223,7 +223,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -319,6 +319,43 @@ class ManulApplication : Application() {
                 )
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Optional geofence active hours; existing zones stay
+                // always-on (activeHoursEnabled defaults to 0).
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeHoursEnabled` INTEGER NOT NULL DEFAULT 0",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeStartMinute` INTEGER NOT NULL DEFAULT 1320",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeEndMinute` INTEGER NOT NULL DEFAULT 420",
+                )
+            }
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Location zones become schedule-like: several places
+                // share a groupId and several active-hour ranges are
+                // stored encoded. Existing zones become one-place
+                // groups keeping their current single window.
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `groupId` TEXT NOT NULL DEFAULT ''",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeRanges` TEXT NOT NULL DEFAULT ''",
+                )
+                database.execSQL(
+                    "UPDATE `geofence_zones` SET `groupId` = `id` WHERE `groupId` = ''",
+                )
+                database.execSQL(
+                    "UPDATE `geofence_zones` SET `activeRanges` = `activeStartMinute` || '-' || `activeEndMinute` WHERE `activeRanges` = ''",
                 )
             }
         }

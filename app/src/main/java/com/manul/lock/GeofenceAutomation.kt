@@ -25,7 +25,7 @@ internal object GeofenceAutomation {
     fun replaceZones(context: Context, zones: List<GeofenceZoneEntity>, force: Boolean = false) {
         val preferences = (context.applicationContext as ManulApplication).securePreferences
         val signature = zones.sortedBy { it.id }.joinToString("|") {
-            "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}:${it.packageNames}:${it.homeMode}:${it.presetId}"
+            "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}:${it.packageNames}:${it.homeMode}:${it.presetId}:${it.effectiveGroupId}:${it.activeHoursEnabled}:${it.activeRanges}:${it.activeStartMinute}:${it.activeEndMinute}"
         }
         if (zones.isEmpty()) {
             LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context))

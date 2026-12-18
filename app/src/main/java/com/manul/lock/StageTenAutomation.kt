@@ -58,7 +58,11 @@ internal object StageTenAutomation {
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val activeZoneIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
-        val activeZones = zones.filter { it.id in activeZoneIds }
+        // A zone inside its geofence only applies during its optional
+        // active-hours window; with the toggle off it applies always.
+        val activeZones = zones.filter {
+            it.id in activeZoneIds && it.isWithinActiveHours(now.atZone(zone).toLocalTime())
+        }
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
         preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)
@@ -153,7 +157,8 @@ internal object StageTenAutomation {
                 }
             }
         }
-        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline).minOrNull()
+        val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
+        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary).minOrNull()
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {
