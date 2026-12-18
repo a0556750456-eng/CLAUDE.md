@@ -185,10 +185,15 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     }
 
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
         TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
         ScheduleSection(if (hebrew) "לוחות זמנים שבועיים" else "Weekly schedules", schedules.size, expandedSection == "weekly", { expandedSection = if (expandedSection == "weekly") null else "weekly" }) {
@@ -703,6 +708,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             refreshAutomation()
             usagePermission = hasUsageAccess(context)
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
+    
+        }
     }
     picker?.let { target ->
         val selected = when (target) {
