@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
 import android.os.Build
@@ -110,7 +111,7 @@ class SupabaseRemoteManagementService : Service() {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val repository = SupabaseRemoteRepository(preferences)
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = manulAdminComponent(this)
         var lastError = ""
         run {
@@ -207,7 +208,7 @@ class SupabaseRemoteManagementService : Service() {
                     }
                 }
 
-                val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
+                val batteryManager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val guardRules = JSONObject()
                 stageFiveGuardRules.forEach { rule ->
@@ -222,7 +223,7 @@ class SupabaseRemoteManagementService : Service() {
                         runCatching { protectionIsActive(this, dpm, protection) }.getOrDefault(false),
                     )
                 }
-                val userManager = getSystemService(USER_SERVICE) as android.os.UserManager
+                val userManager = getSystemService(Context.USER_SERVICE) as android.os.UserManager
                 protections.put("wifi_lock", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_WIFI))
                 protections.put("safe_boot", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_SAFE_BOOT))
                 protections.put("usb_file_transfer", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_USB_FILE_TRANSFER))

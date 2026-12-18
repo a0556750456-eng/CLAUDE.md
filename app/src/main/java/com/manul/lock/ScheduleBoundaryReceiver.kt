@@ -95,7 +95,15 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                 alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
                 return
             }
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
+            } catch (error: SecurityException) {
+                // Exact-alarm permission can be revoked between the check
+                // above and this call; keep the boundary approximately
+                // instead of losing it or crashing the refresh.
+                Log.w(TAG, "Exact alarm rejected; using inexact schedule boundary", error)
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending)
+            }
         }
     }
 }

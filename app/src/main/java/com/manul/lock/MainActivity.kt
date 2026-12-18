@@ -460,7 +460,7 @@ class MainActivity : ComponentActivity() {
         visibleActivities.add(this)
         val app = application as ManulApplication
         val preferences = app.securePreferences
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val settingsAccess = consumeSettingsAccess(
             intent?.getStringExtra(EXTRA_SETTINGS_ACCESS_TOKEN),
         )

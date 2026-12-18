@@ -158,7 +158,7 @@ class ManulApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val processName = (getSystemService(ACTIVITY_SERVICE) as ActivityManager)
+        val processName = (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
             .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
         if (processName == "$packageName:crash") return
 
@@ -187,7 +187,7 @@ class ManulApplication : Application() {
             Process.killProcess(Process.myPid())
             kotlin.system.exitProcess(10)
         }
-        if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
+        if (!(getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
 
         loggingScope.launch {
             try {
