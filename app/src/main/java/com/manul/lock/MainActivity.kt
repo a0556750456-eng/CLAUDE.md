@@ -482,18 +482,6 @@ private fun ManulApp(
     var checkboxMode by remember { mutableStateOf(preferences.getBoolean("checkbox_mode", false)) }
     var controlsOnRight by remember { mutableStateOf(preferences.getBoolean("controls_on_right", true)) }
     var hebrew by remember { mutableStateOf(preferences.getBoolean("hebrew", true)) }
-    DisposableEffect(preferences) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            when (key) {
-                "dark_mode" -> darkMode = preferences.getBoolean("dark_mode", true)
-                "checkbox_mode" -> checkboxMode = preferences.getBoolean("checkbox_mode", false)
-                "controls_on_right" -> controlsOnRight = preferences.getBoolean("controls_on_right", true)
-                "hebrew" -> hebrew = preferences.getBoolean("hebrew", true)
-            }
-        }
-        preferences.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
     val strings = if (hebrew) HebrewStrings else EnglishStrings
     var updateChannel by remember {
         mutableStateOf(
@@ -512,7 +500,7 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(
             when {
-                openStageNine && !passwordManager.settingsLocked && !passwordManager.hasKioskPin -> "stage_nine"
+                openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
                 devicePolicyManager.isDeviceOwnerApp(context.packageName) -> "home"
@@ -528,9 +516,6 @@ private fun ManulApp(
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var pendingKioskAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showKioskPinDialog by remember { mutableStateOf(false) }
-    var kioskSessionUnlocked by remember { mutableStateOf(false) }
     var isAdminSessionUnlocked by remember { mutableStateOf(false) }
     var protectionListUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
@@ -540,16 +525,10 @@ private fun ManulApp(
     fun openSettings(action: () -> Unit) {
         if (passwordManager.settingsLocked) requireMaster(action) else action()
     }
-    fun requireKioskPin(action: () -> Unit) {
-        if (!passwordManager.hasKioskPin || kioskSessionUnlocked || isAdminSessionUnlocked) {
-            action()
-        } else {
-            pendingKioskAction = action
-            showKioskPinDialog = true
-        }
-    }
-    fun openKioskManagement(action: () -> Unit) {
-        if (passwordManager.hasKioskPin) requireKioskPin(action) else openSettings(action)
+    // Managing another device always requires the admin (master) password,
+    // when one is set, regardless of the settings-lock toggle.
+    fun openRemoteManagement(action: () -> Unit) {
+        if (passwordManager.hasMasterPassword) requireMaster(action) else action()
     }
     fun openAppCenter() {
         when (passwordManager.appCenterAccess) {
@@ -560,23 +539,13 @@ private fun ManulApp(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) {
-                if (openStageNine && screen == "home" && passwordManager.hasKioskPin && !kioskSessionUnlocked && !showKioskPinDialog) {
-                    requireKioskPin { screen = "stage_nine" }
-                } else if (openStageNine && screen == "home" && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
-                    requireMaster { if (openStageNine) screen = "stage_nine" }
-                }
+            if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+                requireMaster { if (openStageNine) screen = "stage_nine" }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
-                kioskSessionUnlocked = false
                 protectionListUnlocked = false
                 pendingPasswordAction = null
-                pendingKioskAction = null
-                showKioskPinDialog = false
-                if ((screen == "stage_nine" && passwordManager.hasKioskPin) ||
-                    passwordManager.settingsLocked ||
-                    passwordManager.appCenterAccess != AppCenterAccess.OPEN
-                ) {
+                if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
                     screen = "home"
                     showInfo = false
                 }
@@ -1324,6 +1293,9 @@ private fun ManulApp(
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> screen = "home"
+            screen == "dns_filtering" -> screen = categoryReturnScreen
+            screen == "frp" || screen == "watermark" -> screen = "category"
+            screen == "app_management" -> screen = "home"
             else -> screen = "home"
         }
     }
@@ -1496,7 +1468,9 @@ private fun ManulApp(
                     protectionError = protectionError,
                     categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
                     onCategory = { category ->
-                        val openCategory = {
+                        if (category.id == "updates") {
+                            openAppCenter()
+                        } else openSettings {
                             categoryReturnScreen = "preferences"
                             selectedCategory = category
                             screen = when (category.id) {
@@ -1505,11 +1479,6 @@ private fun ManulApp(
                                 "apps" -> "app_management"
                                 else -> "category"
                             }
-                        }
-                        when (category.id) {
-                            "updates" -> openAppCenter()
-                            "kiosk" -> openKioskManagement(openCategory)
-                            else -> openSettings(openCategory)
                         }
                     },
                     onSetup = { openSettings { screen = "initial_setup" } },
@@ -1734,8 +1703,10 @@ private fun ManulApp(
                                 icon = "↔",
                                 vectorIcon = Icons.Default.Wifi,
                                 onClick = {
-                                    categoryReturnScreen = "category"
-                                    screen = "remote_management"
+                                    openRemoteManagement {
+                                        categoryReturnScreen = "category"
+                                        screen = "remote_management"
+                                    }
                                 },
                             )
                         }
@@ -1754,7 +1725,6 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = {
-                        kioskSessionUnlocked = false
                         if (openStageNine) (context as? Activity)?.finish() else screen = "home"
                     },
                     onOpenSettings = { openSettings { screen = "preferences" } },
@@ -1919,31 +1889,16 @@ private fun ManulApp(
                     onPreferences = { openSettings { screen = "preferences" } },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
-                    onInfo = { openSettings { showInfo = true } },
-                )
-            }
-
-            if (showKioskPinDialog) {
-                PasswordModal(
-                    title = if (hebrew) "קוד קיוסק" else "Kiosk PIN",
-                    hebrew = hebrew,
-                    initialNumeric = true,
-                    onDismiss = {
-                        showKioskPinDialog = false
-                        pendingKioskAction = null
-                    },
-                    onSubmit = { secret, _ ->
-                        if (passwordManager.verifyKioskPin(secret)) {
-                            val action = pendingKioskAction
-                            pendingKioskAction = null
-                            showKioskPinDialog = false
-                            kioskSessionUnlocked = true
-                            action?.invoke()
-                            null
-                        } else if (hebrew) {
-                            "קוד קיוסק שגוי."
-                        } else {
-                            "Incorrect kiosk PIN."
+                    onInfo = { showInfo = true },
+                    categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
+                    onCategory = { category ->
+                        openSettings {
+                            categoryReturnScreen = "home"
+                            selectedCategory = category
+                            screen = when (category.id) {
+                                "apps" -> "app_management"
+                                else -> "category"
+                            }
                         }
                     },
                 )
@@ -1997,9 +1952,11 @@ private fun ManulApp(
                             preferences.edit().putBoolean("dark_mode", it).apply()
                         },
                         onRemoteManagement = {
-                            showInfo = false
-                            categoryReturnScreen = "home"
-                            screen = "remote_management"
+                            openRemoteManagement {
+                                showInfo = false
+                                categoryReturnScreen = "home"
+                                screen = "remote_management"
+                            }
                         },
                         onUpdateChannel = {
                             updateChannel = it
@@ -2097,28 +2054,12 @@ internal fun protectionIsActive(
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean("mobile_data", false)
-        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager) ||
-            SettingPolicyEnforcementManager.isRestrictionEnabled(context, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
-        "airplane", "lockscreen_notifications", "system_errors", "vpn", "private_dns",
-        "password_change", "remove_work_profile", "assist" -> {
-            val preferences = (context.applicationContext as ManulApplication).securePreferences
-            val restriction = when (protection.id) {
-                "airplane" -> "no_airplane_mode"
-                "lockscreen_notifications" -> "no_lock_screen_notifications"
-                "system_errors" -> "no_system_error_dialogs"
-                "vpn" -> "no_config_vpn"
-                "private_dns" -> "no_config_private_dns"
-                "password_change" -> "no_password_change"
-                "remove_work_profile" -> "no_remove_managed_profile"
-                "assist" -> "no_assist"
-                else -> null
-            }
-            preferences.getBoolean(protection.id, false) ||
-                (restriction?.let { SettingPolicyEnforcementManager.isRestrictionEnabled(context, it) } == true)
-        }
+        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager)
         "auto_rotate",
         "disable_archive", "force_stop_clear", "open_app", "backup_service",
-        "watermark", "auto_time", "auto_timezone", "keyguard",
+        "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
+        "lockscreen_notifications", "system_errors", "vpn", "private_dns",
+        "password_change", "remove_work_profile", "assist",
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(null)
@@ -2171,7 +2112,7 @@ internal fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            SettingPolicyEnforcementManager.isRestrictionEnabled(context, restriction)
+            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
         } ?: false
     }
 }
@@ -2230,6 +2171,8 @@ private fun HomeScreen(
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
     onInfo: () -> Unit,
+    categories: List<Category>,
+    onCategory: (Category) -> Unit,
 ) {
     val accent = ManulBlue
     var protectionListExpanded by remember { mutableStateOf(false) }
@@ -2257,12 +2200,8 @@ private fun HomeScreen(
                     Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(
-                    onClick = onPreferences,
-                    modifier = Modifier.controllerActivation(onPreferences).focusRing().focusable(),
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = strings.preferences)
-                }
+                // Single Settings entry is the Settings card below; the top-left
+                // menu (info) opens without a password.
                 IconButton(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
@@ -2376,9 +2315,24 @@ private fun HomeScreen(
                 }
             }
 
+            if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
+                // Protection/management categories live here, under the home
+                // protections list -- not at the top of Settings. Launcher &
+                // kiosk stays inside Settings; updates has its own center.
+                categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
+                    ManulCard(
+                        title = category.title,
+                        subtitle = category.subtitle,
+                        icon = category.icon,
+                        vectorIcon = categoryIcon(category.id),
+                        onClick = { onCategory(category) },
+                    )
+                }
+            }
+
             ManulCard(
                 title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "כל ההגדרות, ההגנות והניהול במקום אחד." else "All settings, protections, and management in one place.",
+                subtitle = if (hebrew) "סיסמאות, לאונצ׳ר, מראה ושאר ההגדרות." else "Passwords, launcher, appearance, and other settings.",
                 icon = "⚙",
                 vectorIcon = Icons.Default.Settings,
                 onClick = onPreferences,
@@ -2863,24 +2817,13 @@ private fun PreferencesScreen(
     }
     PageShell(strings.preferences, strings.back, onBack) {
         Text(
-            if (hebrew) "כל ההגדרות וההגנות" else "All settings and protections",
+            if (hebrew) "הגדרות" else "Settings",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
-        SettingsSectionHeader(
-            title = if (hebrew) "הגנות וניהול" else "Protections and management",
-            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול של המכשיר." else "All device protection and management categories.",
-        )
-        // The Updates Center is already a dedicated Home destination; keep it out of Settings.
-        categories.filterNot { it.id == "updates" }.forEach { category ->
-            ManulCard(
-                title = category.title,
-                subtitle = category.subtitle,
-                icon = category.icon,
-                vectorIcon = categoryIcon(category.id),
-                onClick = { onCategory(category) },
-            )
-        }
+        // Protection/management category cards were removed from the top of
+        // Settings (they are not settings); they now live under the home
+        // protections list. Launcher & kiosk remains below, inside Settings.
         SettingsSectionHeader(
             title = if (hebrew) "הקמה, מועדפים וחירום" else "Setup, favorites and emergency",
             subtitle = if (hebrew) "אשף התקנה, קיצורי דרך ואפשרויות חירום." else "Setup wizard, shortcuts, and emergency options.",
@@ -3031,6 +2974,15 @@ private fun PreferencesScreen(
             title = if (hebrew) "לאונצ׳ר וקונסולה" else "Launcher and console",
             subtitle = if (hebrew) "מראה מסך הבית ובחירת אפליקציות לתפריטים." else "Home appearance and app choices for launcher menus.",
         )
+        categories.firstOrNull { it.id == "kiosk" }?.let { category ->
+            ManulCard(
+                title = category.title,
+                subtitle = category.subtitle,
+                icon = category.icon,
+                vectorIcon = categoryIcon(category.id),
+                onClick = { onCategory(category) },
+            )
+        }
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -3944,12 +3896,13 @@ private fun PageShell(
     scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        (if (scrollable) modifier.fillMaxSize().verticalScroll(rememberScrollState()) else modifier.fillMaxSize())
-            .padding(18.dp).focusGroup(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    // Header stays pinned so the back arrow is always reachable, even
+    // after scrolling deep into a long screen.
+    Column(modifier.fillMaxSize().focusGroup()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 6.dp, end = 18.dp, top = 10.dp),
+        ) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier.controllerActivation(onBack).focusRing().focusable(),
@@ -3964,7 +3917,13 @@ private fun PageShell(
                 maxLines = 2,
             )
         }
-        content()
+        Column(
+            (if (scrollable) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            content()
+        }
     }
 }
 
