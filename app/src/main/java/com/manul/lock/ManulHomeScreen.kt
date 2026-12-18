@@ -545,7 +545,11 @@ private fun ConsoleHome(
         } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    val pinnedApps = allApps
+    val pinnedPackages = remember(preferences) {
+        preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty()
+    }
+    val pinnedApps = if (pinnedPackages.isEmpty()) allApps
+        else allApps.filter { it.packageName in pinnedPackages }
     LaunchedEffect(pinnedApps, selectedPackage) {
         if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
             val fallbackPackage = pinnedApps.firstOrNull()?.packageName

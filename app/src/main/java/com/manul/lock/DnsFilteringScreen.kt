@@ -213,6 +213,10 @@ internal fun DnsFilteringScreen(
                         check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
                         }
+                        if (!preferences.contains("always_on_vpn_restore_package")) {
+                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
+                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
+                        }
                         devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true).apply()
                         alwaysOn = true
@@ -291,6 +295,10 @@ internal fun DnsFilteringScreen(
         } else {
             preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false).apply()
             masterEnabled = false
+            if (strictNetFree || alwaysOn || blockHotspot) {
+                status = if (hebrew) "הסינון עדיין פעיל בגלל Strict / Always-on / חסימת נקודה חמה." else
+                    "Filtering is still active because of Strict / Always-on / hotspot guard."
+            }
             if (!strictNetFree && !alwaysOn && !blockHotspot) {
                 context.startService(Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP))
             }
@@ -430,6 +438,7 @@ internal fun DnsFilteringScreen(
                             DnsSwitchRow(
                                 if (hebrew) category.titleHe else category.titleEn,
                                 categoryEnabled,
+                                enabled = masterEnabled || strictNetFree,
                             ) { enabled ->
                                 categoryStates = categoryStates + (category.preferenceKey to enabled)
                                 preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
@@ -458,7 +467,7 @@ internal fun DnsFilteringScreen(
                         }
                     }
                 }
-                DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch) {
+                DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch, enabled = masterEnabled || strictNetFree) {
                     safeSearch = it
                     preferences.edit().putBoolean("dns_filter_safe_search", it).apply()
                 }
@@ -474,9 +483,7 @@ internal fun DnsFilteringScreen(
                         error.localizedMessage ?: if (hebrew) "עדכון מדיניות Chrome נכשל." else "Could not update Chrome policy."
                     }
                     status = result
-                    if (enabled && result.startsWith("חסימת גלישה בסתר ב-Chrome הופעלה")) incognitoBlocked = true
-                    if (!enabled && result.startsWith("חסימת הגלישה בסתר שהוגדרה על ידי מנעול הוסרה")) incognitoBlocked = false
-                    if (!enabled && result.startsWith("אין מדיניות גלישה בסתר")) incognitoBlocked = false
+                    incognitoBlocked = ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
                 }
                 Text(
                     if (hebrew) "ההגדרה נאכפת ב-Chrome בלבד ודורשת Device Owner. בדפדפנים אחרים לא מובטחת חסימה." else
@@ -591,10 +598,18 @@ internal fun DnsFilteringScreen(
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, enabled).apply()
                         strictNetFree = enabled
                         if (enabled) {
+                            if (!masterEnabled) {
+                                preferences.edit().putBoolean("dns_strict_owns_master", true).apply()
+                            }
                             preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, true).apply()
                             masterEnabled = true
                             startVpn()
                         } else {
+                            if (preferences.getBoolean("dns_strict_owns_master", false)) {
+                                preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+                                    .remove("dns_strict_owns_master").apply()
+                                masterEnabled = false
+                            }
                             restartVpnIfActive()
                         }
                     }
@@ -661,11 +676,17 @@ internal fun DnsFilteringScreen(
                         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             error(if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required.")
                         }
+                        if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
+                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
+                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
+                        }
+                        val restorePackage = preferences.getString("always_on_vpn_restore_package", "")?.takeIf { it.isNotBlank() }
                         devicePolicyManager.setAlwaysOnVpnPackage(
                             adminComponent,
-                            if (enabled) context.packageName else null,
+                            if (enabled) context.packageName else restorePackage,
                             false,
                         )
+                        if (!enabled) preferences.edit().remove("always_on_vpn_restore_package").apply()
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, enabled).apply()
                         alwaysOn = enabled
                         status = ""
@@ -736,14 +757,14 @@ internal fun DnsFilteringScreen(
 }
 
 @Composable
-private fun DnsSwitchRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun DnsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(title, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = manulSwitchColors())
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, colors = manulSwitchColors())
     }
 }
 
