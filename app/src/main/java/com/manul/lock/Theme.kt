@@ -9,6 +9,8 @@ import androidx.compose.material3.ButtonElevation
 import androidx.compose.material3.OutlinedButton as MaterialOutlinedButton
 import androidx.compose.material3.TextButton as MaterialTextButton
 import androidx.compose.material3.FilledTonalButton as MaterialFilledTonalButton
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.BorderStroke
@@ -24,7 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
 
 internal object ManulPalette {
@@ -43,6 +48,35 @@ internal object ManulPalette {
     val warning = Color(0xFFD97706)
     val danger = Color(0xFFDC2626)
 }
+
+internal object ManulSpacing {
+    val screen = 20.dp
+    val section = 16.dp
+    val cardPadding = 18.dp
+    val item = 12.dp
+    val small = 8.dp
+}
+
+internal val ManulShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+internal val ManulTypography = Typography(
+    headlineSmall = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold),
+    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+)
 
 private val ManulSecondaryContainer = ManulPalette.surfaceSecondary
 private val ManulSecondaryText = ManulPalette.text
@@ -208,6 +242,8 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
             onBackground = ManulPalette.text,
             onSurface = ManulPalette.text,
             onSurfaceVariant = ManulPalette.secondaryText,
+            tertiary = ManulPalette.warning,
+            error = ManulPalette.danger,
             outline = ManulPalette.border,
             outlineVariant = ManulPalette.border,
         )
@@ -220,14 +256,24 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
             onBackground = Color(0xFF0F172A),
             onSurface = Color(0xFF0F172A),
             onSurfaceVariant = Color(0xFF475569),
+            surfaceVariant = Color(0xFFE8EEF6),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = Color(0xFFF1F5F9),
+            surfaceContainer = Color(0xFFF1F5F9),
+            surfaceContainerHigh = Color(0xFFE8EEF6),
+            surfaceContainerHighest = Color(0xFFE2E8F0),
+            secondaryContainer = Color(0xFFE8EEF6),
+            onSecondaryContainer = Color(0xFF0F172A),
+            error = ManulPalette.danger,
             outline = Color(0xFFCBD5E1),
             outlineVariant = Color(0xFFE2E8F0),
         )
     }
-    MaterialTheme(colorScheme = colors) {
+    MaterialTheme(colorScheme = colors, typography = ManulTypography, shapes = ManulShapes) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
             content = content,
         )
     }
 }
+
