@@ -216,7 +216,7 @@ object NetFreeCertificateManager {
             attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
             onProgress(removed + 1, maxOf(total, removed + 1))
             val accepted: Boolean = try {
-                withContext(Dispatchers.IO) {
+                withContext<Boolean>(Dispatchers.IO) {
                     devicePolicyManager.uninstallCaCert(adminComponent, target.encoded)
                 }
             } catch (error: CancellationException) {
@@ -229,7 +229,7 @@ object NetFreeCertificateManager {
             val stillThere: Boolean = if (!accepted) {
                 false
             } else {
-                withContext(Dispatchers.IO) {
+                withContext<Boolean>(Dispatchers.IO) {
                     installedCertificates().any {
                         it.userInstalled && it.sha256 == target.sha256
                     }
@@ -281,7 +281,7 @@ object NetFreeCertificateManager {
         val totalSteps = oldCount + 1
         onProgress(1, totalSteps)
         val accepted: Boolean = try {
-            withContext(Dispatchers.IO) {
+            withContext<Boolean>(Dispatchers.IO) {
                 devicePolicyManager.installCaCert(adminComponent, certificate.bytes)
             }
         } catch (error: CancellationException) {
@@ -295,7 +295,7 @@ object NetFreeCertificateManager {
             // deciding the installation did not take.
             repeat(MAX_REMOVAL_ATTEMPTS) {
                 if (!verified) {
-                    verified = withContext(Dispatchers.IO) {
+                    verified = withContext<Boolean>(Dispatchers.IO) {
                         installedCertificates().any {
                             it.userInstalled && it.sha256 == certificate.sha256
                         }

@@ -81,7 +81,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile private var instance: RemoteControlAccessibilityService? = null
 
-        fun inject(event: RemoteInputEvent) {
+        internal fun inject(event: RemoteInputEvent) {
             if (!RemoteControlManager.isInputAllowed()) return
             instance?.perform(event)
         }

@@ -380,21 +380,6 @@ internal sealed interface RemoteInputEvent {
     data class Swipe(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val durationMs: Long) : RemoteInputEvent
     data class GlobalAction(val action: String) : RemoteInputEvent
 
-    private fun setSdpObserver(onSuccess: () -> Unit): SdpObserver =
-        object : SdpObserver {
-            override fun onCreateSuccess(description: SessionDescription) = Unit
-            override fun onSetSuccess() = onSuccess()
-            override fun onCreateFailure(error: String) {
-                Log.w("ManulRemoteControl", "SDP create failed: $error")
-                fail("sdp_failed")
-            }
-
-            override fun onSetFailure(error: String) {
-                Log.w("ManulRemoteControl", "SDP set failed: $error")
-                fail("sdp_failed")
-            }
-        }
-
     companion object {
         fun parse(json: JSONObject): RemoteInputEvent? {
             fun coord(name: String): Float? =
@@ -765,6 +750,21 @@ internal class RemoteControlPeer(
             onRemoteVideoTrack(track)
         }
     }
+
+    private fun setSdpObserver(onSuccess: () -> Unit): SdpObserver =
+        object : SdpObserver {
+            override fun onCreateSuccess(description: SessionDescription) = Unit
+            override fun onSetSuccess() = onSuccess()
+            override fun onCreateFailure(error: String) {
+                Log.w("ManulRemoteControl", "SDP create failed: $error")
+                fail("sdp_failed")
+            }
+
+            override fun onSetFailure(error: String) {
+                Log.w("ManulRemoteControl", "SDP set failed: $error")
+                fail("sdp_failed")
+            }
+        }
 
     private fun createSdpObserver(onSuccess: (SessionDescription) -> Unit): SdpObserver =
         object : SdpObserver {
