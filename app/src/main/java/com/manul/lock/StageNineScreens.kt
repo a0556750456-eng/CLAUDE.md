@@ -80,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -378,6 +379,9 @@ internal fun StageNineScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .pointerInput(preferences, page) {
+                // Only install the tap detector when the triple-tap shade is on;
+                // an always-on detector on the root Box can swallow tile clicks.
+                if (!preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
@@ -494,7 +498,7 @@ internal fun StageNineScreen(
                         )
                     }
                     val visibleApps = apps.filter {
-                            (page != "console" || it.packageName in pinnedApps) &&
+                            (page != "console" || pinnedApps.isEmpty() || it.packageName in pinnedApps) &&
                                 (tileQuery.isBlank() || it.label.contains(tileQuery, ignoreCase = true)) &&
                                 when (filter) {
                                     1 -> it.category == android.content.pm.ApplicationInfo.CATEGORY_GAME
@@ -1132,6 +1136,11 @@ internal fun ConsoleHud(
             android.widget.Toast.makeText(context, strings.signalPermissionDenied, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    LaunchedEffect(Unit) {
+        if (!hasPhoneStatePermission) {
+            phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
+        }
+    }
     DisposableEffect(context, hasPhoneStatePermission) {
         if (hasPhoneStatePermission) {
             val telephonyManager =
@@ -1361,110 +1370,91 @@ private fun ConsoleLauncherLayout(
     onPin: (LauncherApp) -> Unit,
     strings: StageNineStrings,
 ) {
-    val featured = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
-    Row(
-        modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    // PS5-style home: clean navy backdrop, one horizontal row of large rounded
+    // tiles, the focused app's name big above the row. Nothing else.
+    var focusedPackage by remember(selectedPackage) { mutableStateOf(selectedPackage) }
+    val featured = apps.firstOrNull { it.packageName == focusedPackage }
+        ?: apps.firstOrNull { it.packageName == selectedPackage }
+        ?: apps.firstOrNull()
+    Box(
+        modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)).background(
+            Brush.verticalGradient(
+                listOf(Color(0xFF0A1B3D), Color(0xFF07152F), Color(0xFF040B1D)),
+            ),
+        ),
     ) {
-        Card(
-            Modifier.weight(1.25f).fillMaxHeight(),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Column(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary),
-                )
-                Box(
-                    Modifier.fillMaxWidth().weight(1f),
-                    contentAlignment = Alignment.Center,
+            Text(
+                featured?.label ?: strings.noApps,
+                style = MaterialTheme.typography.displaySmall,
+                fontWeight = FontWeight.Light,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(28.dp))
+            if (apps.isEmpty()) {
+                Text(strings.noApps, color = Color(0xFF9FB3D9))
+            } else {
+                LazyRow(
+                    Modifier.fillMaxWidth().focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ScenicWallpaper(selectedWallpaper, Modifier.fillMaxSize())
-                    Text(
-                        featured?.label ?: strings.noApps,
-                        Modifier.padding(20.dp),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(strings.branding, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    Text(strings.heroTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Button(
-                        onClick = { featured?.let(onLaunch) },
-                        enabled = featured != null,
-                        modifier = Modifier.controllerActivation { featured?.let(onLaunch) }
-                            .stageNineFocusRing().focusable(),
-                    ) { Text(strings.launch) }
-                }
-            }
-        }
-        if (apps.isEmpty()) {
-            Text(strings.noApps, Modifier.weight(1f).align(Alignment.CenterVertically))
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxHeight().focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(apps, key = { it.packageName }) { app ->
-                    Card(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = if (largeTiles) 104.dp else 76.dp)
-                            .clickable { onLaunch(app) }
-                            .onPreviewKeyEvent { event ->
-                                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
-                                ) {
-                                    onPin(app)
-                                    true
-                                } else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                    event.nativeKeyEvent.keyCode in listOf(
-                                        launchButtonCode,
-                                        KeyEvent.KEYCODE_DPAD_CENTER,
-                                        KeyEvent.KEYCODE_ENTER,
-                                    )
-                                ) {
-                                    onLaunch(app)
-                                    true
-                                } else false
-                            }
-                            .stageNineFocusRing().focusable(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Row(
-                            Modifier.fillMaxSize().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        var focused by remember { mutableStateOf(false) }
+                        val bringIntoView = remember { BringIntoViewRequester() }
+                        val scope = rememberCoroutineScope()
+                        val tile = if (largeTiles) 148.dp else 112.dp
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
-                                Modifier.size(if (largeTiles) 78.dp else 54.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)),
+                                Modifier.size(tile)
+                                    .graphicsLayer {
+                                        val scale = if (focused) 1.12f else 1f
+                                        scaleX = scale; scaleY = scale
+                                    }
+                                    .clip(RoundedCornerShape(28.dp))
+                                    .background(Color(0xFF12264F))
+                                    .then(
+                                        if (focused) Modifier.border(2.dp, Color.White, RoundedCornerShape(28.dp))
+                                        else Modifier.border(1.dp, Color(0xFF2A4470), RoundedCornerShape(28.dp)),
+                                    )
+                                    .clickable { onLaunch(app) }
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                        if (it.isFocused) {
+                                            focusedPackage = app.packageName
+                                            scope.launch { bringIntoView.bringIntoView() }
+                                        }
+                                    }
+                                    .bringIntoViewRequester(bringIntoView)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
+                                        ) { onPin(app); true }
+                                        else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                            event.nativeKeyEvent.keyCode in listOf(
+                                                launchButtonCode, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                                            )
+                                        ) { onLaunch(app); true } else false
+                                    }
+                                    .focusable(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                LauncherAppIcon(
-                                    app,
-                                    Modifier.size(if (largeTiles) 62.dp else 42.dp),
-                                )
+                                LauncherAppIcon(app, Modifier.fillMaxSize().padding(14.dp))
                             }
+                            Spacer(Modifier.height(10.dp))
                             Text(
-                                app.label,
-                                Modifier.weight(1f),
-                                maxLines = 2,
+                                if (focused) app.label else "",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                if (app.packageName == selectedPackage) "★" else if (usePlayStationGlyphs) "△" else "Y",
-                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.width(tile + 24.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                         }
                     }
@@ -1954,7 +1944,6 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
-            "ram" to strings.ramCleaner,
         ).forEach { (tile, label) ->
             KioskToggle(
                 preferences,
@@ -2444,13 +2433,6 @@ internal fun ControlShade(
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
                 }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
-                    OutlinedButton(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                    ) { Text(strings.ramCleanerUnavailable) }
-                }
                 listOf(
                     Triple("wifi", strings.wifi, Settings.Panel.ACTION_WIFI),
                     Triple("bluetooth", strings.bluetooth, Settings.ACTION_BLUETOOTH_SETTINGS),
@@ -2694,23 +2676,43 @@ internal fun launchApp(
     androidTvMode: Boolean,
     strings: StageNineStrings,
 ) {
-    val intent = if (androidTvMode) {
-        context.packageManager.getLeanbackLaunchIntentForPackage(packageName)
-    } else null
-    val launchIntent = intent ?: context.packageManager.getLaunchIntentForPackage(packageName)
-    if (launchIntent == null) {
-        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
-        return
-    }
-    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun unavailable() = android.widget.Toast.makeText(
+        context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG,
+    ).show()
+    // A suspended/disabled app silently refuses to start; say so instead of doing nothing.
+    val appInfo = runCatching { context.packageManager.getApplicationInfo(packageName, 0) }.getOrNull()
+    if (appInfo == null || !appInfo.enabled) { unavailable(); return }
+    // Resolve the launcher activity explicitly: getLaunchIntentForPackage can return
+    // null for apps whose MAIN/LAUNCHER activity is an alias, which made taps do nothing.
+    val explicit = runCatching {
+        val probe = Intent(Intent.ACTION_MAIN)
+            .addCategory(if (androidTvMode) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+            .setPackage(packageName)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION") context.packageManager.queryIntentActivities(probe, 0)
+        }
+        resolved.firstOrNull()?.activityInfo?.let { info ->
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(if (androidTvMode) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+                .setComponent(ComponentName(info.packageName, info.name))
+        }
+    }.getOrNull()
+    val launchIntent = explicit
+        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
+        ?: context.packageManager.getLaunchIntentForPackage(packageName)
+    if (launchIntent == null) { unavailable(); return }
+    launchIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+    )
     try {
         context.startActivity(launchIntent)
     } catch (missing: android.content.ActivityNotFoundException) {
-        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        unavailable()
     } catch (security: SecurityException) {
         android.widget.Toast.makeText(
-            context,
-            security.localizedMessage ?: strings.appLaunchUnavailable,
+            context, security.localizedMessage ?: strings.appLaunchUnavailable,
             android.widget.Toast.LENGTH_LONG,
         ).show()
     }
