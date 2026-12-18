@@ -62,6 +62,10 @@ internal data class DnsDecision(
 
 internal object DnsFilterPolicy {
     const val PREF_MASTER = "dns_filter_master"
+    // Full-traffic engine: route 0.0.0.0/0 + ::/0 through the tunnel and
+    // proxy TCP/UDP in userspace, checking every connection (per-app mode,
+    // DNS-learned domain, TLS SNI / HTTP Host) instead of DNS only.
+    const val PREF_FULL_TRAFFIC = "dns_filter_full_traffic"
     const val PREF_STRICT_NETFREE = "dns_filter_strict_netfree"
     const val PREF_BLOCK_HOTSPOT = "dns_filter_block_hotspot"
     const val PREF_ALWAYS_ON = "dns_filter_always_on"
@@ -162,6 +166,7 @@ internal object DnsFilterPolicy {
      */
     internal data class PolicySnapshot(
         val masterEnabled: Boolean,
+        val fullTraffic: Boolean = false,
         val strictNetFree: Boolean,
         val safeSearch: Boolean,
         val blacklist: Set<String>,
@@ -200,6 +205,7 @@ internal object DnsFilterPolicy {
         }
         return PolicySnapshot(
             masterEnabled = bool(PREF_MASTER),
+            fullTraffic = bool(PREF_FULL_TRAFFIC),
             strictNetFree = bool(PREF_STRICT_NETFREE),
             safeSearch = bool("dns_filter_safe_search"),
             blacklist = stringSet(PREF_BLACKLIST),
@@ -349,7 +355,12 @@ internal object DnsFilterPolicy {
 }
 
 class ManulVpnService : VpnService() {
-    private inner class TunnelSession(val descriptor: ParcelFileDescriptor, val startId: Int) {
+    private inner class TunnelSession(
+        val descriptor: ParcelFileDescriptor,
+        val startId: Int,
+        val fullTraffic: Boolean = false,
+    ) {
+        var trafficEngine: FullTrafficEngine? = null
         val active = AtomicBoolean(true)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val permits = Semaphore(MAX_PENDING_QUERIES)
@@ -400,6 +411,10 @@ class ManulVpnService : VpnService() {
     private val inFlightQueries = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
     private val uidPackagesCache = ConcurrentHashMap<Int, List<String>>()
     private val dnsLogThrottle = ConcurrentHashMap<String, Long>()
+    // IP -> domain learned from DNS answers we forwarded. Lets the
+    // full-traffic engine name a connection even before/without SNI
+    // (e.g. an app connecting to a CDN address it resolved through us).
+    private val ipDomainCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -557,6 +572,7 @@ class ManulVpnService : VpnService() {
         inFlightQueries.clear()
         uidPackagesCache.clear()
         dnsLogThrottle.clear()
+        ipDomainCache.clear()
         startJob?.cancel()
         startJob = null
         serviceScope.cancel()
@@ -576,36 +592,86 @@ class ManulVpnService : VpnService() {
             (application as ManulApplication).recordLog("WARN", "שיוך DNS לאפליקציות דורש Android 10 ומעלה; VPN מקומי נשאר זמין.")
         }
         val selectedUnderlyingNetworks = refreshUnderlyingNetworks()
-        val builder = Builder()
-            .setSession("Manul DNS")
-            .setMtu(1500)
-            .addAddress(TUN_ADDRESS, 32)
-            .addDnsServer(DNS_ADDRESS)
-            .addRoute(DNS_ADDRESS, 32)
-
         val snapshot = policySnapshot
+        val fullTraffic = snapshot?.fullTraffic
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
         val strictNetFree = snapshot?.strictNetFree
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
-        if (!strictNetFree) {
-            // Prefer the background snapshot; only the very first start
-            // (before the first periodic tick) scans encrypted preferences.
-            val excludedPackages = snapshot?.appModes
-                ?.filterValues { it == DnsAppMode.EXCLUDED }?.keys
-                ?: preferences.all.keys
-                    .filter { it.startsWith("dns_filter_app_mode_") }
-                    .filter { preferences.getString(it, DnsAppMode.FILTERED.name) == DnsAppMode.EXCLUDED.name }
-                    .map { it.removePrefix("dns_filter_app_mode_") }
-            excludedPackages
-                .forEach { packageName ->
+        fun makeBuilder(withIpv6: Boolean): Builder {
+            val builder = Builder()
+                .setSession(if (fullTraffic) "Manul Full Traffic" else "Manul DNS")
+                .setMtu(1500)
+                .addAddress(TUN_ADDRESS, 32)
+                .addDnsServer(DNS_ADDRESS)
+            if (fullTraffic) {
+                // Every packet enters the tunnel: TCP/UDP are proxied in
+                // userspace by FullTrafficEngine and checked per connection
+                // (app mode + domain), not only at DNS time. IPv6 included
+                // so apps cannot walk around the filter on a v6 network.
+                builder.addRoute("0.0.0.0", 0)
+                if (withIpv6) {
+                    builder.addAddress(TUN_ADDRESS_V6, 128)
+                    builder.addDnsServer(DNS_ADDRESS_V6)
+                    builder.addRoute("::", 0)
+                }
+            } else {
+                builder.addRoute(DNS_ADDRESS, 32)
+            }
+            if (!strictNetFree) {
+                // Prefer the background snapshot; only the very first start
+                // (before the first periodic tick) scans encrypted preferences.
+                val excludedPackages = snapshot?.appModes
+                    ?.filterValues { it == DnsAppMode.EXCLUDED }?.keys
+                    ?: preferences.all.keys
+                        .filter { it.startsWith("dns_filter_app_mode_") }
+                        .filter { preferences.getString(it, DnsAppMode.FILTERED.name) == DnsAppMode.EXCLUDED.name }
+                        .map { it.removePrefix("dns_filter_app_mode_") }
+                excludedPackages.forEach { packageName ->
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
                         (application as ManulApplication).recordLog("WARN", "דילוג על אפליקציה שאינה מותקנת: $packageName")
                     }
                 }
+            }
+            return builder
         }
+        // Some devices/networks reject an IPv6 tunnel; fall back to
+        // IPv4-only full traffic instead of losing the VPN entirely.
+        val descriptor = try {
+            makeBuilder(withIpv6 = true).establish()
+        } catch (error: Exception) {
+            null
+        } ?: if (fullTraffic) {
+            (application as ManulApplication).recordLog(
+                "WARN", "מנהרת IPv6 נדחתה; מנוע תנועה מלא ממשיך ב-IPv4 בלבד.",
+            )
+            makeBuilder(withIpv6 = false).establish()
+        } else {
+            null
+        } ?: error("Android refused to establish the Local VPN.")
 
-        val newSession = TunnelSession(builder.establish() ?: error("Android refused to establish the Local VPN."), startId)
+        val newSession = TunnelSession(descriptor, startId, fullTraffic)
+        if (fullTraffic) {
+            newSession.trafficEngine = FullTrafficEngine(
+                scope = newSession.scope,
+                writePacket = { packet -> writeRawPacket(newSession, packet) },
+                protectSocket = { socket -> protect(socket) },
+                protectDatagram = { socket -> protect(socket) },
+                underlyingNetwork = { upstream.network },
+                ownerPackages = { protocol, src, srcPort, dst, dstPort ->
+                    connectionPackages(protocol, src, srcPort, dst, dstPort)
+                },
+                decide = { packages, domain -> decideTraffic(preferences, packages, domain) },
+                appMode = { packages -> trafficAppMode(preferences, packages) },
+                domainForIp = { ip -> domainForIp(ip) },
+                handleDns = { payload, packages -> handleTunnelDns(newSession, payload, packages, preferences) },
+                log = { pkg, domain, action ->
+                    newSession.scope.launch { logDns(newSession, pkg, domain, action) }
+                },
+                isActive = { newSession.active.get() },
+            )
+        }
         synchronized(networkLock) { session = newSession }
         if (!setUnderlyingNetworks(selectedUnderlyingNetworks.takeIf { it.isNotEmpty() })) {
             (application as ManulApplication).recordLog("WARN", "Android did not accept the selected VPN underlay.")
@@ -627,6 +693,12 @@ class ManulVpnService : VpnService() {
                 val length = input.read(buffer)
                 if (length < 0) break
                 if (length == 0) continue
+                if (current.fullTraffic) {
+                    // Copy: the read buffer is reused for the next packet
+                    // while the engine processes this one asynchronously.
+                    current.trafficEngine?.handlePacket(buffer.copyOf(length))
+                    continue
+                }
                 val query = VpnPacketCodec.parseIpv4(buffer, length) ?: continue
                 val question = DnsFilterPolicy.parseQuestion(query.dns, query.dns.size) ?: continue
                 if (!current.permits.tryAcquire()) {
@@ -764,6 +836,7 @@ class ManulVpnService : VpnService() {
             val response = forwardDns(current, query, question, preferences, netFreeDetected)
             if (response != null) {
                 cacheResponse(key, response, question)
+                learnDnsAnswers(response, question)
             }
             mine.complete(response)
             return response
@@ -834,12 +907,20 @@ class ManulVpnService : VpnService() {
         sourcePort: Int,
         destination: InetAddress,
         destinationPort: Int,
+    ): List<String> = connectionPackages(IP_UDP, source, sourcePort, destination, destinationPort)
+
+    private fun connectionPackages(
+        protocol: Int,
+        source: InetAddress,
+        sourcePort: Int,
+        destination: InetAddress,
+        destinationPort: Int,
     ): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         return try {
             val uid = connectivity.getConnectionOwnerUid(
-                IP_UDP,
+                protocol,
                 InetSocketAddress(source, sourcePort),
                 InetSocketAddress(destination, destinationPort),
             )
@@ -1183,6 +1264,146 @@ class ManulVpnService : VpnService() {
         }
     }
 
+
+    // ---- Full-traffic engine glue ----
+
+    private fun writeRawPacket(current: TunnelSession, packet: ByteArray) {
+        synchronized(current.writeLock) {
+            if (!current.active.get()) return
+            try {
+                current.output.write(packet)
+            } catch (error: java.io.IOException) {
+                if (current.active.get()) {
+                    (application as ManulApplication).recordLog("ERROR", "כתיבת חבילת תנועה נכשלה: ${error.message}")
+                }
+            }
+        }
+    }
+
+    private fun trafficAppMode(
+        preferences: android.content.SharedPreferences,
+        packages: List<String>,
+    ): DnsAppMode {
+        val policy = policySnapshot
+        val modes = packages.map { pkg ->
+            policy?.appModes?.get(pkg) ?: DnsFilterPolicy.appMode(preferences, pkg)
+        }
+        return when {
+            modes.any { it == DnsAppMode.BLOCKED } -> DnsAppMode.BLOCKED
+            modes.isNotEmpty() && modes.all { it == DnsAppMode.EXCLUDED } -> DnsAppMode.EXCLUDED
+            else -> DnsAppMode.FILTERED
+        }
+    }
+
+    /**
+     * Policy for one full-traffic connection. [domain] is the SNI/HTTP
+     * host or the DNS-learned name for the destination IP; null means the
+     * name is not known yet, in which case only app-level and strict-mode
+     * rules can block (the engine re-checks once SNI is seen).
+     */
+    private fun decideTraffic(
+        preferences: android.content.SharedPreferences,
+        packages: List<String>,
+        domain: String?,
+    ): DnsDecision {
+        val policy = policySnapshot
+        val netFreeDetected = cachedNetFreeDetected
+        val strictEarly = policy?.strictNetFree
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        if (!strictEarly && trafficAppMode(preferences, packages) == DnsAppMode.EXCLUDED) {
+            return DnsDecision(false, domain ?: "", "מותר", "האפליקציה פתוחה ללא סינון")
+        }
+        if (domain != null) {
+            return if (policy != null) {
+                DnsFilterPolicy.evaluate(policy, packages, domain, netFreeDetected, activeBlocklists)
+            } else {
+                DnsFilterPolicy.evaluate(preferences, packages, domain, netFreeDetected, activeBlocklists)
+            }
+        }
+        if (trafficAppMode(preferences, packages) == DnsAppMode.BLOCKED) {
+            return DnsDecision(true, "", "חסום", "האפליקציה חסומה לגמרי בהגדרות DNS")
+        }
+        val strict = policy?.strictNetFree
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        if (strict && netFreeDetected == false) {
+            return DnsDecision(true, "", "חסום", "מצב Strict פעיל ולא זוהתה רשת NetFree")
+        }
+        return DnsDecision(false, "", "מותר", "דומיין החיבור עדיין לא ידוע")
+    }
+
+    private fun domainForIp(ip: InetAddress): String? {
+        val key = ip.hostAddress ?: return null
+        val entry = ipDomainCache[key] ?: return null
+        if (entry.second <= System.currentTimeMillis()) {
+            ipDomainCache.remove(key, entry)
+            return null
+        }
+        return entry.first
+    }
+
+    private fun learnDnsAnswers(response: ByteArray, question: DnsQuestion) {
+        try {
+            val answerCount = VpnPacketCodec.readU16(response, 6)
+            if (answerCount == 0) return
+            var index = question.questionEnd
+            repeat(answerCount) {
+                index = skipDnsName(response, index) ?: return
+                if (index + 10 > response.size) return
+                val type = VpnPacketCodec.readU16(response, index)
+                val ttl = ((response[index + 4].toLong() and 0xff) shl 24) or
+                    ((response[index + 5].toLong() and 0xff) shl 16) or
+                    ((response[index + 6].toLong() and 0xff) shl 8) or
+                    (response[index + 7].toLong() and 0xff)
+                val rdLength = VpnPacketCodec.readU16(response, index + 8)
+                val rdata = index + 10
+                if (rdata + rdLength > response.size) return
+                if ((type == 1 && rdLength == 4) || (type == 28 && rdLength == 16)) {
+                    val ip = InetAddress.getByAddress(response.copyOfRange(rdata, rdata + rdLength))
+                    if (ipDomainCache.size >= MAX_CACHED_RESPONSES * 2) ipDomainCache.clear()
+                    ipDomainCache[ip.hostAddress ?: return@repeat] =
+                        question.domain to System.currentTimeMillis() +
+                        ttl.coerceIn(MIN_CACHE_SECONDS, MAX_CACHE_SECONDS) * 1_000L
+                }
+                index = rdata + rdLength
+            }
+        } catch (error: Exception) {
+            // Learning is best-effort; never break DNS forwarding for it.
+        }
+    }
+
+    /**
+     * DNS inside the full-traffic tunnel, to any resolver address: forced
+     * through the same policy/cache as DNS-only mode, so direct-to-8.8.8.8
+     * queries cannot walk around the filter.
+     */
+    private suspend fun handleTunnelDns(
+        current: TunnelSession,
+        payload: ByteArray,
+        packages: List<String>,
+        preferences: android.content.SharedPreferences,
+    ): ByteArray? {
+        val question = DnsFilterPolicy.parseQuestion(payload, payload.size) ?: return null
+        val policy = policySnapshot
+        val decision = if (policy != null) {
+            DnsFilterPolicy.evaluate(policy, packages, question.domain, cachedNetFreeDetected, activeBlocklists)
+        } else {
+            DnsFilterPolicy.evaluate(preferences, packages, question.domain, cachedNetFreeDetected, activeBlocklists)
+        }
+        val response = when {
+            decision.blocked -> DnsFilterPolicy.nxDomain(payload, question)
+            decision.forwardedDomain != question.domain ->
+                VpnPacketCodec.safeSearchResponse(payload, question.questionEnd, question.qtype, decision.forwardedDomain)
+                    ?: VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+            else -> forwardDnsCached(current, payload, question, preferences, cachedNetFreeDetected)
+                ?: VpnPacketCodec.dnsResponse(payload, question.questionEnd, 2)
+        }
+        val logPackage = packages.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "—"
+        current.scope.launch {
+            logDns(current, logPackage, question.domain, "${decision.action} — ${decision.reason}")
+        }
+        return response
+    }
+
     private fun writeResponse(current: TunnelSession, query: VpnDnsPacket, dns: ByteArray) {
         val packet = VpnPacketCodec.ipv4Response(query, dns)
         if (packet == null) {
@@ -1221,6 +1442,8 @@ class ManulVpnService : VpnService() {
                     (application as ManulApplication).recordLog("WARN", "Could not unregister VPN network callback: ${error.message}")
                 }
             }
+            current.trafficEngine?.close()
+            current.trafficEngine = null
             current.scope.cancel()
             synchronized(current.sockets) { current.sockets.forEach { it.close() } }
             synchronized(current.writeLock) {
@@ -1257,6 +1480,8 @@ class ManulVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1110
         private const val TUN_ADDRESS = "10.111.222.2"
         private const val DNS_ADDRESS = "10.111.222.1"
+        private const val TUN_ADDRESS_V6 = "fd00:111:222::2"
+        private const val DNS_ADDRESS_V6 = "fd00:111:222::1"
         private const val DNS_PORT = 53
         private const val IP_UDP = 17
         // Was 32: a single page load bursts past that, and every excess

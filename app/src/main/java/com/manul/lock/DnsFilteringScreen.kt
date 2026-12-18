@@ -89,6 +89,7 @@ internal fun DnsFilteringScreen(
     }
     var activeTab by rememberSaveable { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
+    var fullTraffic by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
     var alwaysOn by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)) }
@@ -310,9 +311,17 @@ internal fun DnsFilteringScreen(
             Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
-                    "VPN מקומי (Local VPN) מסנן שאילתות DNS בלבד; תעבורת TCP, כתובות IP ישירות ו-DNS מוצפן מחוץ למנהרה אינם נחסמים."
+                    if (fullTraffic) {
+                        "מנוע תנועה מלא פעיל: כל האינטרנט עובר דרך החסימה — כל חיבור נבדק לפי אפליקציה ודומיין, כולל בתוך אפליקציות. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
+                    } else {
+                        "VPN מקומי (Local VPN) מסנן שאילתות DNS בלבד; תעבורת TCP, כתובות IP ישירות ו-DNS מוצפן מחוץ למנהרה אינם נחסמים. הפעילו מנוע תנועה מלא כדי שכל האינטרנט יעבור דרך החסימה."
+                    }
                 } else {
-                    "DNS-only filtering: raw TCP, direct-IP traffic, direct UDP DNS to other resolvers, and encrypted DNS outside this DNS tunnel are not blocked."
+                    if (fullTraffic) {
+                        "Full-traffic engine on: all internet passes through filtering — every connection is checked by app and domain, including inside apps. Encrypted content itself is not opened; blocking is by connection domain."
+                    } else {
+                        "DNS-only filtering: raw TCP, direct-IP traffic, direct UDP DNS to other resolvers, and encrypted DNS outside this DNS tunnel are not blocked. Enable the full-traffic engine to route all internet through filtering."
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -321,6 +330,27 @@ internal fun DnsFilteringScreen(
                 masterEnabled,
                 onCheckedChange = ::toggleMaster,
             )
+            DnsSwitchRow(
+                if (hebrew) "מנוע תנועה מלא — כל האינטרנט דרך החסימה" else "Full-traffic engine — all internet through filtering",
+                fullTraffic,
+            ) { enabled ->
+                fullTraffic = enabled
+                preferences.edit().putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled).apply()
+                if (enabled && !masterEnabled) {
+                    toggleMaster(true)
+                } else if (masterEnabled || strictNetFree || alwaysOn || blockHotspot) {
+                    // Routes change (DNS-only <-> 0.0.0.0/0), so the tunnel
+                    // must be re-established, not just re-read preferences.
+                    startVpn(reconfigure = true)
+                }
+                status = if (enabled) {
+                    if (hebrew) "מנוע התנועה המלא הופעל. כל חיבור נבדק; QUIC נחסם לאפליקציות מסוננות כדי לאכוף בדיקת דומיין."
+                    else "Full-traffic engine enabled. Every connection is checked; QUIC is blocked for filtered apps to enforce domain checks."
+                } else {
+                    if (hebrew) "מנוע התנועה המלא כובה; חזרה לסינון DNS בלבד."
+                    else "Full-traffic engine off; back to DNS-only filtering."
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text(if (hebrew) "תוכן" else "Content") })
@@ -708,13 +738,18 @@ internal fun DnsFilteringScreen(
                             hebrew = hebrew,
                             strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
-                                if (nextMode == DnsAppMode.BLOCKED) {
-                                    status = if (hebrew) {
-                                        "חסימת אינטרנט בלבד עדיין לא מוכנה. לא שיניתי את מצב האפליקציה."
-                                    } else {
-                                        "Internet-only blocking is not ready yet. The app state was not changed."
-                                    }
-                                    false
+                                if (nextMode == DnsAppMode.BLOCKED && !fullTraffic) {
+                                    // Internet-only blocking needs every
+                                    // packet in the tunnel, not DNS only.
+                                    fullTraffic = true
+                                    preferences.edit()
+                                        .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
+                                        .putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name)
+                                        .apply()
+                                    if (!masterEnabled) toggleMaster(true) else restartVpnIfActive(reconfigure = true)
+                                    status = if (hebrew) "הופעל מנוע תנועה מלא כדי לחסום את האינטרנט של האפליקציה."
+                                    else "Full-traffic engine enabled to block this app's internet."
+                                    true
                                 } else if (nextMode == DnsAppMode.EXCLUDED && strictNetFree) {
                                     status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
                                         "App bypass is disabled while Strict NetFree is active."
@@ -802,14 +837,14 @@ private fun DnsAppPolicyCard(
                 Text(app.label, style = MaterialTheme.typography.titleMedium)
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall)
                 listOf(
-                    DnsAppMode.BLOCKED to if (hebrew) "חסום אינטרנט בלבד (עדיין בפיתוח)" else "Block internet only (not implemented yet)",
+                    DnsAppMode.BLOCKED to if (hebrew) "חסום — בלי אינטרנט" else "Blocked — no internet",
                     DnsAppMode.EXCLUDED to if (hebrew) "פתוח – ללא סינון VPN" else "Open – bypass VPN filtering",
                     DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
                 ).forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
                             selected = mode == value,
-                            enabled = value != DnsAppMode.BLOCKED && !(strictNetFree && value == DnsAppMode.EXCLUDED),
+                            enabled = !(strictNetFree && value == DnsAppMode.EXCLUDED),
                             onClick = {
                                 if (mode != value && onModeChanged(value)) mode = value
                             },
@@ -827,8 +862,8 @@ private fun DnsAppPolicyCard(
                 }
                 if (mode == DnsAppMode.BLOCKED) {
                     Text(
-                        if (hebrew) "המצב הזה עדיין לא פעיל. צריך מנוע חסימת תעבורת רשת מלא כדי לחסום רק את האינטרנט בלי להשבית את האפליקציה." else
-                            "This mode is not active yet. A full traffic-filtering engine is required to block internet without suspending the app.",
+                        if (hebrew) "כל חיבורי האפליקציה נחסמים במנוע התנועה המלא; האפליקציה עצמה ממשיכה לעבוד בלי אינטרנט." else
+                            "All of this app's connections are blocked by the full-traffic engine; the app itself keeps working offline.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
