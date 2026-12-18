@@ -80,8 +80,9 @@ class ManulHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
-        if (mode == "console") {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        when (mode) {
+            "console" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "multi_home" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

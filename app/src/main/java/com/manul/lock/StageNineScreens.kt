@@ -139,6 +139,9 @@ private val wallpaperBaseColors = listOf(
     Color(0xFF738E9C),
     Color(0xFF4B3970),
     Color(0xFF274A68),
+    Color(0xFF173F3B),
+    Color(0xFF0B3C5D),
+    Color(0xFF5B3A2D),
 )
 
 @Composable
@@ -193,7 +196,7 @@ internal fun StageNineScreen(
     var kioskFolders by remember(preferences) { mutableStateOf(loadKioskFolders(preferences)) }
     var newFolder by remember { mutableStateOf("") }
     var multiGrid by remember { mutableStateOf(preferences.getBoolean("stage9_multi_grid", true)) }
-    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 5)) }
+    var multiColumns by remember { mutableIntStateOf(preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4)) }
     val savedWebTiles = remember(preferences) {
         preferences.getStringSet(WEB_TILES, emptySet())?.toSet().orEmpty()
     }
@@ -641,6 +644,7 @@ internal fun StageNineScreen(
                 }
                 "multi" -> {
                     MultiKioskPanel(
+                        preferences = preferences,
                         apps = apps,
                         selectedApps = multiApps,
                         checkboxMode = checkboxMode,
@@ -651,7 +655,7 @@ internal fun StageNineScreen(
                         },
                         columns = multiColumns,
                         onColumns = {
-                            multiColumns = it.coerceIn(2, 5)
+                            multiColumns = it.coerceIn(2, 4)
                             preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
                         },
                         onSelectedApps = {
@@ -702,7 +706,6 @@ internal fun StageNineScreen(
                 "multi_home" -> {
                     val exitKiosk = {
                         try {
-                            activity?.stopLockTask()
                             ManulHomeLauncher.setMode(
                                 context,
                                 preferences,
@@ -724,7 +727,7 @@ internal fun StageNineScreen(
                             onClick = exitKiosk,
                             modifier = Modifier.controllerActivation(exitKiosk).stageNineFocusRing().focusable(),
                         ) {
-                            Text(if (hebrew) "יציאה ממצב קיוסק" else "Exit kiosk mode")
+                            Text(if (hebrew) "יציאה מהלאונצ'ר המינימלי" else "Exit minimal launcher")
                         }
                         Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
@@ -880,7 +883,7 @@ internal fun StageNineScreen(
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and website kiosk", multiEnabled),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", multiEnabled),
                         )
                         modes.forEach { (key, title, enabled) ->
                             Card(Modifier.fillMaxWidth()) {
@@ -1564,6 +1567,7 @@ private fun SingleKioskPanel(
 
 @Composable
 private fun MultiKioskPanel(
+    preferences: SharedPreferences,
     apps: List<LauncherApp>,
     selectedApps: Set<String>,
     checkboxMode: Boolean,
@@ -1587,7 +1591,28 @@ private fun MultiKioskPanel(
     hebrew: Boolean,
     strings: StageNineStrings,
 ) {
+    val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var selectedWallpaper by remember(preferences) {
+        mutableIntStateOf(
+            if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
+                preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)
+            } else {
+                -1
+            },
+        )
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                selectedWallpaper = -1
+                preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
+            } catch (security: SecurityException) {
+                android.widget.Toast.makeText(context, strings.imagePermissionFailure, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1599,6 +1624,73 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_hide_app_names",
+            if (hebrew) "הסתר שמות אפליקציות" else "Hide app names",
+            if (hebrew) "הצג סמלים בלבד במסך הבית." else "Show app icons without labels.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_clock",
+            if (hebrew) "הצג שעון" else "Show clock",
+            if (hebrew) "הצגת השעה בחלק העליון." else "Show the clock at the top.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_date",
+            if (hebrew) "הצג תאריך" else "Show date",
+            if (hebrew) "הצגת תאריך עברי ולועזי." else "Show Hebrew and Gregorian dates.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_show_battery",
+            if (hebrew) "הצג אחוזי סוללה" else "Show battery percentage",
+            if (hebrew) "הצגת מצב הסוללה בכותרת." else "Show battery status in the header.",
+            default = true,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_amoled_black",
+            if (hebrew) "רקע שחור מוחלט (AMOLED)" else "Pure black AMOLED background",
+            if (hebrew) "מחליף את הטפט ברקע שחור." else "Replaces the wallpaper with pure black.",
+            default = false,
+        )
+        KioskToggle(
+            preferences, checkboxMode, true,
+            "stage9_minimal_dim_overlay",
+            if (hebrew) "הכהיית טפט עדינה" else "Dim wallpaper overlay",
+            if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
+            default = true,
+        )
+        Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items((0..7).toList()) { index ->
+                Column(
+                    Modifier.width(116.dp).clickable {
+                        selectedWallpaper = index
+                        preferences.edit().putInt("stage9_wallpaper", index).remove("stage9_custom_wallpaper_uri").apply()
+                    }.stageNineFocusRing().focusable(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp))
+                        .border(if (selectedWallpaper == index) 3.dp else 1.dp,
+                            if (selectedWallpaper == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            RoundedCornerShape(12.dp))) {
+                        ScenicWallpaper(index, Modifier.fillMaxSize())
+                    }
+                    Text(wallpaperName(index, hebrew), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { imagePicker.launch(arrayOf("image/*")) },
+            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+        ) { Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
@@ -2695,6 +2787,9 @@ private val wallpaperNames = listOf(
     "Misty Pine Forest",
     "Mountain Peaks Sunset",
     "Calm Desert Dunes",
+    "Green Valley",
+    "Ocean Coast",
+    "Golden Meadow",
 )
 private val hebrewWallpaperNames = listOf(
     "זריחה בהרי ירושלים",
@@ -2702,6 +2797,9 @@ private val hebrewWallpaperNames = listOf(
     "יער אורנים בערפל",
     "שקיעה בפסגות ההרים",
     "דיונות מדבר שקטות",
+    "עמק ירוק",
+    "חוף ים",
+    "אחו זהוב",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -2724,6 +2822,9 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
             listOf(Color(0xFF738E9C), Color(0xFFBAC6C3), Color(0xFF536B70), Color(0xFF1B3B3B)),
             listOf(Color(0xFF4B3970), Color(0xFFF28A63), Color(0xFF5C5067), Color(0xFF292F45)),
             listOf(Color(0xFF274A68), Color(0xFFE6A66F), Color(0xFFB36F4E), Color(0xFF684535)),
+            listOf(Color(0xFF173F3B), Color(0xFFB6D0A8), Color(0xFF527C56), Color(0xFF1D493D)),
+            listOf(Color(0xFF0B3C5D), Color(0xFF7CC5D8), Color(0xFF1D6B85), Color(0xFF0A344A)),
+            listOf(Color(0xFF5B3A2D), Color(0xFFF4C078), Color(0xFFB8794B), Color(0xFF4D4B32)),
         )[scene]
         drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
 
@@ -2794,6 +2895,21 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
                 ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), Color(0xFF292F45))
                 ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), Color(0xFF192438))
             }
+            4 -> {
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+            }
+            5 -> {
+                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), Color(0xFF527C56))
+                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), Color(0xFF285B46))
+                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), Color(0xFF173F35))
+            }
+            6 -> {
+                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), Color(0xFF1D6B85))
+                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), Color(0xFF0D506B))
+                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), Color(0xFF083C56))
+            }
             else -> {
                 ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
                 ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
@@ -2837,8 +2953,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "קיוסק למספר אפליקציות ואתרים" else "Multi-app and web kiosk"
-    val openMultiKiosk get() = if (hebrew) "פתח קיוסק מרובה אפליקציות" else "Open multi-app kiosk"
+    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val openMultiKiosk get() = if (hebrew) "פתח לאונצ'ר מינימלי" else "Open minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val heroTitle get() = if (hebrew) "הקונסולה שלך. בדרך שלך." else "Your console. Your way."

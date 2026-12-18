@@ -4,24 +4,51 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.UserManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal fun remoteProtectionRestriction(key: String): String? = when (key) {
-    "safe_boot" -> UserManager.DISALLOW_SAFE_BOOT
-    "usb_file_transfer" -> UserManager.DISALLOW_USB_FILE_TRANSFER
-    "physical_media" -> UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA
-    "unknown_sources" -> UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
-    "uninstall_apps" -> UserManager.DISALLOW_UNINSTALL_APPS
-    "mobile_networks" -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
-    else -> null
-}
+internal fun remoteProtectionRestriction(key: String): String? = supabaseRemoteProtectionRestrictions[key]
 
 private val supabaseRemoteRestrictions = mapOf(
     "wifi" to UserManager.DISALLOW_CONFIG_WIFI,
     "bluetooth" to UserManager.DISALLOW_CONFIG_BLUETOOTH,
+)
+
+private val supabaseRemoteProtectionRestrictions = mapOf(
+    "safe_boot" to UserManager.DISALLOW_SAFE_BOOT,
+    "usb_file_transfer" to UserManager.DISALLOW_USB_FILE_TRANSFER,
+    "physical_media" to UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+    "unknown_sources" to UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+    "uninstall_apps" to UserManager.DISALLOW_UNINSTALL_APPS,
+    "mobile_networks" to UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+    "debugging" to UserManager.DISALLOW_DEBUGGING_FEATURES,
+    "config_location" to UserManager.DISALLOW_CONFIG_LOCATION,
+    "bluetooth" to UserManager.DISALLOW_BLUETOOTH,
+    "microphone" to UserManager.DISALLOW_UNMUTE_MICROPHONE,
+    "bluetooth_sharing" to UserManager.DISALLOW_BLUETOOTH_SHARING,
+    "tethering" to UserManager.DISALLOW_CONFIG_TETHERING,
+    "cell_broadcasts" to UserManager.DISALLOW_CONFIG_CELL_BROADCASTS,
+    "printing" to UserManager.DISALLOW_PRINTING,
+    "autofill" to UserManager.DISALLOW_AUTOFILL,
+    "wallpaper" to UserManager.DISALLOW_SET_WALLPAPER,
+    "user_icon" to UserManager.DISALLOW_SET_USER_ICON,
+    "volume" to UserManager.DISALLOW_ADJUST_VOLUME,
+    "add_user" to UserManager.DISALLOW_ADD_USER,
+    "remove_user" to UserManager.DISALLOW_REMOVE_USER,
+    "modify_accounts" to UserManager.DISALLOW_MODIFY_ACCOUNTS,
+    "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
+    "sms" to UserManager.DISALLOW_SMS,
+    "airplane" to "no_airplane_mode",
+    "assist" to "no_assist",
+    "vpn" to "no_config_vpn",
+    "private_dns" to "no_config_private_dns",
+    "password_change" to "no_password_change",
+    "remove_work_profile" to "no_remove_managed_profile",
+    "lockscreen_notifications" to "no_lock_screen_notifications",
+    "system_errors" to "no_system_error_dialogs",
 )
 
 internal suspend fun applyManagedCommand(
@@ -39,11 +66,44 @@ internal suspend fun applyManagedCommand(
     }
     when (payload.optString("action")) {
         "protection_toggle" -> {
+            val key = payload.optString("key")
+            val enabled = payload.optBoolean("enabled")
+            if (key in setOf(
+                    ParentalControlPreferences.WHATSAPP_CHANNELS,
+                    ParentalControlPreferences.WHATSAPP_STATUS,
+                    ParentalControlPreferences.WEBVIEW,
+                    ParentalControlPreferences.VIDEO,
+                    ParentalControlPreferences.EXTERNAL_VIDEO,
+                    ParentalControlPreferences.SHORTS,
+                    ParentalControlPreferences.REELS,
+                )
+            ) {
+                val whatsappRule = key in setOf(
+                    ParentalControlPreferences.WHATSAPP_CHANNELS,
+                    ParentalControlPreferences.WHATSAPP_STATUS,
+                )
+                val requiredService = if (whatsappRule) {
+                    WhatsAppGuardAccessibilityService::class.java
+                } else {
+                    MediaAndKeywordAccessibilityService::class.java
+                }
+                check(!enabled || isAccessibilityServiceEnabled(context, requiredService)) {
+                    "The required Accessibility service must be enabled locally on the managed device."
+                }
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the managed content-control setting."
+                }
+                app.recordLog("INFO", "SUPABASE content protection $key updated.")
+                return
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "Protection commands require Device Owner."
             }
-            val key = payload.optString("key")
-            val enabled = payload.optBoolean("enabled")
+            if (key == "bluetooth_sharing") {
+                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    "Bluetooth sharing restrictions require Android 12 or later."
+                }
+            }
             when (key) {
                 "camera" -> {
                     dpm.setCameraDisabled(admin, enabled)
@@ -80,6 +140,58 @@ internal suspend fun applyManagedCommand(
                 }
             }
             app.recordLog("INFO", "SUPABASE protection $key updated.")
+        }
+        "guard_toggle" -> {
+            val key = payload.optString("key")
+            val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+                ?: error("Unsupported remote guard setting.")
+            val enabled = payload.optBoolean("enabled")
+            when (rule.id) {
+                "settings_owner_hidden" -> {
+                    check(!enabled) {
+                        "Hiding Android Settings is disabled to preserve recovery access."
+                    }
+                    check(dpm.isDeviceOwnerApp(context.packageName)) {
+                        "Restoring Android Settings requires Device Owner."
+                    }
+                    if (dpm.isApplicationHidden(admin, "com.android.settings")) {
+                        check(dpm.setApplicationHidden(admin, "com.android.settings", false)) {
+                            "Android rejected restoring access to Settings."
+                        }
+                    }
+                    check(dpm.setStatusBarDisabled(
+                        admin,
+                        statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
+                    )) { "Android rejected restoring the status bar state." }
+                }
+                "status_bar" -> {
+                    check(dpm.isDeviceOwnerApp(context.packageName)) {
+                        "Changing the status bar requires Device Owner."
+                    }
+                    check(dpm.setStatusBarDisabled(admin, statusBarDisabled(preferences, key, enabled))) {
+                        "Android rejected the status bar change."
+                    }
+                }
+                "on_screen_keyword" -> {
+                    check(!enabled || preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()) {
+                        "Save at least one keyword on the managed device before enabling this guard."
+                    }
+                }
+            }
+            check(preferences.edit().putBoolean(key, enabled).commit()) {
+                "Could not save the managed guard setting."
+            }
+            app.recordLog("INFO", "SUPABASE guard $key updated.")
+        }
+        "preference_toggle" -> {
+            val key = payload.optString("key")
+            require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
+                "Unsupported remote appearance preference."
+            }
+            check(preferences.edit().putBoolean(key, payload.optBoolean("enabled")).commit()) {
+                "Could not save the managed appearance preference."
+            }
+            app.recordLog("INFO", "SUPABASE appearance preference $key updated.")
         }
         "app_control" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) {

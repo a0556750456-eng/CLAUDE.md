@@ -5,9 +5,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +71,30 @@ internal fun InstallationManagementScreen(
     val vpn = remember(revision) { VpnService.prepare(context) == null }
     val installPackages = remember(revision) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+    }
+    val allFilesAccessStatus = remember(revision, hebrew) {
+        when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> {
+                if (hebrew) "לא נדרשת בגרסת Android זו" else "Not required on this Android version"
+            }
+            else -> {
+                val requested = runCatching {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+                        .requestedPermissions
+                        ?.contains("android.permission.MANAGE_EXTERNAL_STORAGE") == true
+                }.getOrDefault(false)
+                when {
+                    !requested -> if (hebrew) {
+                        "לא נדרשת — בחירת קבצים נעשית דרך Android"
+                    } else {
+                        "Not requested — files are selected through Android"
+                    }
+                    Environment.isExternalStorageManager() -> if (hebrew) "פעילה" else "Granted"
+                    else -> if (hebrew) "לא אושרה" else "Not granted"
+                }
+            }
+        }
     }
     val uninstallBlocked = remember(revision) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && owner &&
@@ -163,6 +189,7 @@ internal fun InstallationManagementScreen(
                 PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption", battery, hebrew)
                 PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission", vpn, hebrew)
                 PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, hebrew)
+                PermissionInfoRow(if (hebrew) "גישה לכל הקבצים" else "All Files access", allFilesAccessStatus)
                 Button(onClick = onOpenWizard, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "פתיחת אשף התקנה ו־ADB" else "Open setup & ADB wizard")
                 }
@@ -238,6 +265,18 @@ internal fun InstallationManagementScreen(
             Text(if (hebrew) "רענון סטטוס" else "Refresh status")
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun PermissionInfoRow(title: String, status: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f))
+        Text(
+            status,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

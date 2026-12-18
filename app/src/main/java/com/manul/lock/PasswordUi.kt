@@ -157,7 +157,12 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
         OutlinedButton(onClick = { dialog = "remove_master" }, enabled = hasMaster) {
             Text(if (hebrew) "מחיקת סיסמת מנהל" else "Remove master password")
         }
-        OutlinedButton(onClick = { dialog = "remove_kiosk" }, enabled = hasKiosk) {
+        OutlinedButton(
+            onClick = {
+                if (manager.hasMasterPassword) dialog = "remove_kiosk" else pendingRemoval = "kiosk"
+            },
+            enabled = hasKiosk,
+        ) {
             Text(if (hebrew) "מחיקת קוד קיוסק" else "Remove kiosk PIN")
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -234,11 +239,11 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                 "master" -> if (hebrew) "סיסמת מנהל חדשה" else "New master password"
                 "kiosk" -> if (hebrew) "קוד קיוסק חדש (4 ספרות לפחות)" else "New kiosk PIN (at least 4 digits)"
                 "remove_master" -> if (hebrew) "אימות למחיקת סיסמת מנהל" else "Verify to remove master password"
-                else -> if (hebrew) "אימות למחיקת קוד קיוסק" else "Verify to remove kiosk PIN"
+                else -> if (hebrew) "קוד קיוסק או סיסמת מנהל להסרת הקוד" else "Kiosk PIN or master password to remove the PIN"
             },
             hebrew = hebrew,
             setup = current == "master" || current == "kiosk",
-            initialNumeric = current == "kiosk" || current == "remove_kiosk",
+            initialNumeric = current == "kiosk",
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
                 when {
@@ -246,8 +251,9 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                         if (hebrew) "סיסמה שגויה." else "Incorrect password."
                     current == "remove_master" && !manager.verifyMasterPassword(secret) ->
                         if (hebrew) "סיסמת מנהל שגויה." else "Incorrect master password."
-                    current == "remove_kiosk" && !manager.verifyKioskPin(secret) ->
-                        if (hebrew) "קוד קיוסק שגוי." else "Incorrect kiosk PIN."
+                    current == "remove_kiosk" && manager.hasMasterPassword &&
+                        !manager.verifyKioskPin(secret) && !manager.verifyMasterPassword(secret) ->
+                        if (hebrew) "קוד הקיוסק או סיסמת המנהל שגויים." else "Incorrect kiosk PIN or master password."
                     (current == "master" || current == "kiosk") && secret != confirmation ->
                         if (hebrew) "הערכים אינם תואמים." else "Entries do not match."
                     current == "master" && secret.isBlank() ->

@@ -40,6 +40,25 @@ internal object SettingPolicyEnforcementManager {
         setSourceRestrictions(context, SettingRestrictionSource.MANUAL, manual)
     }
 
+    /** True only when a Manul policy source requests the restriction and Android confirms it is enforced. */
+    fun isRestrictionEnabled(context: Context, restriction: String): Boolean {
+        require(restriction.isNotBlank())
+        val app = context.applicationContext as ManulApplication
+        val requestedByManul = SettingRestrictionSource.values().any { source ->
+            restriction in sourceRestrictions(app.securePreferences, source)
+        }
+        if (!requestedByManul) return false
+
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return false
+        return try {
+            dpm.getUserRestrictions(manulAdminComponent(context)).getBoolean(restriction, false)
+        } catch (error: SecurityException) {
+            app.recordLog("ERROR", "לא ניתן לאמת את אכיפת ההגבלה $restriction: ${error.message}")
+            false
+        }
+    }
+
     fun isManualRestrictionEnabled(context: Context, restriction: String): Boolean {
         require(restriction.isNotBlank())
         val app = context.applicationContext as ManulApplication

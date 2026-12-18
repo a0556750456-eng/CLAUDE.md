@@ -146,7 +146,6 @@ class SupabaseRemoteManagementService : Service() {
 
                 val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                val version = preferences.getLong("supabase_remote_state_version", 0L) + 1L
                 val guardRules = JSONObject()
                 stageFiveGuardRules.forEach { rule ->
                     guardRules.put(rule.preferenceKey, preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled))
@@ -180,6 +179,43 @@ class SupabaseRemoteManagementService : Service() {
                         .put("wifi_blocked", preferences.getBoolean("remote_block_wifi", false))
                         .put("bluetooth_blocked", preferences.getBoolean("remote_block_bluetooth", false))
                         .put("home_mode_active", ManulHomeLauncher.isActive(preferences)))
+                    .put("guard_keywords", JSONArray().apply {
+                        preferences.getStringSet("guard_keywords", emptySet()).orEmpty().sorted().forEach(::put)
+                    })
+                    .put("parental_controls", JSONObject()
+                        .put("whatsapp_filter", preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
+                        .put("settings_service_enabled", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                        .put("whatsapp_service_enabled", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                        .put("media_service_enabled", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                        .put("media_packages", JSONArray().apply {
+                            preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet())
+                                .orEmpty().sorted().forEach(::put)
+                        })
+                        .put("settings_rules", JSONObject().apply {
+                            ParentalControlPreferences.settingsActions.forEach { action ->
+                                put(action, JSONArray().apply {
+                                    preferences.getStringSet(ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet())
+                                        .orEmpty().sorted().forEach(::put)
+                                })
+                            }
+                        }))
+                    .put("launcher", JSONObject()
+                        .put("selected_app", preferences.getString("stage9_selected_app", "").orEmpty())
+                        .put("website_url", preferences.getString("stage9_website_url", "").orEmpty())
+                        .put("multi_apps", JSONArray().apply {
+                            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty().sorted().forEach(::put)
+                        })
+                        .put("pinned_apps", JSONArray().apply {
+                            preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().sorted().forEach(::put)
+                        })
+                        .put("auto_relaunch", preferences.getBoolean("stage9_auto_relaunch_kiosk", false))
+                        .put("status_bar_disabled", preferences.getBoolean("stage9_status_bar_disabled", false))
+                        .put("button_symbols", preferences.getBoolean("stage9_button_symbols", false))
+                        .put("israel_calendar", preferences.getBoolean("stage9_israel_calendar", true)))
+                    .put("application", JSONObject()
+                        .put("update_channel", preferences.getString("update_channel", "STABLE").orEmpty())
+                        .put("updates_disabled", preferences.getBoolean("updates_disabled", false))
+                        .put("version_name", BuildConfig.VERSION_NAME))
                 val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
                 if (previousSettingsJson.isNotBlank()) {
                     val changed = RemoteManagementNotifications.changedSections(
@@ -217,20 +253,62 @@ class SupabaseRemoteManagementService : Service() {
                         .put("ranges", ranges)
                         .put("apps", packages))
                 }
+                val deviceOwner = dpm.isDeviceOwnerApp(packageName)
+                val capabilitiesSnapshot = JSONObject()
+                    .put("device_owner", deviceOwner)
+                    .put("settings_accessibility", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                    .put("whatsapp_accessibility", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                    .put("media_accessibility", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                    .put("write_settings", android.provider.Settings.System.canWrite(this))
+                    .put("overlay_permission", android.provider.Settings.canDrawOverlays(this))
+                    .put("call_screening_role", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        getSystemService(android.app.role.RoleManager::class.java)
+                            .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING))
+                    .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
+                val stateFingerprint = JSONObject()
+                    .put("device_model", Build.MODEL)
+                    .put("android_api", Build.VERSION.SDK_INT)
+                    .put("app_version", BuildConfig.VERSION_NAME)
+                    .put("device_owner", deviceOwner)
+                    .put("capabilities", capabilitiesSnapshot)
+                    .put("settings", settingsSnapshot)
+                    .put("weekly_schedules", schedulesSnapshot)
+                    .toString()
+                val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
+                val localVersion = preferences.getLong("supabase_remote_state_version", 0L)
+                val serverVersion = repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
+                val previousVersion = maxOf(localVersion, serverVersion)
+                val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
+                    previousVersion
+                } else {
+                    previousVersion + 1L
+                }
                 repository.saveState(
                     deviceId,
                     JSONObject()
+                        .put("schema_version", 1)
+                        .put("device_id", deviceId)
+                        .put("state_version", version)
                         .put("device_model", Build.MODEL)
+                        .put("android_api", Build.VERSION.SDK_INT)
                         .put("app_version", BuildConfig.VERSION_NAME)
                         .put("battery_percent", battery.takeIf { it in 0..100 } ?: JSONObject.NULL)
-                        .put("device_owner", dpm.isDeviceOwnerApp(packageName))
+                        .put("device_owner", deviceOwner)
+                        .put("capabilities", capabilitiesSnapshot)
                         .put("settings", settingsSnapshot)
                         .put("weekly_schedules", schedulesSnapshot)
                         .put("reported_at", java.time.Instant.now().toString())
                         .put("apps_reported_at", preferences.getLong("supabase_remote_apps_sync_at", 0L).takeIf { it > 0L }?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL),
                     version,
                 )
-                preferences.edit().putLong("supabase_remote_state_version", version).apply()
+                check(preferences.edit()
+                    .putLong("supabase_remote_state_version", version)
+                    .putString("supabase_remote_state_fingerprint", stateFingerprint)
+                    .commit()) {
+                    "Could not save the acknowledged remote state version."
+                }
 
                 val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
                 val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
@@ -262,6 +340,8 @@ class SupabaseRemoteManagementService : Service() {
                 for (index in 0 until commands.length()) {
                     val command = commands.optJSONObject(index) ?: continue
                     val commandId = command.optString("id")
+                    if (commandId.isBlank()) continue
+                    if (!repository.claimRemoteCommand(commandId)) continue
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
                     val result = runCatching {
@@ -277,6 +357,13 @@ class SupabaseRemoteManagementService : Service() {
                             }
                             app.recordLog("INFO", "SUPABASE app inventory refreshed (${appRows.length()} apps).")
                         } else {
+                            val expectedVersion = command.optLong("expected_state_version", -1L)
+                            if (expectedVersion >= 0L) {
+                                val currentVersion = preferences.getLong("supabase_remote_state_version", 0L)
+                                require(expectedVersion == currentVersion) {
+                                    "The device settings changed after this draft was opened. Refresh the device and save the changes again."
+                                }
+                            }
                             applyManagedCommand(
                                 context = this,
                                 app = app,

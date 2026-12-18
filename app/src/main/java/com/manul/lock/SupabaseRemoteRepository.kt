@@ -137,13 +137,19 @@ internal class SupabaseRemoteRepository(
         )
     }
 
-    suspend fun createCommandBatch(deviceId: String, batchId: String, commands: JSONArray): JSONArray {
+    suspend fun createCommandBatch(
+        deviceId: String,
+        batchId: String,
+        expectedStateVersion: Long,
+        commands: JSONArray,
+    ): JSONArray {
         val result = request(
             "POST",
             "/rest/v1/rpc/create_remote_command_batch",
             JSONObject()
                 .put("_device_id", deviceId)
                 .put("_batch_id", batchId)
+                .put("_expected_state_version", expectedStateVersion)
                 .put("_commands", commands),
         )
         return when (result) {
@@ -165,10 +171,12 @@ internal class SupabaseRemoteRepository(
             ?: error("Supabase created a command without returning its ID.")
     }
 
-    suspend fun recentCommands(deviceId: String): JSONArray =
-        getArray(
+    suspend fun recentCommands(deviceId: String): JSONArray {
+        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        return getArray(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
         )
+    }
 
     suspend fun commandStatuses(commandIds: Set<String>): JSONArray {
         require(commandIds.isNotEmpty() && commandIds.all { it.matches(Regex("[0-9a-fA-F-]{36}")) }) {
@@ -178,11 +186,28 @@ internal class SupabaseRemoteRepository(
         return getArray("/rest/v1/remote_commands?id=in.${enc(filter)}&select=id,status")
     }
 
-    suspend fun pendingCommands(deviceId: String): JSONArray =
-        getArray(
-            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=eq.PENDING" +
+    suspend fun pendingCommands(deviceId: String): JSONArray {
+        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        return getArray(
+            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=in.(PENDING,PROCESSING)" +
                 "&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=created_at.asc",
         )
+    }
+
+    suspend fun claimRemoteCommand(commandId: String): Boolean {
+        require(commandId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid remote command ID." }
+        val result = request(
+            "POST",
+            "/rest/v1/rpc/claim_remote_command",
+            JSONObject().put("_command_id", commandId),
+            prefer = "return=representation",
+        )
+        return when (result) {
+            is Boolean -> result
+            is String -> result.trim().equals("true", ignoreCase = true)
+            else -> false
+        }
+    }
 
     suspend fun acknowledgeCommand(commandId: String, result: String) {
         rpc("acknowledge_remote_command", JSONObject().put("_command_id", commandId).put("_result", result))
