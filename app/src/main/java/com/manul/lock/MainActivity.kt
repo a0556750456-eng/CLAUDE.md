@@ -3156,7 +3156,7 @@ private fun PreferencesScreen(
             colors = manulCardColors(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (hebrew) "בחירת משחקים לתפריטים" else "Choose apps for launcher menus", style = MaterialTheme.typography.titleMedium)
+                Text(if (hebrew) "בחירת משחקים לתפריטי הקונסולה" else "Choose apps for console menus", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הרגיל. ברירת המחדל לכל אפליקציה היא תפריט הכל. ההגדרה הזו אינה משנה את בחירת האפליקציות בתזמונים." else "Choose where each app appears in the regular launcher. Every app defaults to All. These choices do not change scheduled-mode app selections.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
