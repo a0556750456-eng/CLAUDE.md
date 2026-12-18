@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import java.util.zip.ZipEntry
@@ -115,7 +116,7 @@ internal fun configureSilentSessionParams(
     if (owner) {
         // Policy installs by a Device/Profile Owner commit silently, with no
         // user confirmation dialog, on every Android version Manul supports.
-        params.setInstallReason(PackageInstaller.INSTALL_REASON_POLICY)
+        params.setInstallReason(PackageManager.INSTALL_REASON_POLICY)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         params.setRequireUserAction(

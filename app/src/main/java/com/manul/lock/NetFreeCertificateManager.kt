@@ -215,7 +215,7 @@ object NetFreeCertificateManager {
             }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
             attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
             onProgress(removed + 1, maxOf(total, removed + 1))
-            val accepted = try {
+            val accepted: Boolean = try {
                 withContext(Dispatchers.IO) {
                     devicePolicyManager.uninstallCaCert(adminComponent, target.encoded)
                 }
@@ -226,9 +226,13 @@ object NetFreeCertificateManager {
             }
             // Verify against a fresh scan. If another copy with the same
             // fingerprint is still installed, the next pass removes it too.
-            val stillThere = accepted && withContext(Dispatchers.IO) {
-                installedCertificates().any {
-                    it.userInstalled && it.sha256 == target.sha256
+            val stillThere: Boolean = if (!accepted) {
+                false
+            } else {
+                withContext(Dispatchers.IO) {
+                    installedCertificates().any {
+                        it.userInstalled && it.sha256 == target.sha256
+                    }
                 }
             }
             when {
@@ -276,7 +280,7 @@ object NetFreeCertificateManager {
         }
         val totalSteps = oldCount + 1
         onProgress(1, totalSteps)
-        val accepted = try {
+        val accepted: Boolean = try {
             withContext(Dispatchers.IO) {
                 devicePolicyManager.installCaCert(adminComponent, certificate.bytes)
             }

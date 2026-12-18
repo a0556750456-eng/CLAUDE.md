@@ -55,10 +55,9 @@ class KioskQuickDrawerActivity : ComponentActivity() {
             BackHandler { if (radioPanel != null) radioPanel = null else finish() }
             manulHomeTheme(darkMode = true, hebrew = hebrew) {
                 CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-                    ControlShade(
-                        strings = strings,
-                        context = this,
+                    KioskFloatingMenu(
                         preferences = preferences,
+                        hebrew = hebrew,
                         flashlightOn = flashlightOn,
                         onToggleFlashlight = {
                             if (!flashlightOn && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -67,11 +66,13 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                                 flashlightOn = setFlashlight(this, !flashlightOn, strings)
                             }
                         },
-                        onOpenSettings = ::openSettings,
-                        onKioskSettings = ::openSettings,
-                        onClose = { finish() },
                         onWifi = { radioPanel = "wifi" },
                         onBluetooth = { radioPanel = "bluetooth" },
+                        onOpenKioskSettings = { restricted -> openSettings(restricted) },
+                        onOpenMainSettings = { openMainSettings() },
+                        showTopSettingsGear = false,
+                        expandRequest = 1,
+                        showFloatingPill = false,
                     )
                     when (radioPanel) {
                         "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
@@ -83,8 +84,29 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         }
     }
 
-    private fun openSettings() {
-        startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, true))
+    private fun openSettings(restricted: Boolean) {
+        startActivity(
+            Intent(this, MainActivity::class.java).putExtra(
+                MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                MainActivity.issueSettingsAccess(
+                    if (restricted) {
+                        MainActivity.SettingsAccess.KIOSK_RESTRICTED
+                    } else {
+                        MainActivity.SettingsAccess.KIOSK_ADMIN
+                    },
+                ),
+            ),
+        )
+        finish()
+    }
+
+    private fun openMainSettings() {
+        startActivity(
+            Intent(this, MainActivity::class.java).putExtra(
+                MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                MainActivity.issueSettingsAccess(MainActivity.SettingsAccess.MAIN_ADMIN),
+            ),
+        )
         finish()
     }
 
