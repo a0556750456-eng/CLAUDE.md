@@ -95,8 +95,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,7 +107,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -157,7 +154,7 @@ private val DarkSurface = ManulPalette.surface
 private val DarkPrimaryText = ManulPalette.text
 private val DarkSecondaryText = ManulPalette.secondaryText
 private val LightBackground = ManulPalette.lightBackground
-private val LightSurface = Color(0xFFFFFFFF)
+private val LightSurface = ManulPalette.lightSurface
 
 private fun redactRepository(text: String, owner: String, repo: String): String {
     if (owner.isBlank() || repo.isBlank()) return text
@@ -1323,44 +1320,8 @@ private fun ManulApp(
 
     val background = if (darkMode) DarkBackground else LightBackground
     val surface = if (darkMode) DarkSurface else LightSurface
-    val contentColor = if (darkMode) DarkPrimaryText else Color(0xFF17212B)
-    val colorScheme = if (darkMode) {
-        darkColorScheme(
-            primary = ManulBlue,
-            onPrimary = Color.White,
-            secondary = ManulPalette.secondaryBorder,
-            secondaryContainer = ManulPalette.secondary,
-            onSecondaryContainer = Color(0xFFF8FAFC),
-            tertiary = ManulAmber,
-            error = ManulRose,
-            background = DarkBackground,
-            surface = DarkSurface,
-            surfaceVariant = ManulPalette.surfaceSecondary,
-            surfaceContainerLowest = DarkBackground,
-            surfaceContainerLow = ManulPalette.surfaceSecondary,
-            surfaceContainer = ManulPalette.surfaceSecondary,
-            surfaceContainerHigh = ManulPalette.surfaceSecondary,
-            surfaceContainerHighest = ManulPalette.surfaceSecondary,
-            outline = ManulPalette.border,
-            outlineVariant = ManulPalette.border,
-            onBackground = ManulPalette.text,
-            onSurface = ManulPalette.text,
-            onSurfaceVariant = ManulPalette.secondaryText,
-        )
-    } else {
-        lightColorScheme(
-            primary = ManulPalette.lightPrimary,
-            secondary = ManulPalette.secondary,
-            background = background,
-            surface = surface,
-            surfaceVariant = Color(0xFFE2E8F0),
-            outline = Color(0xFFCBD5E1),
-            outlineVariant = Color(0xFFE2E8F0),
-            onBackground = Color(0xFF0F172A),
-            onSurface = Color(0xFF0F172A),
-            onSurfaceVariant = Color(0xFF475569),
-        )
-    }
+    val contentColor = if (darkMode) DarkPrimaryText else ManulPalette.lightText
+    val colorScheme = manulColorScheme(darkMode)
 
     BackHandler(enabled = showInfo || showEmergency || screen != "home") {
         when {
@@ -2318,7 +2279,7 @@ private fun HomeScreen(
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (darkMode) DarkSurface else LightSurface),
-                shape = RoundedCornerShape(24.dp),
+                shape = ManulShapes.large,
                 border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
             ) {
                 Row(
@@ -2391,8 +2352,8 @@ private fun HomeScreen(
             if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface, ManulShapes.medium)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, ManulShapes.medium)
                         .padding(vertical = 6.dp),
                 ) {
                     protectionItems.forEach { (protection, active) ->
@@ -2471,8 +2432,8 @@ private fun CategoryCard(
             .controllerActivation(onClick)
             .focusRing()
             .focusable(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(16.dp),
+        colors = manulCardColors(),
+        shape = ManulShapes.medium,
         border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Column(
@@ -2488,7 +2449,7 @@ private fun CategoryCard(
                     Text(
                         protectionCount,
                         modifier = Modifier
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), ManulShapes.extraSmall)
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -2757,7 +2718,7 @@ private fun ProtectionSettingRow(
     }
     Card(
         border = CardDefaults.outlinedCardBorder(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = manulCardColors(),
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2779,7 +2740,7 @@ private fun ProtectionSettingRow(
                 ) {
                     Text(
                         if (favorite) "★" else "☆",
-                        color = if (favorite) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (favorite) ManulPalette.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.titleLarge,
                     )
                 }
@@ -2843,7 +2804,7 @@ private fun WifiAllowlistScreen(
         allowedSsids.sorted().forEach { network ->
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
@@ -2967,7 +2928,7 @@ private fun PreferencesScreen(
         Card(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
             border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = manulCardColors(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -2983,7 +2944,7 @@ private fun PreferencesScreen(
         }
         Card(
             border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = manulCardColors(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -3019,6 +2980,7 @@ private fun PreferencesScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Switch(
+                            colors = manulSwitchColors(),
                             checked = selfUninstallBlocked,
                             onCheckedChange = { enabled ->
                                 try {
@@ -3091,7 +3053,7 @@ private fun PreferencesScreen(
         }
         Card(
             border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = manulCardColors(),
         ) {
             Column(Modifier.fillMaxWidth().padding(ManulSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ManulSpacing.small)) {
                 Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
@@ -3113,7 +3075,7 @@ private fun PreferencesScreen(
         }
         Card(
             border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = manulCardColors(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "בחירת משחקים לתפריטים" else "Choose apps for launcher menus", style = MaterialTheme.typography.titleMedium)
@@ -3278,7 +3240,7 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
     PageShell(category.title, strings.back, onBack) {
         Card(
             border = CardDefaults.outlinedCardBorder(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = manulCardColors(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(category.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -3663,7 +3625,7 @@ private fun AppCenterScreen(
                 }
                 Card(
                     border = CardDefaults.outlinedCardBorder(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = manulCardColors(),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
@@ -3697,7 +3659,7 @@ private fun AppCenterScreen(
             }
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(),
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -3819,7 +3781,7 @@ private fun AppCenterScreen(
                 val progress = appUpdateProgress[update.packageName]
                 Card(
                     border = CardDefaults.outlinedCardBorder(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = manulCardColors(),
                 ) {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),
@@ -4262,8 +4224,8 @@ private fun PermissionRow(
     }
     Card(
         modifier = cardModifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
+        colors = manulCardColors(),
+        shape = ManulShapes.small,
     ) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4354,7 +4316,7 @@ private fun ManulCard(
             .controllerActivation(onClick)
             .focusRing()
             .focusable(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = manulCardColors(),
         shape = ManulShapes.medium,
         border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
@@ -4365,7 +4327,7 @@ private fun ManulCard(
         ) {
             Box(
                 Modifier.size(48.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), ManulShapes.small),
                 contentAlignment = Alignment.Center,
             ) {
                 if (vectorIcon != null) {
@@ -4402,7 +4364,7 @@ private fun ManulButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.controllerActivation(onClick).focusRing().focusable(),
-        shape = RoundedCornerShape(14.dp),
+        shape = ManulShapes.small,
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
     ) {
         Text(label, fontWeight = FontWeight.Bold)
@@ -4414,7 +4376,7 @@ private fun OverlaySheet(onDismiss: () -> Unit, content: @Composable ColumnScope
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0xB8000000))
+            .background(ManulPalette.scrim)
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -4632,7 +4594,7 @@ private fun LogsScreen(
         if (entries.isEmpty()) {
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(strings.emptyLogsTitle, fontWeight = FontWeight.SemiBold)
@@ -4643,7 +4605,7 @@ private fun LogsScreen(
             entries.forEach { entry ->
                 Card(
                     border = CardDefaults.outlinedCardBorder(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = manulCardColors(),
                 ) {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),

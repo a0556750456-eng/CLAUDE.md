@@ -55,7 +55,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.focusGroup
@@ -118,7 +117,7 @@ internal fun ManulHomeScreen(
 
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
+        Modifier.fillMaxSize().background(ManulPalette.background).statusBarsPadding()
             .onPreviewKeyEvent { event ->
                 if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE
@@ -188,9 +187,9 @@ internal fun ManulHomeScreen(
             Text(
                 "✕",
                 Modifier.align(Alignment.BottomEnd).padding(16.dp)
-                    .background(Color(0xAA000000), RoundedCornerShape(24.dp))
+                    .background(ManulPalette.background.copy(alpha = 0.67f), ManulShapes.large)
                     .clickable { openUrl = null }.padding(horizontal = 16.dp, vertical = 8.dp),
-                color = Color.White,
+                color = ManulPalette.text,
             )
         }
         Box(
@@ -325,7 +324,7 @@ private fun MultiHome(
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
         HomeHeader(hebrew, preferences, onRadio, onShade, showClock, showDate, showBattery)
         if (entries.isEmpty()) {
-            Text(strings.noKioskTiles, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center, color = Color.White)
+            Text(strings.noKioskTiles, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center, color = ManulPalette.text)
         } else if (grid) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),
@@ -336,17 +335,17 @@ private fun MultiHome(
                 items(entries, key = { it.key }) { entry ->
                     Card(
                         Modifier.fillMaxWidth().stageNineFocusRing().clickable { open(entry) }.focusable(),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = ManulShapes.medium,
                         border = BorderStroke(1.dp, ManulPalette.border),
-                        colors = CardDefaults.cardColors(containerColor = ManulPalette.surface),
+                        colors = manulCardColors(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             HomeEntryIcon(entry, Modifier.size(60.dp))
                             if (!hideNames) {
-                                Text(entry.label, color = Color(0xFFF8FAFC), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                Text(entry.label, color = ManulPalette.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
                                 folders.entries.firstOrNull { entry.packageName != null && entry.packageName in it.value }?.let {
-                                    Text("▣ ${it.key}", color = Color(0xFF94A3B8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    Text("▣ ${it.key}", color = ManulPalette.secondary, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -362,7 +361,7 @@ private fun MultiHome(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         HomeEntryIcon(entry, Modifier.size(44.dp))
-                        if (!hideNames) Text(entry.label, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        if (!hideNames) Text(entry.label, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -403,14 +402,14 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
     val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
     val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
-        if (amoledBlack) Box(Modifier.fillMaxSize().background(Color.Black))
+        if (amoledBlack) Box(Modifier.fillMaxSize().background(ManulPalette.background))
         else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
         if (!amoledBlack) {
             bitmap?.let {
                 Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             if (dimOverlay) {
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99080C16), Color(0xCC080C16)))))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.6f), ManulPalette.navyDeep.copy(alpha = 0.8f)))))
             }
         }
     }
@@ -459,22 +458,22 @@ private fun HomeHeader(
     }
     Card(
         Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color(0xFF1E293B)),
-        colors = CardDefaults.cardColors(containerColor = Color(0xE60E141F)),
+        shape = ManulShapes.medium,
+        border = BorderStroke(1.dp, ManulPalette.border),
+        colors = CardDefaults.cardColors(containerColor = ManulPalette.surface.copy(alpha = 0.9f)),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    if (showClock) Text(time, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (showDate) Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
-                    if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = Color(0xFF22D3EE), style = MaterialTheme.typography.labelSmall)
+                    if (showClock) Text(time, color = ManulPalette.text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (showDate) Text("${hebrewDate(hebrew)} · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())}", color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
+                    if (parsha != null) Text("${if (hebrew) "פרשת" else "Parashat"} $parsha", color = ManulPalette.primary, style = MaterialTheme.typography.labelSmall)
                 }
                 HomeHudButton("Wi-Fi") { onRadio("wifi") }
                 HomeHudButton("BT") { onRadio("bluetooth") }
                 HomeHudButton("⚙", onShade)
             }
-            Text(status, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+            Text(status, color = ManulPalette.secondary, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -484,10 +483,10 @@ private fun HomeHudButton(label: String, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier.padding(start = 4.dp).size(40.dp)
-            .background(ManulPalette.secondary, RoundedCornerShape(14.dp))
-            .border(1.dp, ManulPalette.secondaryBorder, RoundedCornerShape(14.dp)).stageNineFocusRing(),
+            .background(ManulPalette.secondary, ManulShapes.small)
+            .border(1.dp, ManulPalette.secondaryBorder, ManulShapes.small).stageNineFocusRing(),
     ) {
-        Text(label, color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelSmall)
+        Text(label, color = ManulPalette.text, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -498,12 +497,12 @@ private data class HomeEntry(val label: String, val packageName: String?, val ur
 @Composable
 private fun HomeEntryIcon(entry: HomeEntry, modifier: Modifier) {
     if (entry.packageName != null) {
-        Box(modifier.background(Color(0xFF182333), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+        Box(modifier.background(ManulPalette.surfaceSecondary, ManulShapes.small), contentAlignment = Alignment.Center) {
             LauncherAppIcon(LauncherApp(entry.label, entry.packageName, 0), Modifier.fillMaxSize().padding(5.dp))
         }
     } else {
-        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Public, contentDescription = entry.label, tint = Color(0xFF22D3EE), modifier = Modifier.size(38.dp))
+        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant, ManulShapes.small), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Public, contentDescription = entry.label, tint = ManulPalette.primary, modifier = Modifier.size(38.dp))
         }
     }
 }
@@ -546,7 +545,11 @@ private fun ConsoleHome(
         } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    val pinnedApps = allApps
+    val pinnedPackages = remember(preferences) {
+        preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty()
+    }
+    val pinnedApps = if (pinnedPackages.isEmpty()) allApps
+        else allApps.filter { it.packageName in pinnedPackages }
     LaunchedEffect(pinnedApps, selectedPackage) {
         if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
             val fallbackPackage = pinnedApps.firstOrNull()?.packageName
@@ -638,7 +641,7 @@ private fun ConsoleHome(
         }
         if (selected == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(strings.noApps, color = Color.White)
+                Text(strings.noApps, color = ManulPalette.text)
             }
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -649,11 +652,11 @@ private fun ConsoleHome(
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
                                 .clickable { selectConsoleApp(app.packageName) }
                                 .stageNineFocusRing().focusable(),
-                            shape = RoundedCornerShape(18.dp),
+                            shape = ManulShapes.medium,
                             border = BorderStroke(if (isSelected) 2.dp else 1.dp,
-                                if (isSelected) Color(0xFF22D3EE) else Color(0xFF1E293B)),
+                                if (isSelected) ManulPalette.primary else ManulPalette.border),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) Color(0xFF183344) else ManulPalette.surface
+                                containerColor = if (isSelected) ManulPalette.primaryContainer else ManulPalette.surface
                             ),
                         ) {
                             Column(
@@ -663,7 +666,7 @@ private fun ConsoleHome(
                             ) {
                                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     Box(
-                                        Modifier.size(if (large) 72.dp else 64.dp).background(Color(0xFF182333), RoundedCornerShape(16.dp)),
+                                        Modifier.size(if (large) 72.dp else 64.dp).background(ManulPalette.surfaceSecondary, ManulShapes.medium),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         LauncherAppIcon(app, Modifier.size(if (large) 64.dp else 56.dp))
@@ -671,7 +674,7 @@ private fun ConsoleHome(
                                 }
                                 Text(
                                     app.label,
-                                    color = if (isSelected) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                                    color = if (isSelected) ManulPalette.primary else ManulPalette.secondaryText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center,
@@ -683,20 +686,20 @@ private fun ConsoleHome(
             }
             Card(
                 Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
-                shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, Color(0xFF334155)),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF101B2B)),
+                shape = ManulShapes.large,
+                border = BorderStroke(1.dp, ManulPalette.steel),
+                colors = manulCardColors(),
             ) {
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.linearGradient(
-                            listOf(Color(0xFF193B55), Color(0xFF111827), Color(0xFF17152D))
+                            listOf(ManulPalette.primaryContainer, ManulPalette.surface, ManulPalette.navy)
                         )
                     )
                 ) {
                     Box(
                         Modifier.align(Alignment.TopEnd).size(220.dp)
-                            .background(Color(0x2222D3EE), RoundedCornerShape(110.dp))
+                            .background(ManulPalette.primary.copy(alpha = 0.13f), RoundedCornerShape(110.dp))
                     )
                     Row(
                         Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
@@ -705,8 +708,8 @@ private fun ConsoleHome(
                     ) {
                         Box(
                             Modifier.size(if (large) 116.dp else 92.dp)
-                                .background(Color(0x553B82F6), RoundedCornerShape(24.dp))
-                                .border(1.dp, Color(0x6657D3F3), RoundedCornerShape(24.dp)),
+                                .background(ManulPalette.primary.copy(alpha = 0.33f), ManulShapes.large)
+                                .border(1.dp, ManulPalette.primary.copy(alpha = 0.4f), ManulShapes.large),
                             contentAlignment = Alignment.Center,
                         ) {
                             LauncherAppIcon(selected, Modifier.size(if (large) 88.dp else 68.dp))
@@ -717,13 +720,13 @@ private fun ConsoleHome(
                         ) {
                             Text(
                                 if (hebrew) "מוכן להפעלה" else "READY TO PLAY",
-                                color = Color(0xFF67E8F9),
+                                color = ManulPalette.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 selected.label,
-                                color = Color.White,
+                                color = ManulPalette.text,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 2,
@@ -731,7 +734,7 @@ private fun ConsoleHome(
                             )
                             Text(
                                 if (hebrew) "לחץ להפעלה · בחר משחק אחר מהשורה למטה" else "Press launch · Choose another title below",
-                                color = Color(0xFFCBD5E1),
+                                color = ManulPalette.secondaryText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

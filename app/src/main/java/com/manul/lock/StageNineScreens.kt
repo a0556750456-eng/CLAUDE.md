@@ -175,14 +175,14 @@ internal data class LauncherApp(
     val system: Boolean = false,
 )
 private val wallpaperBaseColors = listOf(
-    Color(0xFF173B67),
-    Color(0xFF07152F),
-    Color(0xFF738E9C),
-    Color(0xFF4B3970),
-    Color(0xFF274A68),
-    Color(0xFF173F3B),
-    Color(0xFF0B3C5D),
-    Color(0xFF5B3A2D),
+    ManulPalette.steel,
+    ManulPalette.navy,
+    ManulPalette.steelLight,
+    ManulPalette.steel,
+    ManulPalette.steel,
+    ManulPalette.steel,
+    ManulPalette.steel,
+    ManulPalette.steel,
 )
 
 @Composable
@@ -947,6 +947,7 @@ internal fun StageNineScreen(
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                         Switch(checked = enabled, onCheckedChange = { checked ->
+                                            colors = manulSwitchColors(),
                                             if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
                                                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                                                 !validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty())
@@ -1350,7 +1351,7 @@ private fun BoxWithConstraintsForTiles(
                 modifier = Modifier
                     .width(if (largeTiles) 210.dp else 150.dp)
                     .fillParentMaxHeight()
-                    .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)) else Modifier)
+                    .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, ManulShapes.medium) else Modifier)
                     .clickable { onLaunch(app) }
                     .onFocusChanged {
                         focused = it.isFocused
@@ -1374,7 +1375,7 @@ private fun BoxWithConstraintsForTiles(
                     }
                     .focusable(),
                 colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
-                shape = RoundedCornerShape(16.dp),
+                shape = ManulShapes.medium,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(
@@ -1385,7 +1386,7 @@ private fun BoxWithConstraintsForTiles(
                     Box(
                         Modifier.fillMaxWidth().weight(1f).background(
                             MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(12.dp),
+                            ManulShapes.extraSmall,
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1545,7 +1546,7 @@ private fun ConsoleLauncherLayout(
     Box(
         modifier.fillMaxSize().background(
             Brush.verticalGradient(
-                listOf(Color(0xFF0B1E42), Color(0xFF06122B), Color(0xFF03081A)),
+                listOf(ManulPalette.primaryContainer, ManulPalette.navy, ManulPalette.navyDeep),
             ),
         ),
     ) {
@@ -1564,15 +1565,15 @@ private fun ConsoleLauncherLayout(
                 ).forEach { (value, label) ->
                     Text(
                         label,
-                        color = if (menu == value) Color.White
-                        else Color.White.copy(alpha = 0.45f),
+                        color = if (menu == value) ManulPalette.text
+                        else ManulPalette.text.copy(alpha = 0.45f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = if (menu == value) FontWeight.SemiBold
                         else FontWeight.Light,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(
-                                if (menu == value) Color.White.copy(alpha = 0.16f)
+                                if (menu == value) ManulPalette.text.copy(alpha = 0.16f)
                                 else Color.Transparent,
                             )
                             .clickable { onMenu(value) }
@@ -1585,7 +1586,7 @@ private fun ConsoleLauncherLayout(
                 // Right, from the edge inward: Google, settings, search.
                 Text(
                     clock,
-                    color = Color.White.copy(alpha = 0.75f),
+                    color = ManulPalette.text.copy(alpha = 0.75f),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Light,
                 )
@@ -1593,7 +1594,7 @@ private fun ConsoleLauncherLayout(
                 Icon(
                     Icons.Default.Search,
                     contentDescription = if (hebrew) "חיפוש אפליקציות" else "Search apps",
-                    tint = if (searchOpen) Color.White else Color.White.copy(alpha = 0.75f),
+                    tint = if (searchOpen) ManulPalette.text else ManulPalette.text.copy(alpha = 0.75f),
                     modifier = Modifier.size(26.dp)
                         .clip(CircleShape).clickable { onToggleSearch() }.focusable(),
                 )
@@ -1601,7 +1602,7 @@ private fun ConsoleLauncherLayout(
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = if (hebrew) "הגדרות הלאונצ׳ר" else "Launcher settings",
-                    tint = Color.White.copy(alpha = 0.75f),
+                    tint = ManulPalette.text.copy(alpha = 0.75f),
                     modifier = Modifier.size(26.dp)
                         .clip(CircleShape).clickable { onOpenLauncherSettings() }.focusable(),
                 )
@@ -1611,15 +1612,15 @@ private fun ConsoleLauncherLayout(
                 Box(
                     Modifier.size(34.dp).clip(CircleShape)
                         .background(
-                            if (googleAccountEmail.isNotBlank()) Color(0xFF2F6FDE)
-                            else Color.White.copy(alpha = 0.16f),
+                            if (googleAccountEmail.isNotBlank()) ManulPalette.steelLight
+                            else ManulPalette.text.copy(alpha = 0.16f),
                         )
                         .clickable { onConnectGoogleAccount() }.focusable(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         googleAccountEmail.firstOrNull()?.uppercase() ?: "G",
-                        color = Color.White,
+                        color = ManulPalette.text,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -1644,13 +1645,13 @@ private fun ConsoleLauncherLayout(
                 featured?.label ?: strings.noApps,
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Light,
-                color = Color.White,
+                color = ManulPalette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(30.dp))
             if (apps.isEmpty()) {
-                Text(strings.noApps, color = Color(0xFF9FB3D9))
+                Text(strings.noApps, color = ManulPalette.secondary)
             } else {
                 LazyRow(
                     Modifier.fillMaxWidth().focusGroup(),
@@ -1670,13 +1671,13 @@ private fun ConsoleLauncherLayout(
                                         scaleX = scale; scaleY = scale
                                         alpha = if (focused) 1f else 0.72f
                                         shadowElevation = if (focused) 24f else 0f
-                                        shape = RoundedCornerShape(26.dp)
+                                        shape = ManulShapes.large
                                         clip = true
                                     }
-                                    .clip(RoundedCornerShape(26.dp))
+                                    .clip(ManulShapes.large)
                                     .then(
                                         if (focused) {
-                                            Modifier.border(2.dp, Color.White, RoundedCornerShape(26.dp))
+                                            Modifier.border(2.dp, ManulPalette.text, ManulShapes.large)
                                         } else {
                                             Modifier
                                         },
@@ -1709,7 +1710,7 @@ private fun ConsoleLauncherLayout(
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 if (focused) app.label else "",
-                                color = Color.White,
+                                color = ManulPalette.text,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1796,7 +1797,7 @@ internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
     if (icon == null) {
         // Only while loading / if the app truly has no icon: a quiet navy
         // tile, no big letter glyph.
-        Box(modifier.clip(RoundedCornerShape(percent = 24)).background(Color(0xFF12264F)))
+        Box(modifier.clip(RoundedCornerShape(percent = 24)).background(ManulPalette.primaryContainer))
     } else {
         androidx.compose.foundation.Image(
             bitmap = icon!!.asImageBitmap(),
@@ -1984,10 +1985,10 @@ private fun MultiKioskPanel(
                     }.stageNineFocusRing().focusable(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp))
+                    Box(Modifier.fillMaxWidth().height(68.dp).clip(ManulShapes.extraSmall)
                         .border(if (selectedWallpaper == index) 3.dp else 1.dp,
                             if (selectedWallpaper == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            RoundedCornerShape(12.dp))) {
+                            ManulShapes.extraSmall)) {
                         ScenicWallpaper(index, Modifier.fillMaxSize())
                     }
                     Text(wallpaperName(index, hebrew), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -2274,6 +2275,7 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
+            "media" to if (hebrew) "מדיה" else "Media",
         ).forEach { (tile, label) ->
             KioskToggle(
                 preferences,
@@ -2364,14 +2366,6 @@ private fun KioskSettingsPanel(
             StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(strings.allowPowerOff, Modifier.weight(1f))
-            StageNineToggleControl(allowPower, checkboxMode, {
-                allowPower = it
-                preferences.edit().putBoolean(ALLOW_POWER_OFF, it).apply()
-            })
-        }
-        Text(strings.powerMenuDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(strings.buttonGlyphs, Modifier.weight(1f))
             TextButton(
                 onClick = {
@@ -2458,10 +2452,10 @@ private fun KioskSettingsPanel(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items((0..4).toList()) { index ->
                 Box(
-                    Modifier.size(112.dp, 72.dp).clip(RoundedCornerShape(14.dp))
+                    Modifier.size(112.dp, 72.dp).clip(ManulShapes.small)
                         .border(if (index == selectedWallpaper) 3.dp else 1.dp,
                             if (index == selectedWallpaper) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                            else MaterialTheme.colorScheme.outlineVariant, ManulShapes.small)
                         .clickable { onWallpaper(index) }
                         .controllerActivation { onWallpaper(index) }
                         .stageNineFocusRing().focusable(),
@@ -2470,10 +2464,10 @@ private fun KioskSettingsPanel(
                     ScenicWallpaper(index, Modifier.fillMaxSize())
                     Text(
                         wallpaperName(index, hebrew),
-                        color = Color.White,
+                        color = ManulPalette.text,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
-                        modifier = Modifier.fillMaxWidth().background(Color(0xAA080C16)).padding(4.dp),
+                        modifier = Modifier.fillMaxWidth().background(ManulPalette.background.copy(alpha = 0.67f)).padding(4.dp),
                     )
                 }
             }
@@ -2663,13 +2657,13 @@ internal fun ControlShade(
         )
     }
     Box(
-        Modifier.fillMaxSize().background(Color(0xCC000000)).clickable(onClick = onClose),
+        Modifier.fillMaxSize().background(ManulPalette.background.copy(alpha = 0.80f)).clickable(onClick = onClose),
         contentAlignment = Alignment.TopCenter,
     ) {
         Card(
             Modifier.fillMaxWidth().heightIn(max = 680.dp).clickable(onClick = {}).padding(10.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = ManulShapes.medium,
+            colors = manulCardColors(),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(
@@ -3149,14 +3143,14 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
         val palettes = listOf(
-            listOf(Color(0xFF173B67), Color(0xFFF2A66A), Color(0xFF7B5B4B), Color(0xFF334A43)),
-            listOf(Color(0xFF07152F), Color(0xFF1A3D62), Color(0xFF132D49), Color(0xFF10253A)),
-            listOf(Color(0xFF738E9C), Color(0xFFBAC6C3), Color(0xFF536B70), Color(0xFF1B3B3B)),
-            listOf(Color(0xFF4B3970), Color(0xFFF28A63), Color(0xFF5C5067), Color(0xFF292F45)),
-            listOf(Color(0xFF274A68), Color(0xFFE6A66F), Color(0xFFB36F4E), Color(0xFF684535)),
-            listOf(Color(0xFF173F3B), Color(0xFFB6D0A8), Color(0xFF527C56), Color(0xFF1D493D)),
-            listOf(Color(0xFF0B3C5D), Color(0xFF7CC5D8), Color(0xFF1D6B85), Color(0xFF0A344A)),
-            listOf(Color(0xFF5B3A2D), Color(0xFFF4C078), Color(0xFFB8794B), Color(0xFF4D4B32)),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
+            listOf(ManulPalette.navy, ManulPalette.steel, ManulPalette.primaryContainer, ManulPalette.primaryContainer),
+            listOf(ManulPalette.steelLight, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.primaryContainer),
+            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
         )[scene]
         drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
 
@@ -3165,12 +3159,12 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
                 .08f to .12f, .18f to .22f, .31f to .10f, .43f to .18f, .57f to .09f,
                 .68f to .25f, .81f to .13f, .91f to .19f, .26f to .34f, .74f to .39f,
             )
-            stars.forEach { (x, y) -> drawCircle(Color(0xFFDCEBFA), size.minDimension * .006f, Offset(w * x, h * y)) }
-            drawCircle(Color(0xFFE6EDF2), size.minDimension * .055f, Offset(w * .77f, h * .22f))
+            stars.forEach { (x, y) -> drawCircle(ManulPalette.secondaryText, size.minDimension * .006f, Offset(w * x, h * y)) }
+            drawCircle(ManulPalette.secondaryText, size.minDimension * .055f, Offset(w * .77f, h * .22f))
             drawCircle(palettes[0], size.minDimension * .05f, Offset(w * .79f, h * .20f))
         } else {
             drawCircle(
-                if (scene == 4) Color(0xFFE8B679) else Color(0xFFFFD29A),
+                if (scene == 4) ManulPalette.secondary else ManulPalette.secondaryText,
                 size.minDimension * if (scene == 2) .07f else .09f,
                 Offset(w * if (scene == 3) .72f else .24f, h * if (scene == 0) .43f else .30f),
             )
@@ -3189,26 +3183,26 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
 
         when (scene) {
             0 -> {
-                ridge(listOf(0f to .65f, .17f to .58f, .34f to .66f, .53f to .55f, .73f to .63f, 1f to .56f), Color(0xFF645448))
+                ridge(listOf(0f to .65f, .17f to .58f, .34f to .66f, .53f to .55f, .73f to .63f, 1f to .56f), ManulPalette.steelLight)
                 ridge(listOf(0f to .76f, .22f to .68f, .48f to .75f, .72f to .66f, 1f to .73f), palettes[2])
                 for (i in 0..8) {
                     val x = w * (.12f + i * .095f)
                     val top = h * (.70f + ((i * 13) % 7) * .006f)
-                    drawRect(Color(0xFFC9A67B), Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .13f))
-                    drawRect(Color(0xFF6D5140), Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .012f))
+                    drawRect(ManulPalette.secondary, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .13f))
+                    drawRect(ManulPalette.steelLight, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .012f))
                 }
             }
             1 -> {
-                ridge(listOf(0f to .60f, .18f to .39f, .32f to .59f, .52f to .34f, .71f to .58f, .86f to .43f, 1f to .61f), Color(0xFF10243B))
-                ridge(listOf(0f to .68f, 1f to .67f), Color(0xFF123957))
+                ridge(listOf(0f to .60f, .18f to .39f, .32f to .59f, .52f to .34f, .71f to .58f, .86f to .43f, 1f to .61f), ManulPalette.primaryContainer)
+                ridge(listOf(0f to .68f, 1f to .67f), ManulPalette.steel)
                 for (i in 0..9) {
                     val y = h * (.72f + i * .025f)
-                    drawLine(Color(0x5538BDF8), Offset(w * .38f, y), Offset(w * (.62f - i * .018f), y), size.minDimension * .003f)
+                    drawLine(ManulPalette.background.copy(alpha = 0.33f), Offset(w * .38f, y), Offset(w * (.62f - i * .018f), y), size.minDimension * .003f)
                 }
             }
             2 -> {
-                ridge(listOf(0f to .60f, .25f to .34f, .49f to .61f, .70f to .39f, 1f to .62f), Color(0xFF647F86))
-                ridge(listOf(0f to .72f, .24f to .55f, .54f to .76f, .78f to .53f, 1f to .71f), Color(0xFF355A58))
+                ridge(listOf(0f to .60f, .25f to .34f, .49f to .61f, .70f to .39f, 1f to .62f), ManulPalette.steelLight)
+                ridge(listOf(0f to .72f, .24f to .55f, .54f to .76f, .78f to .53f, 1f to .71f), ManulPalette.steelLight)
                 for (i in 0..8) {
                     val x = w * (i / 8f)
                     val base = h * (.89f - (i % 3) * .035f)
@@ -3219,33 +3213,33 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
                         lineTo(x + w * .045f, base)
                         close()
                     }
-                    drawPath(tree, if (i % 2 == 0) Color(0xFF163F3B) else Color(0xFF20504A))
+                    drawPath(tree, if (i % 2 == 0) ManulPalette.steel else ManulPalette.steel)
                 }
             }
             3 -> {
-                ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), Color(0xFF4B4A61))
-                ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), Color(0xFF292F45))
-                ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), Color(0xFF192438))
+                ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), ManulPalette.steel)
+                ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), ManulPalette.steel)
+                ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), ManulPalette.primaryContainer)
             }
             4 -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
             }
             5 -> {
-                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), Color(0xFF527C56))
-                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), Color(0xFF285B46))
-                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), Color(0xFF173F35))
+                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), ManulPalette.steelLight)
+                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), ManulPalette.steelLight)
+                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), ManulPalette.steel)
             }
             6 -> {
-                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), Color(0xFF1D6B85))
-                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), Color(0xFF0D506B))
-                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), Color(0xFF083C56))
+                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), ManulPalette.steelLight)
+                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), ManulPalette.steel)
+                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), ManulPalette.steel)
             }
             else -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), Color(0xFFB87953))
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), Color(0xFF956044))
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), Color(0xFF684535))
+                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
+                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
+                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
             }
         }
     }

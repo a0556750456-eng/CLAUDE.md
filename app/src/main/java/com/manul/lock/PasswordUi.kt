@@ -168,6 +168,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "נעילת הגדרות בסיסמת מנהל" else "Lock settings with master password", Modifier.weight(1f))
             Switch(
+                colors = manulSwitchColors(),
                 checked = settingsLocked,
                 enabled = hasMaster,
                 onCheckedChange = {
@@ -192,6 +193,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                 )
             }
             Switch(
+                colors = manulSwitchColors(),
                 checked = protectionListLocked,
                 enabled = hasMaster,
                 onCheckedChange = { enabled ->
