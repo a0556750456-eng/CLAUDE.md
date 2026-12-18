@@ -336,7 +336,7 @@ internal fun DnsFilteringScreen(
             DnsSwitchRow(
                 if (hebrew) "הפעלת VPN מקומי (Local VPN)" else "Enable Local VPN",
                 masterEnabled,
-                ::toggleMaster,
+                onCheckedChange = ::toggleMaster,
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
