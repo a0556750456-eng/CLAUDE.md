@@ -15,13 +15,19 @@ interface PasswordStore {
 
 enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
 
-class PasswordManager(private val store: PasswordStore) {
+class PasswordManager(
+    private val store: PasswordStore,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+) {
     private val random = SecureRandom()
 
     private companion object {
         const val KDF_VERSION = "2"
         const val PBKDF2_ITERATIONS = 120_000
         const val HASH_BYTES = 32
+        const val MAX_FREE_ATTEMPTS = 5
+        const val BASE_LOCK_MILLIS = 30_000L
+        const val MAX_LOCK_MILLIS = 15 * 60_000L
     }
 
     val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
@@ -49,8 +55,15 @@ class PasswordManager(private val store: PasswordStore) {
     fun verifyMasterPassword(password: String): Boolean = verify("master", password)
     fun verifyKioskPin(pin: String): Boolean = verify("kiosk", pin)
 
+    /** Milliseconds until master-password attempts are accepted again (0 = not locked). */
+    fun masterLockRemainingMillis(): Long = lockRemainingMillis("master")
+
+    /** Milliseconds until kiosk-PIN attempts are accepted again (0 = not locked). */
+    fun kioskLockRemainingMillis(): Long = lockRemainingMillis("kiosk")
+
     fun clearMasterPassword() {
-        store.removeStrings(credentialKeys("master"))
+        // Spec: deleting the master password also deletes the kiosk PIN (not vice versa).
+        store.removeStrings(credentialKeys("master") + credentialKeys("kiosk"))
         store.putBoolean("settings_locked", false)
         store.putStrings(mapOf("app_center_access" to AppCenterAccess.OPEN.name))
     }
@@ -61,7 +74,28 @@ class PasswordManager(private val store: PasswordStore) {
 
     private fun credentialKeys(prefix: String): Set<String> = setOf(
         "${prefix}_salt", "${prefix}_hash", "${prefix}_kdf_version",
+        "${prefix}_failed_attempts", "${prefix}_locked_until",
     )
+
+    private fun lockRemainingMillis(prefix: String): Long {
+        val until = store.getString("${prefix}_locked_until")?.toLongOrNull() ?: return 0L
+        return (until - nowMillis()).coerceAtLeast(0L)
+    }
+
+    private fun recordFailedAttempt(prefix: String) {
+        val failures = (store.getString("${prefix}_failed_attempts")?.toIntOrNull() ?: 0) + 1
+        val values = mutableMapOf("${prefix}_failed_attempts" to failures.toString())
+        if (failures >= MAX_FREE_ATTEMPTS) {
+            val shift = (failures - MAX_FREE_ATTEMPTS).coerceAtMost(10)
+            val lock = (BASE_LOCK_MILLIS shl shift).coerceAtMost(MAX_LOCK_MILLIS)
+            values["${prefix}_locked_until"] = (nowMillis() + lock).toString()
+        }
+        store.putStrings(values)
+    }
+
+    private fun resetAttempts(prefix: String) {
+        store.removeStrings(setOf("${prefix}_failed_attempts", "${prefix}_locked_until"))
+    }
 
     fun setSettingsLocked(enabled: Boolean) {
         require(!enabled || hasMasterPassword) { "Set a master password first." }
@@ -74,6 +108,7 @@ class PasswordManager(private val store: PasswordStore) {
     }
 
     private fun save(prefix: String, secret: String) {
+        resetAttempts(prefix)
         val salt = ByteArray(32).also(random::nextBytes)
         store.putStrings(
             mapOf(
@@ -85,6 +120,7 @@ class PasswordManager(private val store: PasswordStore) {
     }
 
     private fun verify(prefix: String, secret: String): Boolean {
+        if (lockRemainingMillis(prefix) > 0L) return false
         val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
         val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
         if (salt.size != 32 || expected.size != HASH_BYTES) return false
@@ -94,8 +130,13 @@ class PasswordManager(private val store: PasswordStore) {
             null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
             else -> false
         }
-        // Migrate a valid legacy SHA-256 credential immediately after successful verification.
-        if (verified && version == null) save(prefix, secret)
+        if (verified) {
+            resetAttempts(prefix)
+            // Migrate a valid legacy SHA-256 credential immediately after successful verification.
+            if (version == null) save(prefix, secret)
+        } else {
+            recordFailedAttempt(prefix)
+        }
         return verified
     }
 
