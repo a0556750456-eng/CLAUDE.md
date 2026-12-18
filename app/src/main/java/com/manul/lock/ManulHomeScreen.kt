@@ -245,36 +245,30 @@ internal fun ManulHomeScreen(
                     )
                 },
         )
-        // Floating kiosk-mode menu over every launcher (console, single-app,
-        // multi-app). Master password: mode switch, safe exit, and a choice
-        // of kiosk or main settings. Kiosk PIN: mode switch and restricted
-        // kiosk settings only, never main settings or exit. The control
-        // shade and radio panels stay above it.
+        // Floating quick-settings shade plus a top settings gear over every
+        // launcher (console, single-app, multi-app). The gear and shade
+        // settings/exit actions are password-gated: master chooses kiosk
+        // or main settings and may exit; kiosk PIN reaches only restricted
+        // kiosk settings, never main settings or exit. The control shade
+        // and radio panels stay above it.
         KioskFloatingMenu(
             preferences = preferences,
             hebrew = hebrew,
-            currentMode = mode,
-            onOpenKioskSettings = onOpenKioskSettings,
-            onOpenMainSettings = onOpenMainSettings,
-            onFloatingIcon = { key ->
-                when (key) {
-                    "wifi" -> radioPanel = "wifi"
-                    "bluetooth" -> radioPanel = "bluetooth"
-                    "flashlight" -> {
-                        if (!flashlightOn &&
-                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            flashlightPermission.launch(android.Manifest.permission.CAMERA)
-                        } else {
-                            flashlightOn = setFlashlight(context, !flashlightOn, strings)
-                        }
-                    }
-                    // Location/cellular/DND/brightness/volume/media live in
-                    // the control shade, which shows only enabled icons.
-                    else -> shadeOpen = true
+            flashlightOn = flashlightOn,
+            onToggleFlashlight = {
+                if (!flashlightOn &&
+                    ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    flashlightPermission.launch(android.Manifest.permission.CAMERA)
+                } else {
+                    flashlightOn = setFlashlight(context, !flashlightOn, strings)
                 }
             },
+            onWifi = { radioPanel = "wifi" },
+            onBluetooth = { radioPanel = "bluetooth" },
+            onOpenKioskSettings = onOpenKioskSettings,
+            onOpenMainSettings = onOpenMainSettings,
         )
         if (shadeOpen) {
             ControlShade(

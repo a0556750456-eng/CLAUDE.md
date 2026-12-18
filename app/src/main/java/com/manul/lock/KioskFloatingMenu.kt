@@ -1,13 +1,39 @@
 package com.manul.lock
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.NotificationManager
+import android.app.admin.DevicePolicyManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -18,40 +44,54 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoNotDisturb
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.HighlightOff
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SignalCellularAlt
-import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,107 +104,54 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordManager
 
 /**
- * Floating kiosk-mode menu shown over every Manul launcher (console,
+ * Floating Quick Settings shade shown over every Manul launcher (console,
  * single-app and multi-app), in the approved blue-violet glass style.
  *
- * Security rules: switching mode, opening settings or exiting from this
- * menu ALWAYS requires a password. There is no direct path: tapping an
- * option only opens the password gate, and the action runs solely after a
- * successful verification.
+ * This is Manul's own independent shade, not a mode switcher: there is no
+ * mode switching here. Mode changes live in kiosk settings only. The shade
+ * holds the quick controls enabled in kiosk settings
+ * (`stage9_qs_tile_*`, all on by default): Wi-Fi and Bluetooth on/off
+ * (with the existing radio panels for network/device selection), cellular,
+ * location, Do Not Disturb, flashlight, media, volume and brightness
+ * sliders, plus close-app and — only when `stage9_allow_power_off` is on —
+ * power/reboot.
+ *
+ * Security rules: opening settings or exiting from this shade ALWAYS
+ * requires a password. There is no direct path: tapping an option only
+ * opens the password gate, and the action runs solely after a successful
+ * verification. Quick controls themselves need no password, exactly like
+ * the system Quick Settings.
  *
  * Rights differ by credential:
- * - Master (admin) password: switch modes, safe-exit, and a choice of
- *   kiosk settings or the main settings outside the kiosk.
- * - Kiosk PIN: switch between kiosk modes and open kiosk settings ONLY.
- *   It can never safe-exit or reach the main settings.
+ * - Master (admin) password: safe-exit, and a choice of kiosk settings or
+ *   the main settings outside the kiosk.
+ * - Kiosk PIN: kiosk settings ONLY. It can never safe-exit or reach the
+ *   main settings.
  *
- * When neither credential is set, the menu refuses every action.
+ * When neither credential is set, the gated actions are refused.
  */
-private enum class KioskMenuAction(val modeKey: String?) {
-    CONSOLE(ManulHomeLauncher.CONSOLE_ENABLED),
-    SINGLE(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE),
-    MULTI(ManulHomeLauncher.MULTI_KIOSK_ACTIVE),
-    SETTINGS(null),
-    EXIT(null),
-}
-
-private data class KioskMenuEntry(
-    val action: KioskMenuAction,
-    val mode: String?,
-    val icon: ImageVector,
-    val titleHe: String,
-    val titleEn: String,
-    val detailHe: String,
-    val detailEn: String,
-)
-
-private val kioskMenuEntries = listOf(
-    KioskMenuEntry(
-        KioskMenuAction.CONSOLE, ManulHomeLauncher.MODE_CONSOLE, Icons.Default.SportsEsports,
-        "מצב קונסולה", "Console mode",
-        "שורת אפליקציות ומשחקים במסך מלא", "Full-screen row of apps and games",
-    ),
-    KioskMenuEntry(
-        KioskMenuAction.SINGLE, ManulHomeLauncher.MODE_SINGLE, Icons.Default.PhoneAndroid,
-        "קיוסק לאפליקציה אחת", "Single-app kiosk",
-        "אפליקציה או אתר אחד נעול", "One locked app or website",
-    ),
-    KioskMenuEntry(
-        KioskMenuAction.MULTI, ManulHomeLauncher.MODE_MULTI, Icons.Default.Apps,
-        "קיוסק לכמה אפליקציות", "Multi-app kiosk",
-        "רק האפליקציות שאושרו", "Only the approved apps",
-    ),
-)
-
-
-/**
- * Icons the admin can add to the floating menu from kiosk settings
- * ("הוספת אייקונים לתפריט הצף") before entering console/kiosk mode.
- * Only icons explicitly enabled there appear in the floating menu inside
- * the mode; anything not enabled is absent. Keys reuse the existing
- * quick-shade tile preferences so the shade and the floating menu agree,
- * and the default is OFF: nothing shows until it is switched on.
- * Tapping an enabled icon is an allowed in-mode control and needs no
- * password; switching mode, settings and exit stay password-gated.
- */
-internal data class KioskFloatingIcon(
-    val key: String,
-    val icon: ImageVector,
-    val titleHe: String,
-    val titleEn: String,
-)
-
-internal val kioskFloatingIcons = listOf(
-    KioskFloatingIcon("wifi", Icons.Default.Wifi, "Wi-Fi", "Wi-Fi"),
-    KioskFloatingIcon("bluetooth", Icons.Default.Bluetooth, "Bluetooth", "Bluetooth"),
-    KioskFloatingIcon("location", Icons.Default.LocationOn, "מיקום", "Location"),
-    KioskFloatingIcon("flashlight", Icons.Default.FlashlightOn, "פנס", "Flashlight"),
-    KioskFloatingIcon("cellular", Icons.Default.SignalCellularAlt, "רשת סלולרית", "Cellular"),
-    KioskFloatingIcon("dnd", Icons.Default.NotificationsOff, "נא לא להפריע", "Do Not Disturb"),
-    KioskFloatingIcon("brightness", Icons.Default.Brightness6, "בהירות", "Brightness"),
-    KioskFloatingIcon("volume", Icons.Default.VolumeUp, "עוצמת שמע", "Volume"),
-    KioskFloatingIcon("media", Icons.Default.MusicNote, "מדיה", "Media"),
-)
-
-internal fun kioskFloatingIconEnabled(preferences: SharedPreferences, key: String): Boolean =
-    preferences.getBoolean("stage9_qs_tile_$key", false)
-
-internal fun enabledKioskFloatingIcons(preferences: SharedPreferences): List<KioskFloatingIcon> =
-    kioskFloatingIcons.filter { kioskFloatingIconEnabled(preferences, it.key) }
+private enum class KioskGatedAction { SETTINGS, EXIT }
 
 @Composable
 internal fun KioskFloatingMenu(
     preferences: SharedPreferences,
     hebrew: Boolean,
-    currentMode: String?,
+    flashlightOn: Boolean,
+    onToggleFlashlight: () -> Unit,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
     onOpenKioskSettings: (restricted: Boolean) -> Unit,
     onOpenMainSettings: () -> Unit,
-    onFloatingIcon: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -172,46 +159,37 @@ internal fun KioskFloatingMenu(
         PasswordManager(EncryptedPasswordStore(preferences))
     }
     var expanded by remember { mutableStateOf(false) }
-    var pendingAction by remember { mutableStateOf<KioskMenuAction?>(null) }
+    var pendingAction by remember { mutableStateOf<KioskGatedAction?>(null) }
     var noPasswordNotice by remember { mutableStateOf(false) }
     var masterSettingsChoice by remember { mutableStateOf(false) }
-    var iconsRevision by remember { mutableIntStateOf(0) }
+    var powerChoice by remember { mutableStateOf(false) }
+    // Tile visibility follows kiosk settings live, without reopening.
+    var prefsRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(preferences) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key?.startsWith("stage9_qs_tile_") == true) iconsRevision++
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            prefsRevision++
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val enabledIcons = remember(iconsRevision) { enabledKioskFloatingIcons(preferences) }
-
-    fun runAction(action: KioskMenuAction) {
-        try {
-            if (action == KioskMenuAction.SETTINGS) {
-                // Settings navigation is handled by the password gate, never here.
-                return
-            } else if (action == KioskMenuAction.EXIT) {
-                ManulHomeLauncher.exitAll(context, preferences)
-            } else {
-                ManulHomeLauncher.setMode(context, preferences, action.modeKey!!, true)
-            }
-        } catch (failure: SecurityException) {
-            Toast.makeText(context, failure.localizedMessage ?: "Unable to switch kiosk mode.", Toast.LENGTH_LONG).show()
-        } catch (failure: IllegalStateException) {
-            Toast.makeText(context, failure.localizedMessage ?: "Unable to switch kiosk mode.", Toast.LENGTH_LONG).show()
-        } catch (failure: android.content.ActivityNotFoundException) {
-            Toast.makeText(context, failure.localizedMessage ?: "No Home app is available.", Toast.LENGTH_LONG).show()
-        }
+    val tileEnabled = remember(prefsRevision) {
+        listOf(
+            "wifi", "cellular", "bluetooth", "location", "dnd",
+            "flashlight", "brightness", "volume", "media",
+        ).associateWith { preferences.getBoolean("stage9_qs_tile_$it", true) }
+    }
+    val allowPowerOff = remember(prefsRevision) {
+        preferences.getBoolean("stage9_allow_power_off", false)
     }
 
-    // Every switch/settings/exit goes through the password gate. Nothing
-    // runs on tap. Safe exit is admin-only, so without a master password
-    // there is nothing to verify against and the menu refuses outright.
-    fun requestAction(action: KioskMenuAction) {
+    // Settings/exit go through the password gate. Nothing runs on tap.
+    // Safe exit is admin-only, so without a master password there is
+    // nothing to verify against and the shade refuses outright.
+    fun requestAction(action: KioskGatedAction) {
         expanded = false
         if (!passwordManager.hasKioskPin && !passwordManager.hasMasterPassword) {
             noPasswordNotice = true
-        } else if (action == KioskMenuAction.EXIT && !passwordManager.hasMasterPassword) {
+        } else if (action == KioskGatedAction.EXIT && !passwordManager.hasMasterPassword) {
             Toast.makeText(
                 context,
                 if (hebrew) "יציאה החוצה אפשרית רק עם סיסמת מנהל, ועדיין לא הוגדרה סיסמת מנהל."
@@ -220,6 +198,18 @@ internal fun KioskFloatingMenu(
             ).show()
         } else {
             pendingAction = action
+        }
+    }
+
+    fun exitKiosk() {
+        try {
+            ManulHomeLauncher.exitAll(context, preferences)
+        } catch (failure: SecurityException) {
+            Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
+        } catch (failure: IllegalStateException) {
+            Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
+        } catch (failure: ActivityNotFoundException) {
+            Toast.makeText(context, failure.localizedMessage ?: "No Home app is available.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -234,30 +224,41 @@ internal fun KioskFloatingMenu(
             )
         }
 
-        Column(
-            Modifier.align(Alignment.BottomEnd).padding(18.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        // The shade itself: slides down from the top like Quick Settings,
+        // independent of the gesture-opened control shade.
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + slideInVertically { -it / 3 },
+            exit = fadeOut() + slideOutVertically { -it / 3 },
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            AnimatedVisibility(
-                visible = expanded,
-                enter = fadeIn() + scaleIn(initialScale = 0.92f) + slideInVertically { it / 4 },
-                exit = fadeOut() + scaleOut(targetScale = 0.92f) + slideOutVertically { it / 4 },
-            ) {
-                KioskMenuPanel(
-                    hebrew = hebrew,
-                    currentMode = currentMode,
-                    enabledIcons = enabledIcons,
-                    onFloatingIcon = { key -> expanded = false; onFloatingIcon(key) },
-                    onSelect = ::requestAction,
-                )
-            }
+            QuickSettingsShade(
+                preferences = preferences,
+                hebrew = hebrew,
+                tileEnabled = tileEnabled,
+                allowPowerOff = allowPowerOff,
+                flashlightOn = flashlightOn,
+                onToggleFlashlight = onToggleFlashlight,
+                onWifi = { expanded = false; onWifi() },
+                onBluetooth = { expanded = false; onBluetooth() },
+                onPower = { powerChoice = true },
+                onSettings = { requestAction(KioskGatedAction.SETTINGS) },
+                onExit = { requestAction(KioskGatedAction.EXIT) },
+                onClose = { expanded = false },
+            )
+        }
 
-            // Floating glass pill that opens/closes the menu.
-            Row(
-                Modifier
-                    .shadow(18.dp, ManulShapes.large, clip = false)
-                    .clip(ManulShapes.large)
+        // Settings gear at the top of every kiosk/console mode (console,
+        // single-app, multi-app), per spec. It never opens settings
+        // directly: it goes through the same password gate as the shade —
+        // master chooses kiosk or main settings, kiosk PIN reaches only
+        // restricted kiosk settings, and with no password set it refuses.
+        if (!expanded) {
+            IconButton(
+                onClick = { requestAction(KioskGatedAction.SETTINGS) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).size(52.dp)
+                    .shadow(18.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -267,46 +268,65 @@ internal fun KioskFloatingMenu(
                             ),
                         ),
                     )
-                    .border(1.dp, ManulGlassBorder, ManulShapes.large)
-                    .controllerActivation { expanded = !expanded }
+                    .border(1.dp, ManulGlassBorder, CircleShape)
+                    .controllerActivation { requestAction(KioskGatedAction.SETTINGS) }
                     .stageNineFocusRing()
-                    .focusable()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .focusable(),
             ) {
                 Icon(
-                    if (expanded) Icons.Default.Close else Icons.Default.GridView,
-                    contentDescription = if (hebrew) "תפריט מצבי קיוסק" else "Kiosk modes menu",
+                    Icons.Default.Settings,
+                    contentDescription = if (hebrew) "הגדרות" else "Settings",
                     tint = ManulPalette.text,
-                    modifier = Modifier.size(24.dp),
-                )
-                Text(
-                    if (hebrew) "מצבי קיוסק" else "Kiosk modes",
-                    color = ManulPalette.text,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Icon(
-                    Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = ManulPalette.steelLight,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
+        }
+
+        // Floating glass pill that opens/closes the shade.
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(18.dp)
+                .shadow(18.dp, ManulShapes.large, clip = false)
+                .clip(ManulShapes.large)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            ManulPalette.primaryContainer.copy(alpha = 0.92f),
+                            ManulPalette.surface.copy(alpha = 0.88f),
+                            ManulPalette.secondary.copy(alpha = 0.55f),
+                        ),
+                    ),
+                )
+                .border(1.dp, ManulGlassBorder, ManulShapes.large)
+                .controllerActivation { expanded = !expanded }
+                .stageNineFocusRing()
+                .focusable()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (expanded) Icons.Default.Close else Icons.Default.Tune,
+                contentDescription = if (hebrew) "הגדרות מהירות" else "Quick settings",
+                tint = ManulPalette.text,
+                modifier = Modifier.size(24.dp),
+            )
+            Text(
+                if (hebrew) "הגדרות מהירות" else "Quick settings",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 
     pendingAction?.let { action ->
         PasswordModal(
             title = when (action) {
-                KioskMenuAction.EXIT ->
+                KioskGatedAction.EXIT ->
                     if (hebrew) "יציאה מקיוסק — סיסמת מנהל בלבד" else "Exit kiosk — master password only"
-                KioskMenuAction.SETTINGS ->
+                KioskGatedAction.SETTINGS ->
                     if (hebrew) "הגדרות — סיסמת קיוסק או מנהל" else "Settings — kiosk or master password"
-                else ->
-                    if (hebrew) "מעבר מצב — סיסמת קיוסק או מנהל" else "Switch mode — kiosk or master password"
             },
             hebrew = hebrew,
             initialNumeric = passwordManager.hasKioskPin,
@@ -330,27 +350,22 @@ internal fun KioskFloatingMenu(
                         pendingAction = null
                         when (action) {
                             // Admin chooses: kiosk settings or main settings.
-                            KioskMenuAction.SETTINGS -> masterSettingsChoice = true
-                            else -> runAction(action)
+                            KioskGatedAction.SETTINGS -> masterSettingsChoice = true
+                            KioskGatedAction.EXIT -> exitKiosk()
                         }
                         null
                     }
                     PasswordCredential.KIOSK -> when (action) {
                         // Kiosk PIN goes only to kiosk settings (restricted
                         // session: no main settings, no safe exit inside).
-                        KioskMenuAction.SETTINGS -> {
+                        KioskGatedAction.SETTINGS -> {
                             pendingAction = null
                             onOpenKioskSettings(true)
                             null
                         }
-                        KioskMenuAction.EXIT ->
+                        KioskGatedAction.EXIT ->
                             if (hebrew) "סיסמת קיוסק לא יכולה לצאת החוצה. יציאה אפשרית רק עם סיסמת מנהל."
                             else "The kiosk PIN cannot exit. Exiting requires the master password."
-                        else -> {
-                            pendingAction = null
-                            runAction(action)
-                            null
-                        }
                     }
                     null -> if (hebrew) "סיסמה שגויה." else "Wrong password."
                 }
@@ -366,9 +381,9 @@ internal fun KioskFloatingMenu(
             text = {
                 Text(
                     if (hebrew) {
-                        "מהתפריט הצף אי אפשר לעבור מצב, לפתוח הגדרות או לצאת בלי סיסמת קיוסק או מנהל, ועדיין לא הוגדרה סיסמה. הגדירו סיסמה בהגדרות הראשיות ואז נסו שוב."
+                        "מהתריס אי אפשר לפתוח הגדרות או לצאת בלי סיסמת קיוסק או מנהל, ועדיין לא הוגדרה סיסמה. הגדירו סיסמה בהגדרות הראשיות ואז נסו שוב."
                     } else {
-                        "Switching, opening settings or exiting from the floating menu requires a kiosk or master password, and none is set yet. Set one in the main settings, then try again."
+                        "Opening settings or exiting from the shade requires a kiosk or master password, and none is set yet. Set one in the main settings, then try again."
                     },
                 )
             },
@@ -403,36 +418,323 @@ internal fun KioskFloatingMenu(
             },
         )
     }
+
+    if (powerChoice) {
+        AlertDialog(
+            onDismissRequest = { powerChoice = false },
+            icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
+            title = { Text(if (hebrew) "כיבוי / אתחול" else "Power / reboot") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "אתחול אפשרי רק כשמנעול הוא מנהל המכשיר (Device Owner). כיבוי מלא נשלט על ידי Android ויצרן המכשיר — לחיצה ארוכה על כפתור ההפעלה."
+                    } else {
+                        "Reboot is only possible when Manul is Device Owner. Full power-off is controlled by Android and the device maker — long-press the power button."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    powerChoice = false
+                    expanded = false
+                    rebootDevice(context, hebrew)
+                }) {
+                    Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(if (hebrew) " אתחול" else " Reboot")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { powerChoice = false }) {
+                    Text(if (hebrew) "ביטול" else "Cancel")
+                }
+            },
+        )
+    }
 }
 
+private fun rebootDevice(context: Context, hebrew: Boolean) {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    if (!dpm.isDeviceOwnerApp(context.packageName)) {
+        Toast.makeText(
+            context,
+            if (hebrew) "אתחול דורש שמנעול יהיה מנהל המכשיר (Device Owner)."
+            else "Reboot requires Manul to be Device Owner.",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    try {
+        dpm.reboot(manulAdminComponent(context))
+    } catch (failure: SecurityException) {
+        Toast.makeText(context, failure.localizedMessage ?: "Reboot denied", Toast.LENGTH_LONG).show()
+    } catch (failure: IllegalStateException) {
+        Toast.makeText(context, failure.localizedMessage ?: "Reboot unavailable", Toast.LENGTH_LONG).show()
+    }
+}
+
+private data class QsTile(
+    val icon: ImageVector,
+    val title: String,
+    val detail: String,
+    val active: Boolean,
+    val onClick: () -> Unit,
+    val secondaryLabel: String? = null,
+    val onSecondary: (() -> Unit)? = null,
+)
+
+@SuppressLint("MissingPermission")
 @Composable
-private fun KioskMenuPanel(
+private fun QuickSettingsShade(
+    preferences: SharedPreferences,
     hebrew: Boolean,
-    currentMode: String?,
-    enabledIcons: List<KioskFloatingIcon>,
-    onFloatingIcon: (String) -> Unit,
-    onSelect: (KioskMenuAction) -> Unit,
+    tileEnabled: Map<String, Boolean>,
+    allowPowerOff: Boolean,
+    flashlightOn: Boolean,
+    onToggleFlashlight: () -> Unit,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
+    onPower: () -> Unit,
+    onSettings: () -> Unit,
+    onExit: () -> Unit,
+    onClose: () -> Unit,
 ) {
+    val context = LocalContext.current
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    fun openSystem(action: String) {
+        try {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (missing: ActivityNotFoundException) {
+            toast(if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.")
+        } catch (security: SecurityException) {
+            toast(security.localizedMessage ?: if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.")
+        }
+    }
+    fun onOff(active: Boolean) = if (hebrew) {
+        if (active) "מופעל" else "כבוי"
+    } else {
+        if (active) "On" else "Off"
+    }
+
+    // Live state: refresh on the same system broadcasts the radio panels use.
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { revision++ }
+        }
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    val wifi = remember(context) {
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    }
+    val wifiOn = remember(revision) { wifi.isWifiEnabled }
+
+    val bluetoothAdapter = remember(context) {
+        context.getSystemService(BluetoothManager::class.java)?.adapter
+    }
+    val bluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Manifest.permission.BLUETOOTH_CONNECT
+    } else {
+        Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    var pendingBluetooth by remember { mutableStateOf<Boolean?>(null) }
+    fun setBluetooth(desired: Boolean) {
+        val adapter = bluetoothAdapter ?: return
+        try {
+            @Suppress("DEPRECATION")
+            val changed = if (desired) adapter.enable() else adapter.disable()
+            if (!changed) toast(if (hebrew) "Android לא אפשר לשנות Bluetooth." else "Android denied the Bluetooth change.")
+        } catch (security: SecurityException) {
+            toast(security.localizedMessage ?: "Bluetooth change denied")
+        }
+        revision++
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val desired = pendingBluetooth
+        pendingBluetooth = null
+        if (granted && desired != null) setBluetooth(desired)
+        else if (!granted) toast(if (hebrew) "נדרשת הרשאת Bluetooth." else "Bluetooth permission is required.")
+        revision++
+    }
+    val bluetoothGranted = ContextCompat.checkSelfPermission(
+        context, bluetoothPermission,
+    ) == PackageManager.PERMISSION_GRANTED
+    val bluetoothOn = remember(revision, bluetoothGranted) {
+        bluetoothAdapter != null && bluetoothGranted && bluetoothAdapter.isEnabled
+    }
+
+    val notificationManager = remember(context) {
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+    val dndAccess = remember(revision) { notificationManager.isNotificationPolicyAccessGranted }
+    val dndOn = remember(revision) {
+        val filter = notificationManager.currentInterruptionFilter
+        filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    }
+
+    val locationOn = remember(revision) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (context.getSystemService(Context.LOCATION_SERVICE) as LocationManager).isLocationEnabled
+            } else {
+                @Suppress("DEPRECATION")
+                Settings.Secure.getInt(
+                    context.contentResolver, Settings.Secure.LOCATION_MODE,
+                ) != Settings.Secure.LOCATION_MODE_OFF
+            }
+        }.getOrDefault(false)
+    }
+    val cellularOn = remember(revision) {
+        runCatching {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            connectivity.allNetworks.any { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    val tiles = buildList {
+        if (tileEnabled["wifi"] == true) add(
+            QsTile(
+                icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                title = "Wi-Fi",
+                detail = onOff(wifiOn),
+                active = wifiOn,
+                onClick = {
+                    try {
+                        if (!wifi.setWifiEnabled(!wifiOn)) {
+                            toast(if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change.")
+                        }
+                    } catch (security: SecurityException) {
+                        toast(security.localizedMessage ?: "Wi-Fi change denied")
+                    }
+                    revision++
+                },
+                secondaryLabel = if (hebrew) "רשתות" else "Networks",
+                onSecondary = onWifi,
+            ),
+        )
+        if (tileEnabled["bluetooth"] == true) add(
+            QsTile(
+                icon = if (bluetoothOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                title = "Bluetooth",
+                detail = when {
+                    bluetoothAdapter == null -> if (hebrew) "לא זמין" else "Unavailable"
+                    !bluetoothGranted -> if (hebrew) "נדרשת הרשאה" else "Permission required"
+                    else -> onOff(bluetoothOn)
+                },
+                active = bluetoothOn,
+                onClick = {
+                    when {
+                        bluetoothAdapter == null ->
+                            toast(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
+                        !bluetoothGranted -> {
+                            pendingBluetooth = !bluetoothOn
+                            bluetoothPermissionLauncher.launch(bluetoothPermission)
+                        }
+                        else -> setBluetooth(!bluetoothOn)
+                    }
+                },
+                secondaryLabel = if (hebrew) "מכשירים" else "Devices",
+                onSecondary = onBluetooth,
+            ),
+        )
+        if (tileEnabled["cellular"] == true) add(
+            QsTile(
+                icon = Icons.Default.SignalCellularAlt,
+                title = if (hebrew) "רשת סלולרית" else "Cellular",
+                detail = if (cellularOn) {
+                    if (hebrew) "מחובר" else "Connected"
+                } else {
+                    if (hebrew) "הגדרות רשת" else "Network settings"
+                },
+                active = cellularOn,
+                // Android gives no direct mobile-data toggle; same route as
+                // the existing control shade.
+                onClick = { openSystem(Settings.ACTION_DATA_ROAMING_SETTINGS) },
+            ),
+        )
+        if (tileEnabled["location"] == true) add(
+            QsTile(
+                icon = if (locationOn) Icons.Default.LocationOn else Icons.Default.LocationOff,
+                title = if (hebrew) "מיקום" else "Location",
+                detail = onOff(locationOn),
+                active = locationOn,
+                // Location can only be toggled in system settings.
+                onClick = { openSystem(Settings.ACTION_LOCATION_SOURCE_SETTINGS) },
+            ),
+        )
+        if (tileEnabled["dnd"] == true) add(
+            QsTile(
+                icon = Icons.Default.DoNotDisturb,
+                title = if (hebrew) "נא לא להפריע" else "Do Not Disturb",
+                detail = if (dndAccess) onOff(dndOn)
+                else if (hebrew) "נדרש אישור גישה" else "Access approval required",
+                active = dndOn,
+                onClick = {
+                    if (!dndAccess) {
+                        openSystem(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                    } else try {
+                        notificationManager.setInterruptionFilter(
+                            if (dndOn) NotificationManager.INTERRUPTION_FILTER_ALL
+                            else NotificationManager.INTERRUPTION_FILTER_PRIORITY,
+                        )
+                    } catch (security: SecurityException) {
+                        toast(security.localizedMessage ?: "Do Not Disturb change denied")
+                    }
+                    revision++
+                },
+            ),
+        )
+        if (tileEnabled["flashlight"] == true) add(
+            QsTile(
+                icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
+                title = if (hebrew) "פנס" else "Flashlight",
+                detail = onOff(flashlightOn),
+                active = flashlightOn,
+                onClick = onToggleFlashlight,
+            ),
+        )
+    }
+
     Column(
-        Modifier
-            .widthIn(min = 280.dp, max = 340.dp)
+        Modifier.padding(12.dp)
+            .widthIn(min = 320.dp, max = 560.dp)
+            .fillMaxWidth()
+            .heightIn(max = 720.dp)
             .shadow(24.dp, ManulShapes.extraLarge, clip = false)
             .clip(ManulShapes.extraLarge)
             .background(
                 Brush.linearGradient(
                     listOf(
-                        ManulPalette.surface.copy(alpha = 0.94f),
-                        ManulPalette.primaryContainer.copy(alpha = 0.90f),
-                        ManulPalette.navyRaised.copy(alpha = 0.94f),
+                        ManulPalette.surface.copy(alpha = 0.96f),
+                        ManulPalette.primaryContainer.copy(alpha = 0.92f),
+                        ManulPalette.navyRaised.copy(alpha = 0.96f),
                     ),
                 ),
             )
             .border(1.dp, ManulGlassBorder, ManulShapes.extraLarge)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .clickable(onClick = {})
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -441,122 +743,162 @@ private fun KioskMenuPanel(
                     .background(Brush.linearGradient(listOf(ManulPalette.primary, ManulPalette.secondary))),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.GridView, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (hebrew) "מצבי קיוסק" else "Kiosk modes",
+                    if (hebrew) "הגדרות מהירות" else "Quick settings",
                     color = ManulPalette.text,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    if (hebrew) "מנהל: הכול · קיוסק: מצבים והגדרות קיוסק בלבד" else "Admin: everything · Kiosk: modes and kiosk settings only",
+                    if (hebrew) "הבקרות שהופעלו בהגדרות הקיוסק" else "Controls enabled in kiosk settings",
                     color = ManulPalette.secondaryText,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Icon(Icons.Default.Lock, contentDescription = null, tint = ManulPalette.steelLight, modifier = Modifier.size(18.dp))
-        }
-
-        // Only icons enabled in kiosk settings appear here; if none were
-        // enabled, this whole section is absent from the floating menu.
-        if (enabledIcons.isNotEmpty()) {
-            Text(
-                if (hebrew) "אייקונים שהופעלו בהגדרות קיוסק" else "Icons enabled in kiosk settings",
-                color = ManulPalette.secondaryText,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            enabledIcons.chunked(4).forEach { rowIcons ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowIcons.forEach { item ->
-                        Column(
-                            Modifier.weight(1f)
-                                .clip(ManulShapes.medium)
-                                .background(ManulPalette.surfaceSecondary.copy(alpha = 0.55f))
-                                .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.medium)
-                                .controllerActivation { onFloatingIcon(item.key) }
-                                .stageNineFocusRing()
-                                .focusable()
-                                .clickable { onFloatingIcon(item.key) }
-                                .padding(vertical = 10.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(item.icon, contentDescription = null, tint = ManulPalette.text, modifier = Modifier.size(24.dp))
-                            Text(
-                                if (hebrew) item.titleHe else item.titleEn,
-                                color = ManulPalette.text,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    repeat(4 - rowIcons.size) { Box(Modifier.weight(1f)) }
-                }
+            IconButton(onClick = onClose, modifier = Modifier.stageNineFocusRing().focusable()) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = if (hebrew) "סגירה" else "Close",
+                    tint = ManulPalette.text,
+                )
             }
-            HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
         }
 
-        kioskMenuEntries.forEach { entry ->
-            KioskMenuRow(
-                icon = entry.icon,
-                title = if (hebrew) entry.titleHe else entry.titleEn,
-                detail = if (hebrew) entry.detailHe else entry.detailEn,
-                active = currentMode == entry.mode,
-                activeLabel = if (hebrew) "פעיל" else "Active",
-                danger = false,
-            ) { onSelect(entry.action) }
+        if (tileEnabled["media"] == true) {
+            QsMediaCard(hebrew)
+        }
+
+        if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
+            tileEnabled["media"] != true
+        ) {
+            Text(
+                if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
+                else "All controls are turned off in kiosk settings.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        tiles.chunked(2).forEach { rowTiles ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowTiles.forEach { tile ->
+                    Box(Modifier.weight(1f)) { QsTileView(tile) }
+                }
+                if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+
+        if (tileEnabled["volume"] == true) {
+            QsVolumeSlider(hebrew)
+        }
+        if (tileEnabled["brightness"] == true) {
+            QsBrightnessSlider(hebrew)
         }
 
         HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
 
-        KioskMenuRow(
+        QsActionRow(
+            icon = Icons.Default.HighlightOff,
+            title = if (hebrew) "סגירת אפליקציה" else "Close app",
+            detail = closeAppDetail(context, preferences, hebrew),
+            danger = false,
+            locked = false,
+        ) { closeKioskApp(context, preferences, hebrew) }
+
+        if (allowPowerOff) {
+            QsActionRow(
+                icon = Icons.Default.PowerSettingsNew,
+                title = if (hebrew) "כיבוי / אתחול" else "Power / reboot",
+                detail = if (hebrew) "אתחול במנהל מכשיר · כיבוי בכפתור ההפעלה"
+                else "Reboot as Device Owner · Power-off via power button",
+                danger = false,
+                locked = false,
+                onClick = onPower,
+            )
+        }
+
+        HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+
+        QsActionRow(
             icon = Icons.Default.Settings,
             title = if (hebrew) "הגדרות" else "Settings",
             detail = if (hebrew) "מנהל בוחר קיוסק או ראשי · קיוסק רק קיוסק"
             else "Admin chooses kiosk or main · Kiosk only kiosk",
-            active = false,
-            activeLabel = "",
             danger = false,
-        ) { onSelect(KioskMenuAction.SETTINGS) }
-
-        KioskMenuRow(
+            locked = true,
+            onClick = onSettings,
+        )
+        QsActionRow(
             icon = Icons.Default.ExitToApp,
             title = if (hebrew) "יציאה בטוחה" else "Safe exit",
-            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל" else "Master password only · Return to normal Home",
-            active = false,
-            activeLabel = "",
+            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל"
+            else "Master password only · Return to normal Home",
             danger = true,
-        ) { onSelect(KioskMenuAction.EXIT) }
+            locked = true,
+            onClick = onExit,
+        )
+    }
+}
+
+private fun closeAppTarget(preferences: SharedPreferences): String =
+    preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+
+private fun closeAppDetail(context: Context, preferences: SharedPreferences, hebrew: Boolean): String {
+    val target = closeAppTarget(preferences)
+    if (target.isBlank()) {
+        return if (hebrew) "אין אפליקציית קיוסק פעילה לסגירה" else "No active kiosk app to close"
+    }
+    val label = runCatching {
+        val info = context.packageManager.getApplicationInfo(target, 0)
+        context.packageManager.getApplicationLabel(info).toString()
+    }.getOrDefault(target)
+    return if (hebrew) "סגירת $label" else "Close $label"
+}
+
+private fun closeKioskApp(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
+    val target = closeAppTarget(preferences)
+    if (target.isBlank()) {
+        Toast.makeText(
+            context,
+            if (hebrew) "אין אפליקציית קיוסק פעילה לסגירה." else "No active kiosk app to close.",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    try {
+        // The shade sits over the launcher, so the kiosk app is in the
+        // background; this is the strongest close a regular app may do.
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
+            .killBackgroundProcesses(target)
+        Toast.makeText(
+            context,
+            if (hebrew) "בקשת סגירה נשלחה לאפליקציה." else "Close requested for the app.",
+            Toast.LENGTH_SHORT,
+        ).show()
+    } catch (security: SecurityException) {
+        Toast.makeText(
+            context,
+            security.localizedMessage
+                ?: if (hebrew) "Android לא אפשר לסגור את האפליקציה." else "Android denied closing the app.",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 }
 
 @Composable
-private fun KioskMenuRow(
-    icon: ImageVector,
-    title: String,
-    detail: String,
-    active: Boolean,
-    activeLabel: String,
-    danger: Boolean,
-    onClick: () -> Unit,
-) {
-    val accent = if (danger) ManulPalette.danger else ManulPalette.primary
-    Row(
+private fun QsTileView(tile: QsTile) {
+    Column(
         Modifier.fillMaxWidth()
-            .clip(ManulShapes.medium)
+            .clip(ManulShapes.large)
             .background(
-                if (active) {
+                if (tile.active) {
                     Brush.linearGradient(
                         listOf(
-                            ManulPalette.primary.copy(alpha = 0.38f),
-                            ManulPalette.secondary.copy(alpha = 0.30f),
+                            ManulPalette.primary.copy(alpha = 0.55f),
+                            ManulPalette.secondary.copy(alpha = 0.45f),
                         ),
                     )
                 } else {
@@ -570,9 +912,92 @@ private fun KioskMenuRow(
             )
             .border(
                 1.dp,
-                if (active) ManulPalette.primary.copy(alpha = 0.85f) else ManulGlassBorder.copy(alpha = 0.55f),
-                ManulShapes.medium,
+                if (tile.active) ManulPalette.primary.copy(alpha = 0.9f)
+                else ManulGlassBorder.copy(alpha = 0.55f),
+                ManulShapes.large,
             )
+            .controllerActivation(tile.onClick)
+            .stageNineFocusRing()
+            .focusable()
+            .clickable(onClick = tile.onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(
+                        if (tile.active) {
+                            Brush.linearGradient(listOf(ManulPalette.primary, ManulPalette.secondary))
+                        } else {
+                            Brush.linearGradient(listOf(ManulPalette.steel, ManulPalette.surfaceSecondary))
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tile.title,
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    tile.detail,
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (tile.secondaryLabel != null && tile.onSecondary != null) {
+            Text(
+                tile.secondaryLabel,
+                color = ManulPalette.steelLight,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(ManulShapes.small)
+                    .controllerActivation(tile.onSecondary)
+                    .stageNineFocusRing()
+                    .focusable()
+                    .clickable(onClick = tile.onSecondary)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QsActionRow(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    danger: Boolean,
+    locked: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (danger) ManulPalette.danger else ManulPalette.primary
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(ManulShapes.medium)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        ManulPalette.surfaceSecondary.copy(alpha = 0.55f),
+                        ManulPalette.surface.copy(alpha = 0.45f),
+                    ),
+                ),
+            )
+            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.medium)
             .controllerActivation(onClick)
             .stageNineFocusRing()
             .focusable()
@@ -597,17 +1022,361 @@ private fun KioskMenuRow(
             )
             Text(detail, color = ManulPalette.secondaryText, style = MaterialTheme.typography.bodySmall)
         }
-        if (active) {
-            Row(
-                Modifier.clip(ManulShapes.small)
-                    .background(ManulPalette.primary.copy(alpha = 0.30f))
-                    .border(1.dp, ManulPalette.primary.copy(alpha = 0.8f), ManulShapes.small)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = ManulPalette.text, modifier = Modifier.size(14.dp))
-                Text(activeLabel, color = ManulPalette.text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        if (locked) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                tint = ManulPalette.steelLight,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QsSliderRow(
+    icon: ImageVector,
+    label: String,
+    value: Float,
+    enabled: Boolean,
+    onValueChange: (Float) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = ManulPalette.steelLight, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                valueRange = 0f..100f,
+                modifier = Modifier.stageNineFocusRing().focusable(),
+            )
+        }
+        Text(
+            "${value.toInt()}%",
+            color = ManulPalette.secondaryText,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+private fun QsVolumeSlider(hebrew: Boolean) {
+    val context = LocalContext.current
+    val audio = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxVolume = remember(audio) {
+        audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    var volume by remember {
+        mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / maxVolume)
+    }
+    QsSliderRow(
+        icon = Icons.Default.VolumeUp,
+        label = if (hebrew) "עוצמת שמע" else "Volume",
+        value = volume,
+        enabled = true,
+    ) { value ->
+        volume = value
+        audio.setStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            (value * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
+            0,
+        )
+    }
+}
+
+@Composable
+private fun QsBrightnessSlider(hebrew: Boolean) {
+    val context = LocalContext.current
+    var brightness by remember {
+        mutableFloatStateOf(
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100f / 255f
+            }.getOrDefault(50f),
+        )
+    }
+    val canWrite = Settings.System.canWrite(context)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        QsSliderRow(
+            icon = Icons.Default.BrightnessMedium,
+            label = if (hebrew) "בהירות" else "Brightness",
+            value = brightness,
+            enabled = canWrite,
+        ) { value ->
+            if (Settings.System.canWrite(context)) {
+                try {
+                    // Manual mode, or auto-brightness would immediately
+                    // override the slider — same as system Quick Settings.
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    )
+                    val written = Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS,
+                        (value * 255f / 100f).toInt().coerceIn(0, 255),
+                    )
+                    check(written) { "Brightness not applied" }
+                    brightness = value
+                } catch (security: SecurityException) {
+                    Toast.makeText(
+                        context,
+                        security.localizedMessage ?: "Brightness change denied",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (failure: IllegalStateException) {
+                    Toast.makeText(
+                        context,
+                        failure.localizedMessage ?: "Brightness not applied",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+        if (!canWrite) {
+            TextButton(onClick = {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (missing: ActivityNotFoundException) {
+                    Toast.makeText(
+                        context,
+                        if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (security: SecurityException) {
+                    Toast.makeText(
+                        context,
+                        security.localizedMessage ?: "System settings are unavailable.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }) {
+                Text(if (hebrew) "אפשר גישה לשינוי בהירות" else "Allow brightness access")
+            }
+        }
+    }
+}
+
+private fun qsHasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        "enabled_notification_listeners",
+    ).orEmpty()
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
+}
+
+/** Compact media card, same session handling as the control shade. */
+@Composable
+private fun QsMediaCard(hebrew: Boolean) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaComponent = remember(context) {
+        ComponentName(context, ManulMediaNotificationListener::class.java)
+    }
+    var mediaAccess by remember(mediaComponent) {
+        mutableStateOf(qsHasMediaListenerAccess(context, mediaComponent))
+    }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, mediaComponent) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mediaAccess = qsHasMediaListenerAccess(context, mediaComponent)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context, mediaAccess, mediaComponent) {
+        if (!mediaAccess) {
+            mediaController = null
+            onDispose { }
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            var registered = false
+            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
+                mediaController = sessions
+                    ?.firstOrNull {
+                        val state = it.playbackState?.state
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    }
+                    ?: sessions?.firstOrNull()
+            }
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
+                registered = true
+                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
+            } catch (security: SecurityException) {
+                mediaAccess = false
+                mediaController = null
+            }
+            onDispose {
+                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
+            }
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val callback = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
+            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
+        }
+        controller?.registerCallback(callback)
+        onDispose { controller?.unregisterCallback(callback) }
+    }
+    val title = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    }
+    val artist = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    }
+
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(ManulShapes.large)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        ManulPalette.surfaceSecondary.copy(alpha = 0.65f),
+                        ManulPalette.surface.copy(alpha = 0.55f),
+                    ),
+                ),
+            )
+            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.large)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Default.MusicNote, contentDescription = null, tint = ManulPalette.steelLight, modifier = Modifier.size(22.dp))
+            Text(
+                if (hebrew) "נגן מדיה" else "Media player",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        if (!mediaAccess) {
+            Text(
+                if (hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה."
+                else "Allow media access to show track details and control playback.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = {
+                try {
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (missing: ActivityNotFoundException) {
+                    Toast.makeText(
+                        context,
+                        if (hebrew) "הגדרות המערכת אינן זמינות." else "System settings are unavailable.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (security: SecurityException) {
+                    Toast.makeText(
+                        context,
+                        security.localizedMessage ?: "System settings are unavailable.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }) {
+                Text(if (hebrew) "אישור גישה למדיה" else "Allow media access")
+            }
+        } else {
+            val controller = mediaController
+            if (controller == null) {
+                Text(
+                    if (hebrew) "אין כרגע נגן פעיל." else "No active media session.",
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    title.ifBlank { if (hebrew) "ניגון פעיל" else "Now playing" },
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (artist.isNotBlank()) {
+                    Text(
+                        artist,
+                        color = ManulPalette.secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { runCatching { controller.transportControls.skipToPrevious() } },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = if (hebrew) "הקודם" else "Previous",
+                            tint = ManulPalette.text,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                if (playing) controller.transportControls.pause()
+                                else controller.transportControls.play()
+                            }
+                        },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) {
+                                if (hebrew) "השהיה" else "Pause"
+                            } else {
+                                if (hebrew) "ניגון" else "Play"
+                            },
+                            tint = ManulPalette.text,
+                        )
+                    }
+                    IconButton(
+                        onClick = { runCatching { controller.transportControls.skipToNext() } },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            Icons.Default.SkipNext,
+                            contentDescription = if (hebrew) "הבא" else "Next",
+                            tint = ManulPalette.text,
+                        )
+                    }
+                }
             }
         }
     }
