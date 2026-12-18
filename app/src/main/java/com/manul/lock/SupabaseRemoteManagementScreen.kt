@@ -504,6 +504,7 @@ internal fun SupabaseRemoteManagementScreen(
                     ) {
                         Text(if (hebrew) "הודעות צ'אט" else "Chat messages", modifier = Modifier.weight(1f))
                         Switch(
+                            colors = manulSwitchColors(),
                             checked = chatNotificationsEnabled,
                             onCheckedChange = {
                                 chatNotificationsEnabled = it
@@ -518,6 +519,7 @@ internal fun SupabaseRemoteManagementScreen(
                     ) {
                         Text(if (hebrew) "שינויים בהגדרות המכשיר" else "Device settings changes", modifier = Modifier.weight(1f))
                         Switch(
+                            colors = manulSwitchColors(),
                             checked = changeNotificationsEnabled,
                             onCheckedChange = {
                                 changeNotificationsEnabled = it
@@ -1041,6 +1043,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     val androidSupportsProtection = key != "bluetooth_sharing" ||
                                         selectedState.optInt("android_api", 0) >= Build.VERSION_CODES.S
                                     Switch(
+                                        colors = manulSwitchColors(),
                                         checked = enabled,
                                         enabled = !busy && remotelyEditable && androidSupportsProtection &&
                                             (localServiceProtection || canApplyDevicePolicy),
@@ -1050,8 +1053,9 @@ internal fun SupabaseRemoteManagementScreen(
                             }
                         }
                         Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
-                        val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
+                        val remoteState = previewState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
                         Switch(
+                            colors = manulSwitchColors(),
                             checked = remoteState.optBoolean("bluetooth_blocked"),
                             enabled = !busy && canApplyDevicePolicy,
                             onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
@@ -1161,6 +1165,7 @@ internal fun SupabaseRemoteManagementScreen(
                                     }
                                 }
                                 Switch(
+                                    colors = manulSwitchColors(),
                                     checked = enabled,
                                     enabled = !busy && canEdit,
                                     onCheckedChange = { stageGuardToggle(key, it) },
@@ -1185,6 +1190,7 @@ internal fun SupabaseRemoteManagementScreen(
                             ) {
                                 Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
+                                    colors = manulSwitchColors(),
                                     checked = checked,
                                     enabled = !busy,
                                     onCheckedChange = { stagePreferenceToggle(key, it) },

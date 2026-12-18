@@ -47,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import android.content.pm.PackageManager as AndroidPackageManager
@@ -139,6 +138,7 @@ internal fun UninstallProtectionScreen(
                 }
                 if (!app.system) {
                     Switch(
+                        colors = manulSwitchColors(),
                         checked = app.uninstallBlocked == true,
                         enabled = owner && !busy && app.packageName != context.packageName,
                         onCheckedChange = { blocked ->
@@ -352,7 +352,7 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (busy) strings.installing else strings.installApk) }
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 if (hebrew) "חסימה והסרה" else "Blocking and removal",
@@ -369,9 +369,9 @@ fun AppCatalogScreen(
                         }
                     }
                     HorizontalAppSwitch(
-                        label = if (hebrew) "השבתה אוטומטית של אפליקציות מותקנות חדשות" else "Auto-disable newly installed apps",
+                        label = if (hebrew) "השעיה אוטומטית של אפליקציות מותקנות חדשות (נדרש Device Owner)" else "Auto-suspend newly installed apps (Device Owner required)",
                         checked = autoDisableNewApps,
-                        enabled = !busy,
+                        enabled = !busy && owner,
                         onCheckedChange = { checked ->
                             autoDisableNewApps = checked
                             preferences.edit().putBoolean("auto_disable_new_apps", checked).apply()
@@ -386,7 +386,7 @@ fun AppCatalogScreen(
                             preferences.edit().putBoolean("app_update_notifications", checked).apply()
                         },
                     )
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
                             HorizontalAppSwitch(
@@ -394,7 +394,7 @@ fun AppCatalogScreen(
                                 checked = playStoreDisabled,
                                 enabled = !busy,
                                 onCheckedChange = { checked ->
-                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system != false) {
+                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system == true) {
                                         protectedSystemPackage = "com.android.vending"
                                     } else if (!owner) showOwnerWarning = true
                                     else {
@@ -502,7 +502,7 @@ fun AppCatalogScreen(
                 app.packageName in parentalProtectedPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1179,8 +1179,8 @@ fun NetFreeCertificateScreen(
                         null -> if (network == null) strings.checking else strings.unknown
                     },
                     color = when (network?.connected) {
-                        true -> Color(0xFF4ADE80)
-                        false -> Color(0xFFFBBF24)
+                        true -> ManulPalette.success
+                        false -> ManulPalette.warning
                         null -> MaterialTheme.colorScheme.onSurface
                     },
                 )

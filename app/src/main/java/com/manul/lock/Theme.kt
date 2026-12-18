@@ -1,6 +1,8 @@
 package com.manul.lock
 
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button as MaterialButton
 import androidx.compose.material3.ButtonColors
@@ -42,7 +44,22 @@ internal object ManulPalette {
     val secondaryBorder = Color(0xFF28303D)
     val text = Color(0xFFF8FAFC)
     val secondaryText = Color(0xFFCBD5E1)
+    val onPrimary = Color(0xFFFFFFFF)
+    val primaryContainer = Color(0xFF1E3A5F)
+    val navyDeep = Color(0xFF03081A)
+    val navy = Color(0xFF07152F)
+    val navyRaised = Color(0xFF12264F)
+    val steel = Color(0xFF334155)
+    val steelLight = Color(0xFF64748B)
+    val scrim = Color(0xB8000000)
     val lightBackground = Color(0xFFF8FAFC)
+    val lightSurface = Color(0xFFFFFFFF)
+    val lightSurfaceVariant = Color(0xFFE2E8F0)
+    val lightContainer = Color(0xFFF1F5F9)
+    val lightContainerHigh = Color(0xFFCBD5E1)
+    val lightText = Color(0xFF0F172A)
+    val lightSecondaryText = Color(0xFF475569)
+    val lightBorder = Color(0xFFCBD5E1)
     val lightPrimary = Color(0xFF1D4ED8)
     val success = Color(0xFF15803D)
     val warning = Color(0xFFD97706)
@@ -81,7 +98,7 @@ internal val ManulTypography = Typography(
 private val ManulSecondaryContainer = ManulPalette.surfaceSecondary
 private val ManulSecondaryText = ManulPalette.text
 private val ManulSecondaryBorder = ManulPalette.secondaryBorder
-private val ManulDisabledText = Color(0xFFCBD5E1)
+private val ManulDisabledText = ManulPalette.lightBorder
 
 @Composable
 internal fun Button(
@@ -216,18 +233,32 @@ internal fun FilledTonalButton(
 @Composable
 internal fun manulSwitchColors() = SwitchDefaults.colors(
     checkedTrackColor = ManulPalette.primary,
-    checkedThumbColor = Color.White,
+    checkedThumbColor = ManulPalette.onPrimary,
     uncheckedTrackColor = ManulPalette.surfaceSecondary,
     uncheckedBorderColor = ManulPalette.border,
     uncheckedThumbColor = ManulPalette.secondaryText,
+    disabledCheckedTrackColor = ManulPalette.steel,
+    disabledCheckedThumbColor = ManulPalette.secondaryText,
+    disabledUncheckedTrackColor = ManulPalette.surface,
+    disabledUncheckedBorderColor = ManulPalette.border,
+    disabledUncheckedThumbColor = ManulPalette.steelLight,
 )
 
 @Composable
-internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Composable () -> Unit) {
-    val colors = if (darkMode) {
+internal fun manulCardColors() = CardDefaults.cardColors(
+    containerColor = MaterialTheme.colorScheme.surface,
+    contentColor = MaterialTheme.colorScheme.onSurface,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
+@Composable
+internal fun manulColorScheme(darkMode: Boolean): ColorScheme = if (darkMode) {
         darkColorScheme(
             primary = ManulPalette.primary,
-            onPrimary = Color.White,
+            onPrimary = ManulPalette.onPrimary,
+            primaryContainer = ManulPalette.primaryContainer,
+            onPrimaryContainer = ManulPalette.text,
             secondary = ManulPalette.secondary,
             secondaryContainer = ManulSecondaryContainer,
             onSecondaryContainer = ManulSecondaryText,
@@ -252,24 +283,27 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
             primary = ManulPalette.lightPrimary,
             secondary = ManulPalette.secondary,
             background = ManulPalette.lightBackground,
-            surface = Color.White,
-            onBackground = Color(0xFF0F172A),
-            onSurface = Color(0xFF0F172A),
-            onSurfaceVariant = Color(0xFF475569),
-            surfaceVariant = Color(0xFFE8EEF6),
-            surfaceContainerLowest = Color.White,
-            surfaceContainerLow = Color(0xFFF1F5F9),
-            surfaceContainer = Color(0xFFF1F5F9),
-            surfaceContainerHigh = Color(0xFFE8EEF6),
-            surfaceContainerHighest = Color(0xFFE2E8F0),
-            secondaryContainer = Color(0xFFE8EEF6),
-            onSecondaryContainer = Color(0xFF0F172A),
+            surface = ManulPalette.lightSurface,
+            onBackground = ManulPalette.lightText,
+            onSurface = ManulPalette.lightText,
+            onSurfaceVariant = ManulPalette.lightSecondaryText,
+            surfaceVariant = ManulPalette.lightSurfaceVariant,
+            surfaceContainerLowest = ManulPalette.lightSurface,
+            surfaceContainerLow = ManulPalette.lightContainer,
+            surfaceContainer = ManulPalette.lightContainer,
+            surfaceContainerHigh = ManulPalette.lightSurfaceVariant,
+            surfaceContainerHighest = ManulPalette.lightContainerHigh,
+            secondaryContainer = ManulPalette.lightSurfaceVariant,
+            onSecondaryContainer = ManulPalette.lightText,
             error = ManulPalette.danger,
-            outline = Color(0xFFCBD5E1),
-            outlineVariant = Color(0xFFE2E8F0),
+            outline = ManulPalette.lightBorder,
+            outlineVariant = ManulPalette.lightContainerHigh,
         )
     }
-    MaterialTheme(colorScheme = colors, typography = ManulTypography, shapes = ManulShapes) {
+
+@Composable
+internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = manulColorScheme(darkMode), typography = ManulTypography, shapes = ManulShapes) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
             content = content,

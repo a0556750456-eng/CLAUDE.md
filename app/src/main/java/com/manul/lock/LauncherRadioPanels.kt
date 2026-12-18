@@ -48,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -149,7 +148,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
-                    Switch(checked = enabled, onCheckedChange = { desired ->
+                    Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                         try {
                             if (!wifi.setWifiEnabled(desired)) message = if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change."
                         } catch (error: SecurityException) {
@@ -160,7 +159,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 OutlinedButton(onClick = ::scan, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "סרוק שוב" else "Scan again") }
                 if (enabled && info.networkId >= 0) {
                     val ip = info.ipAddress
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.removeSurrounding("\"")}")
                             Text("${WifiManager.calculateSignalLevel(info.rssi, 5)}/4 · ${info.linkSpeed} Mbps · ${ip and 255}.${ip shr 8 and 255}.${ip shr 16 and 255}.${ip shr 24 and 255}")
@@ -424,7 +423,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     if (!hasPermission) Text(if (hebrew) "נדרשת הרשאה להצגת מצב Bluetooth." else "Permission is required to show Bluetooth status.")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Bluetooth")
-                        Switch(checked = enabled, onCheckedChange = { desired ->
+                        Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                             if (!hasPermission) requestPermissions.launch(permissions) else try {
                                 @Suppress("DEPRECATION")
                                 val changed = if (desired) adapter.enable() else adapter.disable()
