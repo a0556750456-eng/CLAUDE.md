@@ -148,8 +148,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
-                    Switch(checked = enabled, onCheckedChange = { desired ->
-                        colors = manulSwitchColors(),
+                    Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                         try {
                             if (!wifi.setWifiEnabled(desired)) message = if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change."
                         } catch (error: SecurityException) {
@@ -424,8 +423,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     if (!hasPermission) Text(if (hebrew) "נדרשת הרשאה להצגת מצב Bluetooth." else "Permission is required to show Bluetooth status.")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Bluetooth")
-                        Switch(checked = enabled, onCheckedChange = { desired ->
-                            colors = manulSwitchColors(),
+                        Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                             if (!hasPermission) requestPermissions.launch(permissions) else try {
                                 @Suppress("DEPRECATION")
                                 val changed = if (desired) adapter.enable() else adapter.disable()

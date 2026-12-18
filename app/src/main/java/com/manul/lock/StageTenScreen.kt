@@ -530,8 +530,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Text("${quota.name} · ${quota.allowanceMinutes} min")
                     Text(quota.packageNames, style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = quota.enabled, onCheckedChange = { enabled ->
-                    colors = manulSwitchColors(),
+                Switch(checked = quota.enabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                     if (enabled && !hasUsageAccess(context)) {
                         usagePermission = false
                         status = if (hebrew) "יש לאשר גישה לנתוני שימוש למנעול לפני הפעלת מכסה." else "Grant Usage Access before enabling a quota."
@@ -586,8 +585,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Text(zone.name)
                     Text("${zone.latitude}, ${zone.longitude} · ${zone.radiusMeters}m", style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = zone.enabled, onCheckedChange = { enabled ->
-                    colors = manulSwitchColors(),
+                Switch(checked = zone.enabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                     if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                         locationPermissionLauncher.launch(
                             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),

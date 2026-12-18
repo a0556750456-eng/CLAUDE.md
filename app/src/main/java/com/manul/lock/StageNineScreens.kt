@@ -946,8 +946,7 @@ internal fun StageNineScreen(
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                        Switch(checked = enabled, onCheckedChange = { checked ->
-                                            colors = manulSwitchColors(),
+                                        Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { checked ->
                                             if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
                                                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                                                 !validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty())
