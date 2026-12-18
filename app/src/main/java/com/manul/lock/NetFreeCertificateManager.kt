@@ -25,6 +25,8 @@ data class InstalledNetFreeCertificate(
     val sha256: String,
     val expiresAt: Date,
     val currentlyValid: Boolean,
+    val alias: String = "",
+    val subject: String = "",
 )
 
 data class NetFreeCertificate(
@@ -127,6 +129,31 @@ object NetFreeCertificateManager {
             }
         }
         return invalidCertificate
+    }
+
+    fun installedCertificates(): List<InstalledNetFreeCertificate> {
+        val trustStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val aliases = trustStore.aliases()
+        val result = mutableListOf<InstalledNetFreeCertificate>()
+        while (aliases.hasMoreElements()) {
+            val alias = aliases.nextElement()
+            val certificate = trustStore.getCertificate(alias) as? X509Certificate ?: continue
+            if (
+                alias.contains("netfree", ignoreCase = true) ||
+                certificate.subjectX500Principal.name.contains("netfree", ignoreCase = true) ||
+                certificate.issuerX500Principal.name.contains("netfree", ignoreCase = true)
+            ) {
+                val valid = try { certificate.checkValidity(); true } catch (_: CertificateException) { false }
+                result += InstalledNetFreeCertificate(
+                    sha256 = fingerprint(certificate),
+                    expiresAt = certificate.notAfter,
+                    currentlyValid = valid,
+                    alias = alias,
+                    subject = certificate.subjectX500Principal.name,
+                )
+            }
+        }
+        return result
     }
 
     fun downloadCertificate(): NetFreeCertificate {
