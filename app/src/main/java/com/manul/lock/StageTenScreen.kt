@@ -44,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -269,6 +270,12 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
                     }
                 }
+                // Kiosk/console mode chosen (not Normal / No change): let
+                // the user pick the floating-menu icons here too, exactly
+                // like in kiosk settings.
+                if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
+                    FloatingMenuIconsButton(preferences, hebrew)
+                }
                 AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
                 Button(onClick = {
                     try {
@@ -478,6 +485,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 FilterChip(selected = presetHomeMode == mode, onClick = { presetHomeMode = mode }, label = { Text(label) })
             }
         }
+        if (presetHomeMode != null && presetHomeMode != ScheduledHomeMode.NORMAL) {
+            FloatingMenuIconsButton(preferences, hebrew)
+        }
         Button(onClick = {
             try {
                 val encoded = presetPackages.parsePackageList().encodePackageList()
@@ -643,6 +653,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
             }
         }
+        if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name) {
+            FloatingMenuIconsButton(preferences, hebrew)
+        }
         Button(onClick = {
             try {
                 val zone = GeofenceZoneEntity(
@@ -723,6 +736,98 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     } catch (failure: IllegalArgumentException) {
                         status = failure.localizedMessage ?: "Invalid app."
                     }
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Floating-menu icon picker, identical to the one in kiosk settings
+ * (StageNineScreens): same catalog and same `stage9_qs_tile_*`
+ * preferences, so both places always agree. Shown in time management
+ * only when a console/kiosk mode is selected, not Normal / No change.
+ * Only icons switched on here appear in the floating menu inside the
+ * mode; anything left off never appears.
+ */
+@Composable
+private fun FloatingMenuIconsButton(
+    preferences: android.content.SharedPreferences,
+    hebrew: Boolean,
+) {
+    var showFloatingIcons by remember { mutableStateOf(false) }
+    var floatingIconsRevision by remember { mutableIntStateOf(0) }
+    val enabledFloatingCount = remember(floatingIconsRevision) {
+        enabledKioskFloatingIcons(preferences).size
+    }
+    Text(
+        if (hebrew) {
+            "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב קונסולה/קיוסק. מה שלא הופעל לא יופיע."
+        } else {
+            "Only icons switched on here are added automatically to the floating menu inside console/kiosk mode. Anything left off never appears."
+        },
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedButton(
+        onClick = { showFloatingIcons = true },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            if (hebrew) "הוספת אייקונים לתפריט הצף ($enabledFloatingCount פעילים)"
+            else "Add icons to the floating menu ($enabledFloatingCount on)",
+        )
+    }
+    if (showFloatingIcons) {
+        AlertDialog(
+            onDismissRequest = { showFloatingIcons = false },
+            title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
+                        else "Switch on only what should appear in the floating menu inside the mode.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    kioskFloatingIcons.forEach { item ->
+                        val key = "stage9_qs_tile_${item.key}"
+                        var checked by remember(floatingIconsRevision, key) {
+                            mutableStateOf(preferences.getBoolean(key, false))
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (hebrew) item.titleHe else item.titleEn)
+                                Text(
+                                    if (hebrew) "יופיע בתפריט הצף ובתריס בתוך המצב."
+                                    else "Appears in the floating menu and shade inside the mode.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Switch(
+                                checked = checked,
+                                colors = manulSwitchColors(),
+                                onCheckedChange = { enabled ->
+                                    checked = enabled
+                                    preferences.edit().putBoolean(key, enabled).apply()
+                                    floatingIconsRevision++
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFloatingIcons = false }) {
+                    Text(if (hebrew) "סיום" else "Done")
                 }
             },
         )

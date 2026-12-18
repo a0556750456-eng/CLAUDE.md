@@ -119,12 +119,13 @@ import com.manul.lock.security.PasswordManager
  *
  * This is Manul's own independent shade, not a mode switcher: there is no
  * mode switching here. Mode changes live in kiosk settings only. The shade
- * holds the quick controls enabled in kiosk settings
- * (`stage9_qs_tile_*`, all on by default): Wi-Fi and Bluetooth on/off
- * (with the existing radio panels for network/device selection), cellular,
- * location, Do Not Disturb, flashlight, media, volume and brightness
- * sliders, plus close-app and — only when `stage9_allow_power_off` is on —
- * power/reboot.
+ * holds only the quick controls switched on in kiosk settings before
+ * entering the mode (`stage9_qs_tile_*`, off by default; anything left
+ * off never appears): Wi-Fi and Bluetooth on/off (with the existing radio
+ * panels for network/device selection), cellular, location, Do Not
+ * Disturb, flashlight, media, volume and brightness sliders, close-app,
+ * and power/reboot (also shown when the older `stage9_allow_power_off`
+ * preference is on).
  *
  * Security rules: opening settings or exiting from this shade ALWAYS
  * requires a password. There is no direct path: tapping an option only
@@ -141,6 +142,35 @@ import com.manul.lock.security.PasswordManager
  * When neither credential is set, the gated actions are refused.
  */
 private enum class KioskGatedAction { SETTINGS, EXIT }
+
+/**
+ * Quick controls that can be added to the floating shade from kiosk
+ * settings ("Add icons to the floating menu"). Shared with the settings
+ * dialog in StageNineScreens so both sides use the same keys and titles.
+ * Opt-in: a control appears in the shade only when switched on there.
+ */
+internal data class KioskFloatingIcon(
+    val key: String,
+    val titleHe: String,
+    val titleEn: String,
+)
+
+internal val kioskFloatingIcons = listOf(
+    KioskFloatingIcon("wifi", "Wi-Fi", "Wi-Fi"),
+    KioskFloatingIcon("bluetooth", "Bluetooth", "Bluetooth"),
+    KioskFloatingIcon("cellular", "רשת סלולרית", "Cellular"),
+    KioskFloatingIcon("location", "מיקום", "Location"),
+    KioskFloatingIcon("dnd", "נא לא להפריע", "Do Not Disturb"),
+    KioskFloatingIcon("flashlight", "פנס", "Flashlight"),
+    KioskFloatingIcon("brightness", "בהירות", "Brightness"),
+    KioskFloatingIcon("volume", "עוצמת שמע", "Volume"),
+    KioskFloatingIcon("media", "מדיה", "Media"),
+    KioskFloatingIcon("close_app", "סגירת אפליקציה", "Close app"),
+    KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
+)
+
+internal fun enabledKioskFloatingIcons(preferences: SharedPreferences): List<KioskFloatingIcon> =
+    kioskFloatingIcons.filter { preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
 
 @Composable
 internal fun KioskFloatingMenu(
@@ -173,10 +203,7 @@ internal fun KioskFloatingMenu(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val tileEnabled = remember(prefsRevision) {
-        listOf(
-            "wifi", "cellular", "bluetooth", "location", "dnd",
-            "flashlight", "brightness", "volume", "media",
-        ).associateWith { preferences.getBoolean("stage9_qs_tile_$it", true) }
+        kioskFloatingIcons.associate { it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
     }
     val allowPowerOff = remember(prefsRevision) {
         preferences.getBoolean("stage9_allow_power_off", false)
@@ -772,7 +799,8 @@ private fun QuickSettingsShade(
         }
 
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
-            tileEnabled["media"] != true
+            tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
+            tileEnabled["power"] != true && !allowPowerOff
         ) {
             Text(
                 if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
@@ -798,17 +826,21 @@ private fun QuickSettingsShade(
             QsBrightnessSlider(hebrew)
         }
 
-        HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+        if (tileEnabled["close_app"] == true || tileEnabled["power"] == true || allowPowerOff) {
+            HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+        }
 
-        QsActionRow(
-            icon = Icons.Default.HighlightOff,
-            title = if (hebrew) "סגירת אפליקציה" else "Close app",
-            detail = closeAppDetail(context, preferences, hebrew),
-            danger = false,
-            locked = false,
-        ) { closeKioskApp(context, preferences, hebrew) }
+        if (tileEnabled["close_app"] == true) {
+            QsActionRow(
+                icon = Icons.Default.HighlightOff,
+                title = if (hebrew) "סגירת אפליקציה" else "Close app",
+                detail = closeAppDetail(context, preferences, hebrew),
+                danger = false,
+                locked = false,
+            ) { closeKioskApp(context, preferences, hebrew) }
+        }
 
-        if (allowPowerOff) {
+        if (tileEnabled["power"] == true || allowPowerOff) {
             QsActionRow(
                 icon = Icons.Default.PowerSettingsNew,
                 title = if (hebrew) "כיבוי / אתחול" else "Power / reboot",
