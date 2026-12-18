@@ -115,17 +115,18 @@ internal fun DnsFilteringScreen(
         domainCountsLoading = true
         try {
             val counts = withContext(Dispatchers.IO) {
-                val activeLists = DnsFilterPolicy.categories.asSequence()
+                val allLists = DnsFilterPolicy.categories.associate { category ->
+                    category.id to DnsBlocklistStore.read(
+                        context,
+                        category.id,
+                        DnsFilterPolicy.domainsForCategory(preferences, category),
+                    )
+                }
+                val activeIds = DnsFilterPolicy.categories.asSequence()
                     .filter { category -> masterEnabled && categoryStates[category.preferenceKey] == true }
-                    .associate { category ->
-                        category.id to DnsBlocklistStore.read(
-                            context,
-                            category.id,
-                            DnsFilterPolicy.domainsForCategory(preferences, category),
-                        )
-                    }
-                activeLists.mapValues { (_, domains) -> domains.size } to
-                    activeLists.values.asSequence().flatten().toSet().size
+                    .map { it.id }.toSet()
+                allLists.mapValues { (_, domains) -> domains.size } to
+                    allLists.filterKeys { it in activeIds }.values.asSequence().flatten().toSet().size
             }
             domainCounts = counts.first
             totalActiveUniqueDomains = counts.second
@@ -305,10 +306,15 @@ internal fun DnsFilteringScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+            Modifier.fillMaxSize().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
@@ -402,6 +408,19 @@ internal fun DnsFilteringScreen(
                         )
                     }
                 }
+                if (!domainCountsLoading && masterEnabled &&
+                    categoryStates.values.any { it } && totalActiveUniqueDomains == 0
+                ) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Text(
+                            if (hebrew) "⚠ אזהרה: הסינון פעיל אבל 0 דומיינים חסומים בפועל. רעננו את הרשימות או בדקו חיבור לאינטרנט."
+                            else "Warning: filtering is on but 0 domains are actually blocked. Refresh the lists or check the connection.",
+                            modifier = Modifier.padding(12.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
                     val activeCount = domainCounts[category.id] ?: 0
@@ -415,10 +434,26 @@ internal fun DnsFilteringScreen(
                                 preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
                             }
                             Text(
-                                if (hebrew) "בתוקף: $activeCount אתרים" else "Active: $activeCount sites",
+                                if (domainCountsLoading) {
+                                    if (hebrew) "סופר דומיינים…" else "Counting domains…"
+                                } else if (hebrew) {
+                                    "דומיינים ברשימה: $activeCount" +
+                                        if (categoryEnabled && masterEnabled) " (פעיל)" else ""
+                                } else {
+                                    "Domains in list: $activeCount" +
+                                        if (categoryEnabled && masterEnabled) " (active)" else ""
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (!domainCountsLoading && categoryEnabled && activeCount == 0) {
+                                Text(
+                                    if (hebrew) "⚠ הקטגוריה פעילה אבל הרשימה ריקה — אין חסימה בפועל. רעננו רשימות."
+                                    else "Warning: category is on but its list is empty — nothing is blocked. Refresh lists.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
                 }
@@ -693,7 +728,9 @@ internal fun DnsFilteringScreen(
                 }
             }
             if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Start)
+        
         }
+    }
     }
 }
 

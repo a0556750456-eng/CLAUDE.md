@@ -25,6 +25,10 @@ data class InstalledNetFreeCertificate(
     val sha256: String,
     val expiresAt: Date,
     val currentlyValid: Boolean,
+    val alias: String = "",
+    val subject: String = "",
+    val encoded: ByteArray = ByteArray(0),
+    val userInstalled: Boolean = false,
 )
 
 data class NetFreeCertificate(
@@ -99,34 +103,47 @@ object NetFreeCertificateManager {
         )
     }
 
-    fun installedCertificate(): InstalledNetFreeCertificate? {
+    fun installedCertificate(): InstalledNetFreeCertificate? =
+        installedCertificates().firstOrNull { it.currentlyValid }
+            ?: installedCertificates().firstOrNull()
+
+    /**
+     * AndroidCAStore exposes the same CA under both system: and user: aliases.
+     * Dedupe by SHA-256 fingerprint and prefer the user copy, which is the one
+     * DevicePolicyManager.uninstallCaCert(admin, encodedBytes) can remove.
+     */
+    fun installedCertificates(): List<InstalledNetFreeCertificate> {
         val trustStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val byFingerprint = linkedMapOf<String, InstalledNetFreeCertificate>()
         val aliases = trustStore.aliases()
-        var invalidCertificate: InstalledNetFreeCertificate? = null
         while (aliases.hasMoreElements()) {
             val alias = aliases.nextElement()
             val certificate = trustStore.getCertificate(alias) as? X509Certificate ?: continue
-            if (
-                alias.contains("netfree", ignoreCase = true) ||
-                certificate.subjectX500Principal.name.contains("netfree", ignoreCase = true) ||
-                certificate.issuerX500Principal.name.contains("netfree", ignoreCase = true)
-            ) {
-                val valid = try {
-                    certificate.checkValidity()
-                    true
-                } catch (_: CertificateException) {
-                    false
-                }
-                val found = InstalledNetFreeCertificate(
-                    sha256 = fingerprint(certificate),
-                    expiresAt = certificate.notAfter,
-                    currentlyValid = valid,
-                )
-                if (valid) return found
-                if (invalidCertificate == null) invalidCertificate = found
+            val subject = certificate.subjectX500Principal.name
+            val issuer = certificate.issuerX500Principal.name
+            if (!subject.contains("netfree", ignoreCase = true) &&
+                !issuer.contains("netfree", ignoreCase = true)
+            ) continue
+            val valid = try { certificate.checkValidity(); true } catch (_: CertificateException) { false }
+            val found = InstalledNetFreeCertificate(
+                sha256 = fingerprint(certificate),
+                expiresAt = certificate.notAfter,
+                currentlyValid = valid,
+                alias = alias,
+                subject = subject,
+                encoded = certificate.encoded,
+                userInstalled = alias.startsWith("user:", ignoreCase = true),
+            )
+            val existing = byFingerprint[found.sha256]
+            if (existing == null || (found.userInstalled && !existing.userInstalled)) {
+                byFingerprint[found.sha256] = found
             }
         }
-        return invalidCertificate
+        return byFingerprint.values.sortedWith(
+            compareByDescending<InstalledNetFreeCertificate> { it.currentlyValid }
+                .thenByDescending { it.userInstalled }
+                .thenBy { it.expiresAt },
+        )
     }
 
     fun downloadCertificate(): NetFreeCertificate {

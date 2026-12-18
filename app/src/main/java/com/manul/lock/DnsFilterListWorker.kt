@@ -53,9 +53,12 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         }
 
         val editor = preferences.edit()
-        for ((categoryId, domains) in refreshedDomains) {
+        // Blocklists live only as offline files in DnsBlocklistStore. Storing
+        // hundreds of thousands of domains in SharedPreferences StringSets
+        // made refresh slow/fragile and counters unreliable.
+        for ((categoryId, _) in refreshedDomains) {
             val category = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId } ?: continue
-            editor.putStringSet(category.listKey, category.domains + domains)
+            editor.remove(category.listKey)
         }
         if (failures.isEmpty()) {
             editor.putLong(DnsFilterPolicy.PREF_LIST_UPDATED, System.currentTimeMillis())
@@ -91,24 +94,28 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
     private fun fetchDomains(url: String): Set<String> {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 12_000
-        connection.readTimeout = 25_000
+        connection.readTimeout = 30_000
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "text/plain")
+        connection.setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
         try {
             check(connection.responseCode in 200..299) { "List server returned HTTP ${connection.responseCode}." }
             check(connection.contentLengthLong <= MAX_LIST_BYTES) { "Downloaded DNS list is too large." }
-            val bytes = connection.inputStream.use { input ->
-                val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    check(output.size() + read <= MAX_LIST_BYTES) { "Downloaded DNS list is too large." }
-                    output.write(buffer, 0, read)
-                }
-                output.toByteArray()
+            var totalBytes = 0L
+            val domains = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                parseDomainLines(generateSequence {
+                    val line = reader.readLine()
+                    if (line != null) {
+                        totalBytes += line.length + 1
+                        check(totalBytes <= MAX_LIST_BYTES) { "Downloaded DNS list is too large." }
+                    }
+                    line
+                })
             }
-            return parseDomains(bytes.toString(Charsets.UTF_8))
+            check(domains.size >= MIN_DOMAIN_COUNT) {
+                "Downloaded DNS list had only ${domains.size} domains; keeping previous list."
+            }
+            return domains
         } finally {
             connection.disconnect()
         }
@@ -116,44 +123,40 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
     companion object {
         private const val TAG = "DnsFilterLists"
-        private const val MAX_LIST_BYTES = 15 * 1024 * 1024
-        private const val MAX_DOMAIN_COUNT = 250_000
+        private const val MAX_LIST_BYTES = 40L * 1024 * 1024
+        private const val MAX_DOMAIN_COUNT = 1_000_000
+        private const val MIN_DOMAIN_COUNT = 100
         private val DOMAIN_PATTERN = Regex(
             "(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}",
         )
 
         internal data class ListSource(val primary: String, val fallback: String)
 
-        internal val LIST_SOURCES = mapOf(
-            "nsfw" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/nsfw.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/nsfw.txt",
-            ),
-            "gambling" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/gambling.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/gambling.txt",
-            ),
-            "social_video" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/social.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/social.txt",
-            ),
-            "anti_bypass" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/doh-vpn-proxy-bypass.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/doh-vpn-proxy-bypass.txt",
-            ),
-            "phishing_malware" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/tif.medium.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/tif.medium.txt",
-            ),
-            "ads_trackers" to ListSource(
-                "https://hagezi-mirror.dnsbunker.org/domains/pro.txt",
-                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/pro.txt",
-            ),
+        // HaGeZi official lists, plain-domain (wildcard onlydomains) format.
+        // Primary: GitHub raw. Fallback: jsDelivr CDN mirror of the same repo.
+        // Size-optimized variants (medium/mini) keep offline storage and VPN
+        // memory sane on phones; previous mirror returned HTTP 403 and the
+        // GitLab fallback path did not serve the lists.
+        private fun hagezi(file: String) = ListSource(
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/$file",
+            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/$file",
         )
 
-        internal fun parseDomains(text: String): Set<String> {
+        internal val LIST_SOURCES = mapOf(
+            "nsfw" to hagezi("nsfw-onlydomains.txt"),
+            "gambling" to hagezi("gambling.medium-onlydomains.txt"),
+            "social_video" to hagezi("social-onlydomains.txt"),
+            "anti_bypass" to hagezi("doh-vpn-proxy-bypass-onlydomains.txt"),
+            "phishing_malware" to hagezi("tif.mini-onlydomains.txt"),
+            "ads_trackers" to hagezi("pro.mini-onlydomains.txt"),
+        )
+
+        internal fun parseDomains(text: String): Set<String> =
+            parseDomainLines(text.lineSequence())
+
+        internal fun parseDomainLines(lines: Sequence<String>): Set<String> {
             val result = LinkedHashSet<String>()
-            for (rawLine in text.lineSequence()) {
+            for (rawLine in lines) {
                 val line = rawLine.substringBefore('#').trim()
                 if (line.isEmpty()) continue
                 val fields = line.split(Regex("\\s+"))
@@ -163,7 +166,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                     fields
                 }
                 for (candidate in candidates) {
-                    val domain = candidate.trim().trimEnd('.').lowercase()
+                    val domain = candidate.trim().removePrefix("*.").removePrefix("||").removeSuffix("^").trimEnd('.').lowercase()
                     if (domain.matches(DOMAIN_PATTERN) &&
                         domain != "localhost" &&
                         !domain.endsWith(".localhost") &&
@@ -206,7 +209,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                 .build()
             workManager.enqueueUniquePeriodicWork(
                 NIGHTLY_PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }
@@ -216,3 +219,4 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         private const val NIGHTLY_PERIODIC_WORK_NAME = "manul-dns-filter-lists-nightly"
     }
 }
+
