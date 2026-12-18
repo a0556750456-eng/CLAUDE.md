@@ -123,9 +123,10 @@ internal fun InstallationManagementScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        Modifier.fillMaxSize().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -137,8 +138,12 @@ internal fun InstallationManagementScreen(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     if (hebrew) "הגנה עצמית של מנעול" else "Manul self-protection",
@@ -168,6 +173,7 @@ internal fun InstallationManagementScreen(
                         )
                     }
                     Switch(
+                        colors = manulSwitchColors(),
                         checked = uninstallBlocked,
                         enabled = owner,
                         onCheckedChange = { enabled ->
@@ -180,7 +186,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission status", style = MaterialTheme.typography.titleMedium)
                 PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner", owner, hebrew)
@@ -216,7 +222,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "פתיחת הגדרות מערכת" else "Open Android settings", style = MaterialTheme.typography.titleMedium)
                 PermissionActionRow(if (hebrew) "שירות נגישות" else "Accessibility", accessibility, hebrew) {
@@ -246,7 +252,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (hebrew) "הסרת מנעול ואיפוס מערכת" else "Remove Manul & reset", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -265,6 +271,8 @@ internal fun InstallationManagementScreen(
             Text(if (hebrew) "רענון סטטוס" else "Refresh status")
         }
         Spacer(Modifier.height(8.dp))
+    
+        }
     }
 }
 
