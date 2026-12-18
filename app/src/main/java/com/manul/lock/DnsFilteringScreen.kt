@@ -213,6 +213,10 @@ internal fun DnsFilteringScreen(
                         check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
                         }
+                        if (!preferences.contains("always_on_vpn_restore_package")) {
+                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
+                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
+                        }
                         devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true).apply()
                         alwaysOn = true
@@ -661,11 +665,17 @@ internal fun DnsFilteringScreen(
                         if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                             error(if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required.")
                         }
+                        if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
+                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
+                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
+                        }
+                        val restorePackage = preferences.getString("always_on_vpn_restore_package", "")?.takeIf { it.isNotBlank() }
                         devicePolicyManager.setAlwaysOnVpnPackage(
                             adminComponent,
-                            if (enabled) context.packageName else null,
+                            if (enabled) context.packageName else restorePackage,
                             false,
                         )
+                        if (!enabled) preferences.edit().remove("always_on_vpn_restore_package").apply()
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, enabled).apply()
                         alwaysOn = enabled
                         status = ""
