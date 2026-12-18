@@ -2071,6 +2071,24 @@ private fun ManulApp(
                 PasswordModal(
                     title = if (hebrew) "סיסמת מנהל" else "Master password",
                     hebrew = hebrew,
+                    gateAlternatives = {
+                        GateAlternatives(
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            allowed = setOf(
+                                com.manul.lock.security.PasswordCredential.MASTER,
+                            ),
+                            nfcScope = com.manul.lock.security.nfc.NfcSessionScope
+                                .ADMIN_SETTINGS,
+                            onCredential = {
+                                val action = pendingPasswordAction
+                                pendingPasswordAction = null
+                                isAdminSessionUnlocked = true
+                                action?.invoke()
+                                null
+                            },
+                        )
+                    },
                     onDismiss = { pendingPasswordAction = null },
                     onSubmit = { secret, _ ->
                         if (passwordManager.verifyMasterPassword(secret)) {

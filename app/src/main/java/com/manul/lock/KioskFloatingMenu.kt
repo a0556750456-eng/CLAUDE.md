@@ -112,6 +112,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordManager
+import com.manul.lock.security.nfc.NfcSessionScope
 
 /**
  * Floating Quick Settings shade shown over every Manul launcher (console,
@@ -259,6 +260,31 @@ internal fun KioskFloatingMenu(
         }
     }
 
+    // One success path for every credential kind: typed password, one-time
+    // QR token, or verified NFC tag. Master chooses kiosk/main settings and
+    // may exit; kiosk reaches only restricted kiosk settings, never exit.
+    fun onGateCredential(credential: PasswordCredential, action: KioskGatedAction): String? =
+        when (credential) {
+            PasswordCredential.MASTER -> {
+                pendingAction = null
+                when (action) {
+                    KioskGatedAction.SETTINGS -> masterSettingsChoice = true
+                    KioskGatedAction.EXIT -> exitKiosk()
+                }
+                null
+            }
+            PasswordCredential.KIOSK -> when (action) {
+                KioskGatedAction.SETTINGS -> {
+                    pendingAction = null
+                    onOpenKioskSettings(true)
+                    null
+                }
+                KioskGatedAction.EXIT ->
+                    if (hebrew) "סיסמת קיוסק לא יכולה לצאת החוצה. יציאה אפשרית רק עם סיסמת מנהל."
+                    else "The kiosk PIN cannot exit. Exiting requires the master password."
+            }
+        }
+
     BackHandler(enabled = expanded) { expanded = false }
 
     Box(modifier.fillMaxSize()) {
@@ -375,6 +401,23 @@ internal fun KioskFloatingMenu(
                     if (hebrew) "הגדרות — סיסמת קיוסק או מנהל" else "Settings — kiosk or master password"
             },
             hebrew = hebrew,
+            gateAlternatives = {
+                GateAlternatives(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    allowed = if (action == KioskGatedAction.EXIT) {
+                        setOf(PasswordCredential.MASTER)
+                    } else {
+                        setOf(PasswordCredential.MASTER, PasswordCredential.KIOSK)
+                    },
+                    nfcScope = if (action == KioskGatedAction.EXIT) {
+                        NfcSessionScope.KIOSK_EXIT
+                    } else {
+                        NfcSessionScope.ADMIN_SETTINGS
+                    },
+                    onCredential = { credential -> onGateCredential(credential, action) },
+                )
+            },
             onDismiss = { pendingAction = null },
             onSubmit = { secret, _ ->
                 // Locked out only when every set credential is locked; one
@@ -390,29 +433,9 @@ internal fun KioskFloatingMenu(
                     val seconds = (lockMillis.min() + 999L) / 1000L
                     if (hebrew) "יותר מדי ניסיונות. נסו שוב בעוד $seconds שניות."
                     else "Too many attempts. Try again in $seconds seconds."
-                } else when (passwordManager.verifyMasterOrKiosk(secret)) {
-                    PasswordCredential.MASTER -> {
-                        pendingAction = null
-                        when (action) {
-                            // Admin chooses: kiosk settings or main settings.
-                            KioskGatedAction.SETTINGS -> masterSettingsChoice = true
-                            KioskGatedAction.EXIT -> exitKiosk()
-                        }
-                        null
-                    }
-                    PasswordCredential.KIOSK -> when (action) {
-                        // Kiosk PIN goes only to kiosk settings (restricted
-                        // session: no main settings, no safe exit inside).
-                        KioskGatedAction.SETTINGS -> {
-                            pendingAction = null
-                            onOpenKioskSettings(true)
-                            null
-                        }
-                        KioskGatedAction.EXIT ->
-                            if (hebrew) "סיסמת קיוסק לא יכולה לצאת החוצה. יציאה אפשרית רק עם סיסמת מנהל."
-                            else "The kiosk PIN cannot exit. Exiting requires the master password."
-                    }
+                } else when (val credential = passwordManager.verifyMasterOrKiosk(secret)) {
                     null -> if (hebrew) "סיסמה שגויה." else "Wrong password."
+                    else -> onGateCredential(credential, action)
                 }
             },
         )

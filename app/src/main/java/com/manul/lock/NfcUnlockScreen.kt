@@ -95,58 +95,10 @@ internal fun NfcUnlockScreen(
         }
     }
 
-    fun rejectionText(reason: NfcRejection): String = when (reason) {
-        NfcRejection.NFC_UNAVAILABLE -> if (hebrew) {
-            "NFC לא זמין או כבוי במכשיר הזה. הפעילו NFC בהגדרות Android ונסו שוב."
-        } else {
-            "NFC is unavailable or switched off on this device. Turn NFC on in Android settings and try again."
-        }
-        NfcRejection.UNSUPPORTED_TAG -> if (hebrew) {
-            "התג הזה אינו NTAG 424 DNA. תגים רגילים נדחים — רק תג NTAG 424 DNA עם SUN מתקבל."
-        } else {
-            "This tag is not an NTAG 424 DNA. Ordinary tags are rejected — only an NTAG 424 DNA with SUN is accepted."
-        }
-        NfcRejection.NO_NDEF -> if (hebrew) {
-            "לא נמצא תוכן NDEF קריא בתג. התג נדחה."
-        } else {
-            "No readable NDEF content on the tag. The tag was rejected."
-        }
-        NfcRejection.STATIC_CONTENT -> if (hebrew) {
-            "נדחה: התג מכיל קוד או קישור קבוע. קוד קבוע ו־UID אפשר להעתיק, ולכן הם לעולם לא פותחים את מנעול. נדרש NTAG 424 DNA עם SUN דינמי."
-        } else {
-            "Rejected: the tag holds a fixed code or link. A static code and a UID can be copied, so they never unlock Manul. An NTAG 424 DNA with dynamic SUN is required."
-        }
-        NfcRejection.MALFORMED_SUN -> if (hebrew) {
-            "נדחה: נתוני ה־SUN בתג פגומים או אינם בפורמט NTAG 424 DNA."
-        } else {
-            "Rejected: the tag's SUN data is malformed or not in NTAG 424 DNA format."
-        }
-        NfcRejection.SERVER_NOT_CONFIGURED -> if (hebrew) {
-            "שרת האימות עדיין לא מחובר, ולכן שום תג לא יכול לפתוח מושב כרגע. זה מכוון: בלי אימות שרת אין פתיחה מקומית חלופית."
-        } else {
-            "The verification server is not connected yet, so no tag can open a session right now. This is deliberate: without server verification there is no local fallback."
-        }
-        NfcRejection.SERVER_REJECTED -> if (hebrew) {
-            "השרת דחה את התג. ייתכן שהתג לא רשום, בוטל, או שההצמדה כבר נוצלה."
-        } else {
-            "The server rejected the tag. It may be unregistered, revoked, or this tap may already have been used."
-        }
-        NfcRejection.SERVER_UNREACHABLE -> if (hebrew) {
-            "לא ניתן להגיע לשרת האימות. בדקו חיבור לאינטרנט ונסו שוב — בלי שרת אין פתיחה."
-        } else {
-            "The verification server could not be reached. Check the internet connection and try again — without the server there is no unlock."
-        }
-        NfcRejection.INVALID_GRANT -> if (hebrew) {
-            "השרת החזיר אישור לא תקין למושב, והוא נדחה."
-        } else {
-            "The server returned an invalid session grant, and it was refused."
-        }
-    }
-
     fun startListening() {
         val nfcReader = reader
         if (nfcReader == null || !nfcReader.isHardwarePresent || !nfcReader.isEnabled) {
-            status = rejectionText(NfcRejection.NFC_UNAVAILABLE)
+            status = nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew)
             return
         }
         val nonce = NfcChallenge.newNonce()
@@ -163,7 +115,7 @@ internal fun NfcUnlockScreen(
                 stopListening()
                 when (tap) {
                     is Ntag424SunReader.TapResult.Rejected ->
-                        status = rejectionText(tap.reason)
+                        status = nfcRejectionText(tap.reason, hebrew)
                     is Ntag424SunReader.TapResult.Sun -> {
                         status = if (hebrew) "מאמת מול השרת…" else "Verifying with the server…"
                         val result = verifier.verify(
@@ -178,7 +130,7 @@ internal fun NfcUnlockScreen(
                             ),
                         )
                         status = when (result) {
-                            is NfcVerifyResult.Rejected -> rejectionText(result.reason)
+                            is NfcVerifyResult.Rejected -> nfcRejectionText(result.reason, hebrew)
                             is NfcVerifyResult.Granted -> {
                                 val refusal = sessions.accept(
                                     grant = result.grant,
@@ -186,7 +138,7 @@ internal fun NfcUnlockScreen(
                                     expectedScope = sessionScope,
                                 )
                                 if (refusal != null) {
-                                    rejectionText(refusal)
+                                    nfcRejectionText(refusal, hebrew)
                                 } else if (hebrew) {
                                     "התג אומת. מושב מנהל פעיל לזמן מוגבל."
                                 } else {
@@ -200,7 +152,7 @@ internal fun NfcUnlockScreen(
         }
         if (!started) {
             listening = false
-            status = rejectionText(NfcRejection.NFC_UNAVAILABLE)
+            status = nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew)
         }
     }
 
@@ -326,5 +278,54 @@ internal fun NfcUnlockScreen(
                 )
             }
         }
+    }
+}
+
+/** Shared Hebrew/English text for every NFC rejection, used by all gates. */
+internal fun nfcRejectionText(reason: NfcRejection, hebrew: Boolean): String = when (reason) {
+    NfcRejection.NFC_UNAVAILABLE -> if (hebrew) {
+        "NFC לא זמין או כבוי במכשיר הזה. הפעילו NFC בהגדרות Android ונסו שוב."
+    } else {
+        "NFC is unavailable or switched off on this device. Turn NFC on in Android settings and try again."
+    }
+    NfcRejection.UNSUPPORTED_TAG -> if (hebrew) {
+        "התג הזה אינו NTAG 424 DNA. תגים רגילים נדחים — רק תג NTAG 424 DNA עם SUN מתקבל."
+    } else {
+        "This tag is not an NTAG 424 DNA. Ordinary tags are rejected — only an NTAG 424 DNA with SUN is accepted."
+    }
+    NfcRejection.NO_NDEF -> if (hebrew) {
+        "לא נמצא תוכן NDEF קריא בתג. התג נדחה."
+    } else {
+        "No readable NDEF content on the tag. The tag was rejected."
+    }
+    NfcRejection.STATIC_CONTENT -> if (hebrew) {
+        "נדחה: התג מכיל קוד או קישור קבוע. קוד קבוע ו־UID אפשר להעתיק, ולכן הם לעולם לא פותחים את מנעול. נדרש NTAG 424 DNA עם SUN דינמי."
+    } else {
+        "Rejected: the tag holds a fixed code or link. A static code and a UID can be copied, so they never unlock Manul. An NTAG 424 DNA with dynamic SUN is required."
+    }
+    NfcRejection.MALFORMED_SUN -> if (hebrew) {
+        "נדחה: נתוני ה־SUN בתג פגומים או אינם בפורמט NTAG 424 DNA."
+    } else {
+        "Rejected: the tag's SUN data is malformed or not in NTAG 424 DNA format."
+    }
+    NfcRejection.SERVER_NOT_CONFIGURED -> if (hebrew) {
+        "שרת האימות עדיין לא מחובר, ולכן שום תג לא יכול לפתוח מושב כרגע. זה מכוון: בלי אימות שרת אין פתיחה מקומית חלופית."
+    } else {
+        "The verification server is not connected yet, so no tag can open a session right now. This is deliberate: without server verification there is no local fallback."
+    }
+    NfcRejection.SERVER_REJECTED -> if (hebrew) {
+        "השרת דחה את התג. ייתכן שהתג לא רשום, בוטל, או שההצמדה כבר נוצלה."
+    } else {
+        "The server rejected the tag. It may be unregistered, revoked, or this tap may already have been used."
+    }
+    NfcRejection.SERVER_UNREACHABLE -> if (hebrew) {
+        "לא ניתן להגיע לשרת האימות. בדקו חיבור לאינטרנט ונסו שוב — בלי שרת אין פתיחה."
+    } else {
+        "The verification server could not be reached. Check the internet connection and try again — without the server there is no unlock."
+    }
+    NfcRejection.INVALID_GRANT -> if (hebrew) {
+        "השרת החזיר אישור לא תקין למושב, והוא נדחה."
+    } else {
+        "The server returned an invalid session grant, and it was refused."
     }
 }

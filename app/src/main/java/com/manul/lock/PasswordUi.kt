@@ -43,7 +43,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.manul.lock.security.AppCenterAccess
 import com.manul.lock.security.PasswordManager
+import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordStore
+import com.manul.lock.security.QrGateTokenManager
+import com.manul.lock.security.nfc.NfcSessionScope
 
 internal class EncryptedPasswordStore(private val preferences: SharedPreferences) : PasswordStore {
     override fun getString(key: String): String? = preferences.getString("password_$key", null)
@@ -71,6 +74,9 @@ internal fun PasswordModal(
     hebrew: Boolean,
     setup: Boolean = false,
     initialNumeric: Boolean = true,
+    // Optional QR/NFC alternatives rendered inside the dialog; the caller
+    // wires them to the same success path as a correct password.
+    gateAlternatives: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
     onSubmit: (String, String) -> String?,
 ) {
@@ -141,6 +147,7 @@ internal fun PasswordModal(
                     OutlinedButton(onClick = { numeric = !numeric }) {
                         Text(if (numeric) (if (hebrew) "הסיסמה כוללת אותיות? ABC" else "Password has letters? ABC") else "123")
                     }
+                    if (!setup) gateAlternatives?.invoke()
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -262,6 +269,9 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             }
         }
     }
+    if (authorized) {
+        QrGateIssueSection(preferences, hebrew, hasMaster, hasKiosk)
+    }
     failure?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp)) }
     dialog?.let { current ->
         PasswordModal(
@@ -274,6 +284,23 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             },
             hebrew = hebrew,
             setup = current == "master" || current == "kiosk",
+            gateAlternatives = if (current == "verify") {
+                {
+                    GateAlternatives(
+                        preferences = preferences,
+                        hebrew = hebrew,
+                        allowed = setOf(PasswordCredential.MASTER),
+                        nfcScope = NfcSessionScope.ADMIN_SETTINGS,
+                        onCredential = {
+                            authorized = true
+                            dialog = null
+                            null
+                        },
+                    )
+                }
+            } else {
+                null
+            },
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
                 when {
@@ -331,9 +358,12 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                     try {
                         if (credential == "master") {
                             manager.clearMasterPassword()
+                            QrGateTokenManager(preferences).revokeAll()
                             check(preferences.edit().putBoolean("protection_list_requires_password", false).commit())
                         } else {
                             manager.clearKioskPin()
+                            QrGateTokenManager(preferences)
+                                .revokeScope(PasswordCredential.KIOSK)
                         }
                         authorized = true
                         revision++
