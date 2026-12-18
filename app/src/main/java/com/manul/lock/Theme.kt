@@ -43,7 +43,7 @@ internal object ManulPalette {
     val secondary = Color(0xFF94A3B8)
     val secondaryBorder = Color(0xFF28303D)
     val text = Color(0xFFF8FAFC)
-    val secondaryText = ManulPalette.lightBorder
+    val secondaryText = Color(0xFFCBD5E1)
     val onPrimary = Color(0xFFFFFFFF)
     val primaryContainer = Color(0xFF1E3A5F)
     val navyDeep = Color(0xFF03081A)
@@ -54,12 +54,12 @@ internal object ManulPalette {
     val scrim = Color(0xB8000000)
     val lightBackground = Color(0xFFF8FAFC)
     val lightSurface = Color(0xFFFFFFFF)
-    val lightSurfaceVariant = ManulPalette.lightSurfaceVariant
-    val lightContainer = ManulPalette.lightContainer
-    val lightContainerHigh = ManulPalette.lightContainerHigh
-    val lightText = ManulPalette.lightText
-    val lightSecondaryText = ManulPalette.lightSecondaryText
-    val lightBorder = ManulPalette.lightBorder
+    val lightSurfaceVariant = Color(0xFFE2E8F0)
+    val lightContainer = Color(0xFFF1F5F9)
+    val lightContainerHigh = Color(0xFFCBD5E1)
+    val lightText = Color(0xFF0F172A)
+    val lightSecondaryText = Color(0xFF475569)
+    val lightBorder = Color(0xFFCBD5E1)
     val lightPrimary = Color(0xFF1D4ED8)
     val success = Color(0xFF15803D)
     val warning = Color(0xFFD97706)
