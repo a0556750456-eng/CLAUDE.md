@@ -63,6 +63,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
@@ -365,6 +380,18 @@ private val categories = listOf(
     Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
 )
+
+private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
+    "network" -> Icons.Default.Wifi
+    "system" -> Icons.Default.Shield
+    "communications" -> Icons.Default.Call
+    "apps" -> Icons.Default.Apps
+    "kiosk" -> Icons.Default.Home
+    "protection" -> Icons.Default.Lock
+    "updates" -> Icons.Default.Download
+    "schedules" -> Icons.Default.Schedule
+    else -> Icons.Default.Settings
+}
 
 private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
     id = "guard_${rule.id}",
@@ -1572,6 +1599,7 @@ private fun ManulApp(
                         title = strings.parentalControls,
                         subtitle = strings.parentalControlsDescription,
                         icon = "▣",
+                        vectorIcon = Icons.Default.Shield,
                         onClick = { screen = "parental_controls" },
                     )
                     ManulButton(
@@ -1665,6 +1693,7 @@ private fun ManulApp(
                                 subtitle = if (hebrew) "צימוד מוצפן, פקודות מרחוק ויומן ביקורת."
                                     else "Encrypted pairing, remote commands, and an audit log.",
                                 icon = "↔",
+                                vectorIcon = Icons.Default.Wifi,
                                 onClick = {
                                     categoryReturnScreen = "category"
                                     screen = "remote_management"
@@ -2221,6 +2250,7 @@ private fun HomeScreen(
                     if (hebrew) "הרשימה מצומצמת כברירת מחדל. לחצו לצפייה בכל ההגנות." else "Collapsed by default. Tap to view all protections."
                 },
                 icon = if (protectionListExpanded) "⌃" else "⌄",
+                vectorIcon = if (protectionListExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                 onClick = {
                     if (protectionListRequiresPassword && !protectionListUnlocked) {
                         onRevealProtectionList()
@@ -2268,6 +2298,7 @@ private fun HomeScreen(
                 title = if (hebrew) "הגדרות" else "Settings",
                 subtitle = if (hebrew) "כל ההגדרות, ההגנות והניהול במקום אחד." else "All settings, protections, and management in one place.",
                 icon = "⚙",
+                vectorIcon = Icons.Default.Settings,
                 onClick = onPreferences,
             )
 
@@ -2275,6 +2306,7 @@ private fun HomeScreen(
                 title = if (hebrew) "מרכז עדכונים" else "Updates center",
                 subtitle = if (hebrew) "בדיקת עדכונים והתקנת גרסאות זמינות." else "Check for and install available updates.",
                 icon = "↓",
+                vectorIcon = Icons.Default.Download,
                 onClick = onUpdates,
             )
 
@@ -2753,35 +2785,54 @@ private fun PreferencesScreen(
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
+        SettingsSectionHeader(
+            title = if (hebrew) "הגנות וניהול" else "Protections and management",
+            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול של המכשיר." else "All device protection and management categories.",
+        )
         // The Updates Center is already a dedicated Home destination; keep it out of Settings.
         categories.filterNot { it.id == "updates" }.forEach { category ->
             ManulCard(
                 title = category.title,
                 subtitle = category.subtitle,
                 icon = category.icon,
+                vectorIcon = categoryIcon(category.id),
                 onClick = { onCategory(category) },
             )
         }
+        SettingsSectionHeader(
+            title = if (hebrew) "הקמה, מועדפים וחירום" else "Setup, favorites and emergency",
+            subtitle = if (hebrew) "אשף התקנה, קיצורי דרך ואפשרויות חירום." else "Setup wizard, shortcuts, and emergency options.",
+        )
         ManulCard(
             title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
             subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
             icon = "⌁",
+            vectorIcon = Icons.Default.Build,
             onClick = onSetup,
         )
         ManulCard(
             title = strings.favorites,
             subtitle = strings.favoritesDescription,
             icon = "★",
+            vectorIcon = Icons.Default.Star,
             onClick = onFavorites,
         )
         ManulCard(
             title = strings.emergency,
             subtitle = if (hebrew) "פתיחת אפשרויות חירום." else "Open emergency options.",
             icon = "!",
+            vectorIcon = Icons.Default.Warning,
             onClick = onEmergency,
         )
-        HorizontalDivider()
+        SettingsSectionHeader(
+            title = if (hebrew) "סיסמאות" else "Passwords",
+            subtitle = if (hebrew) "סיסמת מנהל וסיסמת קיוסק." else "Admin and kiosk passwords.",
+        )
         PasswordSettings(passwordManager, preferences, hebrew)
+        SettingsSectionHeader(
+            title = if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
+            subtitle = if (hebrew) "הרשאות מערכת, בעלות מכשיר והגנת הסרה." else "System permissions, device ownership, and uninstall protection.",
+        )
         Card(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
             border = CardDefaults.outlinedCardBorder(),
@@ -2894,11 +2945,15 @@ private fun PreferencesScreen(
                 }
             }
         }
+        SettingsSectionHeader(
+            title = if (hebrew) "לאונצ׳ר וקונסולה" else "Launcher and console",
+            subtitle = if (hebrew) "מראה מסך הבית ובחירת אפליקציות לתפריטים." else "Home appearance and app choices for launcher menus.",
+        )
         Card(
             border = CardDefaults.outlinedCardBorder(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(ManulSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ManulSpacing.small)) {
                 Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (hebrew) "התאמות למסך הבית בסגנון קונסולה. מסך הבית נשאר נקי עם קטגוריות ראשיות בלבד." else "Customize the console-style home screen while keeping its main categories minimal.",
@@ -2964,6 +3019,10 @@ private fun PreferencesScreen(
                 }
             }
         }
+        SettingsSectionHeader(
+            title = if (hebrew) "תקינות, מראה ושפה" else "Health, appearance and language",
+            subtitle = if (hebrew) "בדיקת תקינות, ערכת נושא, שפה ונגישות ממשק." else "Device health, theme, language, and interface accessibility.",
+        )
         ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
         ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
         ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
@@ -4120,10 +4179,26 @@ private fun ToggleRow(
 }
 
 @Composable
+private fun SettingsSectionHeader(title: String, subtitle: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = ManulSpacing.section, bottom = ManulSpacing.small),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun ManulCard(
     title: String,
     subtitle: String,
     icon: String,
+    vectorIcon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
     Card(
@@ -4133,7 +4208,7 @@ private fun ManulCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
+        shape = ManulShapes.medium,
         border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Row(
@@ -4146,7 +4221,11 @@ private fun ManulCard(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                if (vectorIcon != null) {
+                    Icon(vectorIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text(icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
@@ -4156,10 +4235,10 @@ private fun ManulCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                "‹",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.headlineSmall,
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
