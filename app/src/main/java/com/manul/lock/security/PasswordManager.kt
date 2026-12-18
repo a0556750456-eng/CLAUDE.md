@@ -36,6 +36,7 @@ class PasswordManager(
 
     val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
     val hasKioskPin: Boolean get() = store.getString("kiosk_salt") != null && store.getString("kiosk_hash") != null
+    val hasAppLockPassword: Boolean get() = store.getString("applock_salt") != null && store.getString("applock_hash") != null
     val settingsLocked: Boolean get() = store.getBoolean("settings_locked")
     val appCenterAccess: AppCenterAccess
         get() = when (store.getString("app_center_access")) {
@@ -54,6 +55,21 @@ class PasswordManager(
         require(pin.length >= 4 && pin.all { it in '0'..'9' }) { "PIN must contain at least four digits." }
         require(pin == confirmation) { "PINs do not match." }
         save("kiosk", pin)
+    }
+
+    /** Separate credential for app lock; independent of master/kiosk. */
+    fun setAppLockPassword(password: String, confirmation: String) {
+        require(password.isNotBlank()) { "Password must not be empty." }
+        require(password == confirmation) { "Passwords do not match." }
+        save("applock", password)
+    }
+
+    fun verifyAppLockPassword(password: String): Boolean = verify("applock", password)
+
+    fun appLockLockRemainingMillis(): Long = lockRemainingMillis("applock")
+
+    fun clearAppLockPassword() {
+        store.removeStrings(credentialKeys("applock"))
     }
 
     fun verifyMasterPassword(password: String): Boolean = verify("master", password)

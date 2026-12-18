@@ -217,7 +217,7 @@ internal fun GateAlternatives(
 }
 
 @Composable
-private fun NfcGateButton(
+internal fun NfcGateButton(
     preferences: SharedPreferences,
     hebrew: Boolean,
     nfcScope: NfcSessionScope,

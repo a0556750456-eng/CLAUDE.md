@@ -22,6 +22,7 @@ package com.manul.lock.security.nfc
 internal enum class NfcSessionScope(val wireName: String) {
     ADMIN_SETTINGS("admin_settings"),
     KIOSK_EXIT("kiosk_exit"),
+    APP_LOCK("app_lock"),
 }
 
 /** Why a tap was refused before/without a server grant. */
