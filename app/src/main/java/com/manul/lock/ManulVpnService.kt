@@ -260,32 +260,67 @@ internal object DnsFilterPolicy {
      * Rules are normalized once at build time (legacy "*.example.com"
      * entries included), so lookup never scans or re-normalizes rules.
      */
-    internal class BlocklistIndex(rulesByCategoryId: Map<String, Set<String>>) {
+    internal class BlocklistIndex private constructor(
         /** Categories this index was built from (bit per [categories] index). */
-        val coveredCategoryMask: Int
-
-        private val categoryMaskByRule: Map<String, Int>
-
-        init {
-            var covered = 0
-            val merged = HashMap<String, Int>()
-            for ((categoryId, rules) in rulesByCategoryId) {
-                val categoryIndex = categories.indexOfFirst { it.id == categoryId }
-                if (categoryIndex < 0) continue
-                val bit = 1 shl categoryIndex
-                covered = covered or bit
-                for (rule in rules) {
-                    val normalized = normalizeDomain(rule)
-                    if (normalized.isNotEmpty()) {
-                        merged[normalized] = (merged[normalized] ?: 0) or bit
-                    }
-                }
-            }
-            coveredCategoryMask = covered
-            categoryMaskByRule = merged
-        }
+        val coveredCategoryMask: Int,
+        private val categoryMaskByRule: Map<String, Int>,
+    ) {
+        constructor(rulesByCategoryId: Map<String, Set<String>>) : this(
+            coveredMaskOf(rulesByCategoryId),
+            mergedRulesOf(rulesByCategoryId),
+        )
 
         val ruleCount: Int get() = categoryMaskByRule.size
+
+        /** Streaming builder: one merged map, no per-category set copies. */
+        internal class Builder {
+            private var covered = 0
+            private val merged = HashMap<String, Int>()
+            private val bitByCategoryId = HashMap<String, Int>()
+
+            fun add(categoryId: String, rule: String) {
+                val bit = bitByCategoryId.getOrPut(categoryId) {
+                    val index = categories.indexOfFirst { it.id == categoryId }
+                    if (index < 0) 0 else 1 shl index
+                }
+                if (bit == 0) return
+                covered = covered or bit
+                val normalized = normalizeDomain(rule)
+                if (normalized.isNotEmpty()) {
+                    merged[normalized] = (merged[normalized] ?: 0) or bit
+                }
+            }
+
+            fun build(): BlocklistIndex = BlocklistIndex(covered, merged)
+        }
+
+        private companion object {
+            fun coveredMaskOf(rulesByCategoryId: Map<String, Set<String>>): Int {
+                var covered = 0
+                for (categoryId in rulesByCategoryId.keys) {
+                    val index = categories.indexOfFirst { it.id == categoryId }
+                    if (index >= 0) covered = covered or (1 shl index)
+                }
+                return covered
+            }
+
+            fun mergedRulesOf(rulesByCategoryId: Map<String, Set<String>>): Map<String, Int> {
+                val merged = HashMap<String, Int>()
+                for ((categoryId, rules) in rulesByCategoryId) {
+                    val index = categories.indexOfFirst { it.id == categoryId }
+                    if (index < 0) continue
+                    val bit = 1 shl index
+                    for (rule in rules) {
+                        val normalized = normalizeDomain(rule)
+                        if (normalized.isNotEmpty()) {
+                            merged[normalized] = (merged[normalized] ?: 0) or bit
+                        }
+                    }
+                }
+                return merged
+            }
+        }
+
 
         /**
          * First category (in [categories] order, as before) whose rules
@@ -756,10 +791,15 @@ class ManulVpnService : VpnService() {
         while (true) {
             val revision = blocklistRevision.incrementAndGet()
             val loadedIndex = withContext(Dispatchers.IO) {
-                // Build the merged hash index here, off the packet path.
-                DnsFilterPolicy.BlocklistIndex(
-                    DnsBlocklistStore.loadEnabled(this@ManulVpnService, preferences),
-                )
+                // Stream lists straight into the merged hash index, off
+                // the packet path. Materializing every category set and
+                // then the merged map (while the old index is still live)
+                // OOM-crashed low-memory phones (issues #75/#76).
+                val builder = DnsFilterPolicy.BlocklistIndex.Builder()
+                DnsBlocklistStore.streamEnabled(this@ManulVpnService, preferences) { categoryId, domain ->
+                    builder.add(categoryId, domain)
+                }
+                builder.build()
             }
             // A preference change may land while disk I/O is in flight; it
             // sets the dirty flag and schedules another refresh, so loop
@@ -819,6 +859,12 @@ class ManulVpnService : VpnService() {
                         reloadBlocklists(preferences)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (error: OutOfMemoryError) {
+                        // Never crash the VPN on a huge list: the previous
+                        // index stays active (issues #75/#76).
+                        (application as ManulApplication).recordLog(
+                            "WARN", "אין מספיק זיכרון לטעינת רשימות DNS, הרשימה הקודמת נשארת פעילה",
+                        )
                     } catch (error: Exception) {
                         (application as ManulApplication).recordLog(
                             "WARN", "טעינת רשימות DNS ברקע נכשלה, הרשימה הקודמת נשארת: ${error.message}",

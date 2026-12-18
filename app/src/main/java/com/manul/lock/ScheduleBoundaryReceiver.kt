@@ -19,12 +19,16 @@ import java.time.ZoneId
 
 class ScheduleBoundaryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action !in handledActions) return
-        val app = context.applicationContext as ManulApplication
-        if (!(app.getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
-        val pending = goAsync()
-        scope.launch {
-            try {
+        // BOOT_COMPLETED must never crash the process (issue #7): any
+        // failure here is logged and swallowed, schedules re-arm on the
+        // next trigger (package replaced, time change, app open).
+        try {
+            if (intent.action !in handledActions) return
+            val app = context.applicationContext as? ManulApplication ?: return
+            if ((app.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked != true) return
+            val pending = goAsync()
+            scope.launch {
+                try {
                 refreshLock.withLock {
                     if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
                         app.securePreferences.edit()
@@ -33,12 +37,17 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                     }
                     refresh(app, intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED)
                 }
-            } catch (error: Exception) {
-                Log.e(TAG, "Could not refresh schedule boundaries", error)
-                app.recordLog("ERROR", "עדכון גבולות לוחות הזמנים נכשל: ${error.message}")
-            } finally {
-                pending.finish()
+                } catch (error: Throwable) {
+                    Log.e(TAG, "Could not refresh schedule boundaries", error)
+                    runCatching {
+                        app.recordLog("ERROR", "עדכון גבולות לוחות הזמנים נכשל: ${error.message}")
+                    }
+                } finally {
+                    runCatching { pending.finish() }
+                }
             }
+        } catch (error: Throwable) {
+            Log.e(TAG, "Schedule boundary broadcast failed", error)
         }
     }
 

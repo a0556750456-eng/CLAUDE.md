@@ -38,6 +38,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
                 app.recordLog("WARN", "עדכון רשימת DNS ($categoryId) נכשל: ${error.message}")
+            } catch (error: OutOfMemoryError) {
+                failures += categoryId
+                Log.e(TAG, "Out of memory refreshing $categoryId DNS list; previous list remains.", error)
+                app.recordLog("WARN", "אין מספיק זיכרון לעדכון רשימת DNS ($categoryId), הרשימה הקודמת נשארת")
             } catch (error: IllegalStateException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
