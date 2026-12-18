@@ -23,6 +23,14 @@ import com.manul.lock.manulHomeTheme
 class ManulHomeActivity : ComponentActivity() {
     companion object {
         const val ACTION_STOP_LOCK_TASK = "com.manul.lock.action.STOP_HOME_LOCK_TASK"
+
+        // Same keys as the top-level gate extras in QrGateUi.kt. This
+        // activity is exported (launcher), so a QR/NFC pin arriving as
+        // an intent extra is never trusted or granted here; gate
+        // credentials are presented inside the password gate, where
+        // they are verified and consumed like a typed password.
+        const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+        const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
     }
 
     private val stopLockTaskReceiver = object : BroadcastReceiver() {
@@ -55,8 +63,14 @@ class ManulHomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        stripGatePinExtras(intent)
         setIntent(intent)
         refreshModeIfChanged()
+    }
+
+    private fun stripGatePinExtras(intent: Intent?) {
+        intent?.removeExtra(EXTRA_QR_PIN)
+        intent?.removeExtra(EXTRA_NFC_PIN)
     }
 
     override fun onResume() {
@@ -88,6 +102,7 @@ class ManulHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        stripGatePinExtras(intent)
         val app = application as ManulApplication
         val preferences = app.securePreferences
         if (!ManulHomeLauncher.reconcile(this, preferences)) {

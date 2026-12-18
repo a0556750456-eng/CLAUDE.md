@@ -419,6 +419,14 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_STAGE_NINE = "com.manul.lock.extra.OPEN_STAGE_NINE"
+
+        // Same keys as the top-level gate extras in QrGateUi.kt.
+        // MainActivity is exported, so a QR/NFC pin arriving as an
+        // intent extra is never trusted here; gate credentials are
+        // presented inside the password gate, verified and consumed
+        // like a typed password (see PasswordGate / GateAlternatives).
+        const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+        const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
         const val EXTRA_SETTINGS_ACCESS_TOKEN = "com.manul.lock.extra.SETTINGS_ACCESS_TOKEN"
         private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
         internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
@@ -447,6 +455,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.removeExtra(EXTRA_QR_PIN)
+        intent?.removeExtra(EXTRA_NFC_PIN)
         visibleActivities.add(this)
         val app = application as ManulApplication
         val preferences = app.securePreferences

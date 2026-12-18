@@ -76,6 +76,28 @@ import java.util.Date
  */
 
 /**
+ * Intent-extra keys for handing a gate credential to a kiosk/password
+ * gate activity (e.g. [KioskQuickDrawerActivity]).
+ *
+ * The values are never a static password/PIN: [EXTRA_QR_PIN] carries a
+ * one-time, expiring QR gate token that must still pass
+ * [QrGateTokenManager.verifyAndConsume], and [EXTRA_NFC_PIN] carries a
+ * server-verified NFC grant reference that must still be consumed via
+ * [NfcSessionManager]. A consumer must verify (and burn) the value
+ * exactly like a typed password, then strip the extra from the intent
+ * so the credential does not linger or leak through intent retention.
+ * An unverified extra grants nothing.
+ */
+internal const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+internal const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+
+/** Qualified access to the gate extra keys, for callers that prefer it. */
+internal object PasswordGate {
+    const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+    const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+}
+
+/**
  * Buttons shown inside a password dialog: scan a QR token and/or tap an
  * NFC tag instead of typing. [allowed] is the set of credentials this
  * gate accepts; [nfcScope] is the server-grant scope for the NFC tap

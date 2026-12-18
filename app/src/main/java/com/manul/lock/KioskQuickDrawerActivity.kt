@@ -21,6 +21,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 
 class KioskQuickDrawerActivity : ComponentActivity() {
+    companion object {
+        // Same keys as the top-level gate extras in QrGateUi.kt. The
+        // values are one-time QR tokens / server-verified NFC grants,
+        // never a static PIN, and grant nothing until verified and
+        // consumed by the password gate like a typed password.
+        const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+        const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+    }
+
     private lateinit var preferences: SharedPreferences
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         runOnUiThread {
@@ -32,6 +41,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        stripGatePinExtras(intent)
         preferences = (application as ManulApplication).securePreferences
         if (!ManulHomeLauncher.isSingleMode(preferences) ||
             preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank()
@@ -82,6 +92,23 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        stripGatePinExtras(intent)
+    }
+
+    /**
+     * Gate credentials must be presented inside the password gate
+     * (scan/tap), where they are verified and consumed. A QR/NFC pin
+     * arriving as an intent extra is not trusted here — it is removed
+     * so it cannot linger in the retained intent or bypass the gate.
+     */
+    private fun stripGatePinExtras(intent: Intent?) {
+        intent?.removeExtra(EXTRA_QR_PIN)
+        intent?.removeExtra(EXTRA_NFC_PIN)
     }
 
     private fun openSettings(restricted: Boolean) {
