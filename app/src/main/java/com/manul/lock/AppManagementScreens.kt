@@ -47,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import android.content.pm.PackageManager as AndroidPackageManager
@@ -139,6 +138,7 @@ internal fun UninstallProtectionScreen(
                 }
                 if (!app.system) {
                     Switch(
+                        colors = manulSwitchColors(),
                         checked = app.uninstallBlocked == true,
                         enabled = owner && !busy && app.packageName != context.packageName,
                         onCheckedChange = { blocked ->
@@ -352,7 +352,7 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (busy) strings.installing else strings.installApk) }
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 if (hebrew) "חסימה והסרה" else "Blocking and removal",
@@ -386,7 +386,7 @@ fun AppCatalogScreen(
                             preferences.edit().putBoolean("app_update_notifications", checked).apply()
                         },
                     )
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
                             HorizontalAppSwitch(
@@ -502,7 +502,7 @@ fun AppCatalogScreen(
                 app.packageName in parentalProtectedPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1075,6 +1075,8 @@ fun NetFreeCertificateScreen(
     val scope = rememberCoroutineScope()
     var network by remember { mutableStateOf<NetFreeNetworkStatus?>(null) }
     var certificate by remember { mutableStateOf<InstalledNetFreeCertificate?>(null) }
+    var certificates by remember { mutableStateOf<List<InstalledNetFreeCertificate>>(emptyList()) }
+    var confirmRemove by remember { mutableStateOf(false) }
     var certificateChecked by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -1093,12 +1095,13 @@ fun NetFreeCertificateScreen(
             certificateChecked = false
             try {
                 network = withContext(Dispatchers.IO) { NetFreeCertificateManager.checkNetworkStatus() }
-                certificate = withContext(Dispatchers.IO) { NetFreeCertificateManager.installedCertificate() }
+                certificates = withContext(Dispatchers.IO) { NetFreeCertificateManager.installedCertificates() }
+                certificate = certificates.firstOrNull { it.currentlyValid } ?: certificates.firstOrNull()
                 certificateChecked = true
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                status = error.localizedMessage ?: strings.checkFailed
+                status = friendlyNetFreeError(error, hebrew, strings.checkFailed)
                 if (network == null) network = NetFreeNetworkStatus(false, status)
             } finally {
                 if (isActive) refreshing = false
@@ -1119,7 +1122,7 @@ fun NetFreeCertificateScreen(
                 }
                 pendingCertificate = certificate
             } catch (error: Exception) {
-                status = error.localizedMessage ?: strings.downloadFailed
+                status = friendlyNetFreeError(error, hebrew, strings.downloadFailed)
             } finally {
                 busy = false
             }
@@ -1148,10 +1151,10 @@ fun NetFreeCertificateScreen(
             manager.registerDefaultNetworkCallback(callback)
             true
         } catch (error: SecurityException) {
-            status = error.localizedMessage ?: "Network monitoring permission denied."
+            status = if (hebrew) "אין הרשאה לנטר שינויי רשת." else "Network monitoring permission denied."
             false
         } catch (error: RuntimeException) {
-            status = error.localizedMessage ?: "Could not monitor network changes."
+            status = if (hebrew) "לא ניתן לנטר שינויי רשת כרגע." else "Could not monitor network changes."
             false
         }
         onDispose { if (registered) manager.unregisterNetworkCallback(callback) }
@@ -1176,15 +1179,15 @@ fun NetFreeCertificateScreen(
                         null -> if (network == null) strings.checking else strings.unknown
                     },
                     color = when (network?.connected) {
-                        true -> Color(0xFF4ADE80)
-                        false -> Color(0xFFFBBF24)
+                        true -> ManulPalette.success
+                        false -> ManulPalette.warning
                         null -> MaterialTheme.colorScheme.onSurface
                     },
                 )
-                network?.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                network?.detail?.let { Text(friendlyNetFreeDetail(it, hebrew), style = MaterialTheme.typography.bodySmall) }
                 network?.provider?.let { Text("${if (hebrew) "ספק" else "Provider"}: $it") }
                 network?.sector?.let { Text("${if (hebrew) "מגזר" else "Sector"}: $it") }
-                Text(if (hebrew) "מגן VPN: אינו זמין" else "VPN shield: unavailable")
+                Text(if (hebrew) "מגן VPN: אינו פעיל כרגע. הוא יופעל כשה־VPN המקומי דלוק במסך הסינון; בלי זה הסינון לא חוסם תעבורה." else "VPN shield: not active. Enable the local VPN in filtering settings to block traffic.")
             }
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -1210,18 +1213,106 @@ fun NetFreeCertificateScreen(
                     )
                 }
                 Text(strings.certificateInfo, style = MaterialTheme.typography.bodySmall)
+                if (certificateChecked) {
+                    Text(if (hebrew) "תעודות NetFree:" else "NetFree certificates:", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    if (certificates.isEmpty()) {
+                        Text(if (hebrew) "✗ תעודת NetFree — לא מותקנת" else "✗ NetFree certificate — not installed")
+                    } else {
+                        certificates.forEach { cert ->
+                            Text(
+                                (if (cert.currentlyValid) "✓ " else "✗ ") +
+                                    (if (hebrew) "תעודת NetFree — " else "NetFree certificate — ") +
+                                    if (cert.currentlyValid) (if (hebrew) "מותקנת ותקפה" else "installed and valid")
+                                    else (if (hebrew) "מותקנת אך פג תוקפה" else "installed but expired"),
+                            )
+                            Text(
+                                if (cert.userInstalled) {
+                                    if (hebrew) "מקור: אישורי משתמש (ניתן להסרה)" else "Source: user credentials (removable)"
+                                } else {
+                                    if (hebrew) "מקור: מאגר מערכת (לא ניתן להסרה ממנעול)" else "Source: system store (not removable by Manul)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text("SHA-256: ${cert.sha256}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
             }
         }
         Button(
             onClick = { downloadAndContinue() },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) strings.working else strings.downloadInstall) }
+        ) { Text(if (busy) strings.working else if (hebrew) "עדכן תעודות" else "Update certificates") }
+        Button(
+            onClick = { confirmRemove = true },
+            enabled = !busy && certificates.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (hebrew) "הסר תעודות" else "Remove certificates") }
         Button(onClick = ::refreshStatus, enabled = !refreshing, modifier = Modifier.fillMaxWidth()) {
             if (refreshing) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             else Text(strings.refresh)
         }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text(if (hebrew) "הסרת תעודות NetFree" else "Remove NetFree certificates") },
+            text = {
+                Text(
+                    if (isDeviceOwner) {
+                        if (hebrew) "להסיר את כל תעודות NetFree המותקנות? סינון NetFree עלול להפסיק לעבוד." else "Remove all installed NetFree certificates? NetFree filtering may stop working."
+                    } else {
+                        if (hebrew) "מנעול אינו Device Owner, לכן ההסרה נעשית בהגדרות האבטחה של Android: אישורי משתמש ← NetFree ← הסר." else "Manul is not Device Owner, so removal happens in Android security settings."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    if (!isDeviceOwner) {
+                        try {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))
+                        } catch (error: Exception) {
+                            status = friendlyNetFreeError(error, hebrew, strings.checkFailed)
+                        }
+                    } else {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val before = certificates.count { it.userInstalled }
+                                withContext(Dispatchers.IO) {
+                                    certificates.filter { it.userInstalled && it.encoded.isNotEmpty() }
+                                        .forEach { cert ->
+                                            devicePolicyManager.uninstallCaCert(adminComponent, cert.encoded)
+                                        }
+                                }
+                                val remaining = withContext(Dispatchers.IO) {
+                                    NetFreeCertificateManager.installedCertificates()
+                                        .count { it.userInstalled }
+                                }
+                                val removed = (before - remaining).coerceAtLeast(0)
+                                status = if (removed > 0) {
+                                    if (hebrew) "הוסרו $removed תעודות." else "Removed $removed certificates."
+                                } else {
+                                    if (hebrew) "Android לא הסיר את התעודות." else "Android did not remove the certificates."
+                                }
+                                refreshStatus()
+                            } catch (error: Exception) {
+                                status = friendlyNetFreeError(error, hebrew, strings.checkFailed)
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }) { Text(if (hebrew) "הסר" else "Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = false }) { Text(strings.cancel) }
+            },
+        )
     }
 
     pendingCertificate?.let { certificate ->
@@ -1253,7 +1344,7 @@ fun NetFreeCertificateScreen(
                                 status = if (installed) strings.installed else strings.dpmRejected
                                 refreshStatus()
                             } catch (error: Exception) {
-                                status = error.localizedMessage ?: strings.installFailed
+                                status = friendlyNetFreeError(error, hebrew, strings.installFailed)
                             } finally {
                                 busy = false
                             }
@@ -1265,6 +1356,32 @@ fun NetFreeCertificateScreen(
                 TextButton(onClick = { pendingCertificate = null }) { Text(strings.cancel) }
             },
         )
+    }
+}
+
+private fun friendlyNetFreeError(error: Exception, hebrew: Boolean, fallback: String): String {
+    val raw = (error.localizedMessage ?: "").lowercase()
+    return when {
+        "ssl" in raw || "certificate" in raw || "tls" in raw ->
+            if (hebrew) "החיבור המאובטח ל־NetFree נכשל. בדקו שהרשת היא רשת NetFree ונסו שוב." else "Secure connection to NetFree failed. Check the network and try again."
+        "timeout" in raw || "timed out" in raw ->
+            if (hebrew) "החיבור ל־NetFree ארך זמן רב מדי. נסו שוב." else "Connection to NetFree timed out. Try again."
+        "unable to resolve host" in raw || "no address" in raw ->
+            if (hebrew) "אין חיבור לאינטרנט או שהרשת אינה NetFree." else "No internet connection, or this is not a NetFree network."
+        else -> fallback
+    }
+}
+
+private fun friendlyNetFreeDetail(detail: String, hebrew: Boolean): String {
+    val raw = detail.lowercase()
+    return when {
+        "ssl" in raw || "tls" in raw || "read error" in raw ->
+            if (hebrew) "החיבור המאובטח ל־NetFree נכשל — ייתכן שהרשת הנוכחית אינה רשת NetFree." else "Secure connection to NetFree failed — this may not be a NetFree network."
+        detail.startsWith("HTTP") ->
+            if (hebrew) "שרת NetFree החזיר שגיאה. נסו שוב מאוחר יותר." else "NetFree server returned an error. Try again later."
+        "did not identify" in raw ->
+            if (hebrew) "הרשת הנוכחית לא זוהתה כרשת NetFree." else detail
+        else -> if (hebrew) "לא ניתן לאמת את רשת NetFree כרגע." else detail
     }
 }
 

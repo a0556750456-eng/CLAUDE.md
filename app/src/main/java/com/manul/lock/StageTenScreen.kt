@@ -40,19 +40,18 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField as MaterialOutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
@@ -69,28 +68,7 @@ import java.util.UUID
 
 @Composable
 internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
-    val colors = darkColorScheme(
-        primary = ManulPalette.primary,
-        onPrimary = Color.White,
-        primaryContainer = Color(0xFF075985),
-        onPrimaryContainer = Color(0xFFF8FAFC),
-        secondaryContainer = ManulPalette.secondary,
-        onSecondaryContainer = Color(0xFFF8FAFC),
-        background = ManulPalette.background,
-        onBackground = ManulPalette.text,
-        surface = ManulPalette.surface,
-        surfaceContainerLowest = ManulPalette.background,
-        surfaceContainerLow = ManulPalette.surface,
-        surfaceContainer = ManulPalette.surface,
-        surfaceContainerHigh = ManulPalette.surface,
-        surfaceContainerHighest = ManulPalette.surface,
-        surfaceVariant = ManulPalette.surface,
-        onSurface = ManulPalette.text,
-        onSurfaceVariant = ManulPalette.secondaryText,
-        outline = ManulPalette.border,
-        outlineVariant = ManulPalette.border,
-    )
-    MaterialTheme(colorScheme = colors) {
+    MaterialTheme(colorScheme = manulColorScheme(darkMode = true), typography = ManulTypography, shapes = ManulShapes) {
         StageTenContent(app, hebrew, onBack)
     }
 }
@@ -120,14 +98,14 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
     }
     val title = if (hebrew) "לוחות זמנים" else "Schedules"
-    var status by remember { mutableStateOf("") }
+    var status by rememberSaveable { mutableStateOf("") }
     var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
     var showScheduleEditor by remember { mutableStateOf(false) }
     var expandedScheduleId by remember { mutableStateOf<Long?>(null) }
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     var days by remember { mutableStateOf(emptySet<DayOfWeek>()) }
     var ranges by remember { mutableStateOf(listOf("" to "")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
@@ -135,21 +113,21 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var picker by remember { mutableStateOf<String?>(null) }
     var timePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    var presetName by remember { mutableStateOf("") }
-    var presetPackages by remember { mutableStateOf("") }
+    var presetName by rememberSaveable { mutableStateOf("") }
+    var presetPackages by rememberSaveable { mutableStateOf("") }
     var presetPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var presetHomeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     var presetRestrictions by remember { mutableStateOf(emptySet<String>()) }
-    var quotaName by remember { mutableStateOf("") }
-    var quotaPackages by remember { mutableStateOf("") }
-    var quotaMinutes by remember { mutableStateOf("") }
-    var zoneName by remember { mutableStateOf("") }
-    var zoneLatitude by remember { mutableStateOf("") }
-    var zoneLongitude by remember { mutableStateOf("") }
-    var zoneRadius by remember { mutableStateOf("") }
-    var zonePackages by remember { mutableStateOf("") }
+    var quotaName by rememberSaveable { mutableStateOf("") }
+    var quotaPackages by rememberSaveable { mutableStateOf("") }
+    var quotaMinutes by rememberSaveable { mutableStateOf("") }
+    var zoneName by rememberSaveable { mutableStateOf("") }
+    var zoneLatitude by rememberSaveable { mutableStateOf("") }
+    var zoneLongitude by rememberSaveable { mutableStateOf("") }
+    var zoneRadius by rememberSaveable { mutableStateOf("") }
+    var zonePackages by rememberSaveable { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
-    var expandedSection by remember { mutableStateOf<String?>(null) }
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -185,10 +163,15 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     }
 
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
         TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
         ScheduleSection(if (hebrew) "לוחות זמנים שבועיים" else "Weekly schedules", schedules.size, expandedSection == "weekly", { expandedSection = if (expandedSection == "weekly") null else "weekly" }) {
@@ -238,7 +221,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Column(
                             Modifier.weight(1f)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, ManulShapes.extraSmall)
                                 .clickable { timePickerTarget = index to true }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) {
@@ -247,7 +230,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }
                         Column(
                             Modifier.weight(1f)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, ManulShapes.extraSmall)
                                 .clickable { timePickerTarget = index to false }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) {
@@ -386,6 +369,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(
+                            colors = manulSwitchColors(),
                             checked = stored.schedule.enabled,
                             onCheckedChange = { enabled ->
                                 scope.launch {
@@ -547,6 +531,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Text(quota.packageNames, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = quota.enabled, onCheckedChange = { enabled ->
+                    colors = manulSwitchColors(),
                     if (enabled && !hasUsageAccess(context)) {
                         usagePermission = false
                         status = if (hebrew) "יש לאשר גישה לנתוני שימוש למנעול לפני הפעלת מכסה." else "Grant Usage Access before enabling a quota."
@@ -588,7 +573,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
 
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zones.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הרשאות מיקום ברקע נדרשות; עשויות להשפיע על הסוללה." else "Background location permission is required and may affect battery life.", modifier = Modifier.weight(1f))
+            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) בהגדרות האפליקציה בחרו מיקום ← אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. עשוי להשפיע על הסוללה." else "Location permission in two steps: 1) precise location here, 2) in app settings choose Location, Allow all the time. Without step 2 the zone stays disabled. May affect battery.", modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 locationPermissionLauncher.launch(
                     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -602,6 +587,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Text("${zone.latitude}, ${zone.longitude} · ${zone.radiusMeters}m", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = zone.enabled, onCheckedChange = { enabled ->
+                    colors = manulSwitchColors(),
                     if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                         locationPermissionLauncher.launch(
                             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -703,6 +689,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             refreshAutomation()
             usagePermission = hasUsageAccess(context)
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
+    
+        }
     }
     picker?.let { target ->
         val selected = when (target) {
@@ -830,14 +818,14 @@ private fun OutlinedTextField(
         modifier = modifier,
         singleLine = singleLine,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = Color(0xFFF8FAFC),
-            unfocusedTextColor = Color(0xFFF8FAFC),
+            focusedTextColor = ManulPalette.text,
+            unfocusedTextColor = ManulPalette.text,
             focusedContainerColor = ManulPalette.secondary,
             unfocusedContainerColor = ManulPalette.secondary,
             focusedBorderColor = ManulPalette.secondaryBorder,
-            unfocusedBorderColor = Color(0xFF1E293B),
+            unfocusedBorderColor = ManulPalette.border,
             focusedLabelColor = ManulPalette.secondaryBorder,
-            unfocusedLabelColor = Color(0xFF94A3B8),
+            unfocusedLabelColor = ManulPalette.secondary,
             cursorColor = ManulPalette.secondaryBorder,
         ),
     )

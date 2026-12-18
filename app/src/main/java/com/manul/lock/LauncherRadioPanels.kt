@@ -48,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -150,6 +149,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
                     Switch(checked = enabled, onCheckedChange = { desired ->
+                        colors = manulSwitchColors(),
                         try {
                             if (!wifi.setWifiEnabled(desired)) message = if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change."
                         } catch (error: SecurityException) {
@@ -160,7 +160,7 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 OutlinedButton(onClick = ::scan, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "סרוק שוב" else "Scan again") }
                 if (enabled && info.networkId >= 0) {
                     val ip = info.ipAddress
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.removeSurrounding("\"")}")
                             Text("${WifiManager.calculateSignalLevel(info.rssi, 5)}/4 · ${info.linkSpeed} Mbps · ${ip and 255}.${ip shr 8 and 255}.${ip shr 16 and 255}.${ip shr 24 and 255}")
@@ -425,6 +425,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Bluetooth")
                         Switch(checked = enabled, onCheckedChange = { desired ->
+                            colors = manulSwitchColors(),
                             if (!hasPermission) requestPermissions.launch(permissions) else try {
                                 @Suppress("DEPRECATION")
                                 val changed = if (desired) adapter.enable() else adapter.disable()
@@ -443,11 +444,18 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                         val name = device.name ?: device.address
                         Column {
                             Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "התחבר" else "Connect") }
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "נתק" else "Disconnect") }
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "בטל צימוד" else "Unpair") }
-                            }
+                            // Connect/disconnect/unpair need system privileges; route to
+                            // Android Bluetooth settings instead of dead buttons.
+                            TextButton(onClick = {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                } catch (error: Exception) {
+                                    message = error.localizedMessage ?: "Bluetooth settings unavailable"
+                                }
+                            }) { Text(if (hebrew) "חיבור, ניתוק וביטול צימוד בהגדרות Bluetooth" else "Connect, disconnect or unpair in Bluetooth settings") }
                         }
                     }
                     Text(if (hebrew) "חיבור, ניתוק וביטול צימוד דורשים הרשאות מערכת במכשיר זה." else "Profile connection, disconnection and unpairing require system privileges.")
