@@ -230,7 +230,7 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
+    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Any? = null) {
         if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
         val previewPath = when {
             key.startsWith("protection:") -> "settings.protections.${key.removePrefix("protection:")}"
@@ -238,6 +238,7 @@ internal fun SupabaseRemoteManagementScreen(
             key.startsWith("preference:") -> "settings.appearance.${key.removePrefix("preference:")}"
             key == "remote:bluetooth" -> "settings.remote.bluetooth_blocked"
             key == "remote:wifi" -> "settings.remote.wifi_blocked"
+            key.startsWith("mirror:") -> "settings.mirror.${key.removePrefix("mirror:")}"
             else -> null
         }
         mirrorSession.stage(
@@ -268,6 +269,23 @@ internal fun SupabaseRemoteManagementScreen(
     fun stagePreferenceToggle(key: String, enabled: Boolean) {
         stageChange("preference:$key", "preference_toggle",
             JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
+    }
+
+    fun stageMirrorSetting(entry: RemoteSettingsMirror.Entry, value: Any) {
+        stageChange(
+            "mirror:${entry.id}", "setting_value",
+            JSONObject().put("setting_id", entry.id).put("value", value)
+                .put("issuedAt", System.currentTimeMillis()),
+            value,
+        )
+    }
+
+    fun stageScheduleToggle(scheduleId: Long, enabled: Boolean) {
+        stageChange(
+            "schedule:$scheduleId", "schedule_toggle",
+            JSONObject().put("schedule_id", scheduleId).put("enabled", enabled)
+                .put("issuedAt", System.currentTimeMillis()),
+        )
     }
 
     fun stageAppCommand(packageName: String, operation: String) {
@@ -905,6 +923,12 @@ internal fun SupabaseRemoteManagementScreen(
                             else "Changes stay in a draft until Save. Cancel discards all changes not yet sent.",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Text(
+                            if (hebrew) "אחרי הצימוד הראשוני לא צריך אישור במכשיר על כל שינוי: שמירה שולחת את הטיוטה, והשינויים מוחלים אוטומטית. אם המכשיר לא מחובר, הם מחכים בתור עד 48 שעות ומוחלים בחיבור הבא. כאן רואים לכל שינוי אם בוצע ואושר, ממתין, נכשל או פג תוקף."
+                            else "After the initial pairing, no on-device approval is needed per change: Save sends the draft and changes apply automatically. If the device is offline they wait in a queue for up to 48 hours and apply on reconnect. Each change shows applied/acknowledged, waiting, failed, or expired here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Text("${if (hebrew) "שינויים ממתינים" else "Pending changes"}: ${pendingChanges.length()}")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -939,7 +963,14 @@ internal fun SupabaseRemoteManagementScreen(
                                     "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
                                     else -> commandStatus
                                 }
-                                Text("${command.optString("command_type")} · $statusLabel", style = MaterialTheme.typography.bodySmall)
+                                val expiresAt = command.optString("expires_at")
+                                Text(
+                                    "${command.optString("command_type")} · $statusLabel" +
+                                        if (commandStatus == "PENDING" && expiresAt.isNotBlank()) {
+                                            " · ${if (hebrew) "בתור עד" else "Queued until"} $expiresAt"
+                                        } else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
@@ -1076,6 +1107,100 @@ internal fun SupabaseRemoteManagementScreen(
                             enabled = !busy && canApplyDevicePolicy,
                             onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
                         )
+                    }
+                }
+                // Full settings mirror: the whole app inside the app. Every
+                // catalog section renders the managed device's reported
+                // values; edits go to the draft above and apply on Save.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (hebrew) "כל הגדרות המכשיר — כמו אפליקציה שלמה" else "All device settings — whole app",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (hebrew) "הערכים הם כפי שהם במכשיר הנשלט. שינוי נכנס לטיוטה ומוחל בשמירה, בלי אישור נוסף במכשיר."
+                            else "Values are as stored on the managed device. Edits enter the draft and apply on Save, with no extra on-device approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val mirrorState = previewState.optJSONObject("settings")
+                            ?.optJSONObject("mirror") ?: JSONObject()
+                        if (mirrorState.length() == 0) {
+                            Text(
+                                if (hebrew) "המכשיר עדיין לא דיווח את כל ההגדרות. המתן לסנכרון הבא שלו."
+                                else "The device has not reported all settings yet. Wait for its next sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        var lastSection = ""
+                        for (entry in RemoteSettingsMirror.catalog) {
+                            val section = if (hebrew) entry.sectionHe else entry.sectionEn
+                            if (section != lastSection) {
+                                lastSection = section
+                                Text(section, style = MaterialTheme.typography.titleSmall)
+                            }
+                            when (entry.kind) {
+                                RemoteSettingsMirror.Kind.BOOLEAN -> Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (hebrew) entry.titleHe else entry.titleEn,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Switch(
+                                        colors = manulSwitchColors(),
+                                        checked = mirrorState.optBoolean(entry.id, entry.defaultBoolean),
+                                        enabled = !busy,
+                                        onCheckedChange = { stageMirrorSetting(entry, it) },
+                                    )
+                                }
+                                RemoteSettingsMirror.Kind.INT -> Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val current = mirrorState.optInt(entry.id, entry.defaultInt)
+                                    Text(
+                                        "${if (hebrew) entry.titleHe else entry.titleEn}: $current",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    TextButton(
+                                        enabled = !busy && (entry.intRange?.contains(current - 1) == true),
+                                        onClick = { stageMirrorSetting(entry, current - 1) },
+                                    ) { Text("−") }
+                                    TextButton(
+                                        enabled = !busy && (entry.intRange?.contains(current + 1) == true),
+                                        onClick = { stageMirrorSetting(entry, current + 1) },
+                                    ) { Text("+") }
+                                }
+                                RemoteSettingsMirror.Kind.STRING -> {
+                                    var draftText by remember(entry.id, mirrorState.optString(entry.id)) {
+                                        mutableStateOf(mirrorState.optString(entry.id))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedTextField(
+                                            draftText, { draftText = it },
+                                            label = { Text(if (hebrew) entry.titleHe else entry.titleEn) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                        )
+                                        TextButton(
+                                            enabled = !busy && draftText.trim() != mirrorState.optString(entry.id),
+                                            onClick = { stageMirrorSetting(entry, draftText.trim()) },
+                                        ) { Text(if (hebrew) "לטיוטה" else "Stage") }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (unlockRequests.length() > 0) {
@@ -1257,7 +1382,19 @@ internal fun SupabaseRemoteManagementScreen(
                         Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
                         for (index in 0 until schedules.length()) {
                             val schedule = schedules.optJSONObject(index) ?: continue
-                            Text("${schedule.optString("name")} · ${if (schedule.optBoolean("enabled")) (if (hebrew) "פעיל" else "Enabled") else (if (hebrew) "מושהה" else "Paused")}")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(schedule.optString("name"), modifier = Modifier.weight(1f))
+                                Switch(
+                                    colors = manulSwitchColors(),
+                                    checked = schedule.optBoolean("enabled"),
+                                    enabled = !busy && schedule.optLong("id", -1L) > 0L,
+                                    onCheckedChange = { stageScheduleToggle(schedule.optLong("id"), it) },
+                                )
+                            }
                         }
                         Text("${if (hebrew) "דיווח אחרון" else "Last report"}: ${selectedState.optString("reported_at", "—")}", style = MaterialTheme.typography.bodySmall)
                     }
@@ -1288,8 +1425,13 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(enabled = false, onClick = { }) {
-                                        Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצגה מרחוק לא זמינה" else "Remote unhide unavailable") else (if (hebrew) "הסתרה מרחוק לא זמינה" else "Remote hide unavailable"))
+                                    TextButton(
+                                        enabled = !busy && selectedState.optBoolean("device_owner"),
+                                        onClick = {
+                                            stageAppCommand(packageName, if (item.optBoolean("is_hidden")) "unhide" else "hide")
+                                        },
+                                    ) {
+                                        Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide"))
                                     }
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
                                         stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")

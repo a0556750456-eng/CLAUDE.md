@@ -61,7 +61,14 @@ internal suspend fun applyManagedCommand(
     onUnlinkApproved: () -> Unit,
 ) {
     val issuedAt = payload.optLong("issuedAt", 0L)
-    require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+    // Full settings mirroring queue: after the initial pairing approval,
+    // commands apply automatically with no per-change approval, waiting up
+    // to 48 hours while the device is offline (server expires_at governs).
+    // Reject only commands older than the queue window or future-dated.
+    require(
+        issuedAt in (System.currentTimeMillis() - 48 * 60 * 60_000L)..
+            (System.currentTimeMillis() + 5 * 60_000L),
+    ) {
         "Expired or invalid remote command."
     }
     when (payload.optString("action")) {
@@ -203,6 +210,17 @@ internal suspend fun applyManagedCommand(
             }
             requireUserAppForRestriction(context, packageName)
             requireNonessentialApp(context, packageName)
+            if (payload.optString("operation") in setOf("hide", "unhide")) {
+                val hide = payload.optString("operation") == "hide"
+                check(dpm.setApplicationHidden(admin, packageName, hide)) {
+                    "Android rejected changing app visibility."
+                }
+                check(dpm.isApplicationHidden(admin, packageName) == hide) {
+                    "Android did not apply the app visibility change."
+                }
+                app.recordLog("INFO", "SUPABASE app visibility updated for $packageName hidden=$hide.")
+                return
+            }
             val remotePackages = PolicyEnforcementManager.sourcePackages(
                 preferences,
                 RestrictionSource.REMOTE,
@@ -322,6 +340,30 @@ internal suspend fun applyManagedCommand(
             }
             SettingPolicyEnforcementManager.setSourceRestrictions(context, SettingRestrictionSource.REMOTE, emptySet())
             app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
+        }
+        "setting_value" -> {
+            // Mirrored whole-app setting (see RemoteSettingsMirror catalog).
+            val settingId = payload.optString("setting_id")
+            val rawValue = payload.opt("value")
+            val value: Any? = when (rawValue) {
+                is Boolean, is Number, is String -> rawValue
+                else -> error("Unsupported mirrored setting value.")
+            }
+            RemoteSettingsMirror.apply(context, preferences, settingId, value)
+            app.recordLog("INFO", "SUPABASE mirrored setting $settingId updated.")
+        }
+        "schedule_toggle" -> {
+            val scheduleId = payload.optLong("schedule_id", -1L)
+            require(scheduleId > 0L) { "Invalid schedule ID." }
+            val enabled = payload.optBoolean("enabled")
+            val dao = app.database.weeklyScheduleDao()
+            val stored = withContext(Dispatchers.IO) {
+                dao.getAll().firstOrNull { it.schedule.id == scheduleId }
+            } ?: error("Schedule no longer exists on the device.")
+            withContext(Dispatchers.IO) {
+                dao.save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
+            }
+            app.recordLog("INFO", "SUPABASE schedule $scheduleId enabled=$enabled.")
         }
         "unlink_approve" -> {
             onUnlinkApproved()

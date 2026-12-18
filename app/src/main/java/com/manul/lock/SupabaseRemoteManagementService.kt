@@ -170,6 +170,10 @@ class SupabaseRemoteManagementService : Service() {
                 protections.put("uninstall_apps", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_UNINSTALL_APPS))
                 protections.put("mobile_networks", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS))
                 val settingsSnapshot = JSONObject()
+                    // Full settings mirror: every catalog setting as stored
+                    // on this device, so the administrator sees the whole
+                    // app exactly as it is here (no screen sharing).
+                    .put("mirror", RemoteSettingsMirror.snapshot(preferences))
                     .put("guard_rules", guardRules)
                     .put("protections", protections)
                     .put("appearance", JSONObject()
