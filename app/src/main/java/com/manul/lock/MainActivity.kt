@@ -3158,7 +3158,7 @@ private fun PreferencesScreen(
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "בחירת משחקים לתפריטי הקונסולה" else "Choose apps for console menus", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הרגיל. ברירת המחדל לכל אפליקציה היא תפריט הכל. ההגדרה הזו אינה משנה את בחירת האפליקציות בתזמונים." else "Choose where each app appears in the regular launcher. Every app defaults to All. These choices do not change scheduled-mode app selections.",
+                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד. ברירת המחדל לכל אפליקציה היא תפריט הכול. ההגדרה אינה משפיעה על קיוסק כמה אפליקציות, אפליקציה אחת, אתר נעול, מגירה או תזמונים." else "Choose where each app appears in the console launcher only. Every app defaults to All. This does not affect the multi-app kiosk, single-app kiosk, locked website, drawer, or scheduled-mode selections.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 ManulButton(

@@ -175,10 +175,11 @@ internal fun saveLauncherAppAssignment(
         ).apply()
 }
 
-// The two launcher categories, shared by every launcher mode (console,
-// drawer, multi-app kiosk and single-app kiosk): filter 0 = All shows
-// only apps assigned "all", filter 1 = Games shows only apps assigned
-// "games", and apps assigned "none" are hidden from both.
+// The two launcher categories exist in the console launcher only:
+// filter 0 = All shows only apps assigned "all", filter 1 = Games shows
+// only apps assigned "games", and apps assigned "none" are hidden from
+// both console menus. The drawer, multi-app kiosk, single-app kiosk and
+// locked website never use these categories; they show their own list.
 internal fun launcherCategoryMatches(assignment: String, filter: Int): Boolean =
     if (filter == 1) assignment == "games" else assignment == "all"
 
@@ -328,6 +329,9 @@ internal fun StageNineScreen(
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
     if (homeLauncher && initialPage == "single") {
+        // Single-app kiosk has no All/Games categories (console only):
+        // the locked app or locked website always opens as selected,
+        // regardless of any console menu assignment.
         LaunchedEffect(initialPage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
             if (target.isNotBlank()) {
@@ -484,6 +488,7 @@ internal fun StageNineScreen(
     }
 
     if (openWebsite) {
+        // Locked website: no All/Games categories here (console only).
         LockedWebTile(
             url = websiteUrl,
             hebrew = hebrew,
@@ -618,9 +623,8 @@ internal fun StageNineScreen(
             }
             when (page) {
                 "console", "drawer" -> {
-                    if (page == "drawer" && !homeLauncher) {
-                        LauncherCategoryTabs(hebrew, filter) { filter = it }
-                    }
+                    // No category tabs in the drawer: it is just the
+                    // searchable app list. All/Games live in the console.
                     if (page == "drawer") {
                         OutlinedTextField(
                             value = tileQuery,
@@ -632,11 +636,12 @@ internal fun StageNineScreen(
                     }
                     val visibleApps = apps.filter { app ->
                             val assignment = appAssignments[app.packageName] ?: "all"
-                            // The two categories filter every launcher
-                            // mode, drawer included: "none" is hidden
-                            // from both, Games shows only Games apps.
-                            launcherCategoryMatches(assignment, filter) &&
-                                (page != "console" || pinnedApps.isEmpty() || app.packageName in pinnedApps) &&
+                            // Categories filter the console only. The
+                            // drawer is just the full searchable list,
+                            // with no All/Games/None filtering.
+                            (page != "console" ||
+                                (launcherCategoryMatches(assignment, filter) &&
+                                    (pinnedApps.isEmpty() || app.packageName in pinnedApps))) &&
                                 (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
                         }
                     val launchSelectedApp: (LauncherApp) -> Unit = { app ->
@@ -831,7 +836,13 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val approvedAppRows = apps.filter { it.packageName in multiApps }
+                        // Multi-app kiosk: just the approved-apps list.
+                        // No All/Games categories here (console only),
+                        // and console assignments never hide an approved
+                        // app from this list.
+                        val approvedAppRows = apps.filter {
+                            it.packageName in multiApps
+                        }
                             .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
                         approvedAppRows.forEach { rowApps ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -863,6 +874,7 @@ internal fun StageNineScreen(
                             val folderApps = apps.filter {
                                 it.packageName in members && it.packageName in multiApps
                             }
+                            if (folderApps.isEmpty()) return@forEach
                             Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             folderApps.forEach { app ->
                                 OutlinedButton(
@@ -903,7 +915,9 @@ internal fun StageNineScreen(
                                     }.stageNineFocusRing().focusable(),
                             ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles, color = ManulPalette.text)
+                        if (approvedAppRows.isEmpty() && webTiles.isEmpty()) {
+                            Text(strings.noKioskTiles, color = ManulPalette.text)
+                        }
                     }
                 }
                 "settings" -> {
@@ -1160,18 +1174,20 @@ internal fun ConsoleHud(
     onSettings: () -> Unit,
     googleAccountEmail: String = "",
     onConnectGoogleAccount: () -> Unit = {},
+    showCategories: Boolean = true,
 ) {
-    // Clean, small launcher top row (physical sides, forced LTR so it stays
+    // Clean, small console top row (physical sides, forced LTR so it stays
     // put in Hebrew too): left = only the two categories All / Games;
     // right, from the edge inward = Google account, settings, search.
     // Nothing else lives up here: Wi-Fi, Bluetooth and every other control
-    // belong in Settings and in the floating menu only.
+    // belong in Settings and in the floating menu only. The drawer hides
+    // the categories (showCategories = false): just the app list there.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp).focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LauncherCategoryTabs(strings.hebrew, filter, onFilter)
+            if (showCategories) LauncherCategoryTabs(strings.hebrew, filter, onFilter)
             Spacer(Modifier.weight(1f))
             Icon(
                 Icons.Default.Search,
@@ -1325,8 +1341,8 @@ private fun LauncherAppAssignmentsPanel(
             fontWeight = FontWeight.Bold,
         )
         Text(
-            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול. בקיוסק לכמה אפליקציות אין קטגוריות — רק רשימת האפליקציות המאושרות."
-            else "Choose where each app appears in the console launcher only: the All menu, the Games menu, or None (hidden from both). Default is All. The multi-app kiosk has no categories — just its approved apps list.",
+            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול. מצבי הקיוסק והמגירה אינם מושפעים."
+            else "Choose where each app appears in the console launcher only: the All menu, the Games menu, or None (hidden from both). Default is All. Kiosk modes and the drawer are not affected.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
@@ -1691,6 +1707,8 @@ private fun SingleKioskPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // No All/Games categories in single-app kiosk (console only):
+        // the picker below is just the full searchable app list.
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
         OutlinedTextField(
@@ -2094,8 +2112,8 @@ private fun KioskSettingsPanel(
             Text(if (hebrew) "אפליקציות" else "Apps")
         }
         Text(
-            if (hebrew) "סידור האפליקציות בתפריטי לאונצ׳ר הקונסולה בלבד: הכול, משחקים או כלום."
-            else "Arrange apps in the console launcher menus only: All, Games, or None.",
+            if (hebrew) "סידור האפליקציות בתפריטי הקונסולה בלבד: הכול, משחקים או כלום."
+            else "Arrange apps in the console menus only: All, Games, or None.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )

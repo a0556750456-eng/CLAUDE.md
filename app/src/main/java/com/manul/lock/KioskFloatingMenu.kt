@@ -364,7 +364,6 @@ internal fun KioskFloatingMenu(
                     if (hebrew) "הגדרות — סיסמת קיוסק או מנהל" else "Settings — kiosk or master password"
             },
             hebrew = hebrew,
-            initialNumeric = passwordManager.hasKioskPin,
             onDismiss = { pendingAction = null },
             onSubmit = { secret, _ ->
                 // Locked out only when every set credential is locked; one

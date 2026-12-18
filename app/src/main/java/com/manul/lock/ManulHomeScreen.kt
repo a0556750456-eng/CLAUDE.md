@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,7 +56,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.focusGroup
@@ -124,6 +128,9 @@ internal fun ManulHomeScreen(
     var openUrl by remember {
         mutableStateOf(if (mode == "single" && singleTarget.isBlank() && validLockedUrl(singleUrl)) singleUrl else null)
     }
+    // The two categories (All / Games) exist in the console launcher
+    // only. Single-app kiosk, multi-app kiosk, the drawer and a locked
+    // website have no categories and are never filtered by them.
     // In single-app mode the locked website follows the saved selection;
     // in the other launchers openUrl is only a tile the user opened there.
     LaunchedEffect(mode, singleTarget, singleUrl) {
@@ -196,8 +203,14 @@ internal fun ManulHomeScreen(
                 showHeader = false,
                 onBack = { if (mode != "single") openUrl = null },
             )
-            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings, hebrew, onOpenSettings)
-            mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true }) { openUrl = it }
+            mode == "single" -> SingleKioskBody(
+                singleTarget, androidTv, strings, hebrew, onOpenSettings,
+                websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
+            )
+            mode == "multi_home" -> MultiHome(
+                preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true },
+                onSettingsRequest = { settingsRequest++ },
+            ) { openUrl = it }
             else -> ConsoleHome(
                 preferences,
                 hebrew,
@@ -313,10 +326,15 @@ private fun SingleKioskBody(
     strings: StageNineStrings,
     hebrew: Boolean,
     onOpenSettings: () -> Unit,
+    websiteMode: Boolean = false,
 ) {
     val context = LocalContext.current
-    LaunchedEffect(target) {
-        if (target.isNotBlank()) launchApp(context, target, androidTv, strings)
+    // No All/Games categories in single-app kiosk (console only): the
+    // locked app or website opens as selected, whatever its console
+    // menu assignment is.
+    val matches = websiteMode || target.isNotBlank()
+    LaunchedEffect(target, matches) {
+        if (matches && target.isNotBlank()) launchApp(context, target, androidTv, strings)
     }
     // Pressing Home from the kiosk app returns to this already-composed
     // screen, so LaunchedEffect does not run again and the user was left
@@ -325,13 +343,13 @@ private fun SingleKioskBody(
     // this activity in that mode instead (ManulHomeActivity), so this
     // never traps the console/minimal launchers on the kiosk app.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, target, androidTv) {
+    DisposableEffect(lifecycleOwner, target, androidTv, matches) {
         var wasPaused = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> wasPaused = true
                 Lifecycle.Event.ON_RESUME -> {
-                    if (wasPaused && target.isNotBlank()) {
+                    if (wasPaused && matches && target.isNotBlank()) {
                         wasPaused = false
                         launchApp(context, target, androidTv, strings)
                     }
@@ -342,19 +360,22 @@ private fun SingleKioskBody(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    if (target.isBlank()) {
-        // No app/website chosen yet: say so and offer Settings instead of
-        // a blank screen that looks like every launcher is broken.
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    if (hebrew) "לא נבחרה אפליקציה למצב אפליקציה אחת." else
-                        "No app is selected for single-app mode.",
-                    color = ManulPalette.text,
-                    textAlign = TextAlign.Center,
-                )
-                Button(onClick = onOpenSettings, modifier = Modifier.padding(top = 16.dp)) {
-                    Text(if (hebrew) "בחירת אפליקציה" else "Choose an app")
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        // No category top row here; the settings gear floats in the
+        // top corner. Only explain when nothing was selected, instead
+        // of a blank screen that looks like every launcher is broken.
+        if (!matches) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (hebrew) "לא נבחרה אפליקציה למצב אפליקציה אחת." else
+                            "No app is selected for single-app mode.",
+                        color = ManulPalette.text,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(onClick = onOpenSettings, modifier = Modifier.padding(top = 16.dp)) {
+                        Text(if (hebrew) "בחירת אפליקציה" else "Choose an app")
+                    }
                 }
             }
         }
@@ -392,10 +413,13 @@ private fun MultiHome(
     strings: StageNineStrings,
     onRadio: (String) -> Unit,
     onShade: () -> Unit,
+    onSettingsRequest: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var settingsRevision by remember { mutableIntStateOf(0) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> settingsRevision++ }
         preferences.registerOnSharedPreferenceChangeListener(listener)
@@ -417,13 +441,76 @@ private fun MultiHome(
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
-    val entries = apps.map { HomeEntry(it.label, it.packageName, null) } +
-        tiles.map { HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it) }
+    // Multi-app kiosk is just the approved-apps list: no All/Games
+    // categories (console only), and console assignments never hide
+    // an approved app or web tile here.
+    val entries = (apps.map { HomeEntry(it.label, it.packageName, null) } +
+        tiles.map {
+            HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
+        })
+        .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) onOpenUrl(entry.url) else launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
-        HomeHeader(hebrew, preferences, onRadio, onShade, showClock, showDate, showBattery)
+        // Clean, small top row (physical sides, forced LTR): no
+        // categories in the multi-app kiosk; right = clock, search and
+        // the Google account, with room for the floating settings gear
+        // in the corner. Nothing else up here.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                Modifier.fillMaxWidth().padding(end = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f))
+                if (showClock) {
+                    Text(
+                        clockText(),
+                        color = ManulPalette.text.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Box(Modifier.width(14.dp))
+                }
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = strings.searchApps,
+                    tint = ManulPalette.text.copy(alpha = 0.75f),
+                    modifier = Modifier.size(22.dp).clip(CircleShape)
+                        .clickable {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        }.focusable(),
+                )
+                Box(Modifier.width(14.dp))
+                val googleEmail = preferences
+                    .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null).orEmpty()
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape)
+                        .background(
+                            if (googleEmail.isNotBlank()) ManulPalette.steelLight
+                            else ManulPalette.text.copy(alpha = 0.16f),
+                        )
+                        .clickable { onSettingsRequest() }.focusable(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        googleEmail.firstOrNull()?.uppercase() ?: "G",
+                        color = ManulPalette.text,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        if (searchOpen) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                singleLine = true,
+            )
+        }
         if (entries.isEmpty()) {
             Text(strings.noKioskTiles, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center, color = ManulPalette.text)
         } else if (grid) {
@@ -666,11 +753,15 @@ private fun ConsoleHome(
     }
     val apps = allApps.filter { app ->
         val assigned = categoryAssignments[app.packageName] ?: "all"
-        (pinnedPackages.isEmpty() || app.packageName in pinnedPackages) &&
-            when (filter) {
-                1 -> assigned == "games"
-                else -> assigned == "all"
-            } &&
+        // Categories filter the console row only. The drawer is just
+        // the full searchable list, with no All/Games/None filtering
+        // and no pinned-only restriction.
+        (drawer ||
+            ((pinnedPackages.isEmpty() || app.packageName in pinnedPackages) &&
+                when (filter) {
+                    1 -> assigned == "games"
+                    else -> assigned == "all"
+                })) &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
     LaunchedEffect(allApps, apps, selectedPackage) {
@@ -736,7 +827,7 @@ private fun ConsoleHome(
                     android.view.KeyEvent.KEYCODE_BUTTON_R1,
                     android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(1); true }
                     android.view.KeyEvent.KEYCODE_BUTTON_X,
-                    android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; filter = 0; true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; true }
                     android.view.KeyEvent.KEYCODE_BUTTON_Y,
                     android.view.KeyEvent.KEYCODE_BUTTON_START -> { onShade(); true }
                     else -> false
@@ -748,7 +839,8 @@ private fun ConsoleHome(
             strings = strings,
             filter = filter,
             onFilter = { filter = it },
-            onSearch = { drawer = true; filter = 0 },
+            onSearch = { drawer = true },
+            showCategories = !drawer,
             // Settings in the top row goes through the floating menu's
             // password gate (master: kiosk or main; kiosk PIN: kiosk only).
             onSettings = onSettings,

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -23,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +32,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -65,7 +70,7 @@ internal fun PasswordModal(
     title: String,
     hebrew: Boolean,
     setup: Boolean = false,
-    initialNumeric: Boolean = false,
+    initialNumeric: Boolean = true,
     onDismiss: () -> Unit,
     onSubmit: (String, String) -> String?,
 ) {
@@ -74,6 +79,17 @@ internal fun PasswordModal(
     var visible by remember { mutableStateOf(false) }
     var numeric by remember { mutableStateOf(initialNumeric) }
     var error by remember { mutableStateOf<String?>(null) }
+    val secretFocus = remember { FocusRequester() }
+    val confirmationFocus = remember { FocusRequester() }
+    fun submit() {
+        error = if (secret.isEmpty()) {
+            if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
+        } else {
+            onSubmit(secret, confirmation)
+        }
+    }
+    // Open straight on the numeric keyboard, ready to type.
+    LaunchedEffect(Unit) { runCatching { secretFocus.requestFocus() } }
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -87,7 +103,15 @@ internal fun PasswordModal(
                         label = { Text(if (hebrew) "סיסמה או קוד" else "Password or PIN") },
                         singleLine = true,
                         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password),
+                        modifier = Modifier.focusRequester(secretFocus),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
+                            imeAction = if (setup) ImeAction.Next else ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { runCatching { confirmationFocus.requestFocus() } },
+                            onDone = { submit() },
+                        ),
                         trailingIcon = {
                             IconButton(onClick = { visible = !visible }) {
                                 Icon(
@@ -106,7 +130,12 @@ internal fun PasswordModal(
                             label = { Text(if (hebrew) "הקלדה חוזרת" else "Enter again") },
                             singleLine = true,
                             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password),
+                            modifier = Modifier.focusRequester(confirmationFocus),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
                         )
                     }
                     OutlinedButton(onClick = { numeric = !numeric }) {
@@ -116,15 +145,7 @@ internal fun PasswordModal(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    // Never submit an empty secret: verification of "" used to reach
-                    // PBKDF2 and crash (issue #73). Show a hint and keep the dialog open.
-                    error = if (secret.isEmpty()) {
-                        if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
-                    } else {
-                        onSubmit(secret, confirmation)
-                    }
-                }) {
+                TextButton(onClick = { submit() }) {
                     Text(if (hebrew) "אישור" else "Confirm")
                 }
             },
@@ -253,7 +274,6 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             },
             hebrew = hebrew,
             setup = current == "master" || current == "kiosk",
-            initialNumeric = current == "kiosk",
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
                 when {
