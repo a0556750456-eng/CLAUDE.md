@@ -164,7 +164,28 @@ internal object DnsFilterPolicy {
             ),
         ),
         Category("phishing_malware", "דיוג ותוכנות זדוניות", "Phishing / malware", setOf("testurlhaus.abuse.ch", "testsafebrowsing.appspot.com")),
-        Category("ads_trackers", "פרסומות ומעקב", "Ads / trackers", setOf("doubleclick.net", "googlesyndication.com", "adservice.google.com")),
+        // Ad blocking: reversible toggle (default off), HaGeZi pro.mini
+        // list on refresh (DnsFilterListWorker), display-only counter.
+        // The seed below blocks the best-known ad/tracker networks even
+        // before the first list download; it is unioned into every
+        // refreshed list, and essential-connectivity domains stay exempt
+        // in BlocklistIndex.lookup.
+        Category(
+            "ads_trackers",
+            "פרסומות ומעקב",
+            "Ads / trackers",
+            setOf(
+                "doubleclick.net", "googlesyndication.com", "adservice.google.com",
+                "googleadservices.com", "2mdn.net", "adnxs.com", "adsrvr.org",
+                "amazon-adsystem.com", "criteo.com", "outbrain.com", "taboola.com",
+                "scorecardresearch.com", "quantserve.com", "moatads.com",
+                "adsafeprotected.com", "smartadserver.com", "rubiconproject.com",
+                "pubmatic.com", "openx.net", "casalemedia.com", "adform.net",
+                "bidswitch.net", "demdex.net", "bluekai.com", "eyeota.net",
+                "connect.facebook.net", "analytics.twitter.com", "ads.twitter.com",
+                "ads.linkedin.com", "bat.bing.com", "ads.yahoo.com",
+            ),
+        ),
         Category("whatsapp_media", "מדיית WhatsApp", "WhatsApp media", setOf("mmg.whatsapp.net")),
     )
 
