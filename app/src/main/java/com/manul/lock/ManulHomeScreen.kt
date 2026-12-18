@@ -243,6 +243,16 @@ internal fun ManulHomeScreen(
                     )
                 },
         )
+        // Floating kiosk-mode menu over every launcher (console, single-app,
+        // multi-app). Switching/exiting from it always requires the kiosk
+        // PIN or master password (see KioskFloatingMenu); the control shade
+        // and radio panels stay above it.
+        KioskFloatingMenu(
+            preferences = preferences,
+            hebrew = hebrew,
+            currentMode = mode,
+            onOpenSettings = onOpenSettings,
+        )
         if (shadeOpen) {
             ControlShade(
                 strings = strings,
