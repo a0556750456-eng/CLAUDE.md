@@ -7,12 +7,16 @@ import java.lang.reflect.InvocationTargetException
 
 internal enum class MobileDataAttempt { DISABLED, REQUESTED, UNAVAILABLE }
 
-internal fun requestMobileDataOff(context: Context): MobileDataAttempt {
+internal fun requestMobileDataOff(context: Context): MobileDataAttempt = requestMobileData(context, false)
+
+internal fun requestMobileDataOn(context: Context): MobileDataAttempt = requestMobileData(context, true)
+
+private fun requestMobileData(context: Context, enabled: Boolean): MobileDataAttempt {
     val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         ?: return MobileDataAttempt.UNAVAILABLE
     try {
         val setter = TelephonyManager::class.java.getMethod("setDataEnabled", Boolean::class.javaPrimitiveType)
-        setter.invoke(telephony, false)
+        setter.invoke(telephony, enabled)
     } catch (error: NoSuchMethodException) {
         Log.w("ManulMobileData", "Mobile data setter is unavailable", error)
         return MobileDataAttempt.UNAVAILABLE
@@ -27,7 +31,7 @@ internal fun requestMobileDataOff(context: Context): MobileDataAttempt {
         return MobileDataAttempt.UNAVAILABLE
     }
     return try {
-        if (telephony.isDataEnabled) MobileDataAttempt.REQUESTED else MobileDataAttempt.DISABLED
+        if (telephony.isDataEnabled == enabled) MobileDataAttempt.DISABLED else MobileDataAttempt.REQUESTED
     } catch (error: SecurityException) {
         Log.w("ManulMobileData", "Cannot verify the mobile data state", error)
         MobileDataAttempt.REQUESTED

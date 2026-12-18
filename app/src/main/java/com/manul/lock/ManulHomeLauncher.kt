@@ -243,6 +243,19 @@ internal object ManulHomeLauncher {
         val owner = dpm.isDeviceOwnerApp(context.packageName)
         if (!active && owner) {
             dpm.clearPackagePersistentPreferredActivities(manulAdminComponent(context), context.packageName)
+            // Restore the Home app that was default before Manul took over, if remembered.
+            val prefs = context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
+            val original = prefs.getString("original_home_component", null)
+            if (!original.isNullOrBlank()) {
+                val component = ComponentName.unflattenFromString(original)
+                if (component != null && component.packageName != context.packageName) {
+                    runCatching {
+                        dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), component)
+                    }
+                }
+                prefs.edit().remove("original_home_component").apply()
+            }
         }
         context.packageManager.setComponentEnabledSetting(
             home,
@@ -251,6 +264,18 @@ internal object ManulHomeLauncher {
             PackageManager.DONT_KILL_APP,
         )
         if (active && owner) {
+            val prefs = context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
+            if (!prefs.contains("original_home_component")) {
+                val current = context.packageManager.resolveActivity(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    PackageManager.MATCH_DEFAULT_ONLY,
+                )?.activityInfo
+                val original = current?.let { ComponentName(it.packageName, it.name).flattenToString() }
+                if (!original.isNullOrBlank() && current.packageName != context.packageName) {
+                    prefs.edit().putString("original_home_component", original).commit()
+                }
+            }
             dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), home)
         }
     }
