@@ -344,6 +344,14 @@ internal val appInstallProtections = listOf(
         UserManager.DISALLOW_UNINSTALL_APPS,
     ),
     Protection(
+        "block_app_stop_settings",
+        "Block stopping Manul from Settings",
+        "Block Force Stop, Disable and Clear Data for Manul in App Info / running-apps screens. Device Owner applies Android's app-control restriction in Settings; without it, the Settings Accessibility guard covers Manul's own App Info. Turn the switch off to cancel the block and restore the previous state.",
+        "חסימת כיבוי/עצירת מנעול דרך ההגדרות",
+        "חוסמת אילוץ עצירה, השבתה וניקוי נתונים של מנעול במידע אפליקציה ובמסכי אפליקציות פועלות/רקע. בעל מכשיר מפעיל את הגבלת ניהול האפליקציות של Android בהגדרות; בלעדיו שומר הנגישות של ההגדרות מכסה את מידע האפליקציה של מנעול. כיבוי המתג מבטל את החסימה ומשחזר את המצב הקודם.",
+        UserManager.DISALLOW_APPS_CONTROL,
+    ),
+    Protection(
         "disable_archive",
         "Block Disable and Archive in App Info",
         "Block Disable and Archive actions globally through App Info Accessibility enforcement.",
@@ -757,7 +765,7 @@ private fun ManulApp(
         }
         val preferenceOnly = protection.id in setOf(
             "watermark", "incoming_calls", "auto_rotate",
-            "disable_archive", "force_stop_clear", "open_app",
+            "disable_archive", "force_stop_clear", "open_app", "block_app_stop_settings",
         )
         if (!preferenceOnly && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             categoryProtectionError = strings.deviceOwnerRequired
@@ -1084,6 +1092,9 @@ private fun ManulApp(
                         }
                     }
                     preferences.edit().putBoolean("incoming_calls", enabled).apply()
+                }
+                "block_app_stop_settings" -> {
+                    AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
                 }
                 "disable_archive", "force_stop_clear", "open_app" -> {
                     if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
@@ -2232,6 +2243,10 @@ internal fun protectionIsActive(
         val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
             else MediaAndKeywordAccessibilityService::class.java
         return isManulAccessibilityServiceEnabled(context, requiredService)
+    }
+    if (protection.id == "block_app_stop_settings") {
+        val prefs = (context.applicationContext as ManulApplication).securePreferences
+        return AppStopBlock.isActive(context, prefs)
     }
     if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
         val prefs = (context.applicationContext as ManulApplication).securePreferences

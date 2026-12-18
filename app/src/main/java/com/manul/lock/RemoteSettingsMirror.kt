@@ -104,6 +104,8 @@ internal object RemoteSettingsMirror {
         add(Entry("launcher_website", LAUNCHER_HE, LAUNCHER_EN, "אתר קיוסק", "Kiosk website",
             "stage9_website_url", kind = Kind.STRING))
         // Apps & updates.
+        add(Entry("apps_block_stop", APPS_HE, APPS_EN, "חסימת כיבוי/עצירת מנעול דרך ההגדרות", "Block stopping Manul from Settings",
+            AppStopBlock.PREF))
         add(Entry("apps_auto_disable_new", APPS_HE, APPS_EN, "השבתת אפליקציות חדשות אוטומטית", "Auto-disable new apps",
             "auto_disable_new_apps"))
         add(Entry("apps_update_notifications", APPS_HE, APPS_EN, "התראות עדכוני אפליקציות", "App update notifications",
@@ -155,6 +157,18 @@ internal object RemoteSettingsMirror {
      */
     fun apply(context: Context, preferences: SharedPreferences, settingId: String, value: Any?) {
         val entry = requireNotNull(byId[settingId]) { "Unsupported mirrored setting: $settingId" }
+        if (entry.id == "apps_block_stop") {
+            // Preference alone is not enforcement: apply the real block
+            // (Device Owner restriction and/or Accessibility App Info rules)
+            // and fail the command instead of ACKing a false state.
+            val enabled = value as? Boolean
+                ?: error("Mirrored setting $settingId expects a boolean value.")
+            AppStopBlock.setEnabled(context, preferences, enabled)
+            check(preferences.getBoolean(entry.preferenceKey, entry.defaultBoolean) == enabled) {
+                "Mirrored setting $settingId did not stick on the device."
+            }
+            return
+        }
         val editor = preferences.edit()
         when (entry.kind) {
             Kind.BOOLEAN -> {

@@ -229,8 +229,8 @@ fun ParentalControlScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        if (hebrew) "מכבה את חסימות מנעול המקומיות להסרת אפליקציות, ניקוי נתונים ואילוץ עצירה. הגבלות ממקור שליטה מרחוק או מנהל אחר לא יימחקו." else
-                            "Turns off Manul's local uninstall, clear-data, and force-stop blocks. Restrictions from remote management or another administrator are not removed.",
+                        if (hebrew) "מכבה את חסימות מנעול המקומיות להסרת אפליקציות, ניקוי נתונים, אילוץ עצירה וחסימת כיבוי מנעול דרך ההגדרות. הגבלות ממקור שליטה מרחוק או מנהל אחר לא יימחקו." else
+                            "Turns off Manul's local uninstall, clear-data, force-stop, and block-stopping-Manul-from-Settings blocks. Restrictions from remote management or another administrator are not removed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -238,6 +238,9 @@ fun ParentalControlScreen(
                         onClick = {
                             actionSucceeded = false
                             try {
+                                // Cancel the app-stop block first (restores its
+                                // snapshot), then clear the remaining local rules.
+                                AppStopBlock.setEnabled(context, preferences, false, hebrew)
                                 val nextRules = enabledSettings.mapValues { (_, actions) ->
                                     actions - setOf("uninstall", "clear_data", "force_stop")
                                 }.filterValues { it.isNotEmpty() }
