@@ -369,9 +369,9 @@ fun AppCatalogScreen(
                         }
                     }
                     HorizontalAppSwitch(
-                        label = if (hebrew) "השבתה אוטומטית של אפליקציות מותקנות חדשות" else "Auto-disable newly installed apps",
+                        label = if (hebrew) "השעיה אוטומטית של אפליקציות מותקנות חדשות (נדרש Device Owner)" else "Auto-suspend newly installed apps (Device Owner required)",
                         checked = autoDisableNewApps,
-                        enabled = !busy,
+                        enabled = !busy && owner,
                         onCheckedChange = { checked ->
                             autoDisableNewApps = checked
                             preferences.edit().putBoolean("auto_disable_new_apps", checked).apply()
@@ -394,7 +394,7 @@ fun AppCatalogScreen(
                                 checked = playStoreDisabled,
                                 enabled = !busy,
                                 onCheckedChange = { checked ->
-                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system != false) {
+                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system == true) {
                                         protectedSystemPackage = "com.android.vending"
                                     } else if (!owner) showOwnerWarning = true
                                     else {

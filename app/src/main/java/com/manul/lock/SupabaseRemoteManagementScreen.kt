@@ -1050,7 +1050,7 @@ internal fun SupabaseRemoteManagementScreen(
                             }
                         }
                         Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
-                        val remoteState = selectedState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
+                        val remoteState = previewState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
                         Switch(
                             checked = remoteState.optBoolean("bluetooth_blocked"),
                             enabled = !busy && canApplyDevicePolicy,
