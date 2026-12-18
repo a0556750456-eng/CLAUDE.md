@@ -1,7 +1,6 @@
 package com.manul.lock
 
 import android.app.PendingIntent
-import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -265,19 +264,9 @@ enum class UpdateChannel {
 }
 
 fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolean) {
-    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-    val isDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
     params.setAppPackageName(context.packageName)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        params.setRequireUserAction(
-            if (silentWhenDeviceOwner && isDeviceOwner) {
-                PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
-            } else {
-                PackageInstaller.SessionParams.USER_ACTION_REQUIRED
-            },
-        )
-    }
+    configureSilentSessionParams(context, params, silentWhenOwner = silentWhenDeviceOwner)
 
     val installer = context.packageManager.packageInstaller
     val sessionId = installer.createSession(params)

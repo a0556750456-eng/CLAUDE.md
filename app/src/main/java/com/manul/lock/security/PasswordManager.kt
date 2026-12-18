@@ -2,6 +2,7 @@ package com.manul.lock.security
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.InvalidKeySpecException
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -120,15 +121,26 @@ class PasswordManager(
     }
 
     private fun verify(prefix: String, secret: String): Boolean {
+        // An empty secret can never be valid (setMasterPassword/setKioskPin reject
+        // it) and PBKDF2 throws InvalidKeySpecException("password empty") for it,
+        // which crashed the app when Confirm was tapped with an empty field
+        // (issue #73). Fail closed without counting it as a failed attempt, so an
+        // accidental empty tap cannot lock the user out.
+        if (secret.isEmpty()) return false
         if (lockRemainingMillis(prefix) > 0L) return false
         val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
         val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
         if (salt.size != 32 || expected.size != HASH_BYTES) return false
         val version = store.getString("${prefix}_kdf_version")
-        val verified = when (version) {
-            KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
-            null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
-            else -> false
+        val verified = try {
+            when (version) {
+                KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
+                null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
+                else -> false
+            }
+        } catch (error: InvalidKeySpecException) {
+            // Any other PBKDF2 rejection must fail closed, never crash the caller.
+            false
         }
         if (verified) {
             resetAttempts(prefix)

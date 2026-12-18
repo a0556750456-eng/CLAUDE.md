@@ -129,7 +129,15 @@ private const val ALLOW_POWER_OFF = "stage9_allow_power_off"
 private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
 private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
 private const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
-private const val SELECTED_APP = "stage9_selected_app"
+// Each launcher keeps its own app selection. They used to share one
+// "stage9_selected_app" key: launching an app in the console/minimal
+// launcher overwrote the single-app kiosk selection and choosing the
+// kiosk app overwrote the console's featured app, so every launcher
+// ended up pointing at the same app. The legacy key is only read once
+// as a fallback for the single-app draft and is never written again.
+private const val LEGACY_SELECTED_APP = "stage9_selected_app"
+private const val CONSOLE_SELECTED_APP = "stage9_console_selected_package"
+private const val SINGLE_SELECTED_APP = "stage9_single_selected_package"
 private const val WEBSITE_URL = "stage9_website_url"
 private const val MULTI_APPS = "stage9_multi_apps"
 private const val WEB_TILES = "stage9_web_tiles"
@@ -174,16 +182,7 @@ internal data class LauncherApp(
     val category: Int,
     val system: Boolean = false,
 )
-private val wallpaperBaseColors = listOf(
-    ManulPalette.steel,
-    ManulPalette.navy,
-    ManulPalette.steelLight,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
-)
+private val wallpaperBaseColors = listOf(Color(0xFF0A1B5C), Color(0xFF122A7A), Color(0xFF1B2A7A), Color(0xFF2A2A7A), Color(0xFF3B2A7A), Color(0xFF0A2A6B), Color(0xFF16265E), Color(0xFF241B5C))
 
 @Composable
 internal fun StageNineScreen(
@@ -206,18 +205,30 @@ internal fun StageNineScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var page by remember(initialPage) { mutableStateOf(initialPage) }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
-    var singleEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)) }
-    var multiEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)) }
+    // The mode that actually opens (scheduled overlay included), so the
+    // overview switches below never claim a launcher is on while another
+    // one is the one that comes up.
+    var resolvedMode by remember { mutableStateOf(ManulHomeLauncher.currentMode(preferences)) }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             consoleEnabled = preferences.getBoolean(CONSOLE_ENABLED, false)
-            singleEnabled = preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-            multiEnabled = preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)
+            resolvedMode = ManulHomeLauncher.currentMode(preferences)
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
+    var consoleSelectedPackage by remember {
+        mutableStateOf(preferences.getString(CONSOLE_SELECTED_APP, null).orEmpty())
+    }
+    var singleSelectedPackage by remember {
+        mutableStateOf(
+            preferences.getString(SINGLE_SELECTED_APP, null)
+                ?: preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                ?: preferences.getString(LEGACY_SELECTED_APP, null).orEmpty(),
+        )
+    }
+    // Minimal-launcher launches are not a persistent selection at all.
+    var multiSelectedPackage by remember { mutableStateOf("") }
     var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
     var openWebsite by remember(initialPage, homeLauncher) {
         mutableStateOf(
@@ -267,7 +278,7 @@ internal fun StageNineScreen(
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
     if (homeLauncher && initialPage == "single") {
-        LaunchedEffect(initialPage, selectedPackage) {
+        LaunchedEffect(initialPage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
             if (target.isNotBlank()) {
                 launchApp(context, target, preferences.getBoolean("stage9_android_tv_mode", false), strings)
@@ -295,14 +306,16 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, page, selectedPackage, multiApps, preferences) {
+    DisposableEffect(lifecycleOwner, page, multiSelectedPackage, multiApps, preferences) {
         val lifecycle = lifecycleOwner.lifecycle
         var externalAppWasOpened = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     if (page == "multi_home" ||
-                        (page == "single" && selectedPackage.isNotBlank())
+                        (page == "single" &&
+                            !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                                .isNullOrBlank())
                     ) {
                         externalAppWasOpened = true
                     }
@@ -310,11 +323,22 @@ internal fun StageNineScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     if (homeLauncher && externalAppWasOpened && preferences.getBoolean(AUTO_RELAUNCH_KIOSK, false)) {
                         externalAppWasOpened = false
-                        val isApprovedKioskTarget = page != "multi_home" || selectedPackage in multiApps
-                        if (selectedPackage.isNotBlank() && isApprovedKioskTarget) {
+                        // Auto-relaunch returns to the app of the mode
+                        // that is actually running: the saved single-app
+                        // target, or the last approved minimal-launcher
+                        // app -- never another launcher's selection.
+                        val relaunchPackage = when (page) {
+                            "multi_home" -> multiSelectedPackage
+                                .takeIf { it in multiApps }.orEmpty()
+                            "single" -> preferences
+                                .getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                                .orEmpty()
+                            else -> ""
+                        }
+                        if (relaunchPackage.isNotBlank()) {
                             launchApp(
                                 context,
-                                selectedPackage,
+                                relaunchPackage,
                                 preferences.getBoolean("stage9_android_tv_mode", false),
                                 strings,
                             )
@@ -559,8 +583,8 @@ internal fun StageNineScreen(
                                 }
                         }
                     val launchSelectedApp: (LauncherApp) -> Unit = { app ->
-                            selectedPackage = app.packageName
-                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                            consoleSelectedPackage = app.packageName
+                            preferences.edit().putString(CONSOLE_SELECTED_APP, app.packageName).apply()
                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                         }
                     val togglePinnedApp: (LauncherApp) -> Unit = { app ->
@@ -590,14 +614,14 @@ internal fun StageNineScreen(
                                 .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
                                 .orEmpty(),
                             onConnectGoogleAccount = onConnectGoogleAccount,
-                            selectedPackage = selectedPackage,
+                            selectedPackage = consoleSelectedPackage,
                             selectedWallpaper = selectedWallpaper,
                             launchButtonCode = preferences.getInt(
                                 CONSOLE_LAUNCH_BUTTON,
                                 KeyEvent.KEYCODE_BUTTON_A,
                             ),
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            usePlayStationGlyphs = false,
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
                             strings = strings,
@@ -605,7 +629,7 @@ internal fun StageNineScreen(
                     } else {
                         BoxWithConstraintsForTiles(
                             apps = visibleApps,
-                            selectedPackage = selectedPackage,
+                            selectedPackage = consoleSelectedPackage,
                             selectedWallpaper = selectedWallpaper,
                             launchButtonCode = preferences.getInt(
                                 CONSOLE_LAUNCH_BUTTON,
@@ -613,7 +637,7 @@ internal fun StageNineScreen(
                             ),
                             pinnedApps = pinnedApps,
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            usePlayStationGlyphs = false,
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
                             hebrew = hebrew,
@@ -624,10 +648,10 @@ internal fun StageNineScreen(
                 "single" -> {
                     SingleKioskPanel(
                         apps = apps,
-                        selectedPackage = selectedPackage,
+                        selectedPackage = singleSelectedPackage,
                         onSelectApp = {
-                            selectedPackage = it
-                            preferences.edit().putString(SELECTED_APP, it).apply()
+                            singleSelectedPackage = it
+                            preferences.edit().putString(SINGLE_SELECTED_APP, it).apply()
                         },
                         websiteUrl = websiteUrl,
                         onWebsiteUrl = {
@@ -639,8 +663,10 @@ internal fun StageNineScreen(
                                 try {
                                     check(preferences.edit()
                                         .remove(ManulHomeLauncher.SINGLE_KIOSK_TARGET)
+                                        .remove(SINGLE_SELECTED_APP)
                                         .putString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, websiteUrl)
                                         .commit()) { "Could not save the selected kiosk website." }
+                                    singleSelectedPackage = ""
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
                                 } catch (security: SecurityException) {
                                     error = strings.policyFailed(security.localizedMessage.orEmpty())
@@ -651,9 +677,9 @@ internal fun StageNineScreen(
                         },
                         onStartApp = {
                             try {
-                                if (selectedPackage.isNotBlank()) {
+                                if (singleSelectedPackage.isNotBlank()) {
                                     check(preferences.edit()
-                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, selectedPackage)
+                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, singleSelectedPackage)
                                         .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
                                         .commit()) { "Could not save the selected kiosk app." }
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
@@ -783,14 +809,12 @@ internal fun StageNineScreen(
                                 rowApps.forEach { app ->
                                     OutlinedButton(
                                         onClick = {
-                                            selectedPackage = app.packageName
-                                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                            multiSelectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         },
                                         modifier = Modifier.weight(1f)
                                             .controllerActivation {
-                                                selectedPackage = app.packageName
-                                                preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                                multiSelectedPackage = app.packageName
                                                 launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                             }.stageNineFocusRing().focusable(),
                                     ) {
@@ -810,12 +834,12 @@ internal fun StageNineScreen(
                             folderApps.forEach { app ->
                                 OutlinedButton(
                                     onClick = {
-                                        selectedPackage = app.packageName
+                                        multiSelectedPackage = app.packageName
                                         launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                         .controllerActivation {
-                                            selectedPackage = app.packageName
+                                            multiSelectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         }.stageNineFocusRing().focusable(),
                                 ) {
@@ -936,24 +960,47 @@ internal fun StageNineScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         ExitKioskButton(context, preferences, hebrew)
+                        // Exactly one switch can be on: the resolved mode.
+                        // A scheduled mode therefore shows as the active
+                        // launcher instead of hiding behind the manual
+                        // flags, and turning it off here returns to the
+                        // manual launcher underneath (or stock Home).
                         val modes = listOf(
-                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
-                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", multiEnabled),
+                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE),
+                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", ManulHomeLauncher.MODE_MULTI),
                         )
-                        modes.forEach { (key, title, enabled) ->
+                        modes.forEach { (key, title, modeName) ->
+                            val enabled = resolvedMode == modeName
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                         Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { checked ->
                                             if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
+                                                singleSelectedPackage.isBlank() &&
                                                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                                                 !validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty())
                                             ) {
                                                 page = "single"
                                             } else {
                                                 try {
+                                                    if (checked &&
+                                                        key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
+                                                        singleSelectedPackage.isNotBlank()
+                                                    ) {
+                                                        // Apply the app chosen in
+                                                        // the single-app panel.
+                                                        check(preferences.edit()
+                                                            .putString(
+                                                                ManulHomeLauncher.SINGLE_KIOSK_TARGET,
+                                                                singleSelectedPackage,
+                                                            )
+                                                            .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
+                                                            .commit()) {
+                                                            "Could not save the selected kiosk app."
+                                                        }
+                                                    }
                                                     ManulHomeLauncher.setMode(context, preferences, key, checked)
                                                 } catch (failure: SecurityException) {
                                                     error = strings.policyFailed(failure.localizedMessage.orEmpty())
@@ -1399,7 +1446,7 @@ private fun BoxWithConstraintsForTiles(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "△" else "Y"}",
+                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "Y" else "Y"}",
                         color = if (app.packageName == selectedPackage) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )

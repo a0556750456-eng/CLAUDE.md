@@ -31,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -2245,11 +2246,12 @@ private fun HomeScreen(
     var protectionListExpanded by remember { mutableStateOf(false) }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
     ) { insets ->
         Column(
             Modifier
                 .fillMaxSize()
+                .background(ManulGradient)
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = ManulSpacing.screen, vertical = ManulSpacing.section)
@@ -2379,21 +2381,6 @@ private fun HomeScreen(
                             }
                         }
                     }
-                }
-            }
-
-            if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
-                // Protection/management categories live here, under the home
-                // protections list -- not at the top of Settings. Launcher &
-                // kiosk stays inside Settings; updates has its own center.
-                categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
-                    ManulCard(
-                        title = category.title,
-                        subtitle = category.subtitle,
-                        icon = category.icon,
-                        vectorIcon = categoryIcon(category.id),
-                        onClick = { onCategory(category) },
-                    )
                 }
             }
 
@@ -2891,6 +2878,21 @@ private fun PreferencesScreen(
         // Protection/management category cards were removed from the top of
         // Settings (they are not settings); they now live under the home
         // protections list. Launcher & kiosk remains below, inside Settings.
+        // All active/inactive protection settings live inside Settings,
+        // in their own section -- not in the home menu above.
+        SettingsSectionHeader(
+            title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
+            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
+        )
+        categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
+            ManulCard(
+                title = category.title,
+                subtitle = category.subtitle,
+                icon = category.icon,
+                vectorIcon = categoryIcon(category.id),
+                onClick = { onCategory(category) },
+            )
+        }
         SettingsSectionHeader(
             title = if (hebrew) "הקמה, מועדפים וחירום" else "Setup, favorites and emergency",
             subtitle = if (hebrew) "אשף התקנה, קיצורי דרך ואפשרויות חירום." else "Setup wizard, shortcuts, and emergency options.",
@@ -3039,8 +3041,8 @@ private fun PreferencesScreen(
             }
         }
         SettingsSectionHeader(
-            title = if (hebrew) "לאונצ׳ר וקונסולה" else "Launcher and console",
-            subtitle = if (hebrew) "מראה מסך הבית ובחירת אפליקציות לתפריטים." else "Home appearance and app choices for launcher menus.",
+            title = if (hebrew) "לאונצ׳ר וקיוסק" else "Launcher and kiosk",
+            subtitle = if (hebrew) "כל הגדרות הלאונצ׳רים והקיוסק מרוכזות כאן בפנים." else "All launcher and kiosk settings are gathered here inside.",
         )
         categories.firstOrNull { it.id == "kiosk" }?.let { category ->
             ManulCard(
@@ -3131,7 +3133,7 @@ private fun PreferencesScreen(
         ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
         ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
         ToggleRow(
-            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה — חיסכון מקסימלי בסוללה" else "Automatically close the Manul interface on exit — maximum battery savings",
+            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
             if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
             autoCloseUi,
             checkboxMode,

@@ -200,7 +200,15 @@ class SupabaseRemoteManagementService : Service() {
                             }
                         }))
                     .put("launcher", JSONObject()
-                        .put("selected_app", preferences.getString("stage9_selected_app", "").orEmpty())
+                        // Resolved mode and the actual single-app target.
+                        // The old shared "stage9_selected_app" key mixed
+                        // every launcher's selection into one value.
+                        .put("mode", ManulHomeLauncher.currentMode(preferences) ?: "off")
+                        .put(
+                            "selected_app",
+                            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "")
+                                .orEmpty(),
+                        )
                         .put("website_url", preferences.getString("stage9_website_url", "").orEmpty())
                         .put("multi_apps", JSONArray().apply {
                             preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty().sorted().forEach(::put)

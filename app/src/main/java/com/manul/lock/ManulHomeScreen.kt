@@ -70,6 +70,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kosherjava.zmanim.hebrewcalendar.HebrewDateFormatter
 import com.kosherjava.zmanim.hebrewcalendar.JewishCalendar
 import java.text.DateFormat
@@ -101,10 +104,29 @@ internal fun ManulHomeScreen(
     DisposableEffect(flashlightOn) {
         onDispose { if (flashlightOn) setFlashlight(context, false, strings) }
     }
-    val singleTarget = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
-    val singleUrl = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()
+    var homeSettingsRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            homeSettingsRevision++
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val singleTarget = remember(homeSettingsRevision) {
+        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+    }
+    val singleUrl = remember(homeSettingsRevision) {
+        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()
+    }
     var openUrl by remember {
         mutableStateOf(if (mode == "single" && singleTarget.isBlank() && validLockedUrl(singleUrl)) singleUrl else null)
+    }
+    // In single-app mode the locked website follows the saved selection;
+    // in the other launchers openUrl is only a tile the user opened there.
+    LaunchedEffect(mode, singleTarget, singleUrl) {
+        if (mode == "single") {
+            openUrl = if (singleTarget.isBlank() && validLockedUrl(singleUrl)) singleUrl else null
+        }
     }
     BackHandler(enabled = shadeOpen || (openUrl != null && mode != "single")) {
         if (shadeOpen) shadeOpen = false else openUrl = null
@@ -117,7 +139,7 @@ internal fun ManulHomeScreen(
 
 
     Box(
-        Modifier.fillMaxSize().background(ManulPalette.background).statusBarsPadding()
+        Modifier.fillMaxSize().background(ManulPalette.navyDeep).statusBarsPadding()
             .onPreviewKeyEvent { event ->
                 if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE
@@ -171,7 +193,7 @@ internal fun ManulHomeScreen(
                 showHeader = false,
                 onBack = { if (mode != "single") openUrl = null },
             )
-            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings)
+            mode == "single" -> SingleKioskBody(singleTarget, androidTv, strings, hebrew, onOpenSettings)
             mode == "multi_home" -> MultiHome(preferences, hebrew, androidTv, strings, { radioPanel = it }, { shadeOpen = true }) { openUrl = it }
             else -> ConsoleHome(
                 preferences,
@@ -187,7 +209,7 @@ internal fun ManulHomeScreen(
             Text(
                 "✕",
                 Modifier.align(Alignment.BottomEnd).padding(16.dp)
-                    .background(ManulPalette.background.copy(alpha = 0.67f), ManulShapes.large)
+                    .background(ManulPalette.navyDeep.copy(alpha = 0.67f), ManulShapes.large)
                     .clickable { openUrl = null }.padding(horizontal = 16.dp, vertical = 8.dp),
                 color = ManulPalette.text,
             )
@@ -253,10 +275,57 @@ internal fun ManulHomeScreen(
 }
 
 @Composable
-private fun SingleKioskBody(target: String, androidTv: Boolean, strings: StageNineStrings) {
+private fun SingleKioskBody(
+    target: String,
+    androidTv: Boolean,
+    strings: StageNineStrings,
+    hebrew: Boolean,
+    onOpenSettings: () -> Unit,
+) {
     val context = LocalContext.current
     LaunchedEffect(target) {
         if (target.isNotBlank()) launchApp(context, target, androidTv, strings)
+    }
+    // Pressing Home from the kiosk app returns to this already-composed
+    // screen, so LaunchedEffect does not run again and the user was left
+    // on a blank wallpaper with no way back into the app. Relaunch the
+    // kiosk app on every return; switching to another launcher recreates
+    // this activity in that mode instead (ManulHomeActivity), so this
+    // never traps the console/minimal launchers on the kiosk app.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, target, androidTv) {
+        var wasPaused = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> wasPaused = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (wasPaused && target.isNotBlank()) {
+                        wasPaused = false
+                        launchApp(context, target, androidTv, strings)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    if (target.isBlank()) {
+        // No app/website chosen yet: say so and offer Settings instead of
+        // a blank screen that looks like every launcher is broken.
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (hebrew) "לא נבחרה אפליקציה למצב אפליקציה אחת." else
+                        "No app is selected for single-app mode.",
+                    color = ManulPalette.text,
+                    textAlign = TextAlign.Center,
+                )
+                Button(onClick = onOpenSettings, modifier = Modifier.padding(top = 16.dp)) {
+                    Text(if (hebrew) "בחירת אפליקציה" else "Choose an app")
+                }
+            }
+        }
     }
 }
 
@@ -402,7 +471,7 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
     val amoledBlack = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_amoled_black", false) }
     val dimOverlay = remember(wallpaperRevision) { preferences.getBoolean("stage9_minimal_dim_overlay", true) }
     Box(Modifier.fillMaxSize()) {
-        if (amoledBlack) Box(Modifier.fillMaxSize().background(ManulPalette.background))
+        if (amoledBlack) Box(Modifier.fillMaxSize().background(ManulPalette.navyDeep))
         else ScenicWallpaper(wallpaper, Modifier.fillMaxSize())
         if (!amoledBlack) {
             bitmap?.let {
@@ -526,35 +595,47 @@ private fun ConsoleHome(
         selectedPackage = packageName
         preferences.edit().putString("stage9_console_selected_package", packageName).apply()
     }
-    val categoryAssignments = remember(preferences) {
-        preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
-            .mapNotNull { entry ->
-                val separator = entry.indexOf('|')
-                if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
-            }.toMap()
+    var consoleSettingsRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            consoleSettingsRevision++
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    // Same All/Games/None assignments as the console in Settings
+    // (launcherAppAssignments): "none" is hidden from both menus and the
+    // Games menu shows only Games apps. This screen previously used its
+    // own legacy parsing, so the Home console showed different apps than
+    // the Settings console for the same selection.
+    val categoryAssignments = remember(consoleSettingsRevision) {
+        launcherAppAssignments(preferences)
+    }
+    val pinnedPackages = remember(consoleSettingsRevision) {
+        preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
     }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
         val assigned = categoryAssignments[app.packageName] ?: "all"
-        when (filter) {
-            1 -> assigned == "games"
-            2 -> assigned == "tools"
-            else -> true
-        } &&
+        (pinnedPackages.isEmpty() || app.packageName in pinnedPackages) &&
+            when (filter) {
+                1 -> assigned == "games"
+                else -> assigned == "all"
+            } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    val pinnedPackages = remember(preferences) {
-        preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty()
-    }
-    val pinnedApps = if (pinnedPackages.isEmpty()) allApps
-        else allApps.filter { it.packageName in pinnedPackages }
-    LaunchedEffect(pinnedApps, selectedPackage) {
-        if (selectedPackage == null || pinnedApps.none { it.packageName == selectedPackage }) {
-            val fallbackPackage = pinnedApps.firstOrNull()?.packageName
-            selectedPackage = fallbackPackage
-            preferences.edit().putString("stage9_console_selected_package", fallbackPackage).apply()
+    LaunchedEffect(allApps, apps, selectedPackage) {
+        // Do not touch the saved console selection while the app list is
+        // still loading: the empty initial list used to reset it to the
+        // first app on every entry, so the console always opened on the
+        // same app. The console selection is its own key and is never
+        // written by single-app or minimal-launcher use.
+        if (allApps.isNotEmpty() && apps.isNotEmpty() &&
+            apps.none { it.packageName == selectedPackage }
+        ) {
+            selectConsoleApp(apps.first().packageName)
         }
     }
     val large = preferences.getBoolean("stage9_tv_tiles", false)
@@ -606,7 +687,7 @@ private fun ConsoleHome(
                     android.view.KeyEvent.KEYCODE_BUTTON_L1,
                     android.view.KeyEvent.KEYCODE_BUTTON_L2 -> { filter = (filter - 1).coerceAtLeast(0); true }
                     android.view.KeyEvent.KEYCODE_BUTTON_R1,
-                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(2); true }
+                    android.view.KeyEvent.KEYCODE_BUTTON_R2 -> { filter = (filter + 1).coerceAtMost(1); true }
                     android.view.KeyEvent.KEYCODE_BUTTON_X,
                     android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> { drawer = true; filter = 0; true }
                     android.view.KeyEvent.KEYCODE_BUTTON_Y,

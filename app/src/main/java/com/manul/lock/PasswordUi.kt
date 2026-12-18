@@ -116,7 +116,15 @@ internal fun PasswordModal(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { error = onSubmit(secret, confirmation) }) {
+                TextButton(onClick = {
+                    // Never submit an empty secret: verification of "" used to reach
+                    // PBKDF2 and crash (issue #73). Show a hint and keep the dialog open.
+                    error = if (secret.isEmpty()) {
+                        if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
+                    } else {
+                        onSubmit(secret, confirmation)
+                    }
+                }) {
                     Text(if (hebrew) "אישור" else "Confirm")
                 }
             },
@@ -290,8 +298,8 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             text = {
                 Text(
                     if (credential == "master") {
-                        if (hebrew) "סיסמת המנהל תימחק. נעילת ההגדרות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח. קוד הקיוסק יישאר נפרד." else
-                            "The master password will be removed. Settings and protection-list password gates will turn off, and App Center access will return to Open. The separate kiosk PIN will remain."
+                        if (hebrew) "סיסמת המנהל וקוד הקיוסק יימחקו. נעילת ההגדרות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח." else
+                            "The master password and the kiosk PIN will be removed. Settings and protection-list password gates will turn off, and App Center access will return to Open."
                     } else {
                         if (hebrew) "קוד הקיוסק יימחק ולא יהיה צורך להזין אותו בכניסה לקיוסק." else
                             "The kiosk PIN will be removed."
