@@ -123,6 +123,11 @@ dependencies {
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    // FCM wake-up for remote management (data-only push, no polling).
+    // Needs google-services.json + the google-services Gradle plugin from
+    // the Firebase project before tokens are issued at runtime; see
+    // REMOTE_PUSH_FCM.md. The dependency alone compiles without them.
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
 
     // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the
     // org.webrtc package; the old org.webrtc:google-webrtc artifact is gone

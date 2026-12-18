@@ -14,8 +14,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,7 +66,15 @@ class SupabaseRemoteManagementService : Service() {
                 .setOngoing(true)
                 .build(),
         )
-        serviceScope.launch { syncLoop() }
+        // Event-driven only: one sync on start, then idle (no polling, no
+        // wakelock, no network) until a push wake-up or an explicit sync
+        // request arrives. FCM data messages are the normal trigger.
+        serviceScope.launch {
+            if (!syncOnce()) return@launch
+            for (ignored in RemotePushWakeup.triggers) {
+                if (!syncOnce()) break
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +82,7 @@ class SupabaseRemoteManagementService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_SYNC) RemotePushWakeup.requestSync()
         return START_STICKY
     }
 
@@ -88,22 +95,43 @@ class SupabaseRemoteManagementService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun syncLoop() {
+    /** One full sync pass. Returns false when the service should stop. */
+    private suspend fun syncOnce(): Boolean {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val repository = SupabaseRemoteRepository(preferences)
         val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = manulAdminComponent(this)
         var lastError = ""
-        while (serviceScope.isActive) {
+        run {
             runCatching { restoreExpiredSupabaseMaintenance(this, preferences) }
                 .onFailure { Log.e("SupabaseRemoteManagementService", "Could not restore expired Supabase maintenance state", it) }
             val role = preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()
             if (role !in setOf("managed", "admin") || !repository.isSignedIn) {
                 stopSelf()
-                return
+                return false
             }
             try {
+                val pushToken = preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                if (pushToken.isNotBlank() &&
+                    pushToken != preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED, "")
+                ) {
+                    runCatching {
+                        repository.registerPushToken(
+                            pushToken,
+                            preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
+                                .takeIf { role == "managed" },
+                        )
+                    }.onSuccess {
+                        preferences.edit()
+                            .putString(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED, pushToken)
+                            .apply()
+                    }.onFailure {
+                        // Migration 014 / FCM not configured yet: sync still
+                        // works on start/app-open; retry on next wake-up.
+                        Log.w("ManulSupabaseRemote", "Push token registration failed", it)
+                    }
+                }
                 if (role == "admin") {
                     val approvedDevices = repository.approvedDevices()
                     for (index in 0 until approvedDevices.length()) {
@@ -472,8 +500,8 @@ class SupabaseRemoteManagementService : Service() {
                     lastError = message
                 }
             }
-            delay(SYNC_INTERVAL_MS)
         }
+        return true
     }
 
 
@@ -524,8 +552,8 @@ class SupabaseRemoteManagementService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.manul.lock.action.STOP_SUPABASE_REMOTE"
+        const val ACTION_SYNC = "com.manul.lock.action.SYNC_SUPABASE_REMOTE"
         private const val NOTIFICATION_ID = 7632
-        private const val SYNC_INTERVAL_MS = 15_000L
         private const val APPS_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }

@@ -59,6 +59,18 @@ internal class SupabaseRemoteRepository(
         request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
     }
 
+    /** Registers this install's FCM token so Supabase can wake it by push
+     * instead of the app polling. Token is per-install, never a secret of
+     * the user; the server only uses it to send a data-only wake-up. */
+    suspend fun registerPushToken(token: String, deviceId: String?) {
+        require(token.isNotBlank()) { "Missing FCM token." }
+        rpc(
+            "register_push_token",
+            JSONObject().put("_token", token)
+                .put("_device_id", deviceId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL),
+        )
+    }
+
     suspend fun updateDeviceHeartbeat(deviceId: String, appVersion: String) {
         request("PATCH", "/rest/v1/devices?device_id=eq.${enc(deviceId)}",
             JSONObject().put("last_seen", java.time.Instant.now().toString()).put("app_version", appVersion),
