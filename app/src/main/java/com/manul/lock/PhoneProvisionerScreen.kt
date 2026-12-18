@@ -82,13 +82,18 @@ fun PhoneProvisionerScreen(hebrew: Boolean, onBack: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        Modifier.fillMaxSize().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(onClick = onBack, enabled = !busy) { Text(text.back) }
             Text(text.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Text(text.requirements, style = MaterialTheme.typography.bodyMedium)
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -231,6 +236,8 @@ fun PhoneProvisionerScreen(hebrew: Boolean, onBack: () -> Unit) {
             }
         }
         if (output.isNotBlank()) Text(output, style = MaterialTheme.typography.bodySmall)
+    
+        }
     }
 
     if (confirmOwner) {

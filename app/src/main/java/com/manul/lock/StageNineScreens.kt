@@ -1132,6 +1132,11 @@ internal fun ConsoleHud(
             android.widget.Toast.makeText(context, strings.signalPermissionDenied, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    LaunchedEffect(Unit) {
+        if (!hasPhoneStatePermission) {
+            phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
+        }
+    }
     DisposableEffect(context, hasPhoneStatePermission) {
         if (hasPhoneStatePermission) {
             val telephonyManager =
@@ -1954,7 +1959,6 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
-            "ram" to strings.ramCleaner,
         ).forEach { (tile, label) ->
             KioskToggle(
                 preferences,
@@ -2443,13 +2447,6 @@ internal fun ControlShade(
                         onClick = onToggleFlashlight,
                         modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
                     ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
-                }
-                if (preferences.getBoolean("stage9_qs_tile_ram", true)) {
-                    OutlinedButton(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                    ) { Text(strings.ramCleanerUnavailable) }
                 }
                 listOf(
                     Triple("wifi", strings.wifi, Settings.Panel.ACTION_WIFI),

@@ -123,9 +123,10 @@ internal fun InstallationManagementScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        Modifier.fillMaxSize().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -137,6 +138,10 @@ internal fun InstallationManagementScreen(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -265,6 +270,8 @@ internal fun InstallationManagementScreen(
             Text(if (hebrew) "רענון סטטוס" else "Refresh status")
         }
         Spacer(Modifier.height(8.dp))
+    
+        }
     }
 }
 

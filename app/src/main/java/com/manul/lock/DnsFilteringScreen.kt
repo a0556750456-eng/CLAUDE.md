@@ -305,10 +305,15 @@ internal fun DnsFilteringScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+            Modifier.fillMaxSize().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
@@ -693,7 +698,9 @@ internal fun DnsFilteringScreen(
                 }
             }
             if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Start)
+        
         }
+    }
     }
 }
 

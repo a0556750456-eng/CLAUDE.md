@@ -443,11 +443,18 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                         val name = device.name ?: device.address
                         Column {
                             Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "התחבר" else "Connect") }
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "נתק" else "Disconnect") }
-                                TextButton(onClick = {}, enabled = false) { Text(if (hebrew) "בטל צימוד" else "Unpair") }
-                            }
+                            // Connect/disconnect/unpair need system privileges; route to
+                            // Android Bluetooth settings instead of dead buttons.
+                            TextButton(onClick = {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                } catch (error: Exception) {
+                                    message = error.localizedMessage ?: "Bluetooth settings unavailable"
+                                }
+                            }) { Text(if (hebrew) "חיבור, ניתוק וביטול צימוד בהגדרות Bluetooth" else "Connect, disconnect or unpair in Bluetooth settings") }
                         }
                     }
                     Text(if (hebrew) "חיבור, ניתוק וביטול צימוד דורשים הרשאות מערכת במכשיר זה." else "Profile connection, disconnection and unpairing require system privileges.")
