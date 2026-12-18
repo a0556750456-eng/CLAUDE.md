@@ -106,6 +106,9 @@ internal fun SupabaseRemoteManagementScreen(
     var devices by remember { mutableStateOf(JSONArray()) }
     var pairingRequests by remember { mutableStateOf(JSONArray()) }
     var approvedAdmins by remember { mutableStateOf(JSONArray()) }
+    var isRootAdmin by remember { mutableStateOf(false) }
+    var pendingManagerRequests by remember { mutableStateOf(JSONArray()) }
+    var managerAccessStatus by remember { mutableStateOf("") }
     var unlockRequests by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
@@ -204,6 +207,11 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     suspend fun refreshAdmin() {
+        isRootAdmin = runCatching { repository.isRootAdmin() }.getOrDefault(false)
+        if (isRootAdmin) {
+            pendingManagerRequests = runCatching { repository.pendingManagerRequests() }
+                .getOrDefault(JSONArray())
+        }
         devices = repository.approvedDevices()
         if (selectedDeviceId.isBlank() && devices.length() > 0) {
             selectedDeviceId = devices.getJSONObject(0).optString("device_id")
@@ -712,6 +720,90 @@ internal fun SupabaseRemoteManagementScreen(
             }
             Text(if (hebrew) "המכשיר מדווח את ההגדרות, ההגנות, האפליקציות ולוחות הזמנים שלו. מנהל מאושר יכול לשנות רק פעולות שנתמכות ומאושרות במכשיר." else "The device reports its settings, protections, apps and schedules. Approved administrators can change only supported actions authorized on the device.")
         } else if (role == "admin") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (hebrew) "אישור מנהל ראשי" else "Root Admin approval", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (hebrew) "לפני צימוד, בקשת המנהל חייבת אישור של המנהל הראשי. האישור נשלח אליו במייל, וההחלטה נעשית רק במסך המאובטח הזה."
+                        else "Before pairing, a manager request must be approved by the Root Admin. He is notified by email; the decision happens only in this secure screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (managerAccessStatus.isNotBlank()) Text(managerAccessStatus)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    repository.createManagerAccessRequest(adminDeviceId, displayName)
+                                    managerAccessStatus = if (hebrew) "הבקשה נשלחה למנהל הראשי וממתינה לאישור."
+                                        else "Request sent to the Root Admin and awaiting approval."
+                                } catch (error: Exception) { reportError(error) }
+                                finally { busy = false }
+                            }
+                        }, modifier = Modifier.weight(1f)) {
+                            Text(if (hebrew) "שליחת בקשת מנהל" else "Send manager request")
+                        }
+                        Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val rows = repository.myManagerAccessRequest(adminDeviceId)
+                                    val row = rows.optJSONObject(0)
+                                    managerAccessStatus = if (row == null) {
+                                        if (hebrew) "אין בקשת מנהל למכשיר הזה." else "No manager request for this device."
+                                    } else {
+                                        (if (hebrew) "סטטוס הבקשה: " else "Request status: ") +
+                                            row.optString("status") +
+                                            " · " + row.optString("notification_status")
+                                    }
+                                } catch (error: Exception) { reportError(error) }
+                                finally { busy = false }
+                            }
+                        }, modifier = Modifier.weight(1f)) {
+                            Text(if (hebrew) "בדיקת סטטוס" else "Check status")
+                        }
+                    }
+                    if (isRootAdmin) {
+                        Text(
+                            if (hebrew) "בקשות ממתינות לאישורך (${pendingManagerRequests.length()})"
+                            else "Requests awaiting your approval (${pendingManagerRequests.length()})",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        for (index in 0 until pendingManagerRequests.length()) {
+                            val item = pendingManagerRequests.optJSONObject(index) ?: continue
+                            Text(
+                                "${item.optString("requester_name")} · ${item.optString("device_id")}",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decideManagerAccessRequest(item.optString("id"), true)
+                                            status = if (hebrew) "בקשת המנהל אושרה. עדיין נדרש אישור צימוד במכשיר המנוהל."
+                                                else "Manager request approved. Pairing approval on the managed device is still required."
+                                            refreshAdmin()
+                                        } catch (error: Exception) { reportError(error) }
+                                        finally { busy = false }
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "אישור" else "Approve") }
+                                Button(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decideManagerAccessRequest(item.optString("id"), false)
+                                            status = if (hebrew) "בקשת המנהל נדחתה." else "Manager request rejected."
+                                            refreshAdmin()
+                                        } catch (error: Exception) { reportError(error) }
+                                        finally { busy = false }
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "דחייה" else "Reject") }
+                            }
+                        }
+                    }
+                }
+            }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "צימוד מכשיר" else "Pair a device", style = MaterialTheme.typography.titleMedium)
