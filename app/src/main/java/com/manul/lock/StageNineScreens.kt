@@ -968,11 +968,11 @@ internal fun StageNineScreen(
                         val modes = listOf(
                             Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE),
                             Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", ManulHomeLauncher.MODE_MULTI),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI),
                         )
                         modes.forEach { (key, title, modeName) ->
                             val enabled = resolvedMode == modeName
-                            Card(Modifier.fillMaxWidth()) {
+                            Card(Modifier.fillMaxWidth(), shape = ManulShapes.extraLarge, colors = manulCardColors()) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -3325,7 +3325,7 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val multiKiosk get() = if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk"
     val openMultiKiosk get() = if (hebrew) "פתח לאונצ'ר מינימלי" else "Open minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
