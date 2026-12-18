@@ -607,6 +607,16 @@ private fun ManulApp(
     }
 
     fun applyStageFiveGuard(rule: StageFiveGuardRule, enabled: Boolean): Boolean {
+        if (enabled && rule.id != "status_bar" && rule.id != "settings_owner_hidden" &&
+            !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+        ) {
+            categoryProtectionError = if (hebrew) {
+                "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
+            } else {
+                "Enable the Settings Accessibility service before using this guard."
+            }
+            return false
+        }
         if (enabled && rule.id == "on_screen_keyword" &&
             preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isEmpty()
         ) {
@@ -687,7 +697,11 @@ private fun ManulApp(
             categoryProtectionError = null
             return
         }
-        if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+        val preferenceOnly = protection.id in setOf(
+            "watermark", "incoming_calls", "auto_rotate",
+            "disable_archive", "force_stop_clear", "open_app",
+        )
+        if (!preferenceOnly && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             categoryProtectionError = strings.deviceOwnerRequired
             return
         }
@@ -728,6 +742,12 @@ private fun ManulApp(
                 "wifi_allowlist" -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                         throw UnsupportedOperationException(strings.wifiAllowlistUnsupported)
+                    }
+                    if (enabled && allowedSsids.isEmpty()) {
+                        throw IllegalStateException(
+                            if (hebrew) "יש להוסיף לפחות רשת Wi-Fi מותרת אחת לפני הפעלה." else
+                                "Add at least one allowed Wi-Fi network before enabling.",
+                        )
                     }
                     devicePolicyManager.setWifiSsidPolicy(
                         if (enabled) {
@@ -1007,8 +1027,30 @@ private fun ManulApp(
                     }
                     preferences.edit().putBoolean("incoming_calls", enabled).apply()
                 }
-                "disable_archive", "force_stop_clear", "open_app" ->
+                "disable_archive", "force_stop_clear", "open_app" -> {
+                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                        throw IllegalStateException(
+                            if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
+                                "Enable the Settings Accessibility service before using this guard.",
+                        )
+                    }
                     preferences.edit().putBoolean(protection.id, enabled).apply()
+                }
+                "microphone" -> {
+                    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    if (enabled) {
+                        if (!preferences.contains("microphone_restore_muted")) {
+                            check(preferences.edit().putBoolean("microphone_restore_muted", audio.isMicrophoneMute).commit())
+                        }
+                        audio.isMicrophoneMute = true
+                    }
+                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_UNMUTE_MICROPHONE, enabled)
+                    if (!enabled) {
+                        audio.isMicrophoneMute = preferences.getBoolean("microphone_restore_muted", false)
+                        preferences.edit().remove("microphone_restore_muted").apply()
+                    }
+                    preferences.edit().putBoolean("microphone", enabled).apply()
+                }
                 else -> {
                     val restriction = protection.restriction
                         ?: throw IllegalArgumentException(strings.protectionNotSupported)
@@ -1779,6 +1821,9 @@ private fun ManulApp(
                         if (openStageNine) (context as? Activity)?.finish() else screen = "home"
                     },
                     onOpenSettings = { openSettings { screen = "preferences" } },
+                    // Google account button in the PS5 launcher top bar:
+                    // same connection flow as the Updates Center.
+                    onConnectGoogleAccount = { screen = "app_center" },
                 )
 
                 "stage_five" -> StageFiveSettingsScreen(
@@ -2100,17 +2145,27 @@ internal fun protectionIsActive(
     protection: Protection,
 ): Boolean {
     if (protection in stageSevenProtections) {
-        return (context.applicationContext as ManulApplication).securePreferences.getBoolean(protection.id, false)
+        val prefs = (context.applicationContext as ManulApplication).securePreferences
+        if (!prefs.getBoolean(protection.id, false)) return false
+        val whatsappRule = protection.id == ParentalControlPreferences.WHATSAPP_CHANNELS ||
+            protection.id == ParentalControlPreferences.WHATSAPP_STATUS
+        val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
+            else MediaAndKeywordAccessibilityService::class.java
+        return isAccessibilityServiceEnabled(context, requiredService)
+    }
+    if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
+        val prefs = (context.applicationContext as ManulApplication).securePreferences
+        return prefs.getBoolean(protection.id, false) &&
+            isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
     }
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean("mobile_data", false)
         "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager)
         "auto_rotate",
-        "disable_archive", "force_stop_clear", "open_app", "backup_service",
-        "watermark", "airplane", "auto_time", "auto_timezone", "keyguard",
-        "lockscreen_notifications", "system_errors", "vpn", "private_dns",
-        "password_change", "remove_work_profile", "assist",
+        "backup_service",
+        "watermark", "auto_time", "auto_timezone", "keyguard",
+        "lockscreen_notifications",
         -> (context.applicationContext as ManulApplication).securePreferences
             .getBoolean(protection.id, false)
         "camera" -> devicePolicyManager.getCameraDisabled(null)
@@ -2841,7 +2896,7 @@ private fun PreferencesScreen(
             preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
                 .mapNotNull { entry ->
                     val separator = entry.indexOf('|')
-                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "media") "tools" else it }
+                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "games" || it == "none") it else "all" }
                 }.toMap()
         )
     }
@@ -3082,7 +3137,7 @@ private fun PreferencesScreen(
                                 listOf(
                                     "all" to if (hebrew) "הכול" else "All",
                                     "games" to if (hebrew) "משחקים" else "Games",
-                                    "tools" to if (hebrew) "כלים" else "Tools",
+                                    "none" to if (hebrew) "כלום" else "None",
                                 ).forEach { (value, label) ->
                                     Button(
                                         onClick = {

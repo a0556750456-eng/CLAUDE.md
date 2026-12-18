@@ -58,6 +58,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -80,6 +92,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -126,6 +139,34 @@ private const val AUTO_RELAUNCH_KIOSK = "stage9_auto_relaunch_kiosk"
 private const val ISRAEL_CALENDAR = "stage9_israel_calendar"
 private const val CONSOLE_LAUNCH_BUTTON = "stage9_console_launch_button"
 private const val SYMBOL_STYLE = "stage9_button_symbols"
+private const val LAUNCHER_APP_CATEGORIES = "stage9_launcher_app_categories"
+
+// App assignment for the two PS5 menus, shared with Settings (MainActivity):
+// encoded "value|package"; "all" is the default and is not stored, "games"
+// shows only in the Games menu, "none" hides the app from both menus.
+// Legacy "tools"/"media" values are treated as "all".
+internal fun launcherAppAssignments(preferences: SharedPreferences): Map<String, String> =
+    preferences.getStringSet(LAUNCHER_APP_CATEGORIES, emptySet()).orEmpty()
+        .mapNotNull { entry ->
+            val separator = entry.indexOf('|')
+            if (separator <= 0) null
+            else entry.substring(separator + 1) to entry.substring(0, separator)
+                .let { if (it == "games" || it == "none") it else "all" }
+        }.toMap()
+
+internal fun saveLauncherAppAssignment(
+    preferences: SharedPreferences,
+    packageName: String,
+    value: String,
+) {
+    val updated = launcherAppAssignments(preferences).toMutableMap()
+    if (value == "all") updated.remove(packageName) else updated[packageName] = value
+    preferences.edit()
+        .putStringSet(
+            LAUNCHER_APP_CATEGORIES,
+            updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet(),
+        ).apply()
+}
 
 internal data class LauncherApp(
     val label: String,
@@ -154,6 +195,9 @@ internal fun StageNineScreen(
     adminComponent: android.content.ComponentName,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    // Opens the Google account connection (same flow as the Updates
+    // Center). Wired by MainActivity to the app center screen.
+    onConnectGoogleAccount: () -> Unit = onOpenSettings,
     initialPage: String = "overview",
     homeLauncher: Boolean = false,
 ) {
@@ -187,6 +231,10 @@ internal fun StageNineScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var tileQuery by remember { mutableStateOf("") }
+    var consoleSearchOpen by remember { mutableStateOf(false) }
+    var appAssignments by remember(preferences) {
+        mutableStateOf(launcherAppAssignments(preferences))
+    }
     var filter by remember { mutableIntStateOf(0) }
     val apps = remember(context) { launcherApps(context) }
     val savedMultiApps = remember(preferences) {
@@ -288,6 +336,7 @@ internal fun StageNineScreen(
                 page = if (homeLauncher) initialPage else "overview"
                 stopKioskLock(activity, strings) { error = it }
             }
+            page == "app_assignments" -> page = "settings"
             homeLauncher && page == initialPage -> Unit
             homeLauncher -> page = initialPage
             page != "overview" -> {
@@ -378,6 +427,9 @@ internal fun StageNineScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .pointerInput(preferences, page) {
+                // Only install the tap detector when the triple-tap shade is on;
+                // an always-on detector on the root Box can swallow tile clicks.
+                if (!preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
@@ -420,7 +472,7 @@ internal fun StageNineScreen(
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_R1 -> {
-                        filter = (filter + 1).coerceAtMost(3)
+                        filter = (filter + 1).coerceAtMost(1)
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_START -> {
@@ -446,11 +498,18 @@ internal fun StageNineScreen(
     ) {
         Column(
             Modifier.fillMaxSize().focusGroup()
-                .padding(top = if (preferences.getBoolean(NOTCH_SPACER, false)) 14.dp else 0.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(top = if (page != "console" && preferences.getBoolean(NOTCH_SPACER, false)) 14.dp else 0.dp)
+                .padding(
+                    horizontal = if (page == "console") 0.dp else 16.dp,
+                    vertical = if (page == "console") 0.dp else 10.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (page == "console") 0.dp else 12.dp),
         ) {
-            if (homeLauncher) {
+            if (page == "console") {
+                // PS5 home: nothing on top except the small clock inside
+                // ConsoleLauncherLayout. No branding, filters, search,
+                // Wi-Fi/Bluetooth/settings buttons or disclaimer text.
+            } else if (homeLauncher) {
                 ConsoleHud(
                     strings = strings,
                     page = page,
@@ -477,13 +536,6 @@ internal fun StageNineScreen(
             }
             when (page) {
                 "console", "drawer" -> {
-                    if (page == "console") {
-                        Text(
-                            strings.consoleDisclaimer,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
                     if (page == "drawer") {
                         OutlinedTextField(
                             value = tileQuery,
@@ -493,20 +545,17 @@ internal fun StageNineScreen(
                             singleLine = true,
                         )
                     }
-                    val visibleApps = apps.filter {
-                            (page != "console" || it.packageName in pinnedApps) &&
-                                (tileQuery.isBlank() || it.label.contains(tileQuery, ignoreCase = true)) &&
+                    val visibleApps = apps.filter { app ->
+                            val assignment = appAssignments[app.packageName] ?: "all"
+                            (page != "console" || assignment != "none") &&
+                                (page != "console" || pinnedApps.isEmpty() || app.packageName in pinnedApps) &&
+                                (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true)) &&
                                 when (filter) {
-                                    1 -> it.category == android.content.pm.ApplicationInfo.CATEGORY_GAME
-                                    2 -> it.category != android.content.pm.ApplicationInfo.CATEGORY_GAME
-                                    3 -> it.category in setOf(
-                                        android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY,
-                                        android.content.pm.ApplicationInfo.CATEGORY_MAPS,
-                                        android.content.pm.ApplicationInfo.CATEGORY_NEWS,
-                                        android.content.pm.ApplicationInfo.CATEGORY_SOCIAL,
-                                        android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
-                                    )
-                                    else -> true
+                                    // Games menu: only apps assigned to Games.
+                                    1 -> assignment == "games"
+                                    // All menu: everything not hidden and not
+                                    // moved to Games.
+                                    else -> assignment == "all"
                                 }
                         }
                     val launchSelectedApp: (LauncherApp) -> Unit = { app ->
@@ -526,6 +575,21 @@ internal fun StageNineScreen(
                         ConsoleLauncherLayout(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             apps = visibleApps,
+                            hebrew = hebrew,
+                            menu = filter,
+                            onMenu = { filter = it },
+                            searchOpen = consoleSearchOpen,
+                            searchQuery = tileQuery,
+                            onSearchQuery = { tileQuery = it },
+                            onToggleSearch = {
+                                consoleSearchOpen = !consoleSearchOpen
+                                if (!consoleSearchOpen) tileQuery = ""
+                            },
+                            onOpenLauncherSettings = { page = "settings" },
+                            googleAccountEmail = preferences
+                                .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
+                                .orEmpty(),
+                            onConnectGoogleAccount = onConnectGoogleAccount,
                             selectedPackage = selectedPackage,
                             selectedWallpaper = selectedWallpaper,
                             launchButtonCode = preferences.getInt(
@@ -555,30 +619,6 @@ internal fun StageNineScreen(
                             hebrew = hebrew,
                             onEmpty = { notice = strings.noApps },
                         )
-                    }
-                    if (page == "console") {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                strings.killApp to { notice = strings.forceStopUnavailable },
-                                strings.brightness to { openSystemSettings(context, Intent(Settings.ACTION_DISPLAY_SETTINGS), strings) },
-                                strings.volume to { openControlShade = true },
-                                strings.bluetooth to { radioPanel = "bluetooth" },
-                                strings.doNotDisturb to {
-                                    openSystemSettings(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), strings)
-                                },
-                                strings.powerMenu to { notice = strings.powerMenuDisclosure },
-                            ).forEach { (label, action) ->
-                                OutlinedButton(
-                                    onClick = action,
-                                    modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable(),
-                                ) {
-                                    Text(label, maxLines = 1)
-                                }
-                            }
-                        }
                     }
                 }
                 "single" -> {
@@ -812,6 +852,7 @@ internal fun StageNineScreen(
                         context = context,
                         consoleEnabled = consoleEnabled,
                         onEditHomeApps = { page = "console_editor" },
+                        onOpenAppAssignments = { page = "app_assignments" },
                         onConsoleEnabled = {
                             consoleEnabled = it
                             ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
@@ -829,6 +870,21 @@ internal fun StageNineScreen(
                         strings = strings,
                         onFeatureChanged = { settingsRevision += 1 },
                         onError = { error = it },
+                    )
+                }
+                "app_assignments" -> {
+                    // Opened only from the "Apps" button inside launcher
+                    // settings; the long list is not shown inline there.
+                    LauncherAppAssignmentsPanel(
+                        apps = apps,
+                        assignments = appAssignments,
+                        hebrew = hebrew,
+                        strings = strings,
+                        onBack = { page = "settings" },
+                        onAssign = { app, value ->
+                            saveLauncherAppAssignment(preferences, app.packageName, value)
+                            appAssignments = launcherAppAssignments(preferences)
+                        },
                     )
                 }
                 "console_editor" -> {
@@ -1354,9 +1410,101 @@ private fun BoxWithConstraintsForTiles(
 }
 
 @Composable
+private fun LauncherAppAssignmentsPanel(
+    apps: List<LauncherApp>,
+    assignments: Map<String, String>,
+    hebrew: Boolean,
+    strings: StageNineStrings,
+    onBack: () -> Unit,
+    onAssign: (LauncherApp, String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        OutlinedButton(onClick = onBack) { Text(strings.back) }
+        Text(
+            if (hebrew) "אפליקציות" else "Apps",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול."
+            else "Choose where each app appears in the launcher: the All menu, the Games menu, or None (hidden from both). Default is All.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text(strings.searchApps) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val sorted = apps
+            .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
+            .sortedBy { it.label.lowercase(Locale.ROOT) }
+        Text(
+            if (hebrew) "כל האפליקציות (${sorted.size})" else "All apps (${sorted.size})",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        sorted.forEach { app ->
+            val assignment = assignments[app.packageName] ?: "all"
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LauncherAppIcon(app, Modifier.size(36.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        app.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        "all" to if (hebrew) "הכול" else "All",
+                        "games" to if (hebrew) "משחקים" else "Games",
+                        "none" to if (hebrew) "כלום" else "None",
+                    ).forEach { (value, label) ->
+                        Button(
+                            onClick = { onAssign(app, value) },
+                            modifier = Modifier.weight(1f).heightIn(min = 36.dp).focusable(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 4.dp, vertical = 4.dp,
+                            ),
+                            colors = if (assignment == value) ButtonDefaults.buttonColors()
+                            else ButtonDefaults.outlinedButtonColors(),
+                        ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConsoleLauncherLayout(
     modifier: Modifier = Modifier,
     apps: List<LauncherApp>,
+    hebrew: Boolean = true,
+    menu: Int = 0,
+    onMenu: (Int) -> Unit = {},
+    searchOpen: Boolean = false,
+    searchQuery: String = "",
+    onSearchQuery: (String) -> Unit = {},
+    onToggleSearch: () -> Unit = {},
+    onOpenLauncherSettings: () -> Unit = {},
+    googleAccountEmail: String = "",
+    onConnectGoogleAccount: () -> Unit = {},
     selectedPackage: String,
     selectedWallpaper: Int,
     launchButtonCode: Int,
@@ -1366,110 +1514,207 @@ private fun ConsoleLauncherLayout(
     onPin: (LauncherApp) -> Unit,
     strings: StageNineStrings,
 ) {
-    val featured = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
-    Row(
-        modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Card(
-            Modifier.weight(1.25f).fillMaxHeight(),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary),
-                )
-                Box(
-                    Modifier.fillMaxWidth().weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    ScenicWallpaper(selectedWallpaper, Modifier.fillMaxSize())
-                    Text(
-                        featured?.label ?: strings.noApps,
-                        Modifier.padding(20.dp),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(strings.branding, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    Text(strings.heroTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Button(
-                        onClick = { featured?.let(onLaunch) },
-                        enabled = featured != null,
-                        modifier = Modifier.controllerActivation { featured?.let(onLaunch) }
-                            .stageNineFocusRing().focusable(),
-                    ) { Text(strings.launch) }
-                }
+    // PS5 home: clean dark backdrop, one horizontal row of large rounded
+    // tiles with the apps' real icons. Top bar (physical sides, like PS5):
+    // left = the two menus "All" / "Games"; right, from the edge inward =
+    // Google account, launcher settings, app search, then the small clock.
+    var focusedPackage by remember(selectedPackage) { mutableStateOf(selectedPackage) }
+    val featured = apps.firstOrNull { it.packageName == focusedPackage }
+        ?: apps.firstOrNull { it.packageName == selectedPackage }
+        ?: apps.firstOrNull()
+    var clock by remember {
+        mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
+    }
+    val clockContext = LocalContext.current
+    DisposableEffect(clockContext) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             }
         }
-        if (apps.isEmpty()) {
-            Text(strings.noApps, Modifier.weight(1f).align(Alignment.CenterVertically))
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxHeight().focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        val clockFilter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            clockContext, receiver, clockFilter, ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { clockContext.unregisterReceiver(receiver) }
+    }
+    Box(
+        modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                listOf(Color(0xFF0B1E42), Color(0xFF06122B), Color(0xFF03081A)),
+            ),
+        ),
+    ) {
+        // Top bar. Forced LTR so the physical sides stay as specified in
+        // Hebrew too: menus on the left, Google/settings/search on the right.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(apps, key = { it.packageName }) { app ->
-                    Card(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = if (largeTiles) 104.dp else 76.dp)
-                            .clickable { onLaunch(app) }
-                            .onPreviewKeyEvent { event ->
-                                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
-                                ) {
-                                    onPin(app)
-                                    true
-                                } else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                    event.nativeKeyEvent.keyCode in listOf(
-                                        launchButtonCode,
-                                        KeyEvent.KEYCODE_DPAD_CENTER,
-                                        KeyEvent.KEYCODE_ENTER,
-                                    )
-                                ) {
-                                    onLaunch(app)
-                                    true
-                                } else false
-                            }
-                            .stageNineFocusRing().focusable(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Row(
-                            Modifier.fillMaxSize().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                Modifier.size(if (largeTiles) 78.dp else 54.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                LauncherAppIcon(
-                                    app,
-                                    Modifier.size(if (largeTiles) 62.dp else 42.dp),
-                                )
-                            }
-                            Text(
-                                app.label,
-                                Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold,
+                // Left: the two menus.
+                listOf(
+                    0 to if (hebrew) "הכול" else "All",
+                    1 to if (hebrew) "משחקים" else "Games",
+                ).forEach { (value, label) ->
+                    Text(
+                        label,
+                        color = if (menu == value) Color.White
+                        else Color.White.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (menu == value) FontWeight.SemiBold
+                        else FontWeight.Light,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (menu == value) Color.White.copy(alpha = 0.16f)
+                                else Color.Transparent,
                             )
+                            .clickable { onMenu(value) }
+                            .focusable()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                // Right, from the edge inward: Google, settings, search.
+                Text(
+                    clock,
+                    color = Color.White.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Light,
+                )
+                Spacer(Modifier.width(18.dp))
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = if (hebrew) "חיפוש אפליקציות" else "Search apps",
+                    tint = if (searchOpen) Color.White else Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp)
+                        .clip(CircleShape).clickable { onToggleSearch() }.focusable(),
+                )
+                Spacer(Modifier.width(18.dp))
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = if (hebrew) "הגדרות הלאונצ׳ר" else "Launcher settings",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp)
+                        .clip(CircleShape).clickable { onOpenLauncherSettings() }.focusable(),
+                )
+                Spacer(Modifier.width(18.dp))
+                // Google account, same connection as the Updates Center:
+                // avatar initial when connected, "G" to connect otherwise.
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape)
+                        .background(
+                            if (googleAccountEmail.isNotBlank()) Color(0xFF2F6FDE)
+                            else Color.White.copy(alpha = 0.16f),
+                        )
+                        .clickable { onConnectGoogleAccount() }.focusable(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        googleAccountEmail.firstOrNull()?.uppercase() ?: "G",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQuery,
+                    label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") },
+                    singleLine = true,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .padding(top = 72.dp, start = 40.dp, end = 40.dp)
+                        .fillMaxWidth(),
+                )
+            }
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 40.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                featured?.label ?: strings.noApps,
+                style = MaterialTheme.typography.displaySmall,
+                fontWeight = FontWeight.Light,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(30.dp))
+            if (apps.isEmpty()) {
+                Text(strings.noApps, color = Color(0xFF9FB3D9))
+            } else {
+                LazyRow(
+                    Modifier.fillMaxWidth().focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        var focused by remember { mutableStateOf(false) }
+                        val bringIntoView = remember { BringIntoViewRequester() }
+                        val scope = rememberCoroutineScope()
+                        val tile = if (largeTiles) 136.dp else 104.dp
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier.size(tile)
+                                    .graphicsLayer {
+                                        val scale = if (focused) 1.14f else 1f
+                                        scaleX = scale; scaleY = scale
+                                        alpha = if (focused) 1f else 0.72f
+                                        shadowElevation = if (focused) 24f else 0f
+                                        shape = RoundedCornerShape(26.dp)
+                                        clip = true
+                                    }
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .then(
+                                        if (focused) {
+                                            Modifier.border(2.dp, Color.White, RoundedCornerShape(26.dp))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable { onLaunch(app) }
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                        if (it.isFocused) {
+                                            focusedPackage = app.packageName
+                                            scope.launch { bringIntoView.bringIntoView() }
+                                        }
+                                    }
+                                    .bringIntoViewRequester(bringIntoView)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_Y
+                                        ) { onPin(app); true }
+                                        else if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                            event.nativeKeyEvent.keyCode in listOf(
+                                                launchButtonCode, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                                            )
+                                        ) { onLaunch(app); true } else false
+                                    }
+                                    .focusable(),
+                            ) {
+                                // The app's real icon, full-bleed: no padding,
+                                // no coloured box behind it, no letter glyph.
+                                LauncherAppIcon(app, Modifier.fillMaxSize())
+                            }
+                            Spacer(Modifier.height(12.dp))
                             Text(
-                                if (app.packageName == selectedPackage) "★" else if (usePlayStationGlyphs) "△" else "Y",
-                                color = MaterialTheme.colorScheme.primary,
+                                if (focused) app.label else "",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(tile + 28.dp).height(20.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                         }
                     }
@@ -1479,27 +1724,85 @@ private fun ConsoleLauncherLayout(
     }
 }
 
+// Real, high-resolution app icons, rendered full-bleed. Adaptive icons are
+// drawn from their background+foreground layers scaled past the safe zone so
+// the artwork fills the whole tile (like PS5 game tiles) instead of sitting
+// small inside an ugly system mask shape. Results are cached per package.
+private val launcherIconBitmapCache =
+    java.util.Collections.synchronizedMap(
+        object : java.util.LinkedHashMap<String, android.graphics.Bitmap>(96, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, android.graphics.Bitmap>,
+            ): Boolean = size > 96
+        },
+    )
+
+private fun loadRealAppIcon(context: Context, packageName: String): android.graphics.Bitmap? {
+    launcherIconBitmapCache[packageName]?.let { return it }
+    val sizePx = 288
+    val drawable = runCatching {
+        val pm = context.packageManager
+        // Prefer the launcher activity's own icon (aliases included), then the
+        // application icon. Both are the app's real artwork, not a placeholder.
+        val probe = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(packageName)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION") pm.queryIntentActivities(probe, 0)
+        }
+        resolved.firstOrNull()?.loadIcon(pm) ?: pm.getApplicationIcon(packageName)
+    }.getOrNull() ?: return null
+    val bitmap = runCatching {
+        val result = android.graphics.Bitmap.createBitmap(
+            sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888,
+        )
+        val canvas = android.graphics.Canvas(result)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            drawable is android.graphics.drawable.AdaptiveIconDrawable
+        ) {
+            // Adaptive layers live on a 108dp canvas with a 72dp safe zone.
+            // Scaling by 108/72 and centring crops the mask margins away so
+            // the icon fills the tile edge to edge.
+            val inset = (sizePx * (1f - 108f / 72f) / 2f).toInt()
+            listOfNotNull(drawable.background, drawable.foreground).forEach { layer ->
+                layer.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                layer.draw(canvas)
+            }
+        } else {
+            drawable.setBounds(0, 0, sizePx, sizePx)
+            drawable.draw(canvas)
+        }
+        result
+    }.getOrNull() ?: return null
+    launcherIconBitmapCache[packageName] = bitmap
+    return bitmap
+}
+
 @Composable
 internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val icon by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, context, app.packageName) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            LauncherIconCache.load(context, app.packageName)
+    val icon by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+        initialValue = launcherIconBitmapCache[app.packageName],
+        context, app.packageName,
+    ) {
+        if (value == null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadRealAppIcon(context, app.packageName)
+            }
         }
     }
     if (icon == null) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Text(
-                app.label.take(1).uppercase(),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
+        // Only while loading / if the app truly has no icon: a quiet navy
+        // tile, no big letter glyph.
+        Box(modifier.clip(RoundedCornerShape(percent = 24)).background(Color(0xFF12264F)))
     } else {
         androidx.compose.foundation.Image(
             bitmap = icon!!.asImageBitmap(),
             contentDescription = app.label,
-            modifier = modifier,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = modifier.clip(RoundedCornerShape(percent = 24)),
         )
     }
 }
@@ -1881,6 +2184,7 @@ private fun KioskSettingsPanel(
     context: Context,
     consoleEnabled: Boolean,
     onEditHomeApps: () -> Unit,
+    onOpenAppAssignments: () -> Unit = {},
     onConsoleEnabled: (Boolean) -> Unit,
     selectedWallpaper: Int,
     onWallpaper: (Int) -> Unit,
@@ -1917,6 +2221,17 @@ private fun KioskSettingsPanel(
         OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
             Text(if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps")
         }
+        // "Apps" entry: opens the full app list where each app is assigned
+        // to All / Games / None. The list itself is not shown here.
+        OutlinedButton(onClick = onOpenAppAssignments, modifier = Modifier.fillMaxWidth()) {
+            Text(if (hebrew) "אפליקציות" else "Apps")
+        }
+        Text(
+            if (hebrew) "סידור האפליקציות בתפריטי הלאונצ׳ר: הכול, משחקים או כלום."
+            else "Arrange apps in the launcher menus: All, Games, or None.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         ExitKioskButton(context, preferences, hebrew)
         KioskToggle(
@@ -2691,23 +3006,43 @@ internal fun launchApp(
     androidTvMode: Boolean,
     strings: StageNineStrings,
 ) {
-    val intent = if (androidTvMode) {
-        context.packageManager.getLeanbackLaunchIntentForPackage(packageName)
-    } else null
-    val launchIntent = intent ?: context.packageManager.getLaunchIntentForPackage(packageName)
-    if (launchIntent == null) {
-        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
-        return
-    }
-    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun unavailable() = android.widget.Toast.makeText(
+        context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG,
+    ).show()
+    // A suspended/disabled app silently refuses to start; say so instead of doing nothing.
+    val appInfo = runCatching { context.packageManager.getApplicationInfo(packageName, 0) }.getOrNull()
+    if (appInfo == null || !appInfo.enabled) { unavailable(); return }
+    // Resolve the launcher activity explicitly: getLaunchIntentForPackage can return
+    // null for apps whose MAIN/LAUNCHER activity is an alias, which made taps do nothing.
+    val explicit = runCatching {
+        val probe = Intent(Intent.ACTION_MAIN)
+            .addCategory(if (androidTvMode) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+            .setPackage(packageName)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION") context.packageManager.queryIntentActivities(probe, 0)
+        }
+        resolved.firstOrNull()?.activityInfo?.let { info ->
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(if (androidTvMode) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER)
+                .setComponent(ComponentName(info.packageName, info.name))
+        }
+    }.getOrNull()
+    val launchIntent = explicit
+        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
+        ?: context.packageManager.getLaunchIntentForPackage(packageName)
+    if (launchIntent == null) { unavailable(); return }
+    launchIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+    )
     try {
         context.startActivity(launchIntent)
     } catch (missing: android.content.ActivityNotFoundException) {
-        android.widget.Toast.makeText(context, strings.appLaunchUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        unavailable()
     } catch (security: SecurityException) {
         android.widget.Toast.makeText(
-            context,
-            security.localizedMessage ?: strings.appLaunchUnavailable,
+            context, security.localizedMessage ?: strings.appLaunchUnavailable,
             android.widget.Toast.LENGTH_LONG,
         ).show()
     }
