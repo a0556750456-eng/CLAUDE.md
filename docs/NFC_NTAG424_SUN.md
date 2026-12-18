@@ -31,7 +31,7 @@ or local fallback — those are cloneable and must never unlock Manul.
   session countdown with "end session now". Entry: Settings → protection
   category → "פתיחה ב־NFC (NTAG 424 DNA)".
 
-### AndroidManifest (not in this subset — add in main before release)
+### AndroidManifest (now in this overlay)
 
 ```xml
 <uses-permission android:name="android.permission.NFC" />
@@ -125,7 +125,7 @@ rotation plan.
 ## Not wired yet (next steps, in order)
 
 1. Deploy the verifier (above) and set `MANUL_NFC_SUN_VERIFY_URL`.
-2. Add the manifest permission/feature in main.
+2. ~~Add the manifest permission/feature~~ — done in this overlay.
 3. Let password/kiosk-exit gates call `NfcSessionManager.shared.consume(scope)`
    as an alternative to typing the password — only after 1–2 are verified
    on a real device with a real provisioned NTAG 424 DNA tag.

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -344,6 +343,9 @@ internal object FullRestore {
                     ),
                 )
             }
+            check(installedPackages.isNotEmpty()) {
+                t("סריקת האפליקציות נכשלה; לא ניתן לוודא הצגה.", "Package scan failed; unhiding cannot be verified.")
+            }
             val failures = mutableListOf<String>()
             var restored = 0
             installedPackages.forEach { packageName ->
@@ -408,7 +410,17 @@ internal object FullRestore {
             }
             // Suspended apps: clear every Manul-owned source; the manager
             // releases a suspension only when no Manul source owns it.
-            RestrictionSource.values().forEach { source ->
+            listOf(
+                RestrictionSource.MANUAL,
+                RestrictionSource.SCHEDULE,
+                RestrictionSource.PRESET,
+                RestrictionSource.QUOTA,
+                RestrictionSource.SHABBAT,
+                RestrictionSource.GEOFENCE,
+                RestrictionSource.REMOTE,
+                RestrictionSource.REMOTE_PROTECTION,
+                RestrictionSource.ACCESSIBILITY_WATCHDOG,
+            ).forEach { source ->
                 try {
                     PolicyEnforcementManager.setSourcePackages(appContext, source, emptySet())
                     check(PolicyEnforcementManager.sourcePackages(preferences, source).isEmpty()) {
@@ -567,7 +579,11 @@ internal object FullRestore {
                 }
             }
             // Manul's own preset / remote sources, through the same ledger.
-            SettingRestrictionSource.values().forEach { source ->
+            listOf(
+                SettingRestrictionSource.PRESET,
+                SettingRestrictionSource.REMOTE,
+                SettingRestrictionSource.REMOTE_PROTECTION,
+            ).forEach { source ->
                 try {
                     SettingPolicyEnforcementManager.setSourceRestrictions(appContext, source, emptySet())
                 } catch (failure: Exception) {
@@ -1096,6 +1112,11 @@ internal fun FullRestoreSection(
             },
             confirmButton = {
                 when {
+                    deactivation?.status == FullRestoreStatus.FAILED -> {
+                        TextButton(onClick = { report = null }) {
+                            Text(if (hebrew) "סגירה" else "Close")
+                        }
+                    }
                     deactivation != null -> {
                         TextButton(onClick = {
                             runCatching { context.startActivity(ManulHomeLauncher.stockHomeIntent()) }

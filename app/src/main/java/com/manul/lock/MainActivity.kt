@@ -3118,7 +3118,7 @@ private fun PreferencesScreen(
                 )
                 Text(
                     when {
-                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור תפקיד זה דורש תהליך ניהול מורשה של Android." else "Manul is the Device Owner. Releasing this role requires the authorized Android management process."
+                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור הבעלות נעשה רק אחרי שחזור מלא נקי, ורק כשאין פרופילי משתמש נוספים." else "Manul is the Device Owner. Ownership is released only after a clean full restore, and only with no extra user profiles."
                         manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
                         else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
                     },
@@ -3171,36 +3171,16 @@ private fun PreferencesScreen(
                     )
                     HorizontalDivider()
                 }
-                if (manulIsAdmin && !manulIsDeviceOwner) {
-                    ManulButton(
-                        if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
-                        onClick = {
-                            val activeAdmin = activeManulAdminComponent(context)
-                            if (activeAdmin == null) {
-                                adminStateRevision++
-                                android.util.Log.i("ManulAdmin", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
-                            } else {
-                                try {
-                                    devicePolicyManager.removeActiveAdmin(activeAdmin)
-                                } catch (error: SecurityException) {
-                                    android.util.Log.e("ManulAdmin", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}", error)
-                                } finally {
-                                    adminStateRevision++
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        if (hebrew) "Android יציג בקשת אישור לביטול הרשאת מנעול בלבד. פעולה זו אינה מסירה את SecureGuard או את Switch." else "Android will ask you to confirm removal of Manul's permission only. This does not remove SecureGuard or Switch.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (manulIsDeviceOwner) {
-                    Text(
-                        if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                // Full restore first, deactivation only after a clean
+                // critical report (see FullRestore.kt). Available also
+                // without an admin role, to switch off VPN/launcher/guards.
+                FullRestoreSection(
+                    hebrew = hebrew,
+                    onFinished = {
+                        adminStateRevision++
+                        onProtectionConsent(false)
+                    },
+                )
             }
         }
         SettingsSectionHeader(
