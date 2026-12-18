@@ -289,6 +289,10 @@ internal fun DnsFilteringScreen(
         } else {
             preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false).apply()
             masterEnabled = false
+            if (strictNetFree || alwaysOn || blockHotspot) {
+                status = if (hebrew) "הסינון עדיין פעיל בגלל Strict / Always-on / חסימת נקודה חמה." else
+                    "Filtering is still active because of Strict / Always-on / hotspot guard."
+            }
             if (!strictNetFree && !alwaysOn && !blockHotspot) {
                 context.startService(Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP))
             }
@@ -410,6 +414,7 @@ internal fun DnsFilteringScreen(
                             DnsSwitchRow(
                                 if (hebrew) category.titleHe else category.titleEn,
                                 categoryEnabled,
+                                enabled = masterEnabled || strictNetFree,
                             ) { enabled ->
                                 categoryStates = categoryStates + (category.preferenceKey to enabled)
                                 preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
@@ -422,7 +427,7 @@ internal fun DnsFilteringScreen(
                         }
                     }
                 }
-                DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch) {
+                DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch, enabled = masterEnabled || strictNetFree) {
                     safeSearch = it
                     preferences.edit().putBoolean("dns_filter_safe_search", it).apply()
                 }
@@ -438,9 +443,7 @@ internal fun DnsFilteringScreen(
                         error.localizedMessage ?: if (hebrew) "עדכון מדיניות Chrome נכשל." else "Could not update Chrome policy."
                     }
                     status = result
-                    if (enabled && result.startsWith("חסימת גלישה בסתר ב-Chrome הופעלה")) incognitoBlocked = true
-                    if (!enabled && result.startsWith("חסימת הגלישה בסתר שהוגדרה על ידי מנעול הוסרה")) incognitoBlocked = false
-                    if (!enabled && result.startsWith("אין מדיניות גלישה בסתר")) incognitoBlocked = false
+                    incognitoBlocked = ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
                 }
                 Text(
                     if (hebrew) "ההגדרה נאכפת ב-Chrome בלבד ודורשת Device Owner. בדפדפנים אחרים לא מובטחת חסימה." else
@@ -555,10 +558,18 @@ internal fun DnsFilteringScreen(
                         preferences.edit().putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, enabled).apply()
                         strictNetFree = enabled
                         if (enabled) {
+                            if (!masterEnabled) {
+                                preferences.edit().putBoolean("dns_strict_owns_master", true).apply()
+                            }
                             preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, true).apply()
                             masterEnabled = true
                             startVpn()
                         } else {
+                            if (preferences.getBoolean("dns_strict_owns_master", false)) {
+                                preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+                                    .remove("dns_strict_owns_master").apply()
+                                masterEnabled = false
+                            }
                             restartVpnIfActive()
                         }
                     }
@@ -698,14 +709,14 @@ internal fun DnsFilteringScreen(
 }
 
 @Composable
-private fun DnsSwitchRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun DnsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(title, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 

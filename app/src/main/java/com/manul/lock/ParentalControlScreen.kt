@@ -382,7 +382,16 @@ fun ParentalControlScreen(
                             if (enabled && app.system) {
                                 protectedSystemPackage = app.packageName
                             } else {
-                                val next = if (enabled) activeSettings.ifEmpty { setOf("uninstall") } else emptySet()
+                                val suspendedKey = "parental_suspended_rules_" + app.packageName
+                                val next = if (enabled) {
+                                    activeSettings.ifEmpty {
+                                        preferences.getStringSet(suspendedKey, null)?.toSet()?.ifEmpty { setOf("uninstall") }
+                                            ?: setOf("uninstall")
+                                    }
+                                } else {
+                                    preferences.edit().putStringSet(suspendedKey, activeSettings).apply()
+                                    emptySet()
+                                }
                                 enabledSettings = enabledSettings + (app.packageName to next)
                                 saveSettingsRules(preferences, enabledSettings)
                             }

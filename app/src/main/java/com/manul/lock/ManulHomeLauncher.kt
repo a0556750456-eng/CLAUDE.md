@@ -60,6 +60,8 @@ internal object ManulHomeLauncher {
             else -> error("Unknown Manul home mode: $mode")
         }
         val editor = preferences.edit()
+        editor.remove(SCHEDULED_HOME_MODE)
+        if (!enabled) editor.putBoolean(HOME_EXIT_OVERRIDE, true)
         if (enabled) {
             editor.putBoolean(HOME_EXIT_OVERRIDE, false)
             listOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)

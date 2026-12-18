@@ -1954,7 +1954,7 @@ private fun KioskSettingsPanel(
             "flashlight" to strings.flashlightLabel,
             "brightness" to strings.brightness,
             "volume" to strings.volume,
-            "ram" to strings.ramCleaner,
+            "media" to if (hebrew) "מדיה" else "Media",
         ).forEach { (tile, label) ->
             KioskToggle(
                 preferences,
@@ -2044,14 +2044,6 @@ private fun KioskSettingsPanel(
             Text(strings.consoleEnabled, Modifier.weight(1f))
             StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(strings.allowPowerOff, Modifier.weight(1f))
-            StageNineToggleControl(allowPower, checkboxMode, {
-                allowPower = it
-                preferences.edit().putBoolean(ALLOW_POWER_OFF, it).apply()
-            })
-        }
-        Text(strings.powerMenuDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(strings.buttonGlyphs, Modifier.weight(1f))
             TextButton(
