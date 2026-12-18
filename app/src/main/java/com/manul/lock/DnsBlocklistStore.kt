@@ -37,11 +37,13 @@ internal object DnsBlocklistStore {
 
     fun read(context: Context, categoryId: String, fallback: Set<String>): HashSet<String> {
         val file = listFile(context, categoryId)
-        val source = if (file.isFile) {
-            runCatching { file.useLines { lines -> lines.toList().toSet() } }.getOrDefault(fallback)
+        val stored = if (file.isFile && file.length() > 0) {
+            runCatching { file.useLines { lines -> lines.toSet() } }.getOrDefault(emptySet())
         } else {
-            fallback
+            emptySet()
         }
+        // Empty/corrupt offline file must never wipe the bundled seed list.
+        val source = stored.ifEmpty { fallback }
         return source.asSequence()
             .map(DnsFilterPolicy::normalizeDomain)
             .filter(String::isNotBlank)
@@ -72,3 +74,4 @@ internal object DnsBlocklistStore {
             .size
     }
 }
+
