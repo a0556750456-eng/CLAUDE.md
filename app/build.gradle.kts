@@ -110,6 +110,13 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.10.0")
+    // Lint InvalidFragmentVersionForActivityResult: a transitive dependency
+    // resolves fragment 1.2.5, but registerForActivityResult /
+    // rememberLauncherForActivityResult (used across the app) require
+    // fragment >= 1.3.0. Pin a current fragment explicitly so the old
+    // transitive version is upgraded; aligned with activity 1.10 /
+    // lifecycle 2.8.7 above. The app itself uses ComponentActivity only.
+    implementation("androidx.fragment:fragment:1.8.5")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
