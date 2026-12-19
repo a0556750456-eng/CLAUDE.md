@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 
@@ -30,15 +31,12 @@ fun isManulAccessibilityServiceEnabled(
     context: Context,
     serviceClass: Class<out AccessibilityService>,
 ): Boolean {
-    if (Settings.Secure.getInt(
-            context.contentResolver,
-            Settings.Secure.ACCESSIBILITY_ENABLED,
-            0,
-        ) != 1
-    ) {
-        return false
-    }
     val component = ComponentName(context, serviceClass)
+    // Do not gate on ACCESSIBILITY_ENABLED first: some OEM builds leave
+    // that global flag at 0 (or flip it during an app update) while the
+    // service is still listed/enabled, which made an approved service
+    // suddenly read as "מושבת". The manager list and the enabled-services
+    // list below are the authoritative records.
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -49,17 +47,101 @@ fun isManulAccessibilityServiceEnabled(
             entry.trim().equals(component.flattenToString(), ignoreCase = true) ||
             entry.trim().equals(component.flattenToShortString(), ignoreCase = true)
     }
-    if (listedInSettings) return true
     val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        ?: return false
-    return manager
-        .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-        .any { info ->
+    val enabledInManager = manager
+        ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        ?.any { info ->
             val id = info.id ?: return@any false
             ComponentName.unflattenFromString(id) == component ||
                 id.equals(component.flattenToString(), ignoreCase = true) ||
                 id.equals(component.flattenToShortString(), ignoreCase = true)
+        } == true
+    val globalEnabled = Settings.Secure.getInt(
+        context.contentResolver,
+        Settings.Secure.ACCESSIBILITY_ENABLED,
+        0,
+    ) == 1
+    if (enabledInManager || (listedInSettings && globalEnabled)) {
+        rememberAccessibilityServiceEnabled(context, component)
+        return true
+    }
+    // Recovery: Android/OEM builds sometimes drop an approved service
+    // from the enabled list (or clear the global flag) when the app is
+    // updated. If this service was seen enabled before the last app
+    // update and Manul holds WRITE_SECURE_SETTINGS (grantable via ADB /
+    // provisioning), restore exactly this component, preserving every
+    // other enabled service, and verify by re-reading. Without that
+    // permission no app may re-enable accessibility itself, so this
+    // returns false and the UI sends the user to Android settings.
+    // A service the user deliberately turned off after the update is
+    // not restored: its last-seen-enabled time is after the update.
+    if (restoreAccessibilityServiceAfterUpdate(context, component, enabledServices)) {
+        rememberAccessibilityServiceEnabled(context, component)
+        return true
+    }
+    return false
+}
+
+private const val ACCESSIBILITY_STATUS_PREFS = "manul_accessibility_status"
+
+private fun rememberAccessibilityServiceEnabled(context: Context, component: ComponentName) {
+    runCatching {
+        context.getSharedPreferences(ACCESSIBILITY_STATUS_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong("enabled_at_${component.className}", System.currentTimeMillis())
+            .apply()
+    }
+}
+
+private fun restoreAccessibilityServiceAfterUpdate(
+    context: Context,
+    component: ComponentName,
+    currentEnabledServices: String,
+): Boolean {
+    if (context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) !=
+        PackageManager.PERMISSION_GRANTED
+    ) {
+        return false
+    }
+    val lastSeenEnabled = context
+        .getSharedPreferences(ACCESSIBILITY_STATUS_PREFS, Context.MODE_PRIVATE)
+        .getLong("enabled_at_${component.className}", 0L)
+    if (lastSeenEnabled <= 0L) return false
+    val lastUpdate = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    }.getOrDefault(0L)
+    if (lastUpdate <= 0L || lastSeenEnabled >= lastUpdate) return false
+    return runCatching {
+        val entries = currentEnabledServices.split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        val flat = component.flattenToString()
+        if (entries.none {
+                ComponentName.unflattenFromString(it) == component ||
+                    it.equals(component.flattenToShortString(), ignoreCase = true)
+            }
+        ) {
+            entries += flat
         }
+        val wroteList = Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            entries.joinToString(":"),
+        )
+        val wroteGlobal = Settings.Secure.putInt(
+            context.contentResolver,
+            Settings.Secure.ACCESSIBILITY_ENABLED,
+            1,
+        )
+        wroteList && wroteGlobal &&
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ).orEmpty().split(':').any {
+                ComponentName.unflattenFromString(it.trim()) == component
+            }
+    }.getOrDefault(false)
 }
 
 /** True when at least one of Manul's three dedicated services is enabled. */

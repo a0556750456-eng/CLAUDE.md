@@ -1176,6 +1176,41 @@ internal object TrafficPacketCodec {
         }
     }
 
+    /**
+     * Builds an ICMP port-unreachable reply to an incoming UDP packet
+     * (IPv4 type 3 code 3, IPv6 type 1 code 4), quoting the original IP
+     * header + first 8 transport bytes. Used to refuse QUIC instantly so
+     * the app falls back to TCP at once instead of waiting out its QUIC
+     * timeout on every connection. Null when [incoming] has no UDP header.
+     */
+    fun buildIcmpPortUnreachable(incoming: ParsedPacket): ByteArray? {
+        if (incoming.udp == null) return null
+        val ip = incoming.ip
+        val quoteLength = minOf(ip.totalLength, ip.headerLength + 8)
+        val headerLength = if (ip.version == IpVersion.V4) 20 else 40
+        val icmpLength = 8 + quoteLength
+        val packet = ByteArray(headerLength + icmpLength)
+        writeIpHeader(
+            packet, ip.destination, ip.source,
+            if (ip.version == IpVersion.V4) 1 else 58,
+            icmpLength, DEFAULT_TTL_OR_HOP_LIMIT, 0, ip.trafficClass,
+            ip.flowLabel, dontFragment = false,
+        )
+        val icmp = headerLength
+        packet[icmp] = if (ip.version == IpVersion.V4) 3 else 1
+        packet[icmp + 1] = if (ip.version == IpVersion.V4) 3 else 4
+        ip.buffer.copyInto(
+            packet, icmp + 8, ip.packetOffset, ip.packetOffset + quoteLength,
+        )
+        val checksum = if (ip.version == IpVersion.V4) {
+            internetChecksum(packet, icmp, icmpLength)
+        } else {
+            transportChecksum(ip.destination, ip.source, 58, packet, icmp, icmpLength)
+        }
+        writeU16(packet, icmp + 2, checksum)
+        return packet
+    }
+
     /** Builds a TCP SYN-ACK, optionally advertising [mss] and extra options. */
     fun buildTcpSynAck(
         source: IpAddress,

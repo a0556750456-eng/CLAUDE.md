@@ -1,9 +1,14 @@
 package com.manul.lock
 
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.VpnService
+import androidx.core.content.ContextCompat
+import com.manul.lock.security.PasswordManager
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Full remote settings mirroring ("whole app inside the app").
@@ -63,6 +68,8 @@ internal object RemoteSettingsMirror {
             DnsFilterPolicy.PREF_ALWAYS_ON, restartVpn = true))
         add(Entry("dns_block_hotspot", DNS_HE, DNS_EN, "חסימת נקודה חמה", "Block hotspot",
             DnsFilterPolicy.PREF_BLOCK_HOTSPOT, restartVpn = true))
+        add(Entry("dns_filter_hotspot", DNS_HE, DNS_EN, "סינון נקודה חמה (פרוקסי)", "Filter hotspot (proxy)",
+            DnsFilterPolicy.PREF_FILTER_HOTSPOT, restartVpn = true))
         DnsFilterPolicy.categories.forEach { category ->
             add(Entry(
                 "dns_category_${category.id}", DNS_HE, DNS_EN,
@@ -78,7 +85,8 @@ internal object RemoteSettingsMirror {
         add(Entry("launcher_button_symbols", LAUNCHER_HE, LAUNCHER_EN, "סמלי לחצנים", "Button symbols",
             "stage9_button_symbols"))
         add(Entry("launcher_israel_calendar", LAUNCHER_HE, LAUNCHER_EN, "לוח עברי / פרשה", "Hebrew calendar / parasha",
-            "stage9_israel_calendar", defaultBoolean = true))
+            "stage9_israel_calendar",
+            defaultBoolean = Locale.getDefault().country.equals("IL", ignoreCase = true)))
         add(Entry("launcher_tv_mode", LAUNCHER_HE, LAUNCHER_EN, "מצב Android TV", "Android TV mode",
             "stage9_android_tv_mode"))
         add(Entry("launcher_tv_tiles", LAUNCHER_HE, LAUNCHER_EN, "אריחים גדולים", "Large tiles",
@@ -92,7 +100,7 @@ internal object RemoteSettingsMirror {
         add(Entry("launcher_show_date", LAUNCHER_HE, LAUNCHER_EN, "הצגת תאריך", "Show date",
             "stage9_minimal_show_date", defaultBoolean = true))
         add(Entry("launcher_show_battery", LAUNCHER_HE, LAUNCHER_EN, "הצגת סוללה", "Show battery",
-            "stage9_minimal_show_battery"))
+            "stage9_minimal_show_battery", defaultBoolean = true))
         add(Entry("launcher_dim_overlay", LAUNCHER_HE, LAUNCHER_EN, "הכהיית רקע", "Dim background",
             "stage9_minimal_dim_overlay", defaultBoolean = true))
         add(Entry("launcher_multi_grid", LAUNCHER_HE, LAUNCHER_EN, "רשת בקיוסק מרובה", "Grid in multi-app kiosk",
@@ -106,6 +114,8 @@ internal object RemoteSettingsMirror {
         // Apps & updates.
         add(Entry("apps_block_stop", APPS_HE, APPS_EN, "חסימת כיבוי/עצירת מנעול דרך ההגדרות", "Block stopping Manul from Settings",
             AppStopBlock.PREF))
+        add(Entry("app_lock_enabled", APPS_HE, APPS_EN, "נעילת אפליקציות פעילה", "App lock on",
+            AppLockStore.KEY_ENABLED))
         add(Entry("apps_auto_disable_new", APPS_HE, APPS_EN, "השבתת אפליקציות חדשות אוטומטית", "Auto-disable new apps",
             "auto_disable_new_apps"))
         add(Entry("apps_update_notifications", APPS_HE, APPS_EN, "התראות עדכוני אפליקציות", "App update notifications",
@@ -119,8 +129,10 @@ internal object RemoteSettingsMirror {
             "boot_message"))
         add(Entry("general_auto_close_ui", GENERAL_HE, GENERAL_EN, "סגירת ממשק אוטומטית", "Auto-close UI",
             "auto_close_ui"))
-        add(Entry("general_favorite_watchdog", GENERAL_HE, GENERAL_EN, "שומר מועדפים", "Favorites watchdog",
+        add(Entry("general_favorite_watchdog", GENERAL_HE, GENERAL_EN, "סימון שומר נגישות כמועדף", "Mark accessibility watchdog as favorite",
             "favorite_watchdog"))
+        add(Entry("general_accessibility_watchdog", GENERAL_HE, GENERAL_EN, "שומר נגישות (השעיית אפליקציות)", "Accessibility watchdog (suspend apps)",
+            AccessibilityWatchdogService.ENABLED))
     }
 
     private val byId: Map<String, Entry> = catalog.associateBy { it.id }
@@ -142,81 +154,391 @@ internal object RemoteSettingsMirror {
         check(byId.size == catalog.size) { "Remote mirror catalog IDs must be unique." }
     }
 
+    // Stored values can have the wrong type (older builds, restores,
+    // int-as-string from JSON). A ClassCastException here would break
+    // the whole snapshot/apply, so every read coerces or defaults.
+    private fun readBoolean(preferences: SharedPreferences, entry: Entry): Boolean =
+        when (val raw = preferences.all[entry.preferenceKey]) {
+            is Boolean -> raw
+            is String -> raw.toBooleanStrictOrNull() ?: entry.defaultBoolean
+            is Number -> raw.toInt() != 0
+            else -> entry.defaultBoolean
+        }
+
+    private fun readInt(preferences: SharedPreferences, entry: Entry): Int =
+        when (val raw = preferences.all[entry.preferenceKey]) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull() ?: entry.defaultInt
+            else -> entry.defaultInt
+        }
+
+    private fun readString(preferences: SharedPreferences, entry: Entry): String =
+        when (val raw = preferences.all[entry.preferenceKey]) {
+            is String -> raw
+            null -> ""
+            else -> raw.toString()
+        }
+
     /** Device-side snapshot: every catalog value as currently stored. */
     fun snapshot(preferences: SharedPreferences): JSONObject {
         val result = JSONObject()
         catalog.forEach { entry ->
             when (entry.kind) {
-                Kind.BOOLEAN -> result.put(entry.id, preferences.getBoolean(entry.preferenceKey, entry.defaultBoolean))
-                Kind.INT -> result.put(entry.id, preferences.getInt(entry.preferenceKey, entry.defaultInt))
-                Kind.STRING -> result.put(entry.id, preferences.getString(entry.preferenceKey, "").orEmpty())
+                Kind.BOOLEAN -> result.put(entry.id, readBoolean(preferences, entry))
+                Kind.INT -> result.put(entry.id, readInt(preferences, entry))
+                Kind.STRING -> result.put(entry.id, readString(preferences, entry))
             }
         }
+        // Existence only, never the secret: lets the manager see whether
+        // an app-lock password is set before deleting it remotely.
+        result.put(
+            "app_lock_password_set",
+            PasswordManager(EncryptedPasswordStore(preferences)).hasAppLockPassword,
+        )
         return result
     }
 
     /**
      * Device-side apply of one mirrored setting. Validates against the
-     * catalog, writes, and verifies by reading back — a command is ACKed
-     * only when the device really holds the requested value.
+     * catalog, applies the REAL enforcement where a preference alone is
+     * not the enforcement (always-on VPN, hotspot restriction/proxy,
+     * status bar, watchdog service), writes, and verifies by reading
+     * back — a command is ACKed only when the device really holds the
+     * requested state. Any failure rolls the preference (and, where
+     * possible, the enforcement) back to the previous value.
      */
     fun apply(context: Context, preferences: SharedPreferences, settingId: String, value: Any?) {
         val entry = requireNotNull(byId[settingId]) { "Unsupported mirrored setting: $settingId" }
-        if (entry.id == "apps_block_stop") {
-            // Preference alone is not enforcement: apply the real block
-            // (Device Owner restriction and/or Accessibility App Info rules)
-            // and fail the command instead of ACKing a false state.
-            val enabled = value as? Boolean
-                ?: error("Mirrored setting $settingId expects a boolean value.")
-            AppStopBlock.setEnabled(context, preferences, enabled)
-            check(preferences.getBoolean(entry.preferenceKey, entry.defaultBoolean) == enabled) {
-                "Mirrored setting $settingId did not stick on the device."
+        when (entry.id) {
+            "app_lock_enabled" -> {
+                val enabled = coerceBoolean(entry, value)
+                if (enabled) {
+                    val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
+                    check(passwordManager.hasAppLockPassword || passwordManager.hasMasterPassword) {
+                        "Set an app-lock or master password on the device before enabling app lock."
+                    }
+                }
+                AppLockStore.setEnabled(preferences, enabled)
+                check(AppLockStore.isEnabled(preferences) == enabled) {
+                    "Mirrored setting $settingId did not stick on the device."
+                }
+                return
             }
-            return
+            "apps_block_stop" -> {
+                val enabled = coerceBoolean(entry, value)
+                AppStopBlock.setEnabled(context, preferences, enabled)
+                check(readBoolean(preferences, entry) == enabled) {
+                    "Mirrored setting $settingId did not stick on the device."
+                }
+                return
+            }
+            "dns_always_on" -> {
+                applyAlwaysOnVpn(context, preferences, entry, coerceBoolean(entry, value))
+                return
+            }
+            "dns_block_hotspot" -> {
+                applyBlockHotspot(context, preferences, entry, coerceBoolean(entry, value))
+                return
+            }
+            "dns_filter_hotspot" -> {
+                val enabled = coerceBoolean(entry, value)
+                val previous = readBoolean(preferences, entry)
+                writeBoolean(preferences, entry, enabled)
+                try {
+                    // Preference alone does not run the proxy: start/stop
+                    // the real foreground service, surfacing failures.
+                    val intent = Intent(context, HotspotFilterProxyService::class.java)
+                    if (enabled) {
+                        ContextCompat.startForegroundService(context, intent)
+                    } else {
+                        context.stopService(intent)
+                    }
+                } catch (error: Exception) {
+                    writeBoolean(preferences, entry, previous)
+                    throw error
+                }
+                restartVpnIfRunning(context, preferences, entry, enabled)
+                return
+            }
+            "launcher_status_bar" -> {
+                val enabled = coerceBoolean(entry, value)
+                val dpm = devicePolicyManager(context)
+                check(dpm.isDeviceOwnerApp(context.packageName)) {
+                    "Changing the status bar requires Device Owner."
+                }
+                val previous = readBoolean(preferences, entry)
+                val applied = dpm.setStatusBarDisabled(
+                    manulAdminComponent(context),
+                    statusBarDisabled(preferences, entry.preferenceKey, enabled),
+                )
+                check(applied) { "Android rejected the status bar change." }
+                try {
+                    writeBoolean(preferences, entry, enabled)
+                } catch (error: Exception) {
+                    runCatching {
+                        dpm.setStatusBarDisabled(
+                            manulAdminComponent(context),
+                            statusBarDisabled(preferences, entry.preferenceKey, previous),
+                        )
+                    }
+                    throw error
+                }
+                return
+            }
+            "general_protection_password" -> {
+                val enabled = coerceBoolean(entry, value)
+                if (enabled) {
+                    check(
+                        PasswordManager(EncryptedPasswordStore(preferences)).hasMasterPassword,
+                    ) { "Set a master password on the device before requiring it for the protections list." }
+                }
+                writeBoolean(preferences, entry, enabled)
+                return
+            }
+            "apps_auto_disable_new" -> {
+                val enabled = coerceBoolean(entry, value)
+                if (enabled) {
+                    check(devicePolicyManager(context).isDeviceOwnerApp(context.packageName)) {
+                        "Auto-disable of new apps requires Device Owner."
+                    }
+                }
+                writeBoolean(preferences, entry, enabled)
+                return
+            }
+            "general_accessibility_watchdog" -> {
+                applyWatchdog(context, preferences, entry, coerceBoolean(entry, value))
+                return
+            }
+            "dns_master", "dns_strict_netfree" -> {
+                val enabled = coerceBoolean(entry, value)
+                if (enabled) requireVpnConsent(context, entry)
+                writeBoolean(preferences, entry, enabled)
+                restartVpnIfRunning(context, preferences, entry, enabled)
+                return
+            }
         }
-        val editor = preferences.edit()
         when (entry.kind) {
-            Kind.BOOLEAN -> {
-                val enabled = value as? Boolean
-                    ?: error("Mirrored setting $settingId expects a boolean value.")
-                editor.putBoolean(entry.preferenceKey, enabled)
-                check(editor.commit()) { "Could not save mirrored setting $settingId." }
-                check(preferences.getBoolean(entry.preferenceKey, entry.defaultBoolean) == enabled) {
-                    "Mirrored setting $settingId did not stick on the device."
-                }
-            }
+            Kind.BOOLEAN -> writeBoolean(preferences, entry, coerceBoolean(entry, value))
             Kind.INT -> {
-                val number = (value as? Number)?.toInt()
-                    ?: error("Mirrored setting $settingId expects a numeric value.")
-                val range = entry.intRange
-                require(range == null || number in range) {
-                    "Mirrored setting $settingId value $number is outside ${range?.first}–${range?.last}."
+                val number = coerceInt(entry, value)
+                val editor = preferences.edit().putInt(entry.preferenceKey, number)
+                if (entry.id == "launcher_wallpaper") {
+                    // A custom wallpaper URI overrides the built-in
+                    // choice; choosing a built-in remotely must clear it
+                    // in the same commit, exactly like the local picker.
+                    editor.remove("stage9_custom_wallpaper_uri")
                 }
-                editor.putInt(entry.preferenceKey, number)
-                check(editor.commit()) { "Could not save mirrored setting $settingId." }
-                check(preferences.getInt(entry.preferenceKey, entry.defaultInt) == number) {
-                    "Mirrored setting $settingId did not stick on the device."
+                check(editor.commit()) { "Could not save mirrored setting ${entry.id}." }
+                check(readInt(preferences, entry) == number) {
+                    "Mirrored setting ${entry.id} did not stick on the device."
                 }
             }
             Kind.STRING -> {
                 val text = (value as? String)?.trim()
-                    ?: error("Mirrored setting $settingId expects a text value.")
-                require(text.length <= 500) { "Mirrored setting $settingId value is too long." }
-                editor.putString(entry.preferenceKey, text)
-                check(editor.commit()) { "Could not save mirrored setting $settingId." }
-                check(preferences.getString(entry.preferenceKey, "").orEmpty() == text) {
-                    "Mirrored setting $settingId did not stick on the device."
+                    ?: error("Mirrored setting ${entry.id} expects a text value.")
+                require(text.length <= 500) { "Mirrored setting ${entry.id} value is too long." }
+                if (entry.id == "launcher_website" && text.isNotEmpty()) {
+                    require(validLockedUrl(text)) {
+                        "Mirrored kiosk website is not a valid locked URL."
+                    }
+                }
+                check(preferences.edit().putString(entry.preferenceKey, text).commit()) {
+                    "Could not save mirrored setting ${entry.id}."
+                }
+                check(readString(preferences, entry) == text) {
+                    "Mirrored setting ${entry.id} did not stick on the device."
                 }
             }
         }
         if (entry.restartVpn) restartVpnIfRunning(context, preferences, entry, value)
     }
 
+    private fun devicePolicyManager(context: Context): DevicePolicyManager =
+        context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+
+    private fun requireVpnConsent(context: Context, entry: Entry) {
+        check(VpnService.prepare(context) == null) {
+            "VPN permission must be approved locally on the device before enabling ${entry.id} remotely."
+        }
+    }
+
+    private fun coerceBoolean(entry: Entry, value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        // JSON transports sometimes deliver booleans as strings; accept
+        // only the exact literals, never a truthy guess.
+        is String -> value.trim().toBooleanStrictOrNull()
+            ?: error("Mirrored setting ${entry.id} expects a boolean value.")
+        else -> error("Mirrored setting ${entry.id} expects a boolean value.")
+    }
+
+    private fun coerceInt(entry: Entry, value: Any?): Int {
+        val number = when (value) {
+            is Int -> value
+            is Long -> {
+                require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                    "Mirrored setting ${entry.id} value is out of range."
+                }
+                value.toInt()
+            }
+            is Double -> {
+                // 3.0 from JSON is an int; 3.5 is not — never truncate.
+                require(value.isFinite() && value % 1.0 == 0.0 &&
+                    value >= Int.MIN_VALUE.toDouble() && value <= Int.MAX_VALUE.toDouble()) {
+                    "Mirrored setting ${entry.id} expects a whole number."
+                }
+                value.toInt()
+            }
+            is Number -> value.toInt()
+            is String -> value.trim().toIntOrNull()
+                ?: error("Mirrored setting ${entry.id} expects a numeric value.")
+            else -> error("Mirrored setting ${entry.id} expects a numeric value.")
+        }
+        val range = entry.intRange
+        require(range == null || number in range) {
+            "Mirrored setting ${entry.id} value $number is outside ${range?.first}–${range?.last}."
+        }
+        return number
+    }
+
+    private fun writeBoolean(preferences: SharedPreferences, entry: Entry, enabled: Boolean) {
+        check(preferences.edit().putBoolean(entry.preferenceKey, enabled).commit()) {
+            "Could not save mirrored setting ${entry.id}."
+        }
+        check(readBoolean(preferences, entry) == enabled) {
+            "Mirrored setting ${entry.id} did not stick on the device."
+        }
+    }
+
+    /**
+     * Always-on is a Device Owner policy, not a preference: set/restore
+     * the real always-on package (remembering the original exactly like
+     * the local toggle), verify it, and only then ACK.
+     */
+    private fun applyAlwaysOnVpn(
+        context: Context,
+        preferences: SharedPreferences,
+        entry: Entry,
+        enabled: Boolean,
+    ) {
+        val dpm = devicePolicyManager(context)
+        check(dpm.isDeviceOwnerApp(context.packageName)) {
+            "Always-on VPN requires Device Owner."
+        }
+        if (enabled) requireVpnConsent(context, entry)
+        val admin = manulAdminComponent(context)
+        val previousPackage = dpm.getAlwaysOnVpnPackage(admin)
+        val previousPref = readBoolean(preferences, entry)
+        if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
+            check(
+                preferences.edit()
+                    .putString("always_on_vpn_restore_package", previousPackage ?: "")
+                    .commit(),
+            ) { "Could not save the original always-on VPN package." }
+        }
+        val restorePackage = preferences.getString("always_on_vpn_restore_package", "")
+            ?.takeIf { it.isNotBlank() }
+        try {
+            dpm.setAlwaysOnVpnPackage(
+                admin,
+                if (enabled) context.packageName else restorePackage,
+                false,
+            )
+            val actual = dpm.getAlwaysOnVpnPackage(admin)
+            check(actual == if (enabled) context.packageName else restorePackage) {
+                "Android did not apply the always-on VPN policy."
+            }
+            val editor = preferences.edit().putBoolean(entry.preferenceKey, enabled)
+            if (!enabled) editor.remove("always_on_vpn_restore_package")
+            check(editor.commit()) { "Could not save mirrored setting ${entry.id}." }
+        } catch (error: Exception) {
+            runCatching { dpm.setAlwaysOnVpnPackage(admin, previousPackage, false) }
+            runCatching {
+                preferences.edit().putBoolean(entry.preferenceKey, previousPref).commit()
+            }
+            throw error
+        }
+        restartVpnIfRunning(context, preferences, entry, enabled)
+    }
+
+    /**
+     * Hotspot blocking is a user restriction driven by NetFree state,
+     * not a preference: apply the real restriction and roll back on
+     * failure instead of ACKing a switch that enforces nothing.
+     */
+    private fun applyBlockHotspot(
+        context: Context,
+        preferences: SharedPreferences,
+        entry: Entry,
+        enabled: Boolean,
+    ) {
+        check(devicePolicyManager(context).isDeviceOwnerApp(context.packageName)) {
+            "Blocking hotspot settings requires Device Owner."
+        }
+        if (enabled) requireVpnConsent(context, entry)
+        val previous = readBoolean(preferences, entry)
+        // Blocking status probe; never let a main-thread/network
+        // failure escape as a half-applied command — unknown = not
+        // NetFree, which is the restrictive direction for the guard.
+        val netFree = runCatching {
+            NetFreeCertificateManager.checkNetworkStatus().connected == true
+        }.getOrDefault(false)
+        try {
+            SettingPolicyEnforcementManager.setHotspotRestriction(
+                context, enabled = enabled, netFree = netFree,
+            )
+            writeBoolean(preferences, entry, enabled)
+        } catch (error: Exception) {
+            runCatching {
+                SettingPolicyEnforcementManager.setHotspotRestriction(
+                    context, enabled = previous, netFree = netFree,
+                )
+            }
+            runCatching { writeBoolean(preferences, entry, previous) }
+            throw error
+        }
+        restartVpnIfRunning(context, preferences, entry, enabled)
+    }
+
+    private fun applyWatchdog(
+        context: Context,
+        preferences: SharedPreferences,
+        entry: Entry,
+        enabled: Boolean,
+    ) {
+        if (enabled) {
+            check(devicePolicyManager(context).isDeviceOwnerApp(context.packageName)) {
+                "The accessibility watchdog requires Device Owner."
+            }
+            check(
+                preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet())
+                    .orEmpty().isNotEmpty(),
+            ) { "Select watchdog target apps on the device before enabling it remotely." }
+        }
+        val previous = readBoolean(preferences, entry)
+        writeBoolean(preferences, entry, enabled)
+        try {
+            if (enabled) {
+                ContextCompat.startForegroundService(
+                    context, Intent(context, AccessibilityWatchdogService::class.java),
+                )
+            } else {
+                context.stopService(Intent(context, AccessibilityWatchdogService::class.java))
+                PolicyEnforcementManager.setSourcePackages(
+                    context, RestrictionSource.ACCESSIBILITY_WATCHDOG, emptySet(),
+                )
+            }
+        } catch (error: Exception) {
+            runCatching { writeBoolean(preferences, entry, previous) }
+            throw error
+        }
+    }
+
     /**
      * DNS/filter preferences are also watched live by ManulVpnService, but a
      * master/full-traffic change needs the tunnel rebuilt. Restart only when
-     * filtering is on; never start a VPN the user did not enable locally
-     * (Android requires local consent for the first VPN start).
+     * some guard still needs filtering; turning the master switch off must
+     * not stop the tunnel while Strict / Always-on / hotspot guard remain
+     * on (the local toggle keeps filtering in exactly that case).
      */
     private fun restartVpnIfRunning(
         context: Context,
@@ -224,20 +546,31 @@ internal object RemoteSettingsMirror {
         entry: Entry,
         value: Any?,
     ) {
-        val masterOn = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
+        val filteringNeeded = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
         runCatching {
             when {
-                // Turning the master switch off remotely stops the tunnel.
-                entry.id == "dns_master" && value == false ->
+                filteringNeeded -> {
+                    if (VpnService.prepare(context) == null) {
+                        context.startService(
+                            Intent(context, ManulVpnService::class.java)
+                                .setAction(ManulVpnService.ACTION_RECONFIGURE),
+                        )
+                    }
+                }
+                // Stop only when a guard switch itself turned off and no
+                // guard remains; a category toggle must never kill a
+                // tunnel the user started by other means.
+                entry.id in setOf(
+                    "dns_master", "dns_strict_netfree", "dns_always_on", "dns_block_hotspot",
+                ) && value == false -> {
                     context.startService(
                         Intent(context, ManulVpnService::class.java)
                             .setAction(ManulVpnService.ACTION_STOP),
                     )
-                masterOn ->
-                    context.startService(
-                        Intent(context, ManulVpnService::class.java)
-                            .setAction(ManulVpnService.ACTION_RECONFIGURE),
-                    )
+                }
                 else -> Unit
             }
         }

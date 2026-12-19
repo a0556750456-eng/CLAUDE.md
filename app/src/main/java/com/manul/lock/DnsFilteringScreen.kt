@@ -93,7 +93,14 @@ internal fun DnsFilteringScreen(
     var fullTraffic by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
+    var filterHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, false)) }
     var alwaysOn by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)) }
+    var privateDnsEnabled by remember {
+        mutableStateOf(preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false))
+    }
+    var privateDnsHost by rememberSaveable {
+        mutableStateOf(preferences.getString(PrivateDnsManager.PREF_HOST, "") ?: "")
+    }
     var categoryStates by remember {
         mutableStateOf(DnsFilterPolicy.categories.associate {
             it.preferenceKey to preferences.getBoolean(it.preferenceKey, false)
@@ -101,7 +108,7 @@ internal fun DnsFilteringScreen(
     }
     var safeSearch by remember { mutableStateOf(preferences.getBoolean("dns_filter_safe_search", false)) }
     var incognitoBlocked by remember { mutableStateOf(false) }
-    LaunchedEffect(context, devicePolicyManager, adminComponent) {
+    LaunchedEffect(context, devicePolicyManager, adminComponent, preferencesRevision) {
         incognitoBlocked = withContext(Dispatchers.IO) {
             ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
         }
@@ -110,6 +117,15 @@ internal fun DnsFilteringScreen(
     var blacklistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet()).orEmpty().joinToString("\n")) }
     var whitelistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
+    var syncedBlacklist by remember { mutableStateOf(blacklistText) }
+    var syncedWhitelist by remember { mutableStateOf(whitelistText) }
+    var syncedKeywords by remember { mutableStateOf(keywordText) }
+    // Enabling full-traffic/blocked/strict/master is rolled back if the
+    // tunnel then fails to establish, instead of leaving a switch on
+    // with no filtering behind it.
+    var pendingEnableRollback by remember { mutableStateOf<String?>(null) }
+    val vpnStatus by ManulVpnService.status.collectAsState()
+    val hotspotProxyStatus by HotspotFilterProxyService.status.collectAsState()
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
     // Display numbers only: read the count stored when each list was
     // loaded. Never scan/count list contents here (that read every list
@@ -121,7 +137,7 @@ internal fun DnsFilteringScreen(
         }
     }
     val activeCounts = DnsFilterPolicy.categories
-        .filter { masterEnabled && categoryStates[it.preferenceKey] == true }
+        .filter { (masterEnabled || filterHotspot) && categoryStates[it.preferenceKey] == true }
         .map { domainCounts[it.id] }
     val totalActiveDomains: Int? =
         if (activeCounts.any { it == null }) null else activeCounts.filterNotNull().sum()
@@ -154,28 +170,462 @@ internal fun DnsFilteringScreen(
             }
         }
     }
+    // ---- shared state helpers -------------------------------------
+    // Master ownership ledger: which feature turned the master switch
+    // on ("strict", "full", "blocked"). Turning that feature off
+    // releases the master only when no other owner remains; a manual
+    // master toggle clears the ledger (the user owns it now). The
+    // legacy dns_strict_owns_master flag is kept in sync for restore.
+    fun masterOwners(): Set<String> =
+        preferences.getStringSet("dns_master_owners", null)?.toSet()
+            ?: if (preferences.getBoolean("dns_strict_owns_master", false)) {
+                setOf("strict")
+            } else {
+                emptySet()
+            }
+
+    fun writeOwners(editor: android.content.SharedPreferences.Editor, owners: Set<String>) {
+        editor.putStringSet("dns_master_owners", owners)
+            .putBoolean("dns_strict_owns_master", "strict" in owners)
+    }
+
+    fun commitOrStatus(editor: android.content.SharedPreferences.Editor): Boolean {
+        val saved = editor.commit()
+        if (!saved) {
+            status = if (hebrew) "שמירת ההגדרה נכשלה; לא בוצע שינוי."
+            else "Could not save the setting; nothing was changed."
+        }
+        return saved
+    }
+
+    fun syncSwitchStatesFromPrefs() {
+        masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
+        fullTraffic = preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+        strictNetFree = preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        blockHotspot = preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+        filterHotspot = preferences.getBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, false)
+        alwaysOn = preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)
+        privateDnsEnabled = preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false)
+        categoryStates = DnsFilterPolicy.categories.associate {
+            it.preferenceKey to preferences.getBoolean(it.preferenceKey, false)
+        }
+        safeSearch = preferences.getBoolean("dns_filter_safe_search", false)
+        val externalBlacklist = preferences.getStringSet(DnsFilterPolicy.PREF_BLACKLIST, emptySet())
+            .orEmpty().joinToString("\n")
+        if (blacklistText == syncedBlacklist) blacklistText = externalBlacklist
+        syncedBlacklist = externalBlacklist
+        val externalWhitelist = preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet())
+            .orEmpty().joinToString("\n")
+        if (whitelistText == syncedWhitelist) whitelistText = externalWhitelist
+        syncedWhitelist = externalWhitelist
+        val externalKeywords = preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet())
+            .orEmpty().joinToString("\n")
+        if (keywordText == syncedKeywords) keywordText = externalKeywords
+        syncedKeywords = externalKeywords
+    }
+
     DisposableEffect(preferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             preferencesRevision += 1
+            // External changes (remote mirror, another screen, the VPN
+            // service) sync every switch, not only list counters.
+            syncSwitchStatesFromPrefs()
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun startVpn(reconfigure: Boolean = false) {
-        try {
+    fun startVpn(reconfigure: Boolean = false): Boolean {
+        return try {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, ManulVpnService::class.java).setAction(
                     if (reconfigure) ManulVpnService.ACTION_RECONFIGURE else ManulVpnService.ACTION_START,
                 ),
             )
+            true
         } catch (error: SecurityException) {
             status = error.localizedMessage ?: if (hebrew) "הפעלת VPN מקומי נכשלה." else "Could not start Local VPN."
             app.recordLog("ERROR", "הפעלת VPN מקומי נדחתה: ${error.message}")
+            false
         } catch (error: IllegalStateException) {
             status = error.localizedMessage ?: if (hebrew) "הפעלת VPN מקומי נכשלה." else "Could not start Local VPN."
             app.recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
+            false
+        }
+    }
+
+    fun stopVpn() {
+        runCatching {
+            context.startService(
+                Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP),
+            )
+        }
+    }
+
+    fun tunnelWantedByPrefs(): Boolean =
+        preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+
+    fun restartVpnIfActive(reconfigure: Boolean = false) {
+        if (tunnelWantedByPrefs()) startVpn(reconfigure) else stopVpn()
+    }
+
+    /**
+     * Manual master toggle. Semantics, stated in the UI too: master
+     * off stops category/blacklist/keyword filtering, but Strict,
+     * Always-on and the hotspot guard each keep the tunnel (and their
+     * own blocking) alive until they are turned off themselves.
+     * Permission must already be granted when enabling.
+     */
+    fun applyMasterManual(enabled: Boolean): Boolean {
+        val editor = preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, enabled)
+        writeOwners(editor, emptySet())
+        if (!commitOrStatus(editor)) return false
+        masterEnabled = enabled
+        if (enabled) {
+            pendingEnableRollback = "master"
+            if (!startVpn()) {
+                pendingEnableRollback = null
+                val failureStatus = status
+                applyMasterManual(false)
+                status = failureStatus
+                return false
+            }
+        } else {
+            pendingEnableRollback = null
+            status = if (strictNetFree || alwaysOn || blockHotspot) {
+                if (hebrew) "הסינון הרגיל כבוי, אבל המנהרה עדיין פעילה בגלל Strict / Always-on / חסימת נקודה חמה, והחסימות שלהם עדיין חלות. כבו גם אותם כדי לעצור את ה-VPN לגמרי."
+                else "Regular filtering is off, but the tunnel stays up for Strict / Always-on / hotspot guard and their blocking still applies. Turn those off too to stop the VPN completely."
+            } else {
+                ""
+            }
+            restartVpnIfActive()
+        }
+        return true
+    }
+
+    /**
+     * The one Strict path, used with and without a permission round
+     * trip: owns-master is recorded identically in both, atomically
+     * with the strict/master switches in a single verified commit.
+     */
+    fun applyStrict(enabled: Boolean): Boolean {
+        val owners = masterOwners().toMutableSet()
+        val editor = preferences.edit()
+            .putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, enabled)
+        if (enabled) {
+            if (!preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) owners += "strict"
+            editor.putBoolean(DnsFilterPolicy.PREF_MASTER, true)
+        } else {
+            owners -= "strict"
+            if (owners.isEmpty() &&
+                "strict" in masterOwners()
+            ) {
+                editor.putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+            }
+        }
+        writeOwners(editor, owners)
+        if (!commitOrStatus(editor)) return false
+        strictNetFree = enabled
+        masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
+        if (enabled) {
+            pendingEnableRollback = "strict"
+            if (!startVpn(reconfigure = true)) {
+                pendingEnableRollback = null
+                val failureStatus = status
+                applyStrict(false)
+                status = failureStatus
+                return false
+            }
+        } else {
+            restartVpnIfActive(reconfigure = true)
+        }
+        return true
+    }
+
+    /**
+     * Full-traffic engine with ownership + rollback: enabling it may
+     * turn the master on (recorded as owner "full"); disabling it
+     * releases the master only if it owned it and nothing else does.
+     * Permission must already be granted when enabling.
+     */
+    fun applyFullTraffic(enabled: Boolean): Boolean {
+        val owners = masterOwners().toMutableSet()
+        val editor = preferences.edit()
+            .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled)
+        if (enabled) {
+            if (!preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) owners += "full"
+            // Manually enabling full-traffic takes ownership of it from
+            // a blocked app that had turned it on.
+            editor.putBoolean("dns_blocked_owns_full", false)
+            editor.putBoolean(DnsFilterPolicy.PREF_MASTER, true)
+        } else {
+            editor.putBoolean("dns_blocked_owns_full", false)
+            val ownedMaster = "full" in owners
+            owners -= "full"
+            if (ownedMaster && owners.isEmpty()) {
+                editor.putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+            }
+        }
+        writeOwners(editor, owners)
+        if (!commitOrStatus(editor)) return false
+        fullTraffic = enabled
+        masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
+        if (enabled) {
+            pendingEnableRollback = "full"
+            if (!startVpn(reconfigure = true)) {
+                pendingEnableRollback = null
+                val failureStatus = status
+                applyFullTraffic(false)
+                status = failureStatus
+                return false
+            }
+        } else {
+            restartVpnIfActive(reconfigure = true)
+        }
+        return true
+    }
+
+    /**
+     * Per-app mode with blocked-app ownership: blocking an app turns
+     * on full-traffic + master as owner "blocked" when needed;
+     * unblocking the last blocked app releases both again. Any failure
+     * leaves the previous mode untouched. Permission must already be
+     * granted when blocking.
+     */
+    fun applyAppMode(packageName: String, nextMode: DnsAppMode): Boolean {
+        if (nextMode == DnsAppMode.EXCLUDED &&
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        ) {
+            status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
+                "App bypass is disabled while Strict NetFree is active."
+            return false
+        }
+        val owners = masterOwners().toMutableSet()
+        val editor = preferences.edit()
+            .putString(DnsFilterPolicy.appModeKey(packageName), nextMode.name)
+        var turningFullOn = false
+        if (nextMode == DnsAppMode.BLOCKED) {
+            if (!preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
+                editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
+                turningFullOn = true
+            }
+            // "blocked" owns the master only if it turned the master
+            // on; owning the full-traffic engine is tracked separately,
+            // so unblocking never kills a manually-enabled master.
+            if (!preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) {
+                owners += "blocked"
+            }
+            if (turningFullOn) editor.putBoolean("dns_blocked_owns_full", true)
+            editor.putBoolean(DnsFilterPolicy.PREF_MASTER, true)
+        } else {
+            val otherBlocked = preferences.all.entries.any { (key, value) ->
+                key.startsWith("dns_filter_app_mode_") &&
+                    key != DnsFilterPolicy.appModeKey(packageName) &&
+                    value == DnsAppMode.BLOCKED.name
+            }
+            if (!otherBlocked) {
+                if (preferences.getBoolean("dns_blocked_owns_full", false)) {
+                    editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+                    editor.putBoolean("dns_blocked_owns_full", false)
+                }
+                if ("blocked" in owners) {
+                    owners -= "blocked"
+                    if (owners.isEmpty()) {
+                        editor.putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+                    }
+                }
+            }
+        }
+        writeOwners(editor, owners)
+        if (!commitOrStatus(editor)) return false
+        fullTraffic = preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+        masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
+        if (nextMode == DnsAppMode.BLOCKED) {
+            pendingEnableRollback = "blocked:$packageName"
+            status = if (hebrew) "הופעל מנוע מלא Strict כדי לחסום את האינטרנט של האפליקציה; אפליקציות חסומות תמיד במיקוד."
+            else "Strict full-traffic engine enabled to block this app's internet; blocked apps are always in focus."
+        } else {
+            status = ""
+        }
+        if (tunnelWantedByPrefs()) {
+            if (!startVpn(reconfigure = true) && nextMode == DnsAppMode.BLOCKED) {
+                pendingEnableRollback = null
+                applyAppMode(packageName, DnsAppMode.FILTERED)
+                return false
+            }
+        } else {
+            stopVpn()
+        }
+        return true
+    }
+
+    /**
+     * Always-on. Turning it OFF is always allowed, even without
+     * Device Owner: restore the snapshotted package + lockdown when
+     * possible, and always clear the saved switch. Turning it on
+     * snapshots package AND lockdown with a verified commit before
+     * changing anything, and verifies the result.
+     */
+    fun applyAlwaysOn(enabled: Boolean): Boolean {
+        if (!enabled) {
+            var restored = true
+            if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                restored = runCatching {
+                    val restorePackage = preferences
+                        .getString("always_on_vpn_restore_package", "")
+                        ?.takeIf { it.isNotBlank() }
+                    val restoreLockdown = preferences
+                        .getBoolean("always_on_vpn_restore_lockdown", false)
+                    devicePolicyManager.setAlwaysOnVpnPackage(
+                        adminComponent, restorePackage, restoreLockdown,
+                    )
+                    devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == restorePackage
+                }.getOrDefault(false)
+            }
+            val editor = preferences.edit()
+                .putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)
+            if (restored && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                editor.remove("always_on_vpn_restore_package")
+                    .remove("always_on_vpn_restore_lockdown")
+            }
+            if (!commitOrStatus(editor)) return false
+            alwaysOn = false
+            status = if (restored) "" else {
+                if (hebrew) "המתג כובה, אבל בלי בעלות על המכשיר אי אפשר לוודא ש-Android הסיר את ה-Always-on; ייתכן שהוא עדיין מוגדר במערכת."
+                else "Switch is off, but without Device Owner Android's Always-on assignment could not be verified removed; it may still be set in the system."
+            }
+            restartVpnIfActive()
+            return true
+        }
+        return try {
+            check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
+            }
+            if (!preferences.contains("always_on_vpn_restore_package")) {
+                val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
+                val originalLockdown = if (
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+                ) {
+                    runCatching {
+                        devicePolicyManager.isAlwaysOnVpnLockdownEnabled(adminComponent)
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+                check(
+                    preferences.edit()
+                        .putString("always_on_vpn_restore_package", original ?: "")
+                        .putBoolean("always_on_vpn_restore_lockdown", originalLockdown)
+                        .commit(),
+                ) { "Could not snapshot the previous Always-on VPN." }
+            }
+            devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
+            check(
+                devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == context.packageName,
+            ) { "Android did not apply Always-on VPN." }
+            if (!commitOrStatus(
+                    preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true),
+                )
+            ) {
+                // Roll the system assignment back to the snapshot.
+                runCatching {
+                    val restorePackage = preferences
+                        .getString("always_on_vpn_restore_package", "")
+                        ?.takeIf { it.isNotBlank() }
+                    devicePolicyManager.setAlwaysOnVpnPackage(
+                        adminComponent,
+                        restorePackage,
+                        preferences.getBoolean("always_on_vpn_restore_lockdown", false),
+                    )
+                }
+                return false
+            }
+            alwaysOn = true
+            status = ""
+            pendingEnableRollback = "always"
+            if (!startVpn()) {
+                pendingEnableRollback = null
+                val failureStatus = status
+                applyAlwaysOn(false)
+                status = failureStatus
+                return false
+            }
+            true
+        } catch (error: SecurityException) {
+            status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
+            app.recordLog("ERROR", "עדכון Always-on VPN נדחה: ${error.message}")
+            false
+        } catch (error: IllegalStateException) {
+            status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
+            app.recordLog("ERROR", "עדכון Always-on VPN נכשל: ${error.message}")
+            false
+        }
+    }
+
+    /**
+     * Hotspot-settings guard. Turning it OFF is always allowed, even
+     * without Device Owner; turning it on requires ownership and a
+     * verified commit after the restriction is applied.
+     */
+    fun applyBlockHotspot(enabled: Boolean) {
+        scope.launch {
+            if (!enabled) {
+                var released = true
+                if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                    released = runCatching {
+                        val netFree = withContext(Dispatchers.IO) {
+                            NetFreeCertificateManager.checkNetworkStatus().connected == true
+                        }
+                        SettingPolicyEnforcementManager.setHotspotRestriction(
+                            context, enabled = false, netFree = netFree,
+                        )
+                        true
+                    }.getOrDefault(false)
+                }
+                if (commitOrStatus(
+                        preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false),
+                    )
+                ) {
+                    blockHotspot = false
+                    status = if (released) "" else {
+                        if (hebrew) "המתג כובה, אבל בלי בעלות על המכשיר אי אפשר לוודא שהגבלת הנקודה החמה הוסרה מהמערכת."
+                        else "Switch is off, but without Device Owner the hotspot restriction could not be verified removed from the system."
+                    }
+                    restartVpnIfActive()
+                }
+                return@launch
+            }
+            try {
+                check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                    if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
+                }
+                val netFree = withContext(Dispatchers.IO) {
+                    NetFreeCertificateManager.checkNetworkStatus().connected == true
+                }
+                SettingPolicyEnforcementManager.setHotspotRestriction(
+                    context, enabled = true, netFree = netFree,
+                )
+                check(
+                    preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, true).commit(),
+                ) { "Could not save the hotspot guard state." }
+                blockHotspot = true
+                status = ""
+                pendingEnableRollback = "hotspot"
+                if (!startVpn()) {
+                    pendingEnableRollback = null
+                    applyBlockHotspot(false)
+                }
+            } catch (error: SecurityException) {
+                status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת נקודה חמה נכשל." else "Could not update hotspot restriction."
+                app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נדחה: ${error.message}")
+            } catch (error: IllegalStateException) {
+                status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת נקודה חמה נכשל." else "Could not update hotspot restriction."
+                app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נכשל: ${error.message}")
+            }
         }
     }
 
@@ -183,119 +633,92 @@ internal fun DnsFilteringScreen(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            var startAfterPermission = true
-            when (pendingVpnAction) {
-                "strict" -> {
-                    preferences.edit()
-                        .putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, true)
-                        .putBoolean(DnsFilterPolicy.PREF_MASTER, true)
-                        .apply()
-                    strictNetFree = true
-                    masterEnabled = true
-                }
-                "always" -> {
-                    try {
-                        check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                            if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
-                        }
-                        if (!preferences.contains("always_on_vpn_restore_package")) {
-                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
-                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
-                        }
-                        devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
-                        preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true).apply()
-                        alwaysOn = true
-                    } catch (error: SecurityException) {
-                        status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
-                        app.recordLog("ERROR", "עדכון Always-on VPN נדחה: ${error.message}")
-                        startAfterPermission = false
-                    } catch (error: IllegalStateException) {
-                        status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
-                        app.recordLog("ERROR", "עדכון Always-on VPN נכשל: ${error.message}")
-                        startAfterPermission = false
-                    }
-                }
-                "hotspot" -> {
-                    startAfterPermission = false
-                    scope.launch {
-                        try {
-                            check(devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                                if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
-                            }
-                            val netFree = withContext(Dispatchers.IO) {
-                                NetFreeCertificateManager.checkNetworkStatus().connected == true
-                            }
-                            SettingPolicyEnforcementManager.setHotspotRestriction(context, enabled = true, netFree = netFree)
-                            preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, true).apply()
-                            blockHotspot = true
-                            status = ""
-                            startVpn()
-                        } catch (error: SecurityException) {
-                            status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת נקודה חמה נכשל." else "Could not update hotspot restriction."
-                            app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נדחה: ${error.message}")
-                        } catch (error: IllegalStateException) {
-                            status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת נקודה חמה נכשל." else "Could not update hotspot restriction."
-                            app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נכשל: ${error.message}")
-                        }
-                    }
-                }
-                else -> {
-                    preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, true).apply()
-                    masterEnabled = true
-                }
+            // Both permission and no-permission paths go through the
+            // same apply* functions, so ownership/commit semantics are
+            // identical however the switch was reached.
+            when {
+                pendingVpnAction == "strict" -> applyStrict(true)
+                pendingVpnAction == "always" -> applyAlwaysOn(true)
+                pendingVpnAction == "hotspot" -> applyBlockHotspot(true)
+                pendingVpnAction == "full" -> applyFullTraffic(true)
+                pendingVpnAction.startsWith("blocked:") ->
+                    applyAppMode(pendingVpnAction.removePrefix("blocked:"), DnsAppMode.BLOCKED)
+                else -> applyMasterManual(true)
             }
-            if (startAfterPermission) startVpn()
         } else {
-            if (pendingVpnAction == "strict") {
-                status = if (hebrew) "נדרשת הרשאת VPN להפעלת מצב Strict." else "VPN permission is required for strict mode."
-            } else if (pendingVpnAction == "always") {
-                status = if (hebrew) "נדרשת הרשאת VPN להפעלת Always-on." else "VPN permission is required for Always-on."
-            } else if (pendingVpnAction == "hotspot") {
-                status = if (hebrew) "נדרשת הרשאת VPN לניטור שינויי רשת." else "VPN permission is required to monitor network changes."
-            } else {
-                status = if (hebrew) "נדרשת הרשאת VPN להפעלת VPN מקומי." else "VPN permission is required to enable Local VPN."
+            // Permission denied: nothing was written yet, so there is
+            // nothing to roll back and no switch is left half-on.
+            status = when {
+                pendingVpnAction == "strict" ->
+                    if (hebrew) "נדרשת הרשאת VPN להפעלת מצב Strict." else "VPN permission is required for strict mode."
+                pendingVpnAction == "always" ->
+                    if (hebrew) "נדרשת הרשאת VPN להפעלת Always-on." else "VPN permission is required for Always-on."
+                pendingVpnAction == "hotspot" ->
+                    if (hebrew) "נדרשת הרשאת VPN לניטור שינויי רשת." else "VPN permission is required to monitor network changes."
+                pendingVpnAction == "full" ->
+                    if (hebrew) "נדרשת הרשאת VPN להפעלת מנוע מלא Strict." else "VPN permission is required for the strict full-traffic engine."
+                pendingVpnAction.startsWith("blocked:") ->
+                    if (hebrew) "נדרשת הרשאת VPN לחסימת האפליקציה." else "VPN permission is required to block the app."
+                else ->
+                    if (hebrew) "נדרשת הרשאת VPN להפעלת VPN מקומי." else "VPN permission is required to enable Local VPN."
             }
         }
+    }
+
+    fun requestVpnPermission(action: String): Boolean {
+        val permissionIntent = VpnService.prepare(context) ?: return false
+        pendingVpnAction = action
+        vpnPermissionLauncher.launch(permissionIntent)
+        return true
     }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             DnsFilterListWorker.schedule(context)
         }
-        val vpnNeeded = masterEnabled || strictNetFree || alwaysOn || blockHotspot
-        if (vpnNeeded && VpnService.prepare(context) == null) startVpn()
+        if (tunnelWantedByPrefs() && VpnService.prepare(context) == null) startVpn()
+    }
+
+    // Roll back an enable whose tunnel then failed to establish, and
+    // surface a downgrade instead of claiming strict is running.
+    LaunchedEffect(vpnStatus.state) {
+        when (vpnStatus.state) {
+            ManulVpnRunState.RUNNING_SPLIT,
+            ManulVpnRunState.RUNNING_FULL,
+            -> pendingEnableRollback = null
+            ManulVpnRunState.DOWNGRADED_SPLIT -> {
+                pendingEnableRollback = null
+                status = if (hebrew) "אזהרה: מנוע מלא Strict לא נפתח במכשיר זה; פועל סינון DNS בלבד (split-tunnel)."
+                else "Warning: the strict full-traffic engine could not open on this device; DNS-only split-tunnel filtering is running."
+            }
+            ManulVpnRunState.FAILED -> {
+                val rollback = pendingEnableRollback
+                pendingEnableRollback = null
+                if (rollback != null) {
+                    status = if (hebrew) "הפעלת ה-VPN נכשלה (${vpnStatus.detail}); ההגדרה הוחזרה למצב הקודם."
+                    else "VPN failed to start (${vpnStatus.detail}); the setting was rolled back."
+                    when {
+                        rollback == "strict" -> applyStrict(false)
+                        rollback == "full" -> applyFullTraffic(false)
+                        rollback == "always" -> applyAlwaysOn(false)
+                        rollback == "hotspot" -> applyBlockHotspot(false)
+                        rollback.startsWith("blocked:") ->
+                            applyAppMode(rollback.removePrefix("blocked:"), DnsAppMode.FILTERED)
+                        else -> applyMasterManual(false)
+                    }
+                }
+            }
+            ManulVpnRunState.REVOKED -> {
+                status = if (hebrew) "Android ביטל את ה-VPN המקומי; הסינון אינו פעיל למרות שהמתגים דלוקים."
+                else "Android revoked the local VPN; filtering is not active even though the switches are on."
+            }
+            else -> Unit
+        }
     }
 
     fun toggleMaster(enabled: Boolean) {
-        if (enabled) {
-            val permissionIntent = VpnService.prepare(context)
-            if (permissionIntent != null) {
-                pendingVpnAction = "master"
-                vpnPermissionLauncher.launch(permissionIntent)
-            } else {
-                preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, true).apply()
-                masterEnabled = true
-                startVpn()
-            }
-        } else {
-            preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false).apply()
-            masterEnabled = false
-            if (strictNetFree || alwaysOn || blockHotspot) {
-                status = if (hebrew) "הסינון עדיין פעיל בגלל Strict / Always-on / חסימת נקודה חמה." else
-                    "Filtering is still active because of Strict / Always-on / hotspot guard."
-            }
-            if (!strictNetFree && !alwaysOn && !blockHotspot) {
-                context.startService(Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP))
-            }
-        }
-    }
-
-    fun restartVpnIfActive(reconfigure: Boolean = false) {
-        if (masterEnabled || strictNetFree || alwaysOn || blockHotspot) {
-            startVpn(reconfigure)
-        } else {
-            context.startService(Intent(context, ManulVpnService::class.java).setAction(ManulVpnService.ACTION_STOP))
-        }
+        if (enabled && requestVpnPermission("master")) return
+        applyMasterManual(enabled)
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
@@ -335,26 +758,60 @@ internal fun DnsFilteringScreen(
                 masterEnabled,
                 onCheckedChange = ::toggleMaster,
             )
+            // Real tunnel state, not the switch position.
+            Text(
+                when (vpnStatus.state) {
+                    ManulVpnRunState.OFF ->
+                        if (hebrew) "מצב VPN בפועל: כבוי." else "Actual VPN state: off."
+                    ManulVpnRunState.STARTING ->
+                        if (hebrew) "מצב VPN בפועל: מתחיל…" else "Actual VPN state: starting…"
+                    ManulVpnRunState.RUNNING_SPLIT ->
+                        if (hebrew) "מצב VPN בפועל: פעיל — סינון DNS (split-tunnel)." else "Actual VPN state: running — DNS filtering (split-tunnel)."
+                    ManulVpnRunState.RUNNING_FULL ->
+                        if (hebrew) "מצב VPN בפועל: פעיל — מנוע מלא Strict." else "Actual VPN state: running — strict full-traffic engine."
+                    ManulVpnRunState.DOWNGRADED_SPLIT ->
+                        if (hebrew) "מצב VPN בפועל: פעיל חלקית — מנוע מלא Strict לא נפתח, פועל סינון DNS בלבד."
+                        else "Actual VPN state: degraded — strict full-traffic could not open, DNS-only filtering is running."
+                    ManulVpnRunState.FAILED ->
+                        if (hebrew) "מצב VPN בפועל: נכשל (${vpnStatus.detail}). הסינון אינו פעיל."
+                        else "Actual VPN state: failed (${vpnStatus.detail}). Filtering is not active."
+                    ManulVpnRunState.REVOKED ->
+                        if (hebrew) "מצב VPN בפועל: Android ביטל את ה-VPN. הסינון אינו פעיל."
+                        else "Actual VPN state: Android revoked the VPN. Filtering is not active."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = when (vpnStatus.state) {
+                    ManulVpnRunState.FAILED, ManulVpnRunState.REVOKED,
+                    ManulVpnRunState.DOWNGRADED_SPLIT,
+                    -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (!masterEnabled && (strictNetFree || alwaysOn || blockHotspot)) {
+                Text(
+                    if (hebrew) "המתג הראשי כבוי: קטגוריות, רשימה שחורה ומילות מפתח אינן חלות. המנהרה נשארת פעילה רק בגלל Strict / Always-on / חסימת נקודה חמה, והחסימות שלהם עדיין חלות."
+                    else "Master is off: categories, blacklist and keywords do not apply. The tunnel stays up only for Strict / Always-on / hotspot guard, and their blocking still applies.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             DnsSwitchRow(
                 if (hebrew) "מנוע מלא Strict (opt-in) — דפדפנים ואפליקציות סיכון בלבד" else "Strict full-traffic engine (opt-in) — browsers and risk apps only",
                 fullTraffic,
             ) { enabled ->
-                fullTraffic = enabled
-                preferences.edit().putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled).apply()
-                if (enabled && !masterEnabled) {
-                    toggleMaster(true)
-                } else if (masterEnabled || strictNetFree || alwaysOn || blockHotspot) {
-                    // Routes/app focus change (split DNS <-> strict
-                    // 0.0.0.0/0 for focused apps), so the tunnel must be
-                    // re-established, not just re-read preferences.
-                    startVpn(reconfigure = true)
+                if (enabled && requestVpnPermission("full")) {
+                    // Nothing written until permission is granted, so a
+                    // denial leaves no half-on switch behind.
+                    return@DnsSwitchRow
                 }
-                status = if (enabled) {
-                    if (hebrew) "מנוע מלא Strict הופעל לדפדפנים ואפליקציות סיכון. רק במצב זה נחסמים QUIC, DoH ופורט 853; שאר האפליקציות עוקפות את המנהרה."
-                    else "Strict full-traffic engine enabled for browsers and risk apps. QUIC, DoH and port 853 are blocked only in this mode; other apps bypass the tunnel."
-                } else {
-                    if (hebrew) "מנוע מלא Strict כובה; חזרה ל-split-tunnel — סינון DNS בלבד לכל האפליקציות."
-                    else "Strict full-traffic engine off; back to split-tunnel DNS-only filtering for all apps."
+                if (applyFullTraffic(enabled)) {
+                    status = if (enabled) {
+                        if (hebrew) "מנוע מלא Strict הופעל לדפדפנים ואפליקציות סיכון. רק במצב זה נחסמים QUIC, DoH ופורט 853; שאר האפליקציות עוקפות את המנהרה."
+                        else "Strict full-traffic engine enabled for browsers and risk apps. QUIC, DoH and port 853 are blocked only in this mode; other apps bypass the tunnel."
+                    } else {
+                        if (hebrew) "מנוע מלא Strict כובה; חזרה ל-split-tunnel — סינון DNS בלבד לכל האפליקציות."
+                        else "Strict full-traffic engine off; back to split-tunnel DNS-only filtering for all apps."
+                    }
                 }
             }
 
@@ -376,10 +833,14 @@ internal fun DnsFilteringScreen(
                 }
                 Button(
                     onClick = {
-                        preferences.edit()
-                            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
-                            .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
-                            .apply()
+                        if (!commitOrStatus(
+                                preferences.edit()
+                                    .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
+                                    .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, ""),
+                            )
+                        ) {
+                            return@Button
+                        }
                         val request = OneTimeWorkRequestBuilder<DnsFilterListWorker>()
                             // Same retry spacing as the nightly job: a
                             // failed manual refresh must not re-download
@@ -463,10 +924,21 @@ internal fun DnsFilteringScreen(
                             DnsSwitchRow(
                                 if (hebrew) category.titleHe else category.titleEn,
                                 categoryEnabled,
-                                enabled = masterEnabled || strictNetFree,
+                                // Turning a category OFF is always
+                                // allowed, even with the master off;
+                                // turning it on needs something that
+                                // actually applies it.
+                                enabled = categoryEnabled || masterEnabled ||
+                                    strictNetFree || filterHotspot,
                             ) { enabled ->
-                                categoryStates = categoryStates + (category.preferenceKey to enabled)
-                                preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
+                                if (commitOrStatus(
+                                        preferences.edit()
+                                            .putBoolean(category.preferenceKey, enabled),
+                                    )
+                                ) {
+                                    categoryStates =
+                                        categoryStates + (category.preferenceKey to enabled)
+                                }
                             }
                             Text(
                                 if (activeCount == null) {
@@ -493,9 +965,17 @@ internal fun DnsFilteringScreen(
                         }
                     }
                 }
-                DnsSwitchRow(if (hebrew) "כפיית SafeSearch" else "Force SafeSearch", safeSearch, enabled = masterEnabled || strictNetFree) {
-                    safeSearch = it
-                    preferences.edit().putBoolean("dns_filter_safe_search", it).apply()
+                DnsSwitchRow(
+                    if (hebrew) "כפיית SafeSearch" else "Force SafeSearch",
+                    safeSearch,
+                    enabled = safeSearch || masterEnabled || strictNetFree,
+                ) { enabled ->
+                    if (commitOrStatus(
+                            preferences.edit().putBoolean("dns_filter_safe_search", enabled),
+                        )
+                    ) {
+                        safeSearch = enabled
+                    }
                 }
                 DnsSwitchRow(
                     if (hebrew) "חסימת גלישה בסתר ב-Chrome" else "Block Chrome Incognito",
@@ -523,8 +1003,14 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "דומיין אחד בכל שורה" else "One domain per line",
                     if (hebrew) "שמירת רשימה שחורה" else "Save blacklist",
                 ) {
-                    preferences.edit().putStringSet(DnsFilterPolicy.PREF_BLACKLIST, it.toDomainSet()).apply()
-                    status = if (hebrew) "הרשימה השחורה נשמרה." else "Blacklist saved."
+                    if (commitOrStatus(
+                            preferences.edit()
+                                .putStringSet(DnsFilterPolicy.PREF_BLACKLIST, it.toDomainSet()),
+                        )
+                    ) {
+                        syncedBlacklist = it
+                        status = if (hebrew) "הרשימה השחורה נשמרה." else "Blacklist saved."
+                    }
                 }
                 DomainSetEditor(
                     if (hebrew) "רשימה לבנה אישית" else "Personal whitelist",
@@ -533,8 +1019,14 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "דומיין אחד בכל שורה" else "One domain per line",
                     if (hebrew) "שמירת רשימה לבנה" else "Save whitelist",
                 ) {
-                    preferences.edit().putStringSet(DnsFilterPolicy.PREF_WHITELIST, it.toDomainSet()).apply()
-                    status = if (hebrew) "הרשימה הלבנה נשמרה." else "Whitelist saved."
+                    if (commitOrStatus(
+                            preferences.edit()
+                                .putStringSet(DnsFilterPolicy.PREF_WHITELIST, it.toDomainSet()),
+                        )
+                    ) {
+                        syncedWhitelist = it
+                        status = if (hebrew) "הרשימה הלבנה נשמרה." else "Whitelist saved."
+                    }
                 }
                 DomainSetEditor(
                     if (hebrew) "חסימת מילות מפתח בדומיין" else "Block domain keywords",
@@ -543,8 +1035,14 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "מילה אחת בכל שורה" else "One keyword per line",
                     if (hebrew) "שמירת מילות מפתח" else "Save keywords",
                 ) {
-                    preferences.edit().putStringSet(DnsFilterPolicy.PREF_KEYWORDS, it.toDomainSet()).apply()
-                    status = if (hebrew) "מילות המפתח נשמרו." else "Keywords saved."
+                    if (commitOrStatus(
+                            preferences.edit()
+                                .putStringSet(DnsFilterPolicy.PREF_KEYWORDS, it.toDomainSet()),
+                        )
+                    ) {
+                        syncedKeywords = it
+                        status = if (hebrew) "מילות המפתח נשמרו." else "Keywords saved."
+                    }
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -622,29 +1120,8 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "מצב Strict: NetFree בלבד" else "Strict NetFree-only mode",
                     strictNetFree,
                 ) { enabled ->
-                    val permissionIntent = if (enabled) VpnService.prepare(context) else null
-                    if (permissionIntent != null) {
-                        pendingVpnAction = "strict"
-                        vpnPermissionLauncher.launch(permissionIntent)
-                    } else {
-                        preferences.edit().putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, enabled).apply()
-                        strictNetFree = enabled
-                        if (enabled) {
-                            if (!masterEnabled) {
-                                preferences.edit().putBoolean("dns_strict_owns_master", true).apply()
-                            }
-                            preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, true).apply()
-                            masterEnabled = true
-                            startVpn()
-                        } else {
-                            if (preferences.getBoolean("dns_strict_owns_master", false)) {
-                                preferences.edit().putBoolean(DnsFilterPolicy.PREF_MASTER, false)
-                                    .remove("dns_strict_owns_master").apply()
-                                masterEnabled = false
-                            }
-                            restartVpnIfActive()
-                        }
-                    }
+                    if (enabled && requestVpnPermission("strict")) return@DnsSwitchRow
+                    applyStrict(enabled)
                 }
                 Text(
                     if (hebrew) "במצב זה רק netfree.link ו-api.internal.netfree.link מוחרגים מחסימה כשלא אומתה רשת NetFree. עם מנוע מלא Strict כל האפליקציות נכנסות למנהרה (בלי מיקוד דפדפנים/סיכון בלבד), ו-QUIC/DoH/853 נחסמים." else
@@ -662,74 +1139,195 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "חסימת הגדרות נקודה חמה מחוץ ל-NetFree" else "Block hotspot settings off NetFree",
                     blockHotspot,
                 ) { enabled ->
+                    // Off is always allowed, even without Device Owner.
                     if (enabled && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
                         status = if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required."
                         return@DnsSwitchRow
                     }
-                    val permissionIntent = if (enabled) VpnService.prepare(context) else null
-                    if (permissionIntent != null) {
-                        pendingVpnAction = "hotspot"
-                        vpnPermissionLauncher.launch(permissionIntent)
+                    if (enabled && requestVpnPermission("hotspot")) return@DnsSwitchRow
+                    applyBlockHotspot(enabled)
+                }
+                DnsSwitchRow(
+                    if (hebrew) "סינון נקודה חמה בחסימות הרגילות" else "Filter hotspot with the regular blocks",
+                    filterHotspot,
+                ) { enabled ->
+                    if (!commitOrStatus(
+                            preferences.edit()
+                                .putBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, enabled),
+                        )
+                    ) {
                         return@DnsSwitchRow
                     }
-                    scope.launch {
-                        try {
-                            if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                                error(if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required.")
-                            }
-                            val netFree = withContext(Dispatchers.IO) {
-                                NetFreeCertificateManager.checkNetworkStatus().connected == true
-                            }
-                            SettingPolicyEnforcementManager.setHotspotRestriction(context, enabled = enabled, netFree = netFree)
-                            preferences.edit().putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, enabled).apply()
-                            blockHotspot = enabled
-                            status = ""
-                            restartVpnIfActive()
-                        } catch (error: SecurityException) {
-                            status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת הנקודה החמה נכשל." else "Could not update hotspot restriction."
-                            app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נדחה: ${error.message}")
-                        } catch (error: IllegalStateException) {
-                            status = error.localizedMessage ?: if (hebrew) "עדכון הגבלת הנקודה החמה נכשל." else "Could not update hotspot restriction."
-                            app.recordLog("ERROR", "עדכון הגבלת נקודה חמה נכשל: ${error.message}")
+                    filterHotspot = enabled
+                    HotspotFilterProxyService.sync(context)
+                    status = if (enabled) {
+                        val addresses = HotspotFilterProxyService.proxyAddresses()
+                        if (hebrew) {
+                            "פרוקסי הסינון מתחיל. במכשיר המחובר לנקודה החמה הגדר פרוקסי ידני ב-Wi-Fi: " +
+                                "כתובת ${addresses.firstOrNull() ?: "כתובת הטלפון בנקודה החמה"}, " +
+                                "פורט ${HotspotFilterProxyService.PORT}."
+                        } else {
+                            "Filtering proxy is starting. On the connected device set a manual Wi-Fi proxy: " +
+                                "host ${addresses.firstOrNull() ?: "this phone's hotspot address"}, " +
+                                "port ${HotspotFilterProxyService.PORT}."
                         }
+                    } else {
+                        ""
                     }
+                }
+                if (filterHotspot) {
+                    Text(
+                        when (hotspotProxyStatus.state) {
+                            HotspotProxyRunState.RUNNING ->
+                                if (hebrew) "מצב פרוקסי בפועל: פעיל ומאזין." else "Actual proxy state: running and listening."
+                            HotspotProxyRunState.STARTING ->
+                                if (hebrew) "מצב פרוקסי בפועל: מתחיל…" else "Actual proxy state: starting…"
+                            HotspotProxyRunState.FAILED ->
+                                if (hebrew) "מצב פרוקסי בפועל: נכשל (${hotspotProxyStatus.detail}). נקודה חמה אינה מסוננת."
+                                else "Actual proxy state: failed (${hotspotProxyStatus.detail}). Hotspot is not filtered."
+                            HotspotProxyRunState.OFF ->
+                                if (hebrew) "מצב פרוקסי בפועל: כבוי." else "Actual proxy state: off."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hotspotProxyStatus.state == HotspotProxyRunState.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                Text(
+                    if (hebrew) {
+                        "אנדרואיד לא מעביר תנועת נקודה חמה דרך ה-VPN, גם עם Device Owner, ולכן הסינון עובד כפרוקסי: " +
+                            "במכשיר המחובר מגדירים בהגדרות ה-Wi-Fi פרוקסי ידני עם הכתובת והפורט שלמעלה, " +
+                            "ואז חלות עליו אותן חסימות רגילות (קטגוריות, רשימה שחורה/לבנה, מילות מפתח ו-Strict). " +
+                            "אפליקציות במכשיר המחובר שמתעלמות מהפרוקסי לא יסוננו. כיבוי המתג עוצר את הפרוקסי ומחזיר למצב הקודם."
+                    } else {
+                        "Android never routes hotspot traffic through the VPN, Device Owner included, so filtering " +
+                            "works as a proxy: set a manual Wi-Fi proxy on the connected device with the address and " +
+                            "port above and the same regular blocks apply (categories, blacklist/whitelist, keywords, " +
+                            "Strict). Apps on the connected device that ignore the proxy are not filtered. " +
+                            "Turning this off stops the proxy and restores the previous state."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (filterHotspot) {
+                    val addresses = remember(preferencesRevision) {
+                        HotspotFilterProxyService.proxyAddresses()
+                    }
+                    Text(
+                        if (hebrew) {
+                            "כתובת פרוקסי: ${addresses.joinToString(", ").ifEmpty { "הדלק נקודה חמה כדי לראות כתובת" }} " +
+                                "· פורט ${HotspotFilterProxyService.PORT}"
+                        } else {
+                            "Proxy host: ${addresses.joinToString(", ").ifEmpty { "turn the hotspot on to see an address" }} " +
+                                "· port ${HotspotFilterProxyService.PORT}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 DnsSwitchRow(
                     if (hebrew) "VPN פעיל תמיד (Always-on)" else "Always-on VPN",
                     alwaysOn,
                 ) { enabled ->
-                    val permissionIntent = if (enabled) VpnService.prepare(context) else null
-                    if (permissionIntent != null) {
-                        pendingVpnAction = "always"
-                        vpnPermissionLauncher.launch(permissionIntent)
-                        return@DnsSwitchRow
-                    }
-                    try {
-                        if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                            error(if (hebrew) "נדרשת הרשאת Device Owner." else "Device Owner permission is required.")
-                        }
-                        if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
-                            val original = devicePolicyManager.getAlwaysOnVpnPackage(adminComponent)
-                            preferences.edit().putString("always_on_vpn_restore_package", original ?: "").commit()
-                        }
-                        val restorePackage = preferences.getString("always_on_vpn_restore_package", "")?.takeIf { it.isNotBlank() }
-                        devicePolicyManager.setAlwaysOnVpnPackage(
-                            adminComponent,
-                            if (enabled) context.packageName else restorePackage,
-                            false,
+                    // Off is always allowed, even without Device Owner.
+                    if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
+                    applyAlwaysOn(enabled)
+                }
+                Text(
+                    if (hebrew) "DNS פרטי של המערכת (Private DNS)" else "System Private DNS",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) {
+                        "הוסף שם מארח DNS פרטי (DoT) והפעל אותו כמנהל מערכת (Device Owner). " +
+                            "המצב הקודם נשמר, וכיבוי מחזיר בדיוק אליו. בלי Device Owner אי אפשר לקבוע אותו."
+                    } else {
+                        "Add a Private DNS (DoT) hostname and activate it as system manager " +
+                            "(Device Owner). The previous state is snapshotted and turning this " +
+                            "off restores it exactly. Without Device Owner it cannot be set."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = privateDnsHost,
+                    onValueChange = { privateDnsHost = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = !privateDnsEnabled,
+                    label = {
+                        Text(if (hebrew) "שם מארח DNS, למשל one.one.one.one" else "DNS hostname, e.g. one.one.one.one")
+                    },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrivateDnsManager.presets.forEach { preset ->
+                        FilterChip(
+                            selected = privateDnsHost == preset,
+                            enabled = !privateDnsEnabled,
+                            onClick = { privateDnsHost = preset },
+                            label = { Text(preset) },
                         )
-                        if (!enabled) preferences.edit().remove("always_on_vpn_restore_package").apply()
-                        preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, enabled).apply()
-                        alwaysOn = enabled
-                        status = ""
-                        restartVpnIfActive()
-                    } catch (error: SecurityException) {
-                        status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
-                        app.recordLog("ERROR", "עדכון Always-on VPN נדחה: ${error.message}")
-                    } catch (error: IllegalStateException) {
-                        status = error.localizedMessage ?: if (hebrew) "עדכון Always-on VPN נכשל." else "Could not update Always-on VPN."
-                        app.recordLog("ERROR", "עדכון Always-on VPN נכשל: ${error.message}")
                     }
+                }
+                DnsSwitchRow(
+                    if (hebrew) "הפעלת DNS פרטי כמנהל מערכת" else "Activate Private DNS as system manager",
+                    privateDnsEnabled,
+                ) { enabled ->
+                    if (enabled) {
+                        val error = PrivateDnsManager.enable(
+                            context, adminComponent, preferences, privateDnsHost, hebrew,
+                        )
+                        if (error != null) {
+                            status = error
+                        } else {
+                            privateDnsEnabled = true
+                            privateDnsHost =
+                                preferences.getString(PrivateDnsManager.PREF_HOST, privateDnsHost) ?: privateDnsHost
+                            status = if (hebrew) "DNS פרטי פעיל: $privateDnsHost"
+                            else "Private DNS active: $privateDnsHost"
+                            app.recordLog("INFO", "DNS פרטי הופעל כמנהל מערכת: $privateDnsHost")
+                        }
+                    } else {
+                        // Off is always allowed, even without Device Owner.
+                        val exact = PrivateDnsManager.restore(context, adminComponent, preferences)
+                        privateDnsEnabled = false
+                        status = if (exact) {
+                            if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר."
+                            else "Private DNS off; the previous state was restored."
+                        } else {
+                            if (hebrew) {
+                                "המתג כובה, אבל המצב הקודם לא שוחזר בדיוק (Android לא מאפשר למנהל מערכת לקבוע כבוי, או שאין בעלות)."
+                            } else {
+                                "Switch is off, but the previous state was not restored exactly " +
+                                    "(Android gives a Device Owner no OFF setter, or ownership is gone)."
+                            }
+                        }
+                    }
+                }
+                val privateDnsNow = remember(preferencesRevision, privateDnsEnabled) {
+                    PrivateDnsManager.current(context, adminComponent)
+                }
+                if (privateDnsNow != null) {
+                    Text(
+                        if (hebrew) {
+                            "מצב DNS פרטי בפועל: " + when (privateDnsNow.first) {
+                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
+                                    "מארח קבוע ${privateDnsNow.second ?: ""}"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "אוטומטי"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "כבוי"
+                                else -> "לא ידוע"
+                            }
+                        } else {
+                            "Actual Private DNS state: " + when (privateDnsNow.first) {
+                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
+                                    "specified host ${privateDnsNow.second ?: ""}"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "opportunistic"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "off"
+                                else -> "unknown"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Text(if (hebrew) "אפליקציות" else "Applications", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(
@@ -758,28 +1356,15 @@ internal fun DnsFilteringScreen(
                             hebrew = hebrew,
                             strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
-                                if (nextMode == DnsAppMode.BLOCKED && !fullTraffic) {
-                                    // Internet-only blocking needs the app
-                                    // in the strict tunnel (blocked apps are
-                                    // always part of the focus), not DNS only.
-                                    fullTraffic = true
-                                    preferences.edit()
-                                        .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
-                                        .putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name)
-                                        .apply()
-                                    if (!masterEnabled) toggleMaster(true) else restartVpnIfActive(reconfigure = true)
-                                    status = if (hebrew) "הופעל מנוע מלא Strict כדי לחסום את האינטרנט של האפליקציה; אפליקציות חסומות תמיד במיקוד."
-                                    else "Strict full-traffic engine enabled to block this app's internet; blocked apps are always in focus."
-                                    true
-                                } else if (nextMode == DnsAppMode.EXCLUDED && strictNetFree) {
-                                    status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
-                                        "App bypass is disabled while Strict NetFree is active."
+                                if (nextMode == DnsAppMode.BLOCKED &&
+                                    requestVpnPermission("blocked:${info.packageName}")
+                                ) {
+                                    // Nothing written until permission is
+                                    // granted; the card syncs from prefs
+                                    // after the launcher applies it.
                                     false
                                 } else {
-                                    preferences.edit().putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name).apply()
-                                    restartVpnIfActive(reconfigure = true)
-                                    status = ""
-                                    true
+                                    applyAppMode(info.packageName, nextMode)
                                 }
                             },
                             )
@@ -838,11 +1423,19 @@ private fun DnsAppPolicyCard(
     onModeChanged: (DnsAppMode) -> Boolean,
 ) {
     var mode by remember(app.packageName) { mutableStateOf(DnsFilterPolicy.appMode(preferences, app.packageName)) }
-    val icon by androidx.compose.runtime.produceState<Drawable?>(
-        initialValue = null,
-        app.packageName,
-    ) {
-        value = withContext(Dispatchers.IO) {
+    DisposableEffect(app.packageName, preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == DnsFilterPolicy.appModeKey(app.packageName)) {
+                mode = DnsFilterPolicy.appMode(preferences, app.packageName)
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    // Keyed by package so a reused slot never shows the previous app's icon.
+    var icon by remember(app.packageName) { mutableStateOf<Drawable?>(null) }
+    LaunchedEffect(app.packageName) {
+        icon = withContext(Dispatchers.IO) {
             runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
         }
     }

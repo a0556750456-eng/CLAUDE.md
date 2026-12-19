@@ -6,6 +6,7 @@ import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
+import android.app.admin.FactoryResetProtectionPolicy
 import android.app.admin.WifiSsidPolicy
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -73,7 +74,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
@@ -201,6 +201,10 @@ internal data class Protection(
     val titleHe: String,
     val descriptionHe: String,
     val restriction: String? = null,
+    // False means Android has no honest Device Owner policy for turning
+    // this on. The row stays visible (so a legacy state can still be
+    // turned off) but enabling is disabled instead of faking success.
+    val available: Boolean = true,
 )
 
 internal val categoryOneProtections = listOf(
@@ -286,16 +290,22 @@ internal val systemProtections = listOf(
     Protection("auto_timezone", "Require automatic timezone", "Require automatic timezone and prevent changing date/time settings. Android 11 or later.", "נעילת אזור זמן אוטומטי", "מחייבת אזור זמן אוטומטי ומונעת שינוי הגדרות התאריך והשעה. דורשת Android 11 ומעלה."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
-    systemRestriction("assist", "Block AI Assist", "חסימת AI Assist", "Prevent assistants and assist actions.", "מונעת הפעלה ושימוש בפעולות סיוע של AI.", "no_assist"),
+    systemRestriction("assist", "Block Assist content sharing", "חסימת שיתוף תוכן עם Assist", "Apply Android's no_assist_content restriction: apps cannot share screen content with the assistant. This does not disable every AI assistant.", "מפעילה את מגבלת no_assist_content של Android: אפליקציות לא ישתפו תוכן מסך עם העוזר. זו אינה השבתה של כל עוזר AI.", "no_assist_content"),
     Protection("keyguard", "Disable keyguard", "Disable the keyguard through Device Owner policy.", "השבתת מסך נעילה", "השבתת מסך הנעילה באמצעות מדיניות בעל מכשיר."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
-    systemRestriction("volume", "Lock volume", "נעילת עוצמת קול", "Mute global volume and prevent adjusting it.", "משתיקה את עוצמת הקול הכללית ומונעת את שינויה.", UserManager.DISALLOW_ADJUST_VOLUME),
+    systemRestriction("volume", "Lock volume adjustment", "נעילת שינוי עוצמת הקול", "Prevent adjusting the master volume. The current volume level is not muted or changed by this switch.", "מונעת שינוי של עוצמת הקול הראשית. המתג אינו משתיק ואינו משנה את רמת הקול הנוכחית.", UserManager.DISALLOW_ADJUST_VOLUME),
     systemRestriction("lockscreen_notifications", "Block lockscreen notifications", "חסימת התראות במסך נעילה", "Hide secure lockscreen notifications.", "מסתירה התראות מאובטחות במסך הנעילה.", "no_lock_screen_notifications"),
     systemRestriction("system_errors", "Block system error dialogs", "חסימת חלונות שגיאה של המערכת", "Suppress system error dialogs.", "מונעת חלונות שגיאה של המערכת.", "no_system_error_dialogs"),
     systemRestriction("vpn", "Lock VPN configuration", "נעילת הגדרות VPN", "Prevent changing VPN configuration.", "מונעת שינוי הגדרות VPN.", "no_config_vpn"),
     systemRestriction("private_dns", "Lock Private DNS", "נעילת Private DNS", "Prevent changing Private DNS settings.", "מונעת שינוי הגדרות Private DNS.", "no_config_private_dns"),
-    systemRestriction("password_change", "Block lockscreen password change", "חסימת שינוי סיסמת מסך נעילה", "Prevent changing the lockscreen credential through Android restrictions.", "מונעת שינוי אישורי מסך נעילה דרך מגבלות Android.", "no_password_change"),
+    // Android has no Device Owner restriction for changing the lockscreen
+    // credential, so this switch instead blocks entry to Manul's own
+    // password settings: every entry asks for the master password again,
+    // even inside an unlocked admin session. It can only be enabled when
+    // a master password exists, and toggling it either way requires that
+    // password, so it can never lock the admin out.
+    Protection("password_change", "Block entry to password settings", "Every entry to Manul's password settings asks for the master password again, even if settings are already unlocked. Requires a master password; toggling this switch also requires it, so you cannot be locked out.", "חסימת כניסה להגדרות סיסמאות", "כל כניסה להגדרות הסיסמאות של מנעול תדרוש שוב סיסמת מנהל, גם אם ההגדרות כבר פתוחות. דורש סיסמת מנהל; גם הפעלה וכיבוי של המתג דורשים אותה, כך שלא תינעלו בחוץ."),
     systemRestriction("add_user", "Block adding users", "חסימת הוספת משתמשים", "Prevent adding users and guests.", "מונעת הוספת משתמשים ואורחים.", UserManager.DISALLOW_ADD_USER),
     systemRestriction("remove_user", "Block removing users", "חסימת הסרת משתמשים", "Prevent removing users.", "מונעת הסרת משתמשים.", UserManager.DISALLOW_REMOVE_USER),
     systemRestriction("modify_accounts", "Block account changes", "חסימת שינוי חשבונות", "Prevent adding or removing accounts.", "מונעת הוספה והסרה של חשבונות.", UserManager.DISALLOW_MODIFY_ACCOUNTS),
@@ -521,6 +531,20 @@ internal fun Modifier.controllerActivation(onClick: () -> Unit): Modifier =
         }
     }
 
+/**
+ * Snapshot/state writes that a later restore depends on must be verified.
+ * apply() can lose the snapshot (or the desired state) on process death
+ * while the platform policy already changed, which breaks reversibility.
+ */
+internal fun SharedPreferences.Editor.commitChecked(message: String) {
+    check(commit()) { message }
+}
+
+/** Every startActivity in this file goes through here: a missing/blocked
+ *  Settings screen must surface as an error, never as a crash. */
+internal fun startActivityChecked(context: Context, intent: Intent): Boolean =
+    runCatching { context.startActivity(intent) }.isSuccess
+
 @Composable
 private fun ManulApp(
     app: ManulApplication,
@@ -578,6 +602,8 @@ private fun ManulApp(
     var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
     var managementReturnScreen by remember { mutableStateOf("app_center") }
     var categoryReturnScreen by remember { mutableStateOf("home") }
+    var stageNineReturnScreen by remember { mutableStateOf("home") }
+    var passwordsReturnScreen by remember { mutableStateOf("home") }
     var browserSitesReturnScreen by remember { mutableStateOf("category") }
     var selectedCategory by remember { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
@@ -599,6 +625,40 @@ private fun ManulApp(
     // when one is set, regardless of the settings-lock toggle.
     fun openRemoteManagement(action: () -> Unit) {
         if (passwordManager.hasMasterPassword) requireMaster(action) else action()
+    }
+    // True only for the current visit to the password settings, after the
+    // entry gate below verified the master password. Reset on leaving, so
+    // the next entry asks again.
+    var passwordsEntryVerified by remember { mutableStateOf(false) }
+    fun openPasswords(returnScreen: String) {
+        val entryBlocked = preferences.getBoolean("password_change", false)
+        if (entryBlocked && passwordManager.hasMasterPassword) {
+            // Fresh verification on every entry, even inside an unlocked
+            // admin session: that is the whole point of the block.
+            pendingPasswordAction = {
+                passwordsReturnScreen = returnScreen
+                passwordsEntryVerified = true
+                screen = "passwords"
+            }
+        } else {
+            // No master password = nothing to verify against, so the block
+            // never traps anyone outside; entry follows the normal rules.
+            passwordsEntryVerified = false
+            if (returnScreen == "home") {
+                openSettings { passwordsReturnScreen = "home"; screen = "passwords" }
+            } else {
+                passwordsReturnScreen = returnScreen
+                screen = "passwords"
+            }
+        }
+    }
+    // Back from a category sub-screen (DNS/VPN, remote, app lock, ...).
+    // Returning to "category" with no selected category renders a blank
+    // screen that looks stuck, so fall back to where the category was
+    // opened from instead.
+    fun backToCategory() {
+        screen = if (selectedCategory != null) "category"
+            else categoryReturnScreen.takeIf { it != "category" } ?: "home"
     }
     fun openAppCenter() {
         when (passwordManager.appCenterAccess) {
@@ -648,16 +708,41 @@ private fun ManulApp(
     var adbConnected by remember {
         mutableStateOf(ManulAdbConnectionManager.get(context).isConnected())
     }
+    // Switch direction follows the desired state (the preference / manual
+    // source this app owns); protectionStates is the real, verified active
+    // state. Keeping them separate means a guard whose Device Owner or
+    // Accessibility service disappeared still shows its switch on, with a
+    // separate "not actually active" warning, and can always be turned off.
     var protectionStates by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    var protectionDesiredStates by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    var protectionsLoading by remember { mutableStateOf(true) }
+    var protectionsRevision by remember { mutableStateOf(0) }
     LaunchedEffect(context, devicePolicyManager, preferences) {
-        val initialProtectionStates = withContext(Dispatchers.IO) {
-            devicePolicyProtections.associate {
-                it.id to protectionIsActive(context, devicePolicyManager, it)
-            } + stageFiveGuardRules.associate {
-                it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
+        val revisionAtStart = protectionsRevision
+        try {
+            val initialActive = withContext(Dispatchers.IO) {
+                devicePolicyProtections.associate {
+                    it.id to protectionIsActive(context, devicePolicyManager, it)
+                } + stageFiveGuardRules.associate {
+                    it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
+                }
             }
+            val initialDesired = withContext(Dispatchers.IO) {
+                devicePolicyProtections.associate {
+                    it.id to protectionDesiredState(context, preferences, it)
+                } + stageFiveGuardRules.associate {
+                    it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+                }
+            }
+            // A toggle/resume refresh that ran meanwhile is newer; do not
+            // overwrite it with this initial snapshot.
+            if (protectionsRevision == revisionAtStart) {
+                protectionStates = initialActive
+                protectionDesiredStates = initialDesired
+            }
+        } finally {
+            protectionsLoading = false
         }
-        protectionStates = initialProtectionStates
     }
     var favoriteStates by remember {
         mutableStateOf(
@@ -674,13 +759,46 @@ private fun ManulApp(
     }
 
     fun refreshProtections() {
+        protectionsRevision++
+        // Deleting the last keyword leaves the keyword guard with nothing
+        // to enforce: turn its switch off honestly instead of reporting a
+        // guard that cannot run. (Losing Accessibility/Owner is different:
+        // the switch stays on with a separate inactive warning.)
+        val keywordRule = stageFiveGuardRules.firstOrNull { it.id == "on_screen_keyword" }
+        if (keywordRule != null &&
+            preferences.getBoolean(keywordRule.preferenceKey, keywordRule.defaultEnabled) &&
+            preferences.getStringSet("guard_keywords", emptySet()).orEmpty()
+                .none { it.isNotBlank() }
+        ) {
+            val cleared = runCatching {
+                preferences.edit().putBoolean(keywordRule.preferenceKey, false)
+                    .commitChecked("Could not turn off the keyword guard.")
+            }.isSuccess
+            if (cleared) {
+                categoryProtectionError = if (hebrew) {
+                    "חסימת מילות המפתח כובתה כי לא נשארה אף מילת מפתח."
+                } else {
+                    "The keyword guard was turned off because no keywords remain."
+                }
+            }
+        }
+        protectionDesiredStates = devicePolicyProtections.associate {
+            it.id to protectionDesiredState(context, preferences, it)
+        } + stageFiveGuardRules.associate {
+            it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+        }
         protectionStates = devicePolicyProtections.associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
         } + stageFiveGuardRules.associate {
             it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
         }
+        protectionsLoading = false
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        if (protectionStates["wifi_lock"] == true && wifi.isWifiEnabled) {
+        // Only our own wifi_lock desire re-disables Wi-Fi; a restriction
+        // held by another source is reported, not fought.
+        if (protectionDesiredStates["wifi_lock"] == true &&
+            wifi.wifiState == WifiManager.WIFI_STATE_ENABLED
+        ) {
             if (!wifi.setWifiEnabled(false)) {
                 categoryProtectionError = strings.wifiDisableFailed
                 app.recordLog("ERROR", "Android לא אפשר לכבות את ה-Wi-Fi לאחר הפעלת הנעילה.")
@@ -689,510 +807,1863 @@ private fun ManulApp(
     }
 
     fun applyStageFiveGuard(rule: StageFiveGuardRule, enabled: Boolean): Boolean {
-        if (enabled && rule.id != "status_bar" && rule.id != "settings_owner_hidden" &&
-            !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
-        ) {
-            categoryProtectionError = if (hebrew) {
-                "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
-            } else {
-                "Enable the Settings Accessibility service before using this guard."
-            }
-            return false
-        }
-        if (enabled && rule.id == "on_screen_keyword" &&
-            preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isEmpty()
-        ) {
-            categoryProtectionError = if (hebrew) "יש לשמור מילת מפתח לפני הפעלת החסימה." else "Save at least one keyword before enabling this guard."
-            return false
-        }
-        if (rule.id == "settings_owner_hidden") {
-            if (enabled) {
-                categoryProtectionError = if (hebrew) {
-                    "הסתרת הגדרות Android אינה זמינה כדי לשמור על אפשרות שחזור וגישה להגדרות המכשיר."
-                } else {
-                    "Hiding Android Settings is disabled to preserve device recovery and access."
+        // Turning a guard OFF is always allowed: it never requires Device
+        // Owner, Accessibility or a keyword. Only turning one ON checks
+        // its prerequisites. The preference is the switch direction; the
+        // real active state is recomputed separately in refreshProtections.
+        var warning: String? = null
+        fun rollbackStatusBar(failedRule: StageFiveGuardRule) {
+            if (failedRule.id == "status_bar" &&
+                devicePolicyManager.isDeviceOwnerApp(context.packageName)
+            ) {
+                runCatching {
+                    devicePolicyManager.setStatusBarDisabled(
+                        adminComponent,
+                        statusBarDisabled(
+                            preferences, failedRule.preferenceKey,
+                            preferences.getBoolean(failedRule.preferenceKey, false),
+                        ),
+                    )
                 }
-                return false
             }
-            if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                categoryProtectionError = strings.deviceOwnerRequired
-                return false
+        }
+        try {
+            if (enabled) {
+                // Each rule depends on its own service: the keyword guard
+                // runs in the Media/keyword service, the Settings guards in
+                // the Settings/shade service, status-bar/owner-hidden in
+                // Device Owner policy (no Accessibility at all).
+                val requiredService = when (rule.id) {
+                    "status_bar", "settings_owner_hidden" -> null
+                    "on_screen_keyword" -> MediaAndKeywordAccessibilityService::class.java
+                    else -> SettingsAndShadeAccessibilityService::class.java
+                }
+                if (requiredService != null &&
+                    !isManulAccessibilityServiceEnabled(context, requiredService)
+                ) {
+                    categoryProtectionError = if (hebrew) {
+                        "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
+                    } else {
+                        "Enable the corresponding Accessibility service before using this guard."
+                    }
+                    return false
+                }
+                if (rule.id == "on_screen_keyword" &&
+                    preferences.getStringSet("guard_keywords", emptySet()).orEmpty()
+                        .none { it.isNotBlank() }
+                ) {
+                    categoryProtectionError = if (hebrew) {
+                        "יש לשמור מילת מפתח לפני הפעלת החסימה."
+                    } else {
+                        "Save at least one keyword before enabling this guard."
+                    }
+                    return false
+                }
+                if (rule.id == "settings_owner_hidden") {
+                    // Honestly unavailable: hiding Android Settings would
+                    // remove the recovery path. Turning it off (legacy
+                    // state) below is always allowed.
+                    categoryProtectionError = if (hebrew) {
+                        "הסתרת הגדרות Android אינה זמינה כדי לשמור על אפשרות שחזור וגישה להגדרות המכשיר."
+                    } else {
+                        "Hiding Android Settings is disabled to preserve device recovery and access."
+                    }
+                    return false
+                }
+                if (rule.id == "status_bar" &&
+                    !devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                ) {
+                    categoryProtectionError = strings.deviceOwnerRequired
+                    return false
+                }
             }
-            try {
-                if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
-                    check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", false)) {
-                        "Android rejected restoring access to Settings."
+            when (rule.id) {
+                "settings_owner_hidden" -> {
+                    // Off only (enabling returned above). Restore access
+                    // when we still can; without Device Owner the desired
+                    // state is still cleared and the remainder is a warning,
+                    // never a reason to block turning it off.
+                    if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                        if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
+                            check(
+                                devicePolicyManager.setApplicationHidden(
+                                    adminComponent, "com.android.settings", false,
+                                ),
+                            ) { "Android rejected restoring access to Settings." }
+                            check(
+                                !devicePolicyManager.isApplicationHidden(
+                                    adminComponent, "com.android.settings",
+                                ),
+                            ) { "Android Settings is still hidden." }
+                        }
+                        check(
+                            devicePolicyManager.setStatusBarDisabled(
+                                adminComponent,
+                                statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
+                            ),
+                        ) { "Android rejected restoring the status bar state." }
+                    } else {
+                        warning = if (hebrew) {
+                            "המתג כובה. בלי בעל מכשיר אי אפשר לוודא שהגדרות Android ושורת המצב שוחזרו; בדקו במכשיר."
+                        } else {
+                            "The switch is off. Without Device Owner, restored Settings/status-bar access cannot be verified; check the device."
+                        }
                     }
                 }
-                check(devicePolicyManager.setStatusBarDisabled(
-                    adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
-                )) { "Android rejected restoring the status bar state." }
-            } catch (failure: SecurityException) {
-                categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
-                app.recordLog("ERROR", "שחזור הגישה להגדרות המערכת נכשל: ${failure.message}")
-                return false
-            } catch (failure: IllegalStateException) {
-                categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
-                app.recordLog("ERROR", "שחזור הגישה להגדרות המערכת נכשל: ${failure.message}")
-                return false
-            }
-        } else if (rule.id == "status_bar" && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-            try {
-                check(devicePolicyManager.setStatusBarDisabled(adminComponent, statusBarDisabled(preferences, rule.preferenceKey, enabled))) {
-                    if (hebrew) "Android לא אישר את שינוי שורת המצב." else "Android rejected the status bar change."
+                "status_bar" -> {
+                    if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                        check(
+                            devicePolicyManager.setStatusBarDisabled(
+                                adminComponent,
+                                statusBarDisabled(preferences, rule.preferenceKey, enabled),
+                            ),
+                        ) {
+                            if (hebrew) "Android לא אישר את שינוי שורת המצב."
+                            else "Android rejected the status bar change."
+                        }
+                    } else if (!enabled) {
+                        warning = if (hebrew) {
+                            "המתג כובה. בלי בעל מכשיר אי אפשר לוודא ששורת המצב שוחזרה; בדקו במכשיר."
+                        } else {
+                            "The switch is off. Without Device Owner, status-bar restoration cannot be verified; check the device."
+                        }
+                    }
                 }
-            } catch (error: SecurityException) {
-                categoryProtectionError = error.localizedMessage ?: strings.deviceOwnerRequired
-                app.recordLog("ERROR", "Android דחה שינוי של שורת המצב: ${error.message}")
-                return false
-            } catch (error: IllegalStateException) {
-                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
-                app.recordLog("ERROR", "Android דחה שינוי של שורת המצב: ${error.message}")
-                return false
             }
-        } else if (rule.id == "status_bar" && enabled) {
-            categoryProtectionError = strings.deviceOwnerRequired
+            preferences.edit().putBoolean(rule.preferenceKey, enabled)
+                .commitChecked("Could not save the guard state.")
+            categoryProtectionError = warning
+            return true
+        } catch (error: SecurityException) {
+            rollbackStatusBar(rule)
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "שינוי הגנת נגישות ${rule.titleHe} נכשל: ${error.message}")
             return false
+        } catch (error: IllegalStateException) {
+            rollbackStatusBar(rule)
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "שינוי הגנת נגישות ${rule.titleHe} נכשל: ${error.message}")
+            return false
+        } finally {
+            refreshProtections()
         }
-        preferences.edit().putBoolean(rule.preferenceKey, enabled).apply()
-        protectionStates = protectionStates + (rule.preferenceKey to enabled)
-        categoryProtectionError = null
-        return true
     }
 
-    fun applyProtection(protection: Protection, enabled: Boolean) {
-        if (protection in stageSevenProtections) {
-            val whatsappRule = protection.id == ParentalControlPreferences.WHATSAPP_CHANNELS ||
-                protection.id == ParentalControlPreferences.WHATSAPP_STATUS
-            val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
-                else MediaAndKeywordAccessibilityService::class.java
-            if (enabled && !isManulAccessibilityServiceEnabled(context, requiredService)) {
-                categoryProtectionError = if (hebrew) {
-                    "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
-                } else {
-                    "Enable the corresponding Accessibility service before using this guard."
-                }
-                return
-            }
-            preferences.edit().putBoolean(protection.id, enabled).apply()
-            protectionStates = protectionStates + (protection.id to enabled)
-            categoryProtectionError = null
-            return
-        }
-        val preferenceOnly = protection.id in setOf(
-            "watermark", "incoming_calls", "auto_rotate",
-            "disable_archive", "force_stop_clear", "open_app", "block_app_stop_settings",
-        )
-        if (!preferenceOnly && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-            categoryProtectionError = strings.deviceOwnerRequired
-            return
-        }
+
+    fun applyProtection(protection: Protection, enabled: Boolean): Boolean {
+        // Turning a protection OFF is always allowed: it never requires
+        // Device Owner, Accessibility, write-settings, overlay or a role.
+        // Only turning one ON checks prerequisites. The preference/manual
+        // source is the switch direction (desired state); the real active
+        // state is verified separately, and a mismatch is a warning about
+        // inactivity or another source, not a reason to trap the switch.
         var warning: String? = null
-        try {
+        var navigateToFrp = false
+        val wifi = context.applicationContext
+            .getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val isDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+        val previousDesired = protectionDesiredState(context, preferences, protection)
+        val relevantKeys = listOf(
+            protection.id, "mobile_data", "mobile_networks",
+            "screen_capture", "third_party_capture", "watermark",
+            "wifi_lock_restore_enabled", "wifi_ssid_snapshot_present",
+            "wifi_ssid_snapshot_type", "wifi_ssid_snapshot_ssids",
+            "mobile_data_restore_enabled", "camera_restore_disabled",
+            "capture_restore_disabled", "auto_rotate_restore_value",
+            "auto_time_restore_enabled", "auto_timezone_restore_enabled",
+            "keyguard_restore_disabled", "lockscreen_notifications_restore_flags",
+            "backup_restore_enabled", "frp_snapshot_present",
+            "frp_snapshot_enabled", "frp_snapshot_accounts",
+            "incoming_calls_restore_role_held", "microphone_restore_muted",
+        ).distinct()
+        val previousPrefs: Map<String, Any?> = relevantKeys.associateWith { key ->
+            if (preferences.contains(key)) preferences.all[key] else null
+        }
+        fun manualRestriction(restriction: String): Boolean = runCatching {
+            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
+        }.getOrDefault(false)
+        val previousManualGeneric = protection.restriction?.let(::manualRestriction) ?: false
+        val previousManualWifi = manualRestriction(UserManager.DISALLOW_CONFIG_WIFI)
+        val previousManualMobile = manualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+        val previousManualDateTime = manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)
+        val previousManualBeam = manualRestriction(UserManager.DISALLOW_OUTGOING_BEAM)
+        val previousManualNfcRadio = if (Build.VERSION.SDK_INT >= 35) {
+            manualRestriction(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
+        } else {
+            false
+        }
+        val previousWifiEnabled = wifi.isWifiEnabled
+        val previousOwnCameraDisabled = runCatching {
+            devicePolicyManager.getCameraDisabled(adminComponent)
+        }.getOrDefault(false)
+        val previousOwnCaptureDisabled = runCatching {
+            devicePolicyManager.getScreenCaptureDisabled(adminComponent)
+        }.getOrDefault(false)
+        val previousRotation = Settings.System.getInt(
+            context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1,
+        )
+        val previousAutoTime = Settings.Global.getInt(
+            context.contentResolver, Settings.Global.AUTO_TIME, 1,
+        ) == 1
+        val previousAutoTimezone = Settings.Global.getInt(
+            context.contentResolver, Settings.Global.AUTO_TIME_ZONE, 1,
+        ) == 1
+        val previousBackupEnabled = runCatching {
+            devicePolicyManager.isBackupServiceEnabled(adminComponent)
+        }.getOrDefault(true)
+        val previousKeyguardFlags = runCatching {
+            devicePolicyManager.getKeyguardDisabledFeatures(adminComponent)
+        }.getOrDefault(0)
+        val previousFrpPolicy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isDeviceOwner) {
+            runCatching { devicePolicyManager.getFactoryResetProtectionPolicy(adminComponent) }
+                .getOrNull()
+        } else {
+            null
+        }
+        val previousSsidPolicy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { devicePolicyManager.wifiSsidPolicy }.getOrNull()
+        } else {
+            null
+        }
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE)
+            as android.media.AudioManager
+        val previousMicrophoneMuted = audioManager.isMicrophoneMute
+
+        fun restorePreviousPrefs(includeSnapshots: Boolean) {
+            val snapshotKeys = relevantKeys.filter {
+                it.contains("restore") || it.contains("snapshot")
+            }.toSet()
+            val editor = preferences.edit()
+            previousPrefs.forEach { (key, value) ->
+                if (!includeSnapshots && key in snapshotKeys) return@forEach
+                when (value) {
+                    null -> editor.remove(key)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is String -> editor.putString(key, value)
+                    is Set<*> -> editor.putStringSet(
+                        key, value.filterIsInstance<String>().toSet(),
+                    )
+                    else -> editor.remove(key)
+                }
+            }
+            runCatching {
+                editor.commitChecked("Could not roll back the protection state.")
+            }.onFailure {
+                app.recordLog("ERROR", "שחזור מצב הגנה ${protection.titleHe} נכשל.")
+            }
+        }
+
+        // Best-effort platform rollback to the exact pre-toggle state.
+        // Snapshots are only discarded (by restorePreviousPrefs) when this
+        // reports the platform really is back where it started.
+        fun rollbackPlatform(): Boolean = runCatching {
             when (protection.id) {
                 "wifi_lock" -> {
-                    val appContext = context.applicationContext
-                    val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                    val preferences = (appContext as ManulApplication).securePreferences
-                    val restoreWifiKey = "wifi_lock_restore_enabled"
-                    if (enabled) {
-                        // Remember the original state; unlocking restores Wi-Fi only if it was on before.
-                        if (!preferences.contains(restoreWifiKey)) {
-                            check(preferences.edit().putBoolean(restoreWifiKey, wifi.isWifiEnabled).commit()) {
-                                "Could not remember the original Wi-Fi state."
-                            }
-                        }
-                        if (wifi.isWifiEnabled && !wifi.setWifiEnabled(false)) {
-                            preferences.edit().remove(restoreWifiKey).apply()
-                            throw IllegalStateException(strings.wifiDisableFailed)
-                        }
-                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, true)
-                    } else {
-                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_CONFIG_WIFI, false)
-                        val shouldRestoreWifi = preferences.getBoolean(restoreWifiKey, false)
-                        preferences.edit().remove(restoreWifiKey).apply()
-                        val anotherPolicyStillLocksWifiSettings =
-                            devicePolicyManager.getUserRestrictions(adminComponent)
-                                .getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
-                        if (shouldRestoreWifi && !anotherPolicyStillLocksWifiSettings &&
-                            !wifi.isWifiEnabled && !wifi.setWifiEnabled(true)
-                        ) {
-                            throw IllegalStateException(strings.wifiDisableFailed)
-                        }
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_CONFIG_WIFI, previousManualWifi,
+                    )
+                    check(manualRestriction(UserManager.DISALLOW_CONFIG_WIFI) == previousManualWifi)
+                    if (previousWifiEnabled && !wifi.isWifiEnabled) {
+                        check(wifi.setWifiEnabled(true))
+                    } else if (!previousWifiEnabled && wifi.isWifiEnabled && previousManualWifi) {
+                        check(wifi.setWifiEnabled(false))
                     }
                 }
                 "wifi_allowlist" -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        throw UnsupportedOperationException(strings.wifiAllowlistUnsupported)
-                    }
-                    if (enabled && allowedSsids.isEmpty()) {
-                        throw IllegalStateException(
-                            if (hebrew) "יש להוסיף לפחות רשת Wi-Fi מותרת אחת לפני הפעלה." else
-                                "Add at least one allowed Wi-Fi network before enabling.",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        devicePolicyManager.setWifiSsidPolicy(previousSsidPolicy)
+                        check(
+                            devicePolicyManager.wifiSsidPolicy?.policyType ==
+                                previousSsidPolicy?.policyType,
                         )
                     }
-                    devicePolicyManager.setWifiSsidPolicy(
-                        if (enabled) {
-                            WifiSsidPolicy(
-                                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST,
-                                allowedSsids.mapTo(mutableSetOf()) {
-                                    android.net.wifi.WifiSsid.fromBytes(it.toByteArray(Charsets.UTF_8))
-                                },
+                }
+                "mobile_data", "mobile_networks" -> {
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, previousManualMobile,
+                    )
+                    check(
+                        manualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS) ==
+                            previousManualMobile,
+                    )
+                }
+                "camera" -> if (isDeviceOwner) {
+                    devicePolicyManager.setCameraDisabled(
+                        adminComponent, previousOwnCameraDisabled,
+                    )
+                    check(
+                        devicePolicyManager.getCameraDisabled(adminComponent) ==
+                            previousOwnCameraDisabled,
+                    )
+                }
+                "screen_capture", "third_party_capture" -> if (isDeviceOwner) {
+                    devicePolicyManager.setScreenCaptureDisabled(
+                        adminComponent, previousOwnCaptureDisabled,
+                    )
+                    check(
+                        devicePolicyManager.getScreenCaptureDisabled(adminComponent) ==
+                            previousOwnCaptureDisabled,
+                    )
+                }
+                "nfc" -> {
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_OUTGOING_BEAM, previousManualBeam,
+                    )
+                    check(manualRestriction(UserManager.DISALLOW_OUTGOING_BEAM) == previousManualBeam)
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        setRestriction(
+                            context, devicePolicyManager, adminComponent,
+                            UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                            previousManualNfcRadio,
+                        )
+                        check(
+                            manualRestriction(
+                                UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                            ) == previousManualNfcRadio,
+                        )
+                    }
+                }
+                "auto_rotate" -> if (Settings.System.canWrite(context)) {
+                    check(
+                        Settings.System.putInt(
+                            context.contentResolver,
+                            Settings.System.ACCELEROMETER_ROTATION,
+                            previousRotation,
+                        ),
+                    )
+                    check(
+                        Settings.System.getInt(
+                            context.contentResolver,
+                            Settings.System.ACCELEROMETER_ROTATION,
+                            -1,
+                        ) == previousRotation,
+                    )
+                }
+                "auto_time" -> {
+                    if (isDeviceOwner) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            devicePolicyManager.setAutoTimeEnabled(
+                                adminComponent, previousAutoTime,
                             )
                         } else {
-                            null
+                            devicePolicyManager.setAutoTimeRequired(
+                                adminComponent, previousDesired,
+                            )
+                        }
+                    }
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_CONFIG_DATE_TIME, previousManualDateTime,
+                    )
+                    check(
+                        manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME) ==
+                            previousManualDateTime,
+                    )
+                }
+                "auto_timezone" -> {
+                    if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        devicePolicyManager.setAutoTimeZoneEnabled(
+                            adminComponent, previousAutoTimezone,
+                        )
+                    }
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_CONFIG_DATE_TIME, previousManualDateTime,
+                    )
+                    check(
+                        manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME) ==
+                            previousManualDateTime,
+                    )
+                }
+                "keyguard" -> if (isDeviceOwner) {
+                    check(
+                        devicePolicyManager.setKeyguardDisabled(
+                            adminComponent, previousDesired,
+                        ),
+                    )
+                }
+                "lockscreen_notifications" -> if (isDeviceOwner) {
+                    devicePolicyManager.setKeyguardDisabledFeatures(
+                        adminComponent, previousKeyguardFlags,
+                    )
+                    check(
+                        devicePolicyManager.getKeyguardDisabledFeatures(adminComponent) ==
+                            previousKeyguardFlags,
+                    )
+                }
+                "backup_service" -> if (isDeviceOwner) {
+                    devicePolicyManager.setBackupServiceEnabled(
+                        adminComponent, previousBackupEnabled,
+                    )
+                    check(
+                        devicePolicyManager.isBackupServiceEnabled(adminComponent) ==
+                            previousBackupEnabled,
+                    )
+                }
+                "frp" -> if (isDeviceOwner &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ) {
+                    devicePolicyManager.setFactoryResetProtectionPolicy(
+                        adminComponent, previousFrpPolicy,
+                    )
+                    check(
+                        devicePolicyManager.getFactoryResetProtectionPolicy(adminComponent)
+                            ?.isFactoryResetProtectionEnabled ==
+                            previousFrpPolicy?.isFactoryResetProtectionEnabled,
+                    )
+                }
+                "watermark" -> {
+                    if (previousDesired) {
+                        context.startForegroundService(
+                            Intent(context, WatermarkOverlayService::class.java),
+                        )
+                    } else {
+                        context.stopService(
+                            Intent(context, WatermarkOverlayService::class.java),
+                        )
+                    }
+                }
+                "microphone" -> {
+                    setRestriction(
+                        context, devicePolicyManager, adminComponent,
+                        UserManager.DISALLOW_UNMUTE_MICROPHONE, previousManualGeneric,
+                    )
+                    audioManager.isMicrophoneMute = previousMicrophoneMuted
+                    check(
+                        manualRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE) ==
+                            previousManualGeneric,
+                    )
+                }
+                "block_app_stop_settings" ->
+                    AppStopBlock.setEnabled(context, preferences, previousDesired, hebrew)
+                "incoming_calls", "disable_archive", "force_stop_clear", "open_app",
+                "password_change" -> Unit
+                else -> {
+                    if (protection in stageSevenProtections) {
+                        Unit
+                    } else {
+                        val restriction = protection.restriction
+                            ?: throw IllegalArgumentException(strings.protectionNotSupported)
+                        setRestriction(
+                            context, devicePolicyManager, adminComponent,
+                            restriction, previousManualGeneric,
+                        )
+                        check(manualRestriction(restriction) == previousManualGeneric)
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+
+        try {
+            if (enabled && !protection.available) {
+                throw IllegalStateException(
+                    if (hebrew) {
+                        "אפשרות זו אינה זמינה ב-Android; לא הופעלה חסימה מדומה."
+                    } else {
+                        "This option is not available on Android; no fake block was enabled."
+                    },
+                )
+            }
+            if (protection in stageSevenProtections) {
+                val whatsappRule = protection.id == ParentalControlPreferences.WHATSAPP_CHANNELS ||
+                    protection.id == ParentalControlPreferences.WHATSAPP_STATUS
+                val requiredService = if (whatsappRule) {
+                    WhatsAppGuardAccessibilityService::class.java
+                } else {
+                    MediaAndKeywordAccessibilityService::class.java
+                }
+                if (enabled &&
+                    !isManulAccessibilityServiceEnabled(context, requiredService)
+                ) {
+                    throw IllegalStateException(
+                        if (hebrew) {
+                            "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
+                        } else {
+                            "Enable the corresponding Accessibility service before using this guard."
                         },
                     )
                 }
-                "mobile_data" -> {
-                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
-                        throw IllegalStateException(
-                            if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
-                                "Enable the Settings Accessibility service before using this guard.",
-                        )
-                    }
-                    val mobileSettings = mobileNetworkSettingsEnabled(context, devicePolicyManager)
-                    val lockSettings = keepMobileNetworkSettingsLocked(enabled, mobileSettings)
-                    setRestriction(
-                        context,
-                        devicePolicyManager,
-                        adminComponent,
-                        UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                        lockSettings,
-                    )
-                    check(devicePolicyManager.getUserRestrictions(adminComponent)
-                        .getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false) == lockSettings) {
-                        strings.protectionApplyFailed
-                    }
-                    preferences.edit()
-                        .putBoolean("mobile_networks", mobileSettings)
-                        .putBoolean("mobile_data", enabled)
-                        .apply()
-                    if (enabled) {
-                        if (!preferences.contains("mobile_data_restore_enabled")) {
-                            val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
-                            val original = runCatching { telephony?.isDataEnabled }.getOrNull()
-                            if (original != null) preferences.edit().putBoolean("mobile_data_restore_enabled", original).commit()
+                preferences.edit().putBoolean(protection.id, enabled)
+                    .commitChecked("Could not save the guard state.")
+            } else {
+                val preferenceOnly = protection.id in setOf(
+                    "watermark", "incoming_calls", "auto_rotate",
+                    "disable_archive", "force_stop_clear", "open_app",
+                    "block_app_stop_settings", "password_change",
+                )
+                if (enabled && !preferenceOnly && !isDeviceOwner) {
+                    throw SecurityException(strings.deviceOwnerRequired)
+                }
+                when (protection.id) {
+                    "wifi_lock" -> {
+                        val restoreWifiKey = "wifi_lock_restore_enabled"
+                        if (enabled) {
+                            if (!preferences.contains(restoreWifiKey)) {
+                                preferences.edit()
+                                    .putBoolean(restoreWifiKey, wifi.isWifiEnabled)
+                                    .commitChecked("Could not remember the original Wi-Fi state.")
+                            }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_CONFIG_WIFI, true,
+                            )
+                            check(manualRestriction(UserManager.DISALLOW_CONFIG_WIFI)) {
+                                strings.protectionApplyFailed
+                            }
+                            if (wifi.isWifiEnabled && !wifi.setWifiEnabled(false)) {
+                                throw IllegalStateException(strings.wifiDisableFailed)
+                            }
+                            preferences.edit().putBoolean("wifi_lock", true)
+                                .commitChecked("Could not save the Wi-Fi lock state.")
+                        } else {
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_WIFI, false,
+                                )
+                            }
+                            val shouldRestoreWifi =
+                                preferences.getBoolean(restoreWifiKey, false)
+                            val anotherPolicyStillLocksWifiSettings = isDeviceOwner &&
+                                devicePolicyManager.getUserRestrictions(adminComponent)
+                                    .getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
+                            var restored = true
+                            if (shouldRestoreWifi && !anotherPolicyStillLocksWifiSettings &&
+                                !wifi.isWifiEnabled && !wifi.setWifiEnabled(true)
+                            ) {
+                                restored = false
+                                warning = if (hebrew) {
+                                    "המתג כובה, אך Android לא אפשר להדליק מחדש את ה-Wi-Fi. מצב השחזור נשמר לניסיון נוסף."
+                                } else {
+                                    "The switch is off, but Android would not turn Wi-Fi back on. The restore snapshot was kept for another attempt."
+                                }
+                            }
+                            if (anotherPolicyStillLocksWifiSettings) {
+                                warning = if (hebrew) {
+                                    "המתג של מנעול כובה; מדיניות אחרת עדיין נועלת את הגדרות ה-Wi-Fi."
+                                } else {
+                                    "Manul's switch is off; another policy still locks Wi-Fi settings."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("wifi_lock", false)
+                            // The snapshot is deleted only after Wi-Fi was
+                            // actually restored (or needed no restore).
+                            if (restored) editor.remove(restoreWifiKey)
+                            editor.commitChecked("Could not save the Wi-Fi lock state.")
                         }
-                        val attempt = requestMobileDataOff(context)
-                        warning = if (hebrew) {
-                            when (attempt) {
-                                MobileDataAttempt.DISABLED -> "הנתונים כובו במנוי ברירת המחדל. ודאו גם שאר המנויים; הנגישות היא כמיטב יכולתה."
-                                MobileDataAttempt.REQUESTED -> "נשלחה בקשת כיבוי, אך לא אומת מצב הנתונים. ודאו במכשיר."
-                                MobileDataAttempt.UNAVAILABLE -> "Android דחתה או אינה תומכת בכיבוי ישיר. הנגישות תנסה לכבות מתג מזוהה כשהוא מוצג; ודאו במכשיר."
+                    }
+                    "wifi_allowlist" -> {
+                        if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            throw UnsupportedOperationException(strings.wifiAllowlistUnsupported)
+                        }
+                        if (enabled && allowedSsids.isEmpty()) {
+                            throw IllegalStateException(
+                                if (hebrew) {
+                                    "יש להוסיף לפחות רשת Wi-Fi מותרת אחת לפני הפעלה."
+                                } else {
+                                    "Add at least one allowed Wi-Fi network before enabling."
+                                },
+                            )
+                        }
+                        if (enabled) {
+                            if (!preferences.contains("wifi_ssid_snapshot_present")) {
+                                val snapshotSsids = previousSsidPolicy?.ssids.orEmpty()
+                                    .mapTo(mutableSetOf()) { ssid ->
+                                        android.util.Base64.encodeToString(
+                                            ssid.bytes, android.util.Base64.NO_WRAP,
+                                        )
+                                    }
+                                preferences.edit()
+                                    .putBoolean("wifi_ssid_snapshot_present", true)
+                                    .putInt(
+                                        "wifi_ssid_snapshot_type",
+                                        previousSsidPolicy?.policyType ?: 0,
+                                    )
+                                    .putStringSet("wifi_ssid_snapshot_ssids", snapshotSsids)
+                                    .commitChecked("Could not snapshot the Wi-Fi SSID policy.")
+                            }
+                            devicePolicyManager.setWifiSsidPolicy(
+                                WifiSsidPolicy(
+                                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST,
+                                    allowedSsids.mapTo(mutableSetOf()) {
+                                        android.net.wifi.WifiSsid.fromBytes(
+                                            it.toByteArray(Charsets.UTF_8),
+                                        )
+                                    },
+                                ),
+                            )
+                            val applied = devicePolicyManager.wifiSsidPolicy
+                            check(
+                                applied?.policyType ==
+                                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST &&
+                                    applied.ssids.map {
+                                        String(it.bytes, Charsets.UTF_8)
+                                    }.toSet() == allowedSsids,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit().putBoolean("wifi_allowlist", true)
+                                .commitChecked("Could not save the Wi-Fi allowlist state.")
+                        } else if (isDeviceOwner &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        ) {
+                            val hadSnapshot =
+                                preferences.getBoolean("wifi_ssid_snapshot_present", false)
+                            val snapshotType =
+                                preferences.getInt("wifi_ssid_snapshot_type", 0)
+                            val snapshotSsids = preferences
+                                .getStringSet("wifi_ssid_snapshot_ssids", emptySet())
+                                .orEmpty()
+                                .mapTo(mutableSetOf()) { encoded ->
+                                    android.net.wifi.WifiSsid.fromBytes(
+                                        android.util.Base64.decode(
+                                            encoded, android.util.Base64.NO_WRAP,
+                                        ),
+                                    )
+                                }
+                            devicePolicyManager.setWifiSsidPolicy(
+                                if (hadSnapshot && snapshotType != 0 &&
+                                    snapshotSsids.isNotEmpty()
+                                ) {
+                                    WifiSsidPolicy(snapshotType, snapshotSsids)
+                                } else {
+                                    null
+                                },
+                            )
+                            val restoredPolicy = devicePolicyManager.wifiSsidPolicy
+                            check(
+                                if (hadSnapshot && snapshotType != 0 &&
+                                    snapshotSsids.isNotEmpty()
+                                ) {
+                                    restoredPolicy?.policyType == snapshotType &&
+                                        restoredPolicy.ssids == snapshotSsids
+                                } else {
+                                    restoredPolicy == null
+                                },
+                            ) { strings.protectionApplyFailed }
+                            if (!hadSnapshot) {
+                                warning = if (hebrew) {
+                                    "מדיניות ה-SSID נוקתה; לא היה צילום מצב קודם לשחזור."
+                                } else {
+                                    "The SSID policy was cleared; no earlier snapshot existed to restore."
+                                }
+                            }
+                            // Snapshot deleted only after the restore above
+                            // was verified against Android's policy.
+                            preferences.edit()
+                                .putBoolean("wifi_allowlist", false)
+                                .remove("wifi_ssid_snapshot_present")
+                                .remove("wifi_ssid_snapshot_type")
+                                .remove("wifi_ssid_snapshot_ssids")
+                                .commitChecked("Could not save the Wi-Fi allowlist state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לשחזר את מדיניות ה-SSID, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner the SSID policy cannot be restored, and the snapshot was kept."
+                            }
+                            preferences.edit().putBoolean("wifi_allowlist", false)
+                                .commitChecked("Could not save the Wi-Fi allowlist state.")
+                        }
+                    }
+                    "mobile_data" -> {
+                        if (enabled &&
+                            !isManulAccessibilityServiceEnabled(
+                                context, SettingsAndShadeAccessibilityService::class.java,
+                            )
+                        ) {
+                            throw IllegalStateException(
+                                if (hebrew) {
+                                    "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
+                                } else {
+                                    "Enable the Settings Accessibility service before using this guard."
+                                },
+                            )
+                        }
+                        val mobileSettingsDesired =
+                            preferences.getBoolean("mobile_networks", false)
+                        val lockSettings = keepMobileNetworkSettingsLocked(
+                            enabled, mobileSettingsDesired,
+                        )
+                        if (enabled) {
+                            if (!preferences.contains("mobile_data_restore_enabled")) {
+                                val telephony = context
+                                    .getSystemService(Context.TELEPHONY_SERVICE)
+                                    as? android.telephony.TelephonyManager
+                                val original = runCatching { telephony?.isDataEnabled }
+                                    .getOrNull()
+                                if (original != null) {
+                                    preferences.edit()
+                                        .putBoolean("mobile_data_restore_enabled", original)
+                                        .commitChecked(
+                                            "Could not snapshot the mobile data state.",
+                                        )
+                                }
+                            }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, lockSettings,
+                            )
+                            check(
+                                manualRestriction(
+                                    UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                                ) == lockSettings,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit().putBoolean("mobile_data", true)
+                                .commitChecked("Could not save the mobile data state.")
+                            warning = when (requestMobileDataOff(context)) {
+                                MobileDataAttempt.DISABLED -> if (hebrew) {
+                                    "הנתונים כובו במנוי ברירת המחדל. ודאו גם שאר המנויים; הנגישות היא כמיטב יכולתה."
+                                } else {
+                                    "Data is off for the default subscription. Verify other subscriptions; Accessibility is best effort."
+                                }
+                                MobileDataAttempt.REQUESTED -> if (hebrew) {
+                                    "נשלחה בקשת כיבוי, אך לא אומת מצב הנתונים. ודאו במכשיר."
+                                } else {
+                                    "The disable request was sent, but the data state could not be verified."
+                                }
+                                MobileDataAttempt.UNAVAILABLE -> if (hebrew) {
+                                    "Android דחתה או אינה תומכת בכיבוי ישיר. הנגישות תנסה לכבות מתג מזוהה כשהוא מוצג; ודאו במכשיר."
+                                } else {
+                                    "Android denied or does not support direct control. Accessibility will try a visible, identified switch; verify on the device."
+                                }
                             }
                         } else {
-                            when (attempt) {
-                                MobileDataAttempt.DISABLED -> "Data is off for the default subscription. Verify other subscriptions; Accessibility is best effort."
-                                MobileDataAttempt.REQUESTED -> "The disable request was sent, but the data state could not be verified."
-                                MobileDataAttempt.UNAVAILABLE -> "Android denied or does not support direct control. Accessibility will try a visible, identified switch; verify on the device."
+                            // Another source (mobile_networks) keeping the
+                            // settings locked never blocks turning this off:
+                            // only our own desired state is verified.
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, lockSettings,
+                                )
+                            }
+                            val hadSnapshot =
+                                preferences.contains("mobile_data_restore_enabled")
+                            val shouldRestore = preferences
+                                .getBoolean("mobile_data_restore_enabled", false)
+                            var restored = !hadSnapshot || !shouldRestore
+                            if (shouldRestore) {
+                                restored = requestMobileDataOn(context) ==
+                                    MobileDataAttempt.DISABLED
+                                warning = if (restored) {
+                                    if (hebrew) "הנתונים הסלולריים הוחזרו למצב הקודם."
+                                    else "Mobile data was restored to its previous state."
+                                } else if (hebrew) {
+                                    "המתג כובה; שחזור הנתונים לא אומת וצילום המצב נשמר. ודאו במכשיר."
+                                } else {
+                                    "The switch is off; mobile data restoration was not verified and the snapshot was kept. Verify on the device."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("mobile_data", false)
+                            if (restored) editor.remove("mobile_data_restore_enabled")
+                            editor.commitChecked("Could not save the mobile data state.")
+                        }
+                    }
+                    "mobile_networks" -> {
+                        val lockSettings = keepMobileNetworkSettingsLocked(
+                            preferences.getBoolean("mobile_data", false), enabled,
+                        )
+                        if (enabled) {
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, lockSettings,
+                            )
+                            check(
+                                manualRestriction(
+                                    UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                                ) == lockSettings,
+                            ) { strings.protectionApplyFailed }
+                        } else {
+                            // mobile_data may keep the settings locked; that
+                            // other source does not block this switch off.
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, lockSettings,
+                                )
                             }
                         }
-                    } else {
-                        val shouldRestore = preferences.getBoolean("mobile_data_restore_enabled", false)
-                        preferences.edit().remove("mobile_data_restore_enabled").apply()
-                        warning = if (shouldRestore) {
-                            when (requestMobileDataOn(context)) {
-                                MobileDataAttempt.DISABLED -> if (hebrew) "הנתונים הסלולריים הוחזרו למצב הקודם." else "Mobile data was restored to its previous state."
-                                else -> if (hebrew) "נשלחה בקשת הפעלה מחדש של הנתונים; ודאו במכשיר." else "A mobile data restore request was sent; verify on the device."
+                        preferences.edit().putBoolean("mobile_networks", enabled)
+                            .commitChecked("Could not save the mobile networks state.")
+                    }
+                    "camera" -> {
+                        if (enabled) {
+                            if (!preferences.contains("camera_restore_disabled")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "camera_restore_disabled",
+                                        devicePolicyManager.getCameraDisabled(adminComponent),
+                                    )
+                                    .commitChecked("Could not snapshot the camera state.")
                             }
-                        } else null
+                            devicePolicyManager.setCameraDisabled(adminComponent, true)
+                            check(devicePolicyManager.getCameraDisabled(adminComponent)) {
+                                strings.protectionApplyFailed
+                            }
+                            preferences.edit().putBoolean("camera", true)
+                                .commitChecked("Could not save the camera state.")
+                        } else if (isDeviceOwner) {
+                            val restoreDisabled = preferences
+                                .getBoolean("camera_restore_disabled", false)
+                            devicePolicyManager.setCameraDisabled(
+                                adminComponent, restoreDisabled,
+                            )
+                            check(
+                                devicePolicyManager.getCameraDisabled(adminComponent) ==
+                                    restoreDisabled,
+                            ) { strings.protectionApplyFailed }
+                            // Own policy restored; a camera still disabled
+                            // by another admin is reported separately below.
+                            preferences.edit()
+                                .putBoolean("camera", false)
+                                .remove("camera_restore_disabled")
+                                .commitChecked("Could not save the camera state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לוודא שמדיניות המצלמה שוחזרה, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner camera-policy restoration cannot be verified, and the snapshot was kept."
+                            }
+                            preferences.edit().putBoolean("camera", false)
+                                .commitChecked("Could not save the camera state.")
+                        }
                     }
-                }
-                "mobile_networks" -> {
-                    val lockSettings = keepMobileNetworkSettingsLocked(preferences.getBoolean("mobile_data", false), enabled)
-                    setRestriction(
-                        context,
-                        devicePolicyManager,
-                        adminComponent,
-                        UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                        lockSettings,
-                    )
-                    check(devicePolicyManager.getUserRestrictions(adminComponent)
-                        .getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false) == lockSettings) {
-                        strings.protectionApplyFailed
+                    "screen_capture", "third_party_capture" -> {
+                        val screenDesired = if (protection.id == "screen_capture") {
+                            enabled
+                        } else {
+                            preferences.getBoolean("screen_capture", false)
+                        }
+                        val thirdPartyDesired = if (protection.id == "third_party_capture") {
+                            enabled
+                        } else {
+                            preferences.getBoolean("third_party_capture", false)
+                        }
+                        val platformBlocked = screenDesired || thirdPartyDesired
+                        if (enabled) {
+                            if (!preferences.contains("capture_restore_disabled")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "capture_restore_disabled",
+                                        devicePolicyManager
+                                            .getScreenCaptureDisabled(adminComponent),
+                                    )
+                                    .commitChecked("Could not snapshot the capture state.")
+                            }
+                            devicePolicyManager.setScreenCaptureDisabled(
+                                adminComponent, platformBlocked,
+                            )
+                            check(
+                                devicePolicyManager.getScreenCaptureDisabled(adminComponent) ==
+                                    platformBlocked,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit()
+                                .putBoolean("screen_capture", screenDesired)
+                                .putBoolean("third_party_capture", thirdPartyDesired)
+                                .commitChecked("Could not save the capture state.")
+                        } else if (isDeviceOwner) {
+                            // The other capture source may keep the platform
+                            // blocked; only when both are off is the
+                            // snapshot restored and then deleted.
+                            val target = if (platformBlocked) {
+                                true
+                            } else {
+                                preferences.getBoolean("capture_restore_disabled", false)
+                            }
+                            devicePolicyManager.setScreenCaptureDisabled(adminComponent, target)
+                            check(
+                                devicePolicyManager.getScreenCaptureDisabled(adminComponent) ==
+                                    target,
+                            ) { strings.protectionApplyFailed }
+                            val editor = preferences.edit()
+                                .putBoolean("screen_capture", screenDesired)
+                                .putBoolean("third_party_capture", thirdPartyDesired)
+                            if (!platformBlocked) editor.remove("capture_restore_disabled")
+                            editor.commitChecked("Could not save the capture state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לוודא שמדיניות הלכידה שוחזרה, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner capture-policy restoration cannot be verified, and the snapshot was kept."
+                            }
+                            preferences.edit()
+                                .putBoolean("screen_capture", screenDesired)
+                                .putBoolean("third_party_capture", thirdPartyDesired)
+                                .commitChecked("Could not save the capture state.")
+                        }
                     }
-                    preferences.edit().putBoolean("mobile_networks", enabled).apply()
-                }
-                "camera" -> {
-                    if (enabled && !preferences.contains("camera_restore_disabled")) {
-                        preferences.edit().putBoolean("camera_restore_disabled", devicePolicyManager.getCameraDisabled(adminComponent)).commit()
+                    "nfc" -> {
+                        if (enabled && Build.VERSION.SDK_INT < 35 &&
+                            !isManulAccessibilityServiceEnabled(
+                                context, SettingsAndShadeAccessibilityService::class.java,
+                            )
+                        ) {
+                            throw IllegalStateException(
+                                if (hebrew) {
+                                    "בגרסה זו נדרש שירות הנגישות של מנעול; הוא אינו מבטיח כיבוי NFC."
+                                } else {
+                                    "This version requires Manul's Accessibility service; it cannot guarantee the NFC radio is off."
+                                },
+                            )
+                        }
+                        if (enabled) {
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_OUTGOING_BEAM, true,
+                            )
+                            check(manualRestriction(UserManager.DISALLOW_OUTGOING_BEAM)) {
+                                strings.protectionApplyFailed
+                            }
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO, true,
+                                )
+                                check(
+                                    manualRestriction(
+                                        UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                                    ),
+                                ) { strings.protectionApplyFailed }
+                            }
+                        } else {
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_OUTGOING_BEAM, false,
+                                )
+                            }
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                runCatching {
+                                    setRestriction(
+                                        context, devicePolicyManager, adminComponent,
+                                        UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                                        false,
+                                    )
+                                }
+                            }
+                        }
+                        preferences.edit().putBoolean("nfc", enabled)
+                            .commitChecked("Could not save the NFC state.")
                     }
-                    val target = if (enabled) true else preferences.getBoolean("camera_restore_disabled", false)
-                    devicePolicyManager.setCameraDisabled(adminComponent, target)
-                    if (!enabled) preferences.edit().remove("camera_restore_disabled").apply()
-                }
-                "screen_capture", "third_party_capture" -> {
-                    val current = CaptureRestrictions(
-                        screen = preferences.getBoolean(
-                            "screen_capture",
-                            devicePolicyManager.getScreenCaptureDisabled(adminComponent),
-                        ),
-                        thirdParty = preferences.getBoolean("third_party_capture", false),
-                    )
-                    val updated = if (protection.id == "screen_capture") {
-                        current.withScreen(enabled)
-                    } else {
-                        current.withThirdParty(enabled)
+                    "auto_rotate" -> {
+                        if (enabled) {
+                            if (!Settings.System.canWrite(context)) {
+                                val opened = startActivityChecked(
+                                    context,
+                                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                                        .setData(Uri.parse("package:${context.packageName}")),
+                                )
+                                throw SecurityException(
+                                    if (hebrew) {
+                                        if (opened) {
+                                            "אשרו שינוי הגדרות מערכת וחזרו להפעיל את המתג."
+                                        } else {
+                                            "Android דורשת אישור שינוי הגדרות מערכת, ולא ניתן לפתוח את מסך האישור."
+                                        }
+                                    } else if (opened) {
+                                        "Allow modifying system settings, then enable the switch again."
+                                    } else {
+                                        "Android requires write-settings permission, and its settings screen could not be opened."
+                                    },
+                                )
+                            }
+                            if (!preferences.contains("auto_rotate_restore_value")) {
+                                preferences.edit()
+                                    .putInt("auto_rotate_restore_value", previousRotation)
+                                    .commitChecked("Could not snapshot the rotation state.")
+                            }
+                            check(
+                                Settings.System.putInt(
+                                    context.contentResolver,
+                                    Settings.System.ACCELEROMETER_ROTATION, 0,
+                                ),
+                            ) {
+                                if (hebrew) "Android לא אישר את שינוי הסיבוב האוטומטי."
+                                else "Android rejected the auto-rotate change."
+                            }
+                            check(
+                                Settings.System.getInt(
+                                    context.contentResolver,
+                                    Settings.System.ACCELEROMETER_ROTATION, -1,
+                                ) == 0,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit().putBoolean("auto_rotate", true)
+                                .commitChecked("Could not save the auto-rotate state.")
+                        } else {
+                            // Turning off never requires canWrite: the
+                            // desired state is cleared, rotation is restored
+                            // only when we may write, and the snapshot is
+                            // kept until that restore is verified.
+                            val hadSnapshot =
+                                preferences.contains("auto_rotate_restore_value")
+                            val targetRotation = preferences
+                                .getInt("auto_rotate_restore_value", 1)
+                            var restored = !hadSnapshot
+                            if (hadSnapshot && Settings.System.canWrite(context)) {
+                                restored = Settings.System.putInt(
+                                    context.contentResolver,
+                                    Settings.System.ACCELEROMETER_ROTATION, targetRotation,
+                                ) && Settings.System.getInt(
+                                    context.contentResolver,
+                                    Settings.System.ACCELEROMETER_ROTATION, -1,
+                                ) == targetRotation
+                            }
+                            if (!restored) {
+                                warning = if (hebrew) {
+                                    "המתג כובה, אך הסיבוב האוטומטי לא שוחזר בלי אישור שינוי הגדרות מערכת. צילום המצב נשמר."
+                                } else {
+                                    "The switch is off, but auto-rotate was not restored without write-settings permission. The snapshot was kept."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("auto_rotate", false)
+                            if (restored) editor.remove("auto_rotate_restore_value")
+                            editor.commitChecked("Could not save the auto-rotate state.")
+                        }
                     }
-                    devicePolicyManager.setScreenCaptureDisabled(adminComponent, updated.platformBlocked)
-                    check(devicePolicyManager.getScreenCaptureDisabled(adminComponent) == updated.platformBlocked) {
-                        strings.protectionApplyFailed
-                    }
-                    preferences.edit()
-                        .putBoolean("screen_capture", updated.screen)
-                        .putBoolean("third_party_capture", updated.thirdParty)
-                        .apply()
-                }
-                "nfc" -> {
-                    if (enabled && Build.VERSION.SDK_INT < 35 &&
-                        !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
-                    ) {
-                        throw IllegalStateException(
-                            if (hebrew) "בגרסה זו נדרש שירות הנגישות של מנעול; הוא אינו מבטיח כיבוי NFC." else
-                                "This version requires Manul's Accessibility service; it cannot guarantee the NFC radio is off.",
-                        )
-                    }
-                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_OUTGOING_BEAM, enabled)
-                    if (Build.VERSION.SDK_INT >= 35) {
-                        setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO, enabled)
-                    }
-                    preferences.edit().putBoolean("nfc", enabled).apply()
-                }
-                "auto_rotate" -> {
-                    if (!Settings.System.canWrite(context)) {
-                        context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
-                        throw SecurityException("אנדרואיד דורשת אישור שינוי הגדרות מערכת.")
-                    }
-                    if (enabled && !preferences.contains("auto_rotate_restore_value")) {
-                        val original = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1)
-                        preferences.edit().putInt("auto_rotate_restore_value", original).commit()
-                    }
-                    val targetRotation = if (enabled) 0 else preferences.getInt("auto_rotate_restore_value", 1)
-                    check(Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, targetRotation)) {
-                        if (hebrew) "Android לא אישר את שינוי הסיבוב האוטומטי." else "Android rejected the auto-rotate change."
-                    }
-                    if (!enabled) preferences.edit().remove("auto_rotate_restore_value").apply()
-                    preferences.edit().putBoolean("auto_rotate", enabled).apply()
-                }
-                "auto_time" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    "auto_time" -> {
+                        val otherDesired = preferences.getBoolean("auto_timezone", false)
                         if (enabled) {
                             if (!preferences.contains("auto_time_restore_enabled")) {
-                                val original = Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 1) == 1
-                                preferences.edit().putBoolean("auto_time_restore_enabled", original).commit()
+                                preferences.edit()
+                                    .putBoolean("auto_time_restore_enabled", previousAutoTime)
+                                    .commitChecked("Could not snapshot the auto-time state.")
                             }
-                            devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
-                        } else if (preferences.contains("auto_time_restore_enabled")) {
-                            devicePolicyManager.setAutoTimeEnabled(adminComponent, preferences.getBoolean("auto_time_restore_enabled", true))
-                            preferences.edit().remove("auto_time_restore_enabled").apply()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                devicePolicyManager.setAutoTimeEnabled(adminComponent, true)
+                                check(
+                                    Settings.Global.getInt(
+                                        context.contentResolver,
+                                        Settings.Global.AUTO_TIME, 0,
+                                    ) == 1,
+                                ) { strings.protectionApplyFailed }
+                            } else {
+                                devicePolicyManager.setAutoTimeRequired(adminComponent, true)
+                            }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_CONFIG_DATE_TIME, true,
+                            )
+                            check(manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
+                                strings.protectionApplyFailed
+                            }
+                            preferences.edit().putBoolean("auto_time", true)
+                                .commitChecked("Could not save the auto-time state.")
+                        } else {
+                            val hadSnapshot =
+                                preferences.contains("auto_time_restore_enabled")
+                            val restoreEnabled = preferences
+                                .getBoolean("auto_time_restore_enabled", true)
+                            var restored = false
+                            if (isDeviceOwner) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    devicePolicyManager.setAutoTimeEnabled(
+                                        adminComponent, restoreEnabled,
+                                    )
+                                    restored = Settings.Global.getInt(
+                                        context.contentResolver,
+                                        Settings.Global.AUTO_TIME, -1,
+                                    ) == if (restoreEnabled) 1 else 0
+                                } else {
+                                    // Legacy path: releasing the requirement
+                                    // plus restoring the snapshotted setting
+                                    // makes the old switch reversible too.
+                                    devicePolicyManager.setAutoTimeRequired(
+                                        adminComponent, false,
+                                    )
+                                    restored = runCatching {
+                                        Settings.Global.putInt(
+                                            context.contentResolver,
+                                            Settings.Global.AUTO_TIME,
+                                            if (restoreEnabled) 1 else 0,
+                                        )
+                                    }.getOrDefault(false) && Settings.Global.getInt(
+                                        context.contentResolver,
+                                        Settings.Global.AUTO_TIME, -1,
+                                    ) == if (restoreEnabled) 1 else 0
+                                }
+                            }
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_DATE_TIME, otherDesired,
+                                )
+                            }
+                            if (!hadSnapshot) {
+                                warning = if (hebrew) {
+                                    "המתג כובה; לא היה צילום מצב ישן, ולכן הגדרת השעה האוטומטית נשארה כפי שהיא."
+                                } else {
+                                    "The switch is off; no earlier snapshot existed, so the automatic-time setting was left as it was."
+                                }
+                                restored = true
+                            } else if (!restored) {
+                                warning = if (hebrew) {
+                                    "המתג כובה, אך שחזור השעה האוטומטית לא אומת וצילום המצב נשמר."
+                                } else {
+                                    "The switch is off, but automatic-time restoration was not verified and the snapshot was kept."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("auto_time", false)
+                            if (restored) editor.remove("auto_time_restore_enabled")
+                            editor.commitChecked("Could not save the auto-time state.")
                         }
-                        setRestriction(
-                            context,
-                            devicePolicyManager,
-                            adminComponent,
-                            UserManager.DISALLOW_CONFIG_DATE_TIME,
-                            enabled || preferences.getBoolean("auto_timezone", false),
-                        )
-                    } else {
-                        devicePolicyManager.setAutoTimeRequired(adminComponent, enabled)
                     }
-                    preferences.edit().putBoolean("auto_time", enabled).apply()
-                }
-                "auto_timezone" -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                        throw UnsupportedOperationException(
-                            if (hebrew) "נעילת אזור זמן אוטומטי דורשת Android 11 ומעלה." else
-                                "Requiring automatic timezone needs Android 11 or later.",
-                        )
-                    }
-                    if (enabled) {
-                        if (!preferences.contains("auto_timezone_restore_enabled")) {
-                            val original = Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME_ZONE, 1) == 1
-                            preferences.edit().putBoolean("auto_timezone_restore_enabled", original).commit()
-                        }
-                        devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
-                    } else if (preferences.contains("auto_timezone_restore_enabled")) {
-                        devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, preferences.getBoolean("auto_timezone_restore_enabled", true))
-                        preferences.edit().remove("auto_timezone_restore_enabled").apply()
-                    }
-                    setRestriction(
-                        context,
-                        devicePolicyManager,
-                        adminComponent,
-                        UserManager.DISALLOW_CONFIG_DATE_TIME,
-                        enabled || preferences.getBoolean("auto_time", false),
-                    )
-                    preferences.edit().putBoolean("auto_timezone", enabled).apply()
-                }
-                "keyguard" -> {
-                    check(devicePolicyManager.setKeyguardDisabled(adminComponent, enabled)) {
-                        if (hebrew) "Android לא אישר את שינוי מסך הנעילה." else "Android did not allow the keyguard change."
-                    }
-                    preferences.edit().putBoolean("keyguard", enabled).apply()
-                }
-                "lockscreen_notifications" -> {
-                    val currentFlags = devicePolicyManager.getKeyguardDisabledFeatures(adminComponent)
-                    val targetFlags = resolveKeyguardDisabledFeatures(
-                        currentFlags = currentFlags,
-                        secureNotificationsFlag = DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
-                        blocked = enabled,
-                    )
-                    devicePolicyManager.setKeyguardDisabledFeatures(adminComponent, targetFlags)
-                    check(devicePolicyManager.getKeyguardDisabledFeatures(adminComponent) == targetFlags) {
-                        if (hebrew) "Android לא אישר את שינוי התראות מסך הנעילה." else
-                            "Android did not apply the lockscreen notification policy."
-                    }
-                    check(preferences.edit().putBoolean("lockscreen_notifications", enabled).commit()) {
-                        "Could not save lockscreen notification policy state."
-                    }
-                }
-                "backup_service" -> {
-                    if (enabled && !preferences.contains("backup_restore_enabled")) {
-                        preferences.edit().putBoolean("backup_restore_enabled", devicePolicyManager.isBackupServiceEnabled(adminComponent)).commit()
-                    }
-                    val targetBackup = if (enabled) false else preferences.getBoolean("backup_restore_enabled", true)
-                    devicePolicyManager.setBackupServiceEnabled(adminComponent, targetBackup)
-                    if (!enabled) preferences.edit().remove("backup_restore_enabled").apply()
-                    preferences.edit().putBoolean("backup_service", enabled).apply()
-                }
-                "frp" -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                        throw UnsupportedOperationException(
-                            if (hebrew) "מדיניות FRP מותאמת דורשת Android 11 ומעלה." else
-                                "Custom FRP policy requires Android 11 or later.",
-                        )
-                    }
-                    if (enabled) {
-                        screen = "frp"
-                        return
-                    }
-                    devicePolicyManager.setFactoryResetProtectionPolicy(adminComponent, null)
-                }
-                "watermark" -> {
-                    if (enabled) {
-                        if (!Settings.canDrawOverlays(context)) {
-                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).setData(Uri.parse("package:${context.packageName}")))
-                            throw SecurityException("נדרשת הרשאת הצגה מעל אפליקציות.")
-                        }
-                        preferences.edit().putBoolean("watermark", true).apply()
-                        try {
-                            context.startForegroundService(Intent(context, WatermarkOverlayService::class.java))
-                        } catch (error: RuntimeException) {
-                            preferences.edit().putBoolean("watermark", false).apply()
-                            throw error
-                        }
-                    } else {
-                        preferences.edit().putBoolean("watermark", false).apply()
-                        context.stopService(Intent(context, WatermarkOverlayService::class.java))
-                    }
-                }
-                "incoming_calls" -> {
-                    if (enabled) {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    "auto_timezone" -> {
+                        if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                             throw UnsupportedOperationException(
-                                if (hebrew) "סינון שיחות זה דורש Android 10 ומעלה." else
-                                    "This call screening requires Android 10 or later.",
+                                if (hebrew) {
+                                    "נעילת אזור זמן אוטומטי דורשת Android 11 ומעלה."
+                                } else {
+                                    "Requiring automatic timezone needs Android 11 or later."
+                                },
                             )
                         }
-                        val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
-                        if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
-                            context.startActivity(
-                                roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        val otherDesired = preferences.getBoolean("auto_time", false)
+                        if (enabled) {
+                            if (!preferences.contains("auto_timezone_restore_enabled")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "auto_timezone_restore_enabled", previousAutoTimezone,
+                                    )
+                                    .commitChecked("Could not snapshot the timezone state.")
+                            }
+                            devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
+                            check(
+                                Settings.Global.getInt(
+                                    context.contentResolver,
+                                    Settings.Global.AUTO_TIME_ZONE, 0,
+                                ) == 1,
+                            ) { strings.protectionApplyFailed }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_CONFIG_DATE_TIME, true,
                             )
+                            check(manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
+                                strings.protectionApplyFailed
+                            }
+                            preferences.edit().putBoolean("auto_timezone", true)
+                                .commitChecked("Could not save the timezone state.")
+                        } else {
+                            val hadSnapshot =
+                                preferences.contains("auto_timezone_restore_enabled")
+                            val restoreEnabled = preferences
+                                .getBoolean("auto_timezone_restore_enabled", true)
+                            var restored = false
+                            if (isDeviceOwner &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            ) {
+                                devicePolicyManager.setAutoTimeZoneEnabled(
+                                    adminComponent, restoreEnabled,
+                                )
+                                restored = Settings.Global.getInt(
+                                    context.contentResolver,
+                                    Settings.Global.AUTO_TIME_ZONE, -1,
+                                ) == if (restoreEnabled) 1 else 0
+                            }
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_DATE_TIME, otherDesired,
+                                )
+                            }
+                            if (!hadSnapshot) {
+                                warning = if (hebrew) {
+                                    "המתג כובה; לא היה צילום מצב ישן, ולכן הגדרת אזור הזמן נשארה כפי שהיא."
+                                } else {
+                                    "The switch is off; no earlier snapshot existed, so the timezone setting was left as it was."
+                                }
+                                restored = true
+                            } else if (!restored) {
+                                warning = if (hebrew) {
+                                    "המתג כובה, אך שחזור אזור הזמן לא אומת וצילום המצב נשמר."
+                                } else {
+                                    "The switch is off, but timezone restoration was not verified and the snapshot was kept."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("auto_timezone", false)
+                            if (restored) editor.remove("auto_timezone_restore_enabled")
+                            editor.commitChecked("Could not save the timezone state.")
+                        }
+                    }
+                    "keyguard" -> {
+                        if (enabled) {
+                            if (!preferences.contains("keyguard_restore_disabled")) {
+                                preferences.edit()
+                                    .putBoolean("keyguard_restore_disabled", previousDesired)
+                                    .commitChecked("Could not snapshot the keyguard state.")
+                            }
+                            check(
+                                devicePolicyManager.setKeyguardDisabled(adminComponent, true),
+                            ) {
+                                if (hebrew) "Android לא אישר את שינוי מסך הנעילה."
+                                else "Android did not allow the keyguard change."
+                            }
+                            preferences.edit().putBoolean("keyguard", true)
+                                .commitChecked("Could not save the keyguard state.")
+                        } else if (isDeviceOwner) {
+                            val restoreDisabled = preferences
+                                .getBoolean("keyguard_restore_disabled", false)
+                            check(
+                                devicePolicyManager.setKeyguardDisabled(
+                                    adminComponent, restoreDisabled,
+                                ),
+                            ) {
+                                if (hebrew) "Android לא אישר את שחזור מסך הנעילה."
+                                else "Android did not allow restoring the keyguard."
+                            }
+                            preferences.edit()
+                                .putBoolean("keyguard", false)
+                                .remove("keyguard_restore_disabled")
+                                .commitChecked("Could not save the keyguard state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לוודא שמסך הנעילה שוחזר, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner keyguard restoration cannot be verified, and the snapshot was kept."
+                            }
+                            preferences.edit().putBoolean("keyguard", false)
+                                .commitChecked("Could not save the keyguard state.")
+                        }
+                    }
+                    "lockscreen_notifications" -> {
+                        if (enabled) {
+                            if (!preferences.contains(
+                                    "lockscreen_notifications_restore_flags",
+                                )
+                            ) {
+                                preferences.edit()
+                                    .putInt(
+                                        "lockscreen_notifications_restore_flags",
+                                        previousKeyguardFlags,
+                                    )
+                                    .commitChecked("Could not snapshot keyguard flags.")
+                            }
+                            val targetFlags = resolveKeyguardDisabledFeatures(
+                                currentFlags = previousKeyguardFlags,
+                                secureNotificationsFlag =
+                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                blocked = true,
+                            )
+                            devicePolicyManager.setKeyguardDisabledFeatures(
+                                adminComponent, targetFlags,
+                            )
+                            check(
+                                devicePolicyManager
+                                    .getKeyguardDisabledFeatures(adminComponent) == targetFlags,
+                            ) {
+                                if (hebrew) "Android לא אישר את שינוי התראות מסך הנעילה."
+                                else "Android did not apply the lockscreen notification policy."
+                            }
+                            preferences.edit()
+                                .putBoolean("lockscreen_notifications", true)
+                                .commitChecked("Could not save lockscreen notification state.")
+                        } else if (isDeviceOwner) {
+                            val hadSnapshot = preferences.contains(
+                                "lockscreen_notifications_restore_flags",
+                            )
+                            val targetFlags = if (hadSnapshot) {
+                                preferences.getInt(
+                                    "lockscreen_notifications_restore_flags", 0,
+                                )
+                            } else {
+                                resolveKeyguardDisabledFeatures(
+                                    currentFlags = previousKeyguardFlags,
+                                    secureNotificationsFlag =
+                                        DevicePolicyManager
+                                            .KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                    blocked = false,
+                                )
+                            }
+                            devicePolicyManager.setKeyguardDisabledFeatures(
+                                adminComponent, targetFlags,
+                            )
+                            check(
+                                devicePolicyManager
+                                    .getKeyguardDisabledFeatures(adminComponent) == targetFlags,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit()
+                                .putBoolean("lockscreen_notifications", false)
+                                .remove("lockscreen_notifications_restore_flags")
+                                .commitChecked("Could not save lockscreen notification state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לשחזר את דגלי מסך הנעילה, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner keyguard flags cannot be restored, and the snapshot was kept."
+                            }
+                            preferences.edit()
+                                .putBoolean("lockscreen_notifications", false)
+                                .commitChecked("Could not save lockscreen notification state.")
+                        }
+                    }
+                    "backup_service" -> {
+                        if (enabled) {
+                            if (!preferences.contains("backup_restore_enabled")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "backup_restore_enabled", previousBackupEnabled,
+                                    )
+                                    .commitChecked("Could not snapshot the backup state.")
+                            }
+                            devicePolicyManager.setBackupServiceEnabled(adminComponent, false)
+                            check(
+                                !devicePolicyManager.isBackupServiceEnabled(adminComponent),
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit().putBoolean("backup_service", true)
+                                .commitChecked("Could not save the backup state.")
+                        } else if (isDeviceOwner) {
+                            val restoreEnabled = preferences
+                                .getBoolean("backup_restore_enabled", true)
+                            devicePolicyManager.setBackupServiceEnabled(
+                                adminComponent, restoreEnabled,
+                            )
+                            check(
+                                devicePolicyManager.isBackupServiceEnabled(adminComponent) ==
+                                    restoreEnabled,
+                            ) { strings.protectionApplyFailed }
+                            preferences.edit()
+                                .putBoolean("backup_service", false)
+                                .remove("backup_restore_enabled")
+                                .commitChecked("Could not save the backup state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לוודא ששירות הגיבוי שוחזר, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner backup-service restoration cannot be verified, and the snapshot was kept."
+                            }
+                            preferences.edit().putBoolean("backup_service", false)
+                                .commitChecked("Could not save the backup state.")
+                        }
+                    }
+                    "frp" -> {
+                        if (enabled) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                                throw UnsupportedOperationException(
+                                    if (hebrew) {
+                                        "מדיניות FRP מותאמת דורשת Android 11 ומעלה."
+                                    } else {
+                                        "Custom FRP policy requires Android 11 or later."
+                                    },
+                                )
+                            }
+                            // Snapshot the pre-existing policy before the
+                            // FRP screen can change it, so turning the
+                            // switch off later restores exactly this.
+                            if (!preferences.contains("frp_snapshot_present")) {
+                                preferences.edit()
+                                    .putBoolean("frp_snapshot_present", true)
+                                    .putBoolean(
+                                        "frp_snapshot_enabled",
+                                        previousFrpPolicy
+                                            ?.isFactoryResetProtectionEnabled == true,
+                                    )
+                                    .putStringSet(
+                                        "frp_snapshot_accounts",
+                                        previousFrpPolicy
+                                            ?.factoryResetProtectionAccounts
+                                            .orEmpty().toSet(),
+                                    )
+                                    .commitChecked("Could not snapshot the FRP policy.")
+                            }
+                            navigateToFrp = true
+                        } else if (isDeviceOwner &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ) {
+                            val hadSnapshot =
+                                preferences.getBoolean("frp_snapshot_present", false)
+                            val snapshotEnabled =
+                                preferences.getBoolean("frp_snapshot_enabled", false)
+                            val snapshotAccounts = preferences
+                                .getStringSet("frp_snapshot_accounts", emptySet())
+                                .orEmpty().toList()
+                            val restorePolicy = if (hadSnapshot && snapshotEnabled) {
+                                FactoryResetProtectionPolicy.Builder()
+                                    .setFactoryResetProtectionEnabled(true)
+                                    .setFactoryResetProtectionAccounts(snapshotAccounts)
+                                    .build()
+                            } else {
+                                null
+                            }
+                            devicePolicyManager.setFactoryResetProtectionPolicy(
+                                adminComponent, restorePolicy,
+                            )
+                            val restoredPolicy = devicePolicyManager
+                                .getFactoryResetProtectionPolicy(adminComponent)
+                            check(
+                                restoredPolicy?.isFactoryResetProtectionEnabled ==
+                                    restorePolicy?.isFactoryResetProtectionEnabled &&
+                                    restoredPolicy?.factoryResetProtectionAccounts
+                                        .orEmpty().toSet() ==
+                                    restorePolicy?.factoryResetProtectionAccounts
+                                        .orEmpty().toSet(),
+                            ) { strings.protectionApplyFailed }
+                            if (!hadSnapshot) {
+                                warning = if (hebrew) {
+                                    "מדיניות FRP נוקתה; לא היה צילום מצב קודם לשחזור."
+                                } else {
+                                    "The FRP policy was cleared; no earlier snapshot existed to restore."
+                                }
+                            }
+                            preferences.edit()
+                                .putBoolean("frp", false)
+                                .remove("frp_snapshot_present")
+                                .remove("frp_snapshot_enabled")
+                                .remove("frp_snapshot_accounts")
+                                .commitChecked("Could not save the FRP state.")
+                        } else {
+                            warning = if (hebrew) {
+                                "המתג כובה; בלי בעל מכשיר אי אפשר לשחזר את מדיניות FRP, וצילום המצב נשמר."
+                            } else {
+                                "The switch is off; without Device Owner the FRP policy cannot be restored, and the snapshot was kept."
+                            }
+                            preferences.edit().putBoolean("frp", false)
+                                .commitChecked("Could not save the FRP state.")
+                        }
+                    }
+                    "watermark" -> {
+                        if (enabled) {
+                            if (!Settings.canDrawOverlays(context)) {
+                                val opened = startActivityChecked(
+                                    context,
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                                        .setData(Uri.parse("package:${context.packageName}")),
+                                )
+                                throw SecurityException(
+                                    if (hebrew) {
+                                        if (opened) {
+                                            "אשרו הצגה מעל אפליקציות וחזרו להפעיל את המתג."
+                                        } else {
+                                            "נדרשת הרשאת הצגה מעל אפליקציות, ולא ניתן לפתוח את מסך האישור."
+                                        }
+                                    } else if (opened) {
+                                        "Allow display over other apps, then enable the switch again."
+                                    } else {
+                                        "Overlay permission is required, and its settings screen could not be opened."
+                                    },
+                                )
+                            }
+                            preferences.edit().putBoolean("watermark", true)
+                                .commitChecked("Could not save the watermark state.")
+                            check(
+                                context.startForegroundService(
+                                    Intent(context, WatermarkOverlayService::class.java),
+                                ) != null,
+                            ) { strings.protectionApplyFailed }
+                        } else {
+                            preferences.edit().putBoolean("watermark", false)
+                                .commitChecked("Could not save the watermark state.")
+                            context.stopService(
+                                Intent(context, WatermarkOverlayService::class.java),
+                            )
+                        }
+                    }
+                    "incoming_calls" -> {
+                        val roleManager = if (Build.VERSION.SDK_INT >=
+                            Build.VERSION_CODES.Q
+                        ) {
+                            context.getSystemService(android.app.role.RoleManager::class.java)
+                        } else {
+                            null
+                        }
+                        val roleHeld = roleManager?.isRoleHeld(
+                            android.app.role.RoleManager.ROLE_CALL_SCREENING,
+                        ) == true
+                        if (enabled) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                throw UnsupportedOperationException(
+                                    if (hebrew) {
+                                        "סינון שיחות זה דורש Android 10 ומעלה."
+                                    } else {
+                                        "This call screening requires Android 10 or later."
+                                    },
+                                )
+                            }
+                            if (!preferences.contains("incoming_calls_restore_role_held")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "incoming_calls_restore_role_held", roleHeld,
+                                    )
+                                    .commitChecked("Could not snapshot the call-screening role.")
+                            }
+                            if (!roleHeld) {
+                                val opened = roleManager != null && startActivityChecked(
+                                    context,
+                                    roleManager.createRequestRoleIntent(
+                                        android.app.role.RoleManager.ROLE_CALL_SCREENING,
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                                throw IllegalStateException(
+                                    if (hebrew) {
+                                        if (opened) {
+                                            "אשרו את תפקיד סינון השיחות והפעילו שוב את המתג."
+                                        } else {
+                                            "לא ניתן לפתוח את בקשת תפקיד סינון השיחות."
+                                        }
+                                    } else if (opened) {
+                                        "Approve the call screening role, then enable the switch again."
+                                    } else {
+                                        "The call-screening role request could not be opened."
+                                    },
+                                )
+                            }
+                            preferences.edit().putBoolean("incoming_calls", true)
+                                .commitChecked("Could not save the call-screening state.")
+                        } else {
+                            val roleWasHeldBefore = preferences.getBoolean(
+                                "incoming_calls_restore_role_held", roleHeld,
+                            )
+                            preferences.edit()
+                                .putBoolean("incoming_calls", false)
+                                .remove("incoming_calls_restore_role_held")
+                                .commitChecked("Could not save the call-screening state.")
+                            if (roleHeld && !roleWasHeldBefore) {
+                                warning = if (hebrew) {
+                                    "החסימה כובתה; תפקיד סינון השיחות נשאר אצל מנעול עד לשינוי בהגדרות Android."
+                                } else {
+                                    "Blocking is off; Manul still holds the call-screening role until it is changed in Android Settings."
+                                }
+                            }
+                        }
+                    }
+                    "block_app_stop_settings" -> {
+                        // AppStopBlock owns its snapshot/rollback; disabling
+                        // is allowed without Owner/Accessibility inside it.
+                        AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
+                    }
+                    "disable_archive", "force_stop_clear", "open_app" -> {
+                        if (enabled &&
+                            !isManulAccessibilityServiceEnabled(
+                                context, SettingsAndShadeAccessibilityService::class.java,
+                            )
+                        ) {
                             throw IllegalStateException(
-                                if (hebrew) "אשרו את תפקיד סינון השיחות והפעילו שוב את המתג." else
-                                    "Approve the call screening role, then enable the switch again.",
+                                if (hebrew) {
+                                    "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
+                                } else {
+                                    "Enable the Settings Accessibility service before using this guard."
+                                },
                             )
                         }
+                        preferences.edit().putBoolean(protection.id, enabled)
+                            .commitChecked("Could not save the guard state.")
                     }
-                    preferences.edit().putBoolean("incoming_calls", enabled).apply()
-                }
-                "block_app_stop_settings" -> {
-                    AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
-                }
-                "disable_archive", "force_stop_clear", "open_app" -> {
-                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
-                        throw IllegalStateException(
-                            if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
-                                "Enable the Settings Accessibility service before using this guard.",
-                        )
-                    }
-                    preferences.edit().putBoolean(protection.id, enabled).apply()
-                }
-                "microphone" -> {
-                    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-                    if (enabled) {
-                        if (!preferences.contains("microphone_restore_muted")) {
-                            check(preferences.edit().putBoolean("microphone_restore_muted", audio.isMicrophoneMute).commit())
+                    "microphone" -> {
+                        if (enabled) {
+                            if (!preferences.contains("microphone_restore_muted")) {
+                                preferences.edit()
+                                    .putBoolean(
+                                        "microphone_restore_muted", previousMicrophoneMuted,
+                                    )
+                                    .commitChecked("Could not snapshot the microphone state.")
+                            }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                UserManager.DISALLOW_UNMUTE_MICROPHONE, true,
+                            )
+                            check(manualRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE)) {
+                                strings.protectionApplyFailed
+                            }
+                            audioManager.isMicrophoneMute = true
+                            check(audioManager.isMicrophoneMute) {
+                                strings.protectionApplyFailed
+                            }
+                            preferences.edit().putBoolean("microphone", true)
+                                .commitChecked("Could not save the microphone state.")
+                        } else {
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_UNMUTE_MICROPHONE, false,
+                                )
+                            }
+                            val hadSnapshot =
+                                preferences.contains("microphone_restore_muted")
+                            val restoreMuted = preferences
+                                .getBoolean("microphone_restore_muted", false)
+                            audioManager.isMicrophoneMute = restoreMuted
+                            val restored = audioManager.isMicrophoneMute == restoreMuted
+                            if (!restored) {
+                                warning = if (hebrew) {
+                                    "המתג כובה, אך מצב המיקרופון לא שוחזר וצילום המצב נשמר."
+                                } else {
+                                    "The switch is off, but the microphone state was not restored and the snapshot was kept."
+                                }
+                            }
+                            val editor = preferences.edit().putBoolean("microphone", false)
+                            if (restored || !hadSnapshot) {
+                                editor.remove("microphone_restore_muted")
+                            }
+                            editor.commitChecked("Could not save the microphone state.")
                         }
-                        audio.isMicrophoneMute = true
                     }
-                    setRestriction(context, devicePolicyManager, adminComponent, UserManager.DISALLOW_UNMUTE_MICROPHONE, enabled)
-                    if (!enabled) {
-                        audio.isMicrophoneMute = preferences.getBoolean("microphone_restore_muted", false)
-                        preferences.edit().remove("microphone_restore_muted").apply()
+                    "password_change" -> {
+                        // Entry block for Manul's own password settings.
+                        // Never enable without a master password: there
+                        // would be nothing to verify against and the admin
+                        // could be locked out. The UI toggle already
+                        // verified the master password fresh; this is the
+                        // backstop for every other caller.
+                        if (enabled && !passwordManager.hasMasterPassword) {
+                            throw IllegalStateException(
+                                if (hebrew) {
+                                    "יש להגדיר סיסמת מנהל לפני הפעלת חסימת הכניסה להגדרות הסיסמאות."
+                                } else {
+                                    "Set a master password before enabling the password-settings entry block."
+                                },
+                            )
+                        }
+                        // Clear any legacy manual restriction an older
+                        // version left behind; it enforces nothing.
+                        runCatching {
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                "no_password_change", false,
+                            )
+                        }
+                        preferences.edit().putBoolean("password_change", enabled)
+                            .commitChecked("Could not save the entry-block state.")
+                        check(
+                            preferences.getBoolean("password_change", false) == enabled,
+                        ) { strings.protectionApplyFailed }
                     }
-                    preferences.edit().putBoolean("microphone", enabled).apply()
+                    else -> {
+                        val restriction = protection.restriction
+                            ?: throw IllegalArgumentException(strings.protectionNotSupported)
+                        if (enabled) {
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                restriction, true,
+                            )
+                            check(manualRestriction(restriction)) {
+                                strings.protectionApplyFailed
+                            }
+                        } else {
+                            // Clear our manual source even without Device
+                            // Owner, so it cannot re-apply later; another
+                            // source keeping it active is a warning below.
+                            runCatching {
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    restriction, false,
+                                )
+                            }
+                        }
+                        preferences.edit().putBoolean(protection.id, enabled)
+                            .commitChecked("Could not save the protection state.")
+                    }
                 }
-                else -> {
-                    val restriction = protection.restriction
-                        ?: throw IllegalArgumentException(strings.protectionNotSupported)
-                    setRestriction(context, devicePolicyManager, adminComponent, restriction, enabled)
+            }
+            if (navigateToFrp) {
+                categoryProtectionError = warning
+                return true
+            }
+            refreshProtections()
+            val desired = protectionDesiredStates[protection.id]
+            val active = protectionStates[protection.id] == true
+            check(desired == enabled) {
+                if (hebrew) {
+                    "מצב המתג לא נשמר כמבוקש; השינוי בוטל."
+                } else {
+                    "The switch state was not saved as requested; the change was rolled back."
                 }
+            }
+            if (enabled && !active) {
+                val inactive = if (hebrew) {
+                    "המתג מופעל, אך ההגנה אינה פעילה בפועל כרגע. בדקו בעל מכשיר, נגישות והרשאות."
+                } else {
+                    "The switch is on, but the protection is not actually active right now. Check Device Owner, Accessibility and permissions."
+                }
+                warning = listOfNotNull(warning, inactive).joinToString("\n")
+            }
+            if (!enabled && active) {
+                val external = if (hebrew) {
+                    "המתג של מנעול כובה, אך ההגבלה עדיין פעילה ממקור אחר או ממצב קודם."
+                } else {
+                    "Manul's switch is off, but the restriction is still active from another source or an earlier state."
+                }
+                warning = listOfNotNull(warning, external).joinToString("\n")
             }
             categoryProtectionError = warning
-            refreshProtections()
-            check(protectionStates[protection.id] == enabled) {
-                if (hebrew) "מצב ההגבלה לא השתנה; ייתכן שמדיניות אחרת עדיין פעילה." else
-                    "The restriction did not reach the requested state; another policy may still be active."
-            }
-            app.recordLog("INFO", "${protection.titleHe}: ${if (enabled) "הופעלה" else "כובתה"}.")
+            app.recordLog(
+                "INFO",
+                "${protection.titleHe}: ${if (enabled) "הופעלה" else "כובתה"}" +
+                    if (enabled && !active) " (לא פעילה בפועל)" else ".",
+            )
+            // Enabling reports success only when really active (callers
+            // navigate on it, e.g. watermark); disabling succeeds when our
+            // desired state is off, even if another source remains.
+            return if (enabled) active else true
         } catch (error: SecurityException) {
+            val rolledBack = rollbackPlatform()
+            restorePreviousPrefs(includeSnapshots = rolledBack)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
+            return false
         } catch (error: IllegalArgumentException) {
+            val rolledBack = rollbackPlatform()
+            restorePreviousPrefs(includeSnapshots = rolledBack)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
+            return false
         } catch (error: IllegalStateException) {
+            val rolledBack = rollbackPlatform()
+            restorePreviousPrefs(includeSnapshots = rolledBack)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
+            return false
         } catch (error: UnsupportedOperationException) {
+            val rolledBack = rollbackPlatform()
+            restorePreviousPrefs(includeSnapshots = rolledBack)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
-        }
-        categoryProtectionError?.takeIf { it != warning }?.let {
-            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $it")
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
+            return false
+        } finally {
+            refreshProtections()
+            if (navigateToFrp) screen = "frp"
         }
     }
 
+    /**
+     * UI entry point for protection switches. The password-settings entry
+     * block is special: toggling it in either direction requires a fresh
+     * master-password verification (otherwise anyone could just switch the
+     * block off), and it cannot be enabled at all without a master
+     * password, so it can never lock the admin out.
+     */
+    fun toggleProtection(protection: Protection, enabled: Boolean): Boolean {
+        if (protection.id != "password_change") return applyProtection(protection, enabled)
+        if (!passwordManager.hasMasterPassword) {
+            categoryProtectionError = if (hebrew) {
+                "יש להגדיר סיסמת מנהל לפני הפעלת חסימת הכניסה להגדרות הסיסמאות."
+            } else {
+                "Set a master password before enabling the password-settings entry block."
+            }
+            refreshProtections()
+            return false
+        }
+        pendingPasswordAction = { applyProtection(protection, enabled) }
+        return false
+    }
+
     fun applySelfProtection() {
-        if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        // One desired state (the consent preference) drives the single
+        // self-protection switch everywhere; whether uninstall is really
+        // blocked is reported separately and never traps the switch.
         val shouldProtectSelf = preferences.getBoolean("self_protection_consent", false)
+        if (!safeCheck(false) { devicePolicyManager.isDeviceOwnerApp(context.packageName) }) {
+            protectionError = if (shouldProtectSelf) {
+                if (hebrew) {
+                    "הגנת ההסרה מופעלת במתג אך אינה פעילה: נדרש בעל מכשיר."
+                } else {
+                    "Self-protection is on in the switch but not active: Device Owner is required."
+                }
+            } else {
+                null
+            }
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            protectionError = if (shouldProtectSelf) {
+                if (hebrew) "הגנת הסרה דורשת Android 6 ומעלה."
+                else "Uninstall protection requires Android 6 or later."
+            } else {
+                null
+            }
+            return
+        }
         if (shouldProtectSelf && !isUserAppFlags(context.applicationInfo.flags)) {
-            protectionError = if (hebrew) "לא ניתן לחסום הסרה של אפליקציית מערכת." else "A system app cannot be blocked from uninstall."
+            protectionError = if (hebrew) {
+                "לא ניתן לחסום הסרה של אפליקציית מערכת."
+            } else {
+                "A system app cannot be blocked from uninstall."
+            }
             app.recordLog("ERROR", protectionError.orEmpty())
             return
         }
         try {
             val snapshotKey = "self_uninstall_blocked"
+            val currentlyBlocked =
+                devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
             val targetBlocked = if (shouldProtectSelf) {
-                if (AppStateMemory.originalValue(preferences, context.packageName, snapshotKey) == null) {
-                    AppStateMemory.rememberOriginalValue(preferences, context.packageName, snapshotKey, "false")
+                if (AppStateMemory.originalValue(
+                        preferences, context.packageName, snapshotKey,
+                    ) == null
+                ) {
+                    // Snapshot the real prior state, not an assumed false:
+                    // another flow may already have blocked uninstall.
+                    AppStateMemory.rememberOriginalValue(
+                        preferences, context.packageName, snapshotKey,
+                        currentlyBlocked.toString(),
+                    )
                 }
                 true
             } else {
-                (AppStateMemory.originalValue(preferences, context.packageName, snapshotKey) ?: "false").toBooleanStrict()
+                (AppStateMemory.originalValue(
+                    preferences, context.packageName, snapshotKey,
+                ) ?: "false").toBooleanStrict()
             }
-            devicePolicyManager.setUninstallBlocked(adminComponent, context.packageName, targetBlocked)
-            check(devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName) == targetBlocked) {
-                "Android rejected the uninstall protection state."
-            }
+            devicePolicyManager.setUninstallBlocked(
+                adminComponent, context.packageName, targetBlocked,
+            )
+            check(
+                devicePolicyManager.isUninstallBlocked(
+                    adminComponent, context.packageName,
+                ) == targetBlocked,
+            ) { "Android rejected the uninstall protection state." }
             if (!shouldProtectSelf) {
-                AppStateMemory.clearOriginalValue(preferences, context.packageName, snapshotKey)
+                // Snapshot deleted only after the restore above verified.
+                AppStateMemory.clearOriginalValue(
+                    preferences, context.packageName, snapshotKey,
+                )
             }
             protectionError = null
         } catch (error: Exception) {
-            protectionError = error.localizedMessage ?: "Android rejected the uninstall protection request."
-            app.recordLog("ERROR", "שינוי הגנת ההסרה נכשל: ${error.localizedMessage ?: "הרשאה נדחתה"}")
+            protectionError = error.localizedMessage
+                ?: "Android rejected the uninstall protection request."
+            app.recordLog(
+                "ERROR",
+                "שינוי הגנת ההסרה נכשל: ${error.localizedMessage ?: "הרשאה נדחתה"}",
+            )
+        }
+    }
+
+    fun setProtectionConsent(enabled: Boolean) {
+        val previous = protectionConsent
+        protectionConsent = enabled
+        val saved = runCatching {
+            preferences.edit().putBoolean("self_protection_consent", enabled)
+                .commitChecked("Could not save self-protection consent.")
+        }.isSuccess
+        if (!saved) {
+            protectionConsent = previous
+            protectionError = if (hebrew) {
+                "לא ניתן לשמור את מצב הגנת ההסרה."
+            } else {
+                "Could not save the self-protection state."
+            }
+            return
+        }
+        applySelfProtection()
+    }
+
+    fun setFavorite(id: String, favorite: Boolean) {
+        val saved = runCatching {
+            preferences.edit().putBoolean("favorite_$id", favorite)
+                .commitChecked("Could not save the favorite state.")
+        }.isSuccess
+        if (saved) {
+            favoriteStates = favoriteStates + (id to favorite)
+        } else {
+            categoryProtectionError = if (hebrew) {
+                "לא ניתן לשמור את מצב המועדפים."
+            } else {
+                "Could not save the favorite state."
+            }
         }
     }
 
@@ -1211,11 +2682,18 @@ private fun ManulApp(
                         adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
                     )) { "Android rejected restoring the status bar state during startup." }
                 }
-                check(preferences.edit().putBoolean(OWNER_HIDE_SETTINGS, false).commit())
-                protectionStates = protectionStates + (OWNER_HIDE_SETTINGS to false)
+                check(
+                    !devicePolicyManager.isApplicationHidden(
+                        adminComponent, "com.android.settings",
+                    ),
+                ) { "Android Settings is still hidden." }
+                preferences.edit().putBoolean(OWNER_HIDE_SETTINGS, false)
+                    .commitChecked("Could not save the restored Settings state.")
             } catch (failure: Exception) {
                 categoryProtectionError = failure.localizedMessage ?: strings.protectionApplyFailed
                 app.recordLog("ERROR", "שחזור גישה להגדרות Android בעת הפעלה נכשל: ${failure.message}")
+            } finally {
+                refreshProtections()
             }
         }
     }
@@ -1276,6 +2754,16 @@ private fun ManulApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 adminComponent = manulAdminComponent(context)
                 adbConnected = ManulAdbConnectionManager.get(context).isConnected()
+                allowedSsids = preferences
+                    .getStringSet("allowed_wifi_ssids", emptySet()).orEmpty().toSet()
+                protectionConsent =
+                    preferences.getBoolean("self_protection_consent", false)
+                favoriteStates = devicePolicyProtections.associate {
+                    it.id to preferences.getBoolean("favorite_${it.id}", false)
+                } + stageFiveGuardRules.associate {
+                    "guard_${it.id}" to
+                        preferences.getBoolean("favorite_guard_${it.id}", false)
+                }
                 refreshAccounts()
                 applySelfProtection()
                 refreshProtections()
@@ -1290,6 +2778,66 @@ private fun ManulApp(
         return error.localizedMessage?.let {
             redactRepository(it, GitHubUpdateManager.DEFAULT_OWNER, GitHubUpdateManager.DEFAULT_REPO)
         }
+    }
+
+    fun updateAllowedSsids(updated: Set<String>): Boolean {
+        val previous = allowedSsids
+        if (updated.any { it.isBlank() || it.toByteArray(Charsets.UTF_8).size > 32 }) {
+            categoryProtectionError = if (hebrew) {
+                "שם רשת Wi-Fi חייב להיות באורך 1 עד 32 בתים."
+            } else {
+                "A Wi-Fi SSID must be 1 to 32 bytes long."
+            }
+            return false
+        }
+        val saved = runCatching {
+            preferences.edit().putStringSet("allowed_wifi_ssids", updated)
+                .commitChecked("Could not save the allowed Wi-Fi networks.")
+        }.isSuccess
+        if (!saved) {
+            categoryProtectionError = if (hebrew) {
+                "לא ניתן לשמור את רשימת הרשתות המותרות."
+            } else {
+                "Could not save the allowed Wi-Fi networks."
+            }
+            return false
+        }
+        allowedSsids = updated
+        if (protectionDesiredStates["wifi_allowlist"] == true) {
+            val applied = applyProtection(
+                categoryOneProtections.first { it.id == "wifi_allowlist" }, true,
+            )
+            if (!applied) {
+                // Roll the list back so the screen, the preference and
+                // Android's SSID policy never disagree silently.
+                val failure = categoryProtectionError
+                allowedSsids = previous
+                runCatching {
+                    preferences.edit().putStringSet("allowed_wifi_ssids", previous)
+                        .commitChecked("Could not roll back the allowed Wi-Fi networks.")
+                }
+                if (previous.isNotEmpty()) {
+                    applyProtection(
+                        categoryOneProtections.first { it.id == "wifi_allowlist" }, true,
+                    )
+                }
+                categoryProtectionError = failure ?: if (hebrew) {
+                    "עדכון רשימת ה-Wi-Fi נכשל; הרשימה הקודמת שוחזרה."
+                } else {
+                    "Updating the Wi-Fi list failed; the previous list was restored."
+                }
+                return false
+            }
+        } else if (protectionStates["wifi_allowlist"] == true) {
+            categoryProtectionError = if (hebrew) {
+                "הרשימה נשמרה, אך מדיניות SSID פעילה ממקור אחר לא שונתה."
+            } else {
+                "The list was saved, but an SSID policy active from another source was not changed."
+            }
+            return true
+        }
+        categoryProtectionError = null
+        return true
     }
 
     val checkForUpdates = {
@@ -1331,6 +2879,8 @@ private fun ManulApp(
                         manager.notify(7601, notification)
                     }
                     app.recordLog("INFO", "בדיקת עדכונים: נמצאה גרסה ${release.versionName}.")
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: IOException) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -1344,6 +2894,9 @@ private fun ManulApp(
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: SecurityException) {
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
+                    app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: Exception) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "בדיקת עדכונים נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } finally {
@@ -1380,6 +2933,13 @@ private fun ManulApp(
                     updateStatus = strings.installingUpdate
                     downloadProgress = null
                     withContext(Dispatchers.IO) { installUpdate(context, apk, silentWhenDeviceOwner = true) }
+                    updateStatus = if (hebrew) {
+                        "התקנת העדכון נשלחה ל-Android."
+                    } else {
+                        "The update installation was submitted to Android."
+                    }
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: IOException) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -1390,6 +2950,9 @@ private fun ManulApp(
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } catch (error: SecurityException) {
+                    updateStatus = strings.updateFailed(visibleUpdateError(error))
+                    app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                } catch (error: Exception) {
                     updateStatus = strings.updateFailed(visibleUpdateError(error))
                     app.recordLog("ERROR", "התקנת עדכון נכשלה: ${error.localizedMessage ?: error.javaClass.simpleName}")
                 } finally {
@@ -1416,17 +2979,21 @@ private fun ManulApp(
             showInfo -> showInfo = false
             showEmergency -> showEmergency = false
             screen == "category" -> {
-                screen = categoryReturnScreen
+                screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                 selectedCategory = null
             }
             screen == "stage_nine" -> {
-                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
+                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = stageNineReturnScreen
             }
-            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-            screen == "remote_management" || screen == "nfc_unlock" || screen == "app_lock" -> screen = categoryReturnScreen
-            screen == "stage_five" -> screen = "category"
-            screen == "uninstall_picker" -> screen = "category"
-            screen == "manul_browser" -> screen = "category"
+            screen == "passwords" -> {
+                passwordsEntryVerified = false
+                screen = passwordsReturnScreen
+            }
+                            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+            screen == "remote_management" || screen == "app_lock" -> backToCategory()
+            screen == "stage_five" -> backToCategory()
+            screen == "uninstall_picker" -> backToCategory()
+            screen == "manul_browser" -> backToCategory()
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "device_health" || screen == "installation_management" -> screen = "preferences"
@@ -1435,8 +3002,8 @@ private fun ManulApp(
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" || screen == "parental_controls" -> screen = "home"
             screen == "wizard" -> screen = "home"
-            screen == "dns_filtering" -> screen = categoryReturnScreen
-            screen == "frp" || screen == "watermark" -> screen = "category"
+            screen == "dns_filtering" -> backToCategory()
+            screen == "frp" || screen == "watermark" -> backToCategory()
             screen == "app_management" -> screen = "home"
             else -> screen = "home"
         }
@@ -1474,10 +3041,10 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-                            screen == "remote_management" || screen == "nfc_unlock" || screen == "app_lock" -> screen = categoryReturnScreen
-                            screen == "stage_five" -> screen = "category"
-                            screen == "uninstall_picker" -> screen = "category"
-                            screen == "manul_browser" -> screen = "category"
+                            screen == "remote_management" || screen == "app_lock" -> backToCategory()
+                            screen == "stage_five" -> backToCategory()
+                            screen == "uninstall_picker" -> backToCategory()
+                            screen == "manul_browser" -> backToCategory()
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
@@ -1486,12 +3053,13 @@ private fun ManulApp(
                             screen == "provisioner" -> screen = "initial_setup"
                             screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
                             screen == "category" -> {
-                                screen = categoryReturnScreen
+                                screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                                 selectedCategory = null
                             }
                             screen == "stage_nine" -> {
-                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
+                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = stageNineReturnScreen
                             }
+                            screen == "dns_filtering" || screen == "frp" || screen == "watermark" -> backToCategory()
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
                                 selectedCategory = null
@@ -1507,6 +3075,24 @@ private fun ManulApp(
                     }
                 },
         ) {
+            if (protectionsLoading) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "טוען מצב הגנות…" else "Loading protection state…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+            }
             when (screen) {
                 "wizard" -> OnboardingScreen(
                     strings = strings,
@@ -1515,11 +3101,7 @@ private fun ManulApp(
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
                     protectionConsent = protectionConsent,
-                    onProtectionConsent = {
-                        protectionConsent = it
-                        preferences.edit().putBoolean("self_protection_consent", it).apply()
-                        applySelfProtection()
-                    },
+                    onProtectionConsent = { setProtectionConsent(it) },
                     protectionError = protectionError,
                     adbStatus = adbStatus,
                     adbBusy = adbBusy,
@@ -1550,8 +3132,12 @@ private fun ManulApp(
                                     "Could not open Wireless debugging settings. Open Settings > Developer options manually."
                                 }
                             }
-                        } else {
-                            context.startActivity(intent)
+                        } else if (!startActivityChecked(context, intent)) {
+                            adbStatus = if (hebrew) {
+                                "לא ניתן לפתוח את מסך ההגדרות המבוקש. פתחו אותו ידנית מהגדרות Android."
+                            } else {
+                                "Could not open the requested Settings screen. Open it manually in Android Settings."
+                            }
                         }
                     },
                     onSetDeviceOwner = {
@@ -1613,6 +3199,7 @@ private fun ManulApp(
                             openAppCenter()
                         } else openSettings {
                             categoryReturnScreen = "preferences"
+                            stageNineReturnScreen = "preferences"
                             selectedCategory = category
                             screen = when (category.id) {
                                 "kiosk" -> "stage_nine"
@@ -1622,6 +3209,7 @@ private fun ManulApp(
                             }
                         }
                     },
+                    onPasswords = { openPasswords("preferences") },
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onFavorites = { openSettings { screen = "favorites" } },
                     onEmergency = { showEmergency = true },
@@ -1643,23 +3231,25 @@ private fun ManulApp(
                         hebrew = it
                         preferences.edit().putBoolean("hebrew", it).apply()
                     },
-                    onProtectionConsent = {
-                        protectionConsent = it
-                        preferences.edit().putBoolean("self_protection_consent", it).apply()
-                        applySelfProtection()
-                    },
+                    onProtectionConsent = { setProtectionConsent(it) },
                     onBack = { screen = "home" },
                 )
+
+                "passwords" -> PageShell(
+                    if (hebrew) "סיסמאות" else "Passwords",
+                    strings.back,
+                    onBack = { passwordsEntryVerified = false; screen = passwordsReturnScreen },
+                    onSettings = { passwordsEntryVerified = false; openSettings { screen = "preferences" } },
+                    settingsDescription = if (hebrew) "הגדרות" else "Settings",
+                ) {
+                    PasswordSettings(passwordManager, preferences, hebrew, entryVerified = passwordsEntryVerified)
+                }
 
                 "installation_management" -> InstallationManagementScreen(
                     hebrew = hebrew,
                     selfProtectionEnabled = protectionConsent,
                     protectionError = protectionError,
-                    onSelfProtectionChange = { enabled ->
-                        protectionConsent = enabled
-                        preferences.edit().putBoolean("self_protection_consent", enabled).apply()
-                        applySelfProtection()
-                    },
+                    onSelfProtectionChange = { enabled -> setProtectionConsent(enabled) },
                     onOpenWizard = { screen = "wizard" },
                     onBack = { screen = "preferences" },
                 )
@@ -1691,6 +3281,7 @@ private fun ManulApp(
                         ).filter { favoriteStates[it.id] == true },
                     hebrew = hebrew,
                     protectionStates = protectionStates,
+                    protectionDesiredStates = protectionDesiredStates,
                     favoriteStates = favoriteStates,
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
@@ -1700,15 +3291,14 @@ private fun ManulApp(
                         if (protection.id.startsWith("guard_")) {
                             stageFiveGuardRules.firstOrNull { "guard_${it.id}" == protection.id }
                                 ?.let { applyStageFiveGuard(it, enabled) }
-                        } else {
-                            applyProtection(protection, enabled)
-                            protectionStates[protection.id] == enabled
+                        } else if (toggleProtection(protection, enabled) &&
+                            enabled && protection.id == "watermark"
+                        ) {
+                            // Navigate only after the watermark really started.
+                            screen = "watermark"
                         }
                     },
-                    onFavorite = { protection, favorite ->
-                        preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
-                        favoriteStates = favoriteStates + (protection.id to favorite)
-                    },
+                    onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                     onManageAllowlist = {
                         wifiAllowlistReturnScreen = "favorites"
                         screen = "wifi_allowlist"
@@ -1719,23 +3309,10 @@ private fun ManulApp(
                 "wifi_allowlist" -> WifiAllowlistScreen(
                     strings = strings,
                     allowedSsids = allowedSsids,
+                    error = categoryProtectionError,
                     onBack = { screen = wifiAllowlistReturnScreen },
-                    onAdd = { ssid ->
-                        val updated = allowedSsids + ssid
-                        allowedSsids = updated
-                        preferences.edit().putStringSet("allowed_wifi_ssids", updated).apply()
-                        if (protectionStates["wifi_allowlist"] == true) {
-                            applyProtection(categoryOneProtections.first { it.id == "wifi_allowlist" }, true)
-                        }
-                    },
-                    onRemove = { ssid ->
-                        val updated = allowedSsids - ssid
-                        allowedSsids = updated
-                        preferences.edit().putStringSet("allowed_wifi_ssids", updated).apply()
-                        if (protectionStates["wifi_allowlist"] == true) {
-                            applyProtection(categoryOneProtections.first { it.id == "wifi_allowlist" }, true)
-                        }
-                    },
+                    onAdd = { ssid -> updateAllowedSsids(allowedSsids + ssid) },
+                    onRemove = { ssid -> updateAllowedSsids(allowedSsids - ssid) },
                 )
 
                 "app_management" -> PageShell(
@@ -1769,26 +3346,26 @@ private fun ManulApp(
                             protections = categoryOneProtections,
                             hebrew = hebrew,
                             protectionStates = protectionStates,
+                            protectionDesiredStates = protectionDesiredStates,
                             favoriteStates = favoriteStates,
                             checkboxMode = checkboxMode,
                             controlsOnRight = controlsOnRight,
                             allowedSsids = allowedSsids,
                             error = categoryProtectionError,
-                            onBack = { screen = categoryReturnScreen },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
                             onToggle = { protection, enabled ->
-                                applyProtection(protection, enabled)
-                                if (enabled && protection.id == "watermark") screen = "watermark"
+                                if (toggleProtection(protection, enabled) &&
+                                    enabled && protection.id == "watermark"
+                                ) {
+                                    screen = "watermark"
+                                }
                             },
-                            onFavorite = { protection, favorite ->
-                                preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
-                                favoriteStates = favoriteStates + (protection.id to favorite)
-                            },
+                            onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                             onManageAllowlist = {
                                 wifiAllowlistReturnScreen = "category"
                                 screen = "wifi_allowlist"
                             },
                             onDnsFiltering = {
-                                categoryReturnScreen = "category"
                                 screen = "dns_filtering"
                             },
                         )
@@ -1797,19 +3374,17 @@ private fun ManulApp(
                             strings = strings,
                             hebrew = hebrew,
                             protectionStates = protectionStates,
+                            protectionDesiredStates = protectionDesiredStates,
                             favoriteStates = favoriteStates,
                             checkboxMode = checkboxMode,
                             controlsOnRight = controlsOnRight,
                             error = categoryProtectionError,
-                            onBack = { screen = categoryReturnScreen },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
                             onUninstallPicker = { screen = "uninstall_picker" },
-                            onToggle = ::applyProtection,
-                            onFavorite = { protection, favorite ->
-                                preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
-                                favoriteStates = favoriteStates + (protection.id to favorite)
-                            },
+                            onToggle = { protection, enabled -> toggleProtection(protection, enabled) },
+                            onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                         )
                     } else if (category.id == "system" || category.id == "communications") {
                         DevicePolicyScreen(
@@ -1818,24 +3393,25 @@ private fun ManulApp(
                             strings = strings,
                             hebrew = hebrew,
                             protectionStates = protectionStates,
+                            protectionDesiredStates = protectionDesiredStates,
                             checkboxMode = checkboxMode,
                             controlsOnRight = controlsOnRight,
                             favoriteStates = favoriteStates,
                             error = categoryProtectionError,
-                            onFavorite = { protection, favorite ->
-                                preferences.edit().putBoolean("favorite_${protection.id}", favorite).apply()
-                                favoriteStates = favoriteStates + (protection.id to favorite)
-                            },
+                            onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                             onToggle = { protection, enabled ->
-                                applyProtection(protection, enabled)
-                                if (enabled && protection.id == "watermark") screen = "watermark"
+                                if (toggleProtection(protection, enabled) &&
+                                    enabled && protection.id == "watermark"
+                                ) {
+                                    screen = "watermark"
+                                }
                             },
-                            onBack = { screen = categoryReturnScreen },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
                             onAccessibility = if (category.id == "system") ({ screen = "stage_five" }) else null,
                             onFrpSettings = if (category.id == "system") ({ screen = "frp" }) else null,
                         )
                     } else if (category.id == "protection") {
-                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen }) {
+                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" }) {
                             ManulCard(
                                 title = if (hebrew) "שליטה וניהול מרחוק (Wi-Fi מכל מקום בעולם)"
                                     else "Remote control & management (Wi-Fi, anywhere)",
@@ -1845,7 +3421,6 @@ private fun ManulApp(
                                 vectorIcon = Icons.Default.Wifi,
                                 onClick = {
                                     openRemoteManagement {
-                                        categoryReturnScreen = "category"
                                         screen = "remote_management"
                                     }
                                 },
@@ -1858,25 +3433,12 @@ private fun ManulApp(
                                 icon = "🔒",
                                 vectorIcon = Icons.Default.Lock,
                                 onClick = {
-                                    categoryReturnScreen = "category"
                                     screen = "app_lock"
-                                },
-                            )
-                            ManulCard(
-                                title = if (hebrew) "פתיחה ב־NFC (NTAG 424 DNA)"
-                                    else "NFC unlock (NTAG 424 DNA)",
-                                subtitle = if (hebrew) "רק תג NTAG 424 DNA עם SUN דינמי ואימות שרת; UID וקוד קבוע נדחים."
-                                    else "NTAG 424 DNA dynamic SUN with server verification only; UID and static codes are rejected.",
-                                icon = "N",
-                                vectorIcon = Icons.Default.Nfc,
-                                onClick = {
-                                    categoryReturnScreen = "category"
-                                    screen = "nfc_unlock"
                                 },
                             )
                         }
                     } else if (category.id == "schedules") {
-                        StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
+                        StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" })
                     } else {
                         CategoryScreen(category, strings, onBack = { screen = "home" })
                     }
@@ -1890,7 +3452,8 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = {
-                        if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
+                        if (openStageNine || openKioskSettings) (context as? Activity)?.finish()
+                        else screen = stageNineReturnScreen
                     },
                     // Restricted kiosk-PIN sessions stay in kiosk settings:
                     // main settings and the Google/updates flow are closed.
@@ -1921,13 +3484,9 @@ private fun ManulApp(
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
                     favoriteStates = favoriteStates,
-                    onFavorite = { rule, favorite ->
-                        val key = "guard_${rule.id}"
-                        preferences.edit().putBoolean("favorite_$key", favorite).apply()
-                        favoriteStates = favoriteStates + (key to favorite)
-                    },
+                    onFavorite = { rule, favorite -> setFavorite("guard_${rule.id}", favorite) },
                     onToggle = ::applyStageFiveGuard,
-                    onBack = { screen = "category" },
+                    onBack = { backToCategory() },
                 )
 
                 "app_center" -> AppCenterScreen(
@@ -1963,6 +3522,7 @@ private fun ManulApp(
                             .commit()) { "Could not remove Google account." }
                     },
                     onBack = { screen = "home" },
+                    onOpenSettings = { openSettings { screen = "preferences" } },
                 )
 
                 "provisioner" -> PhoneProvisionerScreen(
@@ -1983,7 +3543,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = categoryReturnScreen },
+                    onBack = { backToCategory() },
                 )
 
                 "factory_qr" -> FactoryResetQrScreen(
@@ -2003,7 +3563,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = "category" },
+                    onBack = { backToCategory() },
                 )
 
                 "frp" -> FrpAccountsScreen(
@@ -2019,7 +3579,15 @@ private fun ManulApp(
                     hebrew = hebrew,
                     onBack = {
                         refreshProtections()
-                        screen = "category"
+                        // The FRP screen changes the policy directly; make
+                        // the switch direction follow the verified policy.
+                        val frpActive = protectionStates["frp"] == true
+                        runCatching {
+                            preferences.edit().putBoolean("frp", frpActive)
+                                .commitChecked("Could not save the FRP state.")
+                        }
+                        refreshProtections()
+                        backToCategory()
                     },
                 )
 
@@ -2029,25 +3597,19 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { screen = categoryReturnScreen },
+                    onBack = { backToCategory() },
                 )
 
                 "app_lock" -> AppLockScreen(
                     preferences = preferences,
                     hebrew = hebrew,
-                    onBack = { screen = categoryReturnScreen },
-                )
-
-                "nfc_unlock" -> NfcUnlockScreen(
-                    preferences = preferences,
-                    hebrew = hebrew,
-                    onBack = { screen = categoryReturnScreen },
+                    onBack = { backToCategory() },
                 )
 
                 "watermark" -> WatermarkDesignerScreen(
                     preferences = preferences,
                     hebrew = hebrew,
-                    onBack = { screen = "category" },
+                    onBack = { backToCategory() },
                 )
 
                 "netfree" -> NetFreeCertificateScreen(
@@ -2067,7 +3629,7 @@ private fun ManulApp(
 
                 "manul_browser" -> ManulBrowserScreen(
                     preferences, hebrew,
-                    onBack = { screen = "category" },
+                    onBack = { backToCategory() },
                     onManageSites = { browserSitesReturnScreen = "manul_browser"; screen = "browser_sites" },
                 )
                 "browser_sites" -> BrowserSitesScreen(preferences, hebrew, onBack = { screen = browserSitesReturnScreen })
@@ -2084,6 +3646,7 @@ private fun ManulApp(
                     protectionListUnlocked = protectionListUnlocked,
                     darkMode = darkMode,
                     onPreferences = { openSettings { screen = "preferences" } },
+                    onPasswords = { openPasswords("home") },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onInfo = { showInfo = true },
@@ -2091,9 +3654,11 @@ private fun ManulApp(
                     onCategory = { category ->
                         openSettings {
                             categoryReturnScreen = "home"
+                            stageNineReturnScreen = "home"
                             selectedCategory = category
                             screen = when (category.id) {
                                 "apps" -> "app_management"
+                                "kiosk" -> "stage_nine"
                                 else -> "category"
                             }
                         }
@@ -2205,8 +3770,16 @@ private fun ManulApp(
                     Text(strings.emergencyBody)
                     Spacer(Modifier.height(16.dp))
                     ManulButton(strings.openDialer, onClick = {
-                        context.startActivity(Intent(Intent.ACTION_DIAL))
-                        showEmergency = false
+                        if (startActivityChecked(context, Intent(Intent.ACTION_DIAL))) {
+                            showEmergency = false
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                if (hebrew) "לא ניתן לפתוח את החייגן."
+                                else "Could not open the dialer.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     })
                     ManulButton(strings.close, onClick = { showEmergency = false })
                 }
@@ -2221,19 +3794,35 @@ private inline fun <T> safeCheck(default: T, block: () -> T): T =
     try { block() } catch (_: Throwable) { default }
 
 private fun collectSetupChecks(context: Context, accountCount: Int?): List<SetupCheck> {
-    // The global accessibility flag alone proves nothing about Manul: it is
-    // on when ANY app's service is enabled. Check Manul's own three
-    // dedicated services (each approved separately in Android Settings).
-    val accessibility = safeCheck(false) {
-        isAnyManulAccessibilityServiceEnabled(context)
+    // Accessibility is checked per Manul service: approving one service
+    // does not approve the others, and "any service on" must not read as
+    // every guard being available.
+    val settingsAccessibility = safeCheck(false) {
+        isManulAccessibilityServiceEnabled(
+            context, SettingsAndShadeAccessibilityService::class.java,
+        )
     }
+    val whatsappAccessibility = safeCheck(false) {
+        isManulAccessibilityServiceEnabled(
+            context, WhatsAppGuardAccessibilityService::class.java,
+        )
+    }
+    val mediaAccessibility = safeCheck(false) {
+        isManulAccessibilityServiceEnabled(
+            context, MediaAndKeywordAccessibilityService::class.java,
+        )
+    }
+    // Real notification state: the runtime permission alone is not enough
+    // (the user can still switch Manul's notifications off in Settings),
+    // and pre-Android-13 there is no runtime permission at all.
     val notifications = safeCheck(false) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
+            as NotificationManager
+        val permissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        permissionGranted && manager.areNotificationsEnabled()
     }
     val exactAlarms = safeCheck(false) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -2241,7 +3830,8 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     }
     val batteryExempt = safeCheck(false) {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            powerManager.isIgnoringBatteryOptimizations(context.packageName)
     }
     val overlay = safeCheck(false) { Settings.canDrawOverlays(context) }
     val owner = safeCheck(false) {
@@ -2251,7 +3841,16 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     val accountsReady = accountCount == 0
     val now = System.currentTimeMillis()
     return listOf(
-        SetupCheck("accessibility", accessibility, now),
+        SetupCheck("accessibility_settings", settingsAccessibility, now),
+        SetupCheck("accessibility_whatsapp", whatsappAccessibility, now),
+        SetupCheck("accessibility_media", mediaAccessibility, now),
+        // Kept for stored-check compatibility: true only when every
+        // dedicated service is on, never when just one of them is.
+        SetupCheck(
+            "accessibility",
+            settingsAccessibility && whatsappAccessibility && mediaAccessibility,
+            now,
+        ),
         SetupCheck("notifications", notifications, now),
         SetupCheck("exact_alarms", exactAlarms, now),
         SetupCheck("battery", batteryExempt, now),
@@ -2262,12 +3861,56 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
 }
 
 /**
+ * Desired state = the switch direction this app owns (its preference or
+ * manual restriction source). This is intentionally separate from the
+ * real active state: losing Device Owner/Accessibility must not flip the
+ * switch or make it impossible to turn the protection off.
+ */
+internal fun protectionDesiredState(
+    context: Context,
+    preferences: SharedPreferences,
+    protection: Protection,
+): Boolean {
+    if (protection.id == "block_app_stop_settings") {
+        return AppStopBlock.isEnabled(preferences)
+    }
+    if (preferences.contains(protection.id)) {
+        return preferences.getBoolean(protection.id, false)
+    }
+    return when (protection.id) {
+        // Legacy installs enabled these before a desired-state preference
+        // existed; their snapshot/policy is the evidence of intent.
+        "camera" -> preferences.contains("camera_restore_disabled")
+        "frp" -> protectionIsActive(
+            context,
+            context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager,
+            protection,
+        )
+        "wifi_lock" -> runCatching {
+            SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                context, UserManager.DISALLOW_CONFIG_WIFI,
+            )
+        }.getOrDefault(false)
+        "mobile_networks" -> mobileNetworkSettingsEnabled(
+            context,
+            context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager,
+        )
+        else -> protection.restriction?.let { restriction ->
+            runCatching {
+                SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                    context, restriction,
+                )
+            }.getOrDefault(false)
+        } ?: false
+    }
+}
+
+/**
  * A Stage Five guard is only truly active when its switch is on AND the
- * Settings accessibility service it depends on is enabled. Reporting the
- * preference alone made Home show guards as active while Android had the
- * service off (and vice versa confused the inactive/active list).
- * status_bar / settings_owner_hidden are Device Owner based and do not
- * depend on Accessibility.
+ * enforcement it depends on is present: its own Accessibility service
+ * (keyword = Media service, Settings guards = Settings service), a
+ * non-empty keyword list for the keyword guard, and Device Owner for the
+ * status bar. settings_owner_hidden reports the real hidden state.
  */
 internal fun stageFiveProtectionIsActive(
     context: Context,
@@ -2275,68 +3918,154 @@ internal fun stageFiveProtectionIsActive(
     rule: StageFiveGuardRule,
 ): Boolean {
     if (!preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)) return false
-    if (rule.id == "status_bar" || rule.id == "settings_owner_hidden") return true
-    return isManulAccessibilityServiceEnabled(
-        context,
-        SettingsAndShadeAccessibilityService::class.java,
-    )
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+        as DevicePolicyManager
+    return when (rule.id) {
+        "status_bar" -> dpm.isDeviceOwnerApp(context.packageName)
+        "settings_owner_hidden" -> dpm.isDeviceOwnerApp(context.packageName) &&
+            runCatching {
+                dpm.isApplicationHidden(manulAdminComponent(context), "com.android.settings")
+            }.getOrDefault(false)
+        "on_screen_keyword" ->
+            preferences.getStringSet("guard_keywords", emptySet()).orEmpty()
+                .any { it.isNotBlank() } &&
+                isManulAccessibilityServiceEnabled(
+                    context, MediaAndKeywordAccessibilityService::class.java,
+                )
+        else -> isManulAccessibilityServiceEnabled(
+            context, SettingsAndShadeAccessibilityService::class.java,
+        )
+    }
 }
 
+/**
+ * Real active state, never the preference alone. For camera/capture the
+ * platform state includes other admins: that is reported as active here
+ * while protectionDesiredState stays off, so the row can say "still
+ * active from another source" instead of pretending Manul owns it.
+ */
 internal fun protectionIsActive(
     context: Context,
     devicePolicyManager: DevicePolicyManager,
     protection: Protection,
 ): Boolean {
+    val prefs = (context.applicationContext as ManulApplication).securePreferences
+    val admin = manulAdminComponent(context)
+    val isDeviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+    fun manualRestriction(restriction: String): Boolean = runCatching {
+        SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
+    }.getOrDefault(false)
+    fun actualRestriction(restriction: String): Boolean = isDeviceOwner && runCatching {
+        devicePolicyManager.getUserRestrictions(admin).getBoolean(restriction, false)
+    }.getOrDefault(false)
+
     if (protection in stageSevenProtections) {
-        val prefs = (context.applicationContext as ManulApplication).securePreferences
         if (!prefs.getBoolean(protection.id, false)) return false
         val whatsappRule = protection.id == ParentalControlPreferences.WHATSAPP_CHANNELS ||
             protection.id == ParentalControlPreferences.WHATSAPP_STATUS
-        val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
-            else MediaAndKeywordAccessibilityService::class.java
+        val requiredService = if (whatsappRule) {
+            WhatsAppGuardAccessibilityService::class.java
+        } else {
+            MediaAndKeywordAccessibilityService::class.java
+        }
         return isManulAccessibilityServiceEnabled(context, requiredService)
     }
     if (protection.id == "block_app_stop_settings") {
-        val prefs = (context.applicationContext as ManulApplication).securePreferences
         return AppStopBlock.isActive(context, prefs)
     }
+    if (protection.id == "password_change") {
+        // Really active only while a master password exists to verify
+        // against; without one the gate deliberately lets entry through
+        // instead of locking the admin out.
+        return prefs.getBoolean("password_change", false) &&
+            PasswordManager(EncryptedPasswordStore(prefs)).hasMasterPassword
+    }
     if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
-        val prefs = (context.applicationContext as ManulApplication).securePreferences
         return prefs.getBoolean(protection.id, false) &&
-            isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            isManulAccessibilityServiceEnabled(
+                context, SettingsAndShadeAccessibilityService::class.java,
+            )
     }
     return when (protection.id) {
-        "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
-            .getBoolean("mobile_data", false)
-        "mobile_networks" -> mobileNetworkSettingsEnabled(context, devicePolicyManager)
-        "auto_rotate",
-        "backup_service",
-        "watermark", "auto_time", "auto_timezone", "keyguard",
-        "lockscreen_notifications",
-        -> (context.applicationContext as ManulApplication).securePreferences
-            .getBoolean(protection.id, false)
-        "camera" -> devicePolicyManager.getCameraDisabled(null)
-        "screen_capture", "third_party_capture" -> {
-            val disabled = devicePolicyManager.getScreenCaptureDisabled(null)
-            (context.applicationContext as ManulApplication).securePreferences
-                .getBoolean(protection.id, protection.id == "screen_capture" && disabled) && disabled
+        "wifi_lock" -> actualRestriction(UserManager.DISALLOW_CONFIG_WIFI) &&
+            !(context.applicationContext.getSystemService(Context.WIFI_SERVICE)
+                as WifiManager).isWifiEnabled
+        "mobile_data" -> {
+            if (!prefs.getBoolean("mobile_data", false)) {
+                false
+            } else {
+                val telephony = context.getSystemService(Context.TELEPHONY_SERVICE)
+                    as? android.telephony.TelephonyManager
+                val dataEnabled = runCatching { telephony?.isDataEnabled }.getOrNull()
+                // Data verifiably on = not active, whatever the switch
+                // says. Unknown (no telephony) falls back to the guard
+                // actually being present.
+                dataEnabled != true && isManulAccessibilityServiceEnabled(
+                    context, SettingsAndShadeAccessibilityService::class.java,
+                )
+            }
         }
-        "incoming_calls" -> {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                (context.applicationContext as ManulApplication).securePreferences.getBoolean("incoming_calls", false) &&
-                context.getSystemService(android.app.role.RoleManager::class.java)
-                    .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
+        "mobile_networks" ->
+            actualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+        "auto_rotate" -> Settings.System.getInt(
+            context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1,
+        ) == 0
+        "backup_service" -> isDeviceOwner && runCatching {
+            !devicePolicyManager.isBackupServiceEnabled(admin)
+        }.getOrDefault(false)
+        "watermark" -> prefs.getBoolean("watermark", false) &&
+            Settings.canDrawOverlays(context)
+        "auto_time" -> Settings.Global.getInt(
+            context.contentResolver, Settings.Global.AUTO_TIME, 0,
+        ) == 1 && (manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME) ||
+            actualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME))
+        "auto_timezone" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            Settings.Global.getInt(
+                context.contentResolver, Settings.Global.AUTO_TIME_ZONE, 0,
+            ) == 1 && (manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME) ||
+                actualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME))
+        "keyguard" -> prefs.getBoolean("keyguard", false) && isDeviceOwner
+        "lockscreen_notifications" -> prefs.getBoolean(
+            "lockscreen_notifications", false,
+        ) && isDeviceOwner && runCatching {
+            devicePolicyManager.getKeyguardDisabledFeatures(admin) and
+                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS != 0
+        }.getOrDefault(false)
+        "microphone" -> prefs.getBoolean("microphone", false) &&
+            manualRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE) &&
+            (context.getSystemService(Context.AUDIO_SERVICE)
+                as android.media.AudioManager).isMicrophoneMute
+        "camera" -> runCatching {
+            devicePolicyManager.getCameraDisabled(null)
+        }.getOrDefault(false)
+        "screen_capture", "third_party_capture" -> runCatching {
+            devicePolicyManager.getScreenCaptureDisabled(null)
+        }.getOrDefault(false)
+        "incoming_calls" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            prefs.getBoolean("incoming_calls", false) &&
+            context.getSystemService(android.app.role.RoleManager::class.java)
+                .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
+        "nfc" -> {
+            if (!prefs.getBoolean("nfc", false)) {
+                false
+            } else if (Build.VERSION.SDK_INT >= 35) {
+                manualRestriction(
+                    UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                ) || actualRestriction(
+                    UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+                )
+            } else {
+                manualRestriction(UserManager.DISALLOW_OUTGOING_BEAM) &&
+                    isManulAccessibilityServiceEnabled(
+                        context, SettingsAndShadeAccessibilityService::class.java,
+                    )
+            }
         }
-        "nfc" -> (context.applicationContext as ManulApplication).securePreferences
-            .getBoolean("nfc", false)
         "frp" -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                devicePolicyManager.isDeviceOwnerApp(context.packageName)
-            ) {
-                val admin = manulAdminComponent(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isDeviceOwner) {
                 try {
-                    val policy = devicePolicyManager.getFactoryResetProtectionPolicy(admin)
-                    policy?.isFactoryResetProtectionEnabled == true
+                    devicePolicyManager.getFactoryResetProtectionPolicy(admin)
+                        ?.isFactoryResetProtectionEnabled == true
                 } catch (error: SecurityException) {
                     android.util.Log.e("ManulPolicy", "Cannot read FRP policy", error)
                     false
@@ -2350,14 +4079,16 @@ internal fun protectionIsActive(
         }
         "wifi_allowlist" -> {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                (!devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
-                    !devicePolicyManager.isProfileOwnerApp(context.packageName))
+                (!isDeviceOwner && !devicePolicyManager.isProfileOwnerApp(context.packageName))
             ) {
                 false
             } else {
                 try {
-                    devicePolicyManager.wifiSsidPolicy?.policyType ==
-                        WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST
+                    val policy = devicePolicyManager.wifiSsidPolicy
+                    policy?.policyType ==
+                        WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST &&
+                        policy.ssids.map { String(it.bytes, Charsets.UTF_8) }.toSet() ==
+                        prefs.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty()
                 } catch (error: SecurityException) {
                     android.util.Log.w("ManulPolicy", "Cannot read Wi-Fi SSID policy", error)
                     false
@@ -2365,17 +4096,26 @@ internal fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
+            // Our manual source plus a real enforcement path: Device Owner
+            // policy, or the restriction actually present for this user.
+            manualRestriction(restriction) &&
+                (isDeviceOwner || actualRestriction(restriction))
         } ?: false
     }
 }
 
 private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: DevicePolicyManager): Boolean {
+    // Desired state of the mobile_networks switch (our source), not the
+    // combined platform restriction another source may also be holding.
     val preferences = (context.applicationContext as ManulApplication).securePreferences
-    if (preferences.contains("mobile_networks")) return preferences.getBoolean("mobile_networks", false)
-    if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) return false
-    val admin = manulAdminComponent(context)
-    return devicePolicyManager.getUserRestrictions(admin).getBoolean(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false)
+    if (preferences.contains("mobile_networks")) {
+        return preferences.getBoolean("mobile_networks", false)
+    }
+    return runCatching {
+        SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+            context, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+        )
+    }.getOrDefault(false)
 }
 
 private fun setRestriction(
@@ -2421,6 +4161,7 @@ private fun HomeScreen(
     protectionListUnlocked: Boolean,
     darkMode: Boolean,
     onPreferences: () -> Unit,
+    onPasswords: () -> Unit,
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
     onInfo: () -> Unit,
@@ -2454,8 +4195,18 @@ private fun HomeScreen(
                     Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
                     Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
-                // Single Settings entry is the Settings card below; the top-left
-                // menu (info) opens without a password.
+                IconButton(
+                    onClick = onPasswords,
+                    modifier = Modifier.controllerActivation(onPasswords).focusRing().focusable(),
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.text)
+                }
+                IconButton(
+                    onClick = onPreferences,
+                    modifier = Modifier.controllerActivation(onPreferences).focusRing().focusable(),
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = if (hebrew) "הגדרות" else "Settings", tint = ManulPalette.text)
+                }
                 IconButton(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
@@ -2570,8 +4321,24 @@ private fun HomeScreen(
             }
 
             ManulCard(
+                title = if (hebrew) "סיסמאות" else "Passwords",
+                subtitle = if (hebrew) "סיסמת מנהל, קיוסק, QR ו־NFC." else "Admin, kiosk, QR and NFC passwords.",
+                icon = "🔒",
+                vectorIcon = Icons.Default.Lock,
+                onClick = onPasswords,
+            )
+            categories.firstOrNull { it.id == "kiosk" }?.let { category ->
+                ManulCard(
+                    title = category.title,
+                    subtitle = if (hebrew) "כל הגדרות הלאונצ׳ר והקיוסק בתוך הקטגוריה." else "All launcher and kiosk settings inside this category.",
+                    icon = category.icon,
+                    vectorIcon = categoryIcon(category.id),
+                    onClick = { onCategory(category) },
+                )
+            }
+            ManulCard(
                 title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "סיסמאות, לאונצ׳ר, מראה ושאר ההגדרות." else "Passwords, launcher, appearance, and other settings.",
+                subtitle = if (hebrew) "מראה ושאר ההגדרות." else "Appearance and other settings.",
                 icon = "⚙",
                 vectorIcon = Icons.Default.Settings,
                 onClick = onPreferences,
@@ -2638,6 +4405,7 @@ private fun CategoryOneScreen(
     protections: List<Protection>,
     hebrew: Boolean,
     protectionStates: Map<String, Boolean>,
+    protectionDesiredStates: Map<String, Boolean>,
     favoriteStates: Map<String, Boolean>,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
@@ -2673,7 +4441,8 @@ private fun CategoryOneScreen(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
-                enabled = protectionStates[protection.id] == true,
+                enabled = protectionDesiredStates[protection.id] == true,
+                active = protectionStates[protection.id] == true,
                 favorite = isFavorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
@@ -2693,6 +4462,7 @@ private fun DevicePolicyScreen(
     strings: UiStrings,
     hebrew: Boolean,
     protectionStates: Map<String, Boolean>,
+    protectionDesiredStates: Map<String, Boolean>,
     favoriteStates: Map<String, Boolean>,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
@@ -2729,7 +4499,8 @@ private fun DevicePolicyScreen(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
-                enabled = protectionStates[protection.id] == true,
+                enabled = protectionDesiredStates[protection.id] == true,
+                active = protectionStates[protection.id] == true,
                 favorite = favorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
@@ -2738,15 +4509,28 @@ private fun DevicePolicyScreen(
                 onFavorite = { onFavorite(protection, !favorite) },
                 onManageAllowlist = null,
             )
-            if (protection.id == "nfc" && protectionStates[protection.id] == true &&
-                Build.VERSION.SDK_INT < 35 &&
-                !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            if (protection.id == "nfc" && protectionDesiredStates[protection.id] == true &&
+                Build.VERSION.SDK_INT < 35
             ) {
-                Text(
-                    if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
-                        "The Accessibility service is off; the partial NFC settings guard is unavailable.",
-                    color = MaterialTheme.colorScheme.error,
-                )
+                val nfcRadioOn = runCatching {
+                    android.nfc.NfcAdapter.getDefaultAdapter(context)?.isEnabled
+                }.getOrNull() == true
+                if (!isManulAccessibilityServiceEnabled(
+                        context, SettingsAndShadeAccessibilityService::class.java,
+                    )
+                ) {
+                    Text(
+                        if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
+                            "The Accessibility service is off; the partial NFC settings guard is unavailable.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (nfcRadioOn) {
+                    Text(
+                        if (hebrew) "רכיב ה-NFC עדיין דולק; בגרסת Android זו החסימה חלקית בלבד." else
+                            "The NFC radio is still on; on this Android version the block is only partial.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
             if (protection.id == "microphone" &&
                 (context.applicationContext as ManulApplication).securePreferences.getBoolean("microphone", false)
@@ -2766,6 +4550,7 @@ private fun AppInstallRestrictionsScreen(
     strings: UiStrings,
     hebrew: Boolean,
     protectionStates: Map<String, Boolean>,
+    protectionDesiredStates: Map<String, Boolean>,
     favoriteStates: Map<String, Boolean>,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
@@ -2788,7 +4573,17 @@ private fun AppInstallRestrictionsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ManulButton(if (hebrew) "פתיחת הגדרות נגישות" else "Open accessibility settings", {
-            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            if (!startActivityChecked(
+                    context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                )
+            ) {
+                android.widget.Toast.makeText(
+                    context,
+                    if (hebrew) "לא ניתן לפתוח את הגדרות הנגישות."
+                    else "Could not open Accessibility settings.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
         }, Modifier.fillMaxWidth())
         Text(strings.protectionCount(appInstallProtections.count { protectionStates[it.id] == true }, appInstallProtections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
@@ -2798,7 +4593,8 @@ private fun AppInstallRestrictionsScreen(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
-                enabled = protectionStates[protection.id] == true,
+                enabled = protectionDesiredStates[protection.id] == true,
+                active = protectionStates[protection.id] == true,
                 favorite = favorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
@@ -2817,6 +4613,7 @@ private fun FavoriteProtectionsScreen(
     protections: List<Protection>,
     hebrew: Boolean,
     protectionStates: Map<String, Boolean>,
+    protectionDesiredStates: Map<String, Boolean>,
     favoriteStates: Map<String, Boolean>,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
@@ -2841,7 +4638,8 @@ private fun FavoriteProtectionsScreen(
                 strings = strings,
                 protection = protection,
                 hebrew = hebrew,
-                enabled = protectionStates[protection.id] == true,
+                enabled = protectionDesiredStates[protection.id] == true,
+                active = protectionStates[protection.id] == true,
                 favorite = isFavorite,
                 checkboxMode = checkboxMode,
                 controlsOnRight = controlsOnRight,
@@ -2859,7 +4657,9 @@ private fun ProtectionSettingRow(
     strings: UiStrings,
     protection: Protection,
     hebrew: Boolean,
+    // enabled = desired switch direction; active = really enforced now.
     enabled: Boolean,
+    active: Boolean = enabled,
     favorite: Boolean,
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
@@ -2872,17 +4672,22 @@ private fun ProtectionSettingRow(
     val description = if (hebrew) protection.descriptionHe else protection.description
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val controlAtStart = controlsOnRight == isRtl
+    // Unavailable protections cannot be turned on, but a legacy on-state
+    // can always be turned off.
+    val controlEnabled = protection.available || enabled
     val control: @Composable () -> Unit = {
         if (checkboxMode) {
             Checkbox(
                 checked = enabled,
                 onCheckedChange = onToggle,
+                enabled = controlEnabled,
                 modifier = Modifier.focusRing().focusable(),
             )
         } else {
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggle,
+                enabled = controlEnabled,
                 modifier = Modifier.focusRing().focusable(),
                 colors = manulSwitchColors(),
             )
@@ -2919,10 +4724,35 @@ private fun ProtectionSettingRow(
                 if (!controlAtStart) control()
             }
             Text(
-                if (enabled) strings.enabled else strings.notEnabled,
+                when {
+                    enabled && active -> strings.enabled
+                    enabled && !active -> if (hebrew) {
+                        "המתג מופעל, אך ההגנה אינה פעילה בפועל"
+                    } else {
+                        "Switch on, but not actually active"
+                    }
+                    !enabled && active -> if (hebrew) {
+                        "המתג כבוי, אך ההגבלה עדיין פעילה ממקור אחר"
+                    } else {
+                        "Switch off, but still active from another source"
+                    }
+                    else -> strings.notEnabled
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) ManulGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    enabled && active -> ManulGreen
+                    enabled != active -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
+            if (!enabled && active) {
+                // Turning off must remain reachable even when our switch
+                // is already off and something else holds the restriction.
+                ManulButton(
+                    if (hebrew) "כיבוי ההגבלה" else "Turn restriction off",
+                    onClick = { onToggle(false) },
+                )
+            }
             if (allowedSsidCount != null && onManageAllowlist != null) {
                 Text(
                     strings.allowedSsidCount(allowedSsidCount),
@@ -2939,13 +4769,17 @@ private fun ProtectionSettingRow(
 private fun WifiAllowlistScreen(
     strings: UiStrings,
     allowedSsids: Set<String>,
+    error: String?,
     onBack: () -> Unit,
-    onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    onAdd: (String) -> Boolean,
+    onRemove: (String) -> Boolean,
 ) {
     var ssid by remember { mutableStateOf("") }
     PageShell(strings.wifiAllowlistTitle, strings.back, onBack) {
         Text(strings.wifiAllowlistDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2962,8 +4796,10 @@ private fun WifiAllowlistScreen(
                 strings.addSsid,
                 onClick = {
                     val cleaned = ssid.trim()
-                    if (cleaned.isNotEmpty()) {
-                        onAdd(cleaned)
+                    // Clear the input only when the edit really applied;
+                    // on failure the error above explains and the text
+                    // stays for correction.
+                    if (cleaned.isNotEmpty() && onAdd(cleaned)) {
                         ssid = ""
                     }
                 },
@@ -3003,6 +4839,7 @@ private fun PreferencesScreen(
     protectionError: String?,
     categories: List<Category>,
     onCategory: (Category) -> Unit,
+    onPasswords: () -> Unit,
     onSetup: () -> Unit,
     onFavorites: () -> Unit,
     onEmergency: () -> Unit,
@@ -3022,7 +4859,6 @@ private fun PreferencesScreen(
     var adminStateRevision by remember { mutableStateOf(0) }
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
-    var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -3049,6 +4885,13 @@ private fun PreferencesScreen(
         // protections list. Launcher & kiosk remains below, inside Settings.
         // All active/inactive protection settings live inside Settings,
         // in their own section -- not in the home menu above.
+        ManulCard(
+            title = if (hebrew) "סיסמאות" else "Passwords",
+            subtitle = if (hebrew) "סיסמת מנהל, קיוסק, QR ו־NFC." else "Admin, kiosk, QR and NFC passwords.",
+            icon = "🔒",
+            vectorIcon = Icons.Default.Lock,
+            onClick = onPasswords,
+        )
         SettingsSectionHeader(
             title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
             subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
@@ -3088,11 +4931,6 @@ private fun PreferencesScreen(
             onClick = onEmergency,
         )
         SettingsSectionHeader(
-            title = if (hebrew) "סיסמאות" else "Passwords",
-            subtitle = if (hebrew) "סיסמת מנהל וסיסמת קיוסק." else "Admin and kiosk passwords.",
-        )
-        PasswordSettings(passwordManager, preferences, hebrew)
-        SettingsSectionHeader(
             title = if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
             subtitle = if (hebrew) "הרשאות מערכת, בעלות מכשיר והגנת הסרה." else "System permissions, device ownership, and uninstall protection.",
         )
@@ -3130,53 +4968,68 @@ private fun PreferencesScreen(
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (manulIsDeviceOwner) {
-                    val selfUninstallBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
-                    Text(
-                        if (hebrew) "אפשרות למנוע הסרה של מנעול" else "Prevent Manul from being uninstalled",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (hebrew) {
-                                if (selfUninstallBlocked) "חסימת הסרה פעילה" else "אפשר להסיר את מנעול"
-                            } else {
-                                if (selfUninstallBlocked) "Uninstall protection is on" else "Manul can be uninstalled"
-                            },
-                            modifier = Modifier.weight(1f),
+                // One self-protection switch for the whole screen: its
+                // direction is the consent preference, and whether
+                // uninstall is really blocked is a separate status line.
+                // It stays visible (and turn-off-able) without Device
+                // Owner, with one message explaining inactivity.
+                val selfUninstallBlocked = manulIsDeviceOwner &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    runCatching {
+                        devicePolicyManager.isUninstallBlocked(
+                            adminComponent, context.packageName,
                         )
+                    }.getOrDefault(false)
+                Text(
+                    if (hebrew) "מניעת הסרה של מנעול" else "Prevent Manul from being uninstalled",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        when {
+                            protectionConsent && selfUninstallBlocked ->
+                                if (hebrew) "חסימת הסרה פעילה" else "Uninstall protection is active"
+                            protectionConsent && !selfUninstallBlocked ->
+                                if (hebrew) "המתג מופעל, אך חסימת ההסרה אינה פעילה"
+                                else "Switch on, but uninstall protection is not active"
+                            !protectionConsent && selfUninstallBlocked ->
+                                if (hebrew) "המתג כבוי, אך הסרת מנעול עדיין חסומה ממקור אחר"
+                                else "Switch off, but Manul uninstall is still blocked from another source"
+                            else -> if (hebrew) "אפשר להסיר את מנעול" else "Manul can be uninstalled"
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (checkboxMode) {
+                        Checkbox(
+                            checked = protectionConsent,
+                            onCheckedChange = { enabled ->
+                                onProtectionConsent(enabled)
+                                adminStateRevision++
+                            },
+                        )
+                    } else {
                         Switch(
                             colors = manulSwitchColors(),
-                            checked = selfUninstallBlocked,
+                            checked = protectionConsent,
                             onCheckedChange = { enabled ->
-                                try {
-                                    onProtectionConsent(enabled)
-                                    adminStateRevision++
-                                } catch (error: SecurityException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        error.localizedMessage ?: if (hebrew) "Android לא אישר לשנות את הגנת ההסרה." else "Android did not allow changing uninstall protection.",
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
+                                onProtectionConsent(enabled)
+                                adminStateRevision++
                             },
                         )
                     }
-                    Text(
-                        if (hebrew) "כשהאפשרות פתוחה, מנעול חוסמת את הסרת עצמה. כשהיא סגורה, מנעול משחררת את החסימה שלה. ההגדרה משפיעה רק על מנעול ולא על חסימות שמנהל Switch או SecureGuard הפעיל." else "When on, Manul blocks its own uninstall. When off, Manul releases its own block. This affects Manul only, not restrictions set by Switch or SecureGuard.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        if (hebrew) "אם עדיין אי אפשר להסיר את מנעול, ייתכן שמנהל מכשיר אחר חוסם אותה. במקרה כזה רק אותו מנהל או ספק החסימה יכולים לשחרר את ההגבלה." else "If Manul still cannot be uninstalled, another device administrator may be blocking it. Only that administrator or its provider can release that restriction.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    HorizontalDivider()
                 }
+                Text(
+                    strings.selfProtectionDescription,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (protectionError != null) {
+                    Text(protectionError, color = MaterialTheme.colorScheme.error)
+                }
+                HorizontalDivider()
                 // Full restore first, deactivation only after a clean
                 // critical report (see FullRestore.kt). Available also
                 // without an admin role, to switch off VPN/launcher/guards.
@@ -3191,38 +5044,16 @@ private fun PreferencesScreen(
         }
         SettingsSectionHeader(
             title = if (hebrew) "לאונצ׳ר וקיוסק" else "Launcher and kiosk",
-            subtitle = if (hebrew) "כל הגדרות הלאונצ׳רים והקיוסק מרוכזות כאן בפנים." else "All launcher and kiosk settings are gathered here inside.",
+            subtitle = if (hebrew) "קטגוריה נפרדת: כל הגדרות הלאונצ׳ר בפנים." else "Separate category: all launcher settings inside.",
         )
         categories.firstOrNull { it.id == "kiosk" }?.let { category ->
             ManulCard(
                 title = category.title,
-                subtitle = category.subtitle,
+                subtitle = if (hebrew) "הגדרות לאונצ׳ר וקיוסק." else "Launcher and kiosk settings.",
                 icon = category.icon,
                 vectorIcon = categoryIcon(category.id),
                 onClick = { onCategory(category) },
             )
-        }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(ManulSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ManulSpacing.small)) {
-                Text(if (hebrew) "הגדרות הלאונצ׳ר והקונסולה" else "Launcher and console settings", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hebrew) "התאמות למסך הבית בסגנון קונסולה. מסך הבית נשאר נקי עם קטגוריות ראשיות בלבד." else "Customize the console-style home screen while keeping its main categories minimal.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ToggleRow(
-                    if (hebrew) "אריחי אפליקציות גדולים" else "Large app tiles",
-                    if (hebrew) "מציג אריחים גדולים יותר בספריית האפליקציות, לנוחות בשלט ובמסך רחוק." else "Use larger app tiles for easier controller navigation and viewing from a distance.",
-                    largeLauncherTiles,
-                    checkboxMode,
-                    controlsOnRight,
-                ) {
-                    largeLauncherTiles = it
-                    preferences.edit().putBoolean("stage9_tv_tiles", it).apply()
-                }
-            }
         }
         SettingsSectionHeader(
             title = if (hebrew) "תקינות, מראה ושפה" else "Health, appearance and language",
@@ -3252,18 +5083,6 @@ private fun PreferencesScreen(
         ) {
             bootMessage = it
             preferences.edit().putBoolean("boot_message", it).apply()
-        }
-        ToggleRow(
-            strings.selfProtectionConsent,
-            strings.selfProtectionDescription,
-            protectionConsent,
-            checkboxMode,
-            controlsOnRight,
-            onProtectionConsent,
-        )
-        Text(strings.ownerConsentHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (protectionError != null) {
-            Text(protectionError, color = MaterialTheme.colorScheme.error)
         }
         Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -3376,6 +5195,7 @@ private fun AppCenterScreen(
     onSaveGoogleAccount: (email: String, aasToken: String, displayName: String) -> Unit,
     onRemoveGoogleAccount: () -> Unit,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -3393,7 +5213,19 @@ private fun AppCenterScreen(
     var selectedTab by remember { mutableStateOf(0) }
     var showIgnoredApps by remember { mutableStateOf(false) }
     var expandedChangelogs by remember { mutableStateOf(emptySet<String>()) }
-    var selfUpdateSelected by remember(release?.tagName) { mutableStateOf(release?.hasUpdate == true) }
+    var selfUpdateSelected by remember { mutableStateOf(false) }
+    var selfUpdateSelectionTag by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(release?.tagName) {
+        // Select a newly discovered self-update once; a rescan/recomposition
+        // must not resurrect a selection the user already turned off.
+        if (release?.hasUpdate == true && selfUpdateSelectionTag != release.tagName) {
+            selfUpdateSelectionTag = release.tagName
+            selfUpdateSelected = context.packageName !in ignoredPackages
+        }
+    }
+    LaunchedEffect(context.packageName in ignoredPackages) {
+        if (context.packageName in ignoredPackages) selfUpdateSelected = false
+    }
     var googleDialogOpen by remember { mutableStateOf(false) }
     var googleBusy by remember { mutableStateOf(false) }
     var googleStatus by remember { mutableStateOf("") }
@@ -3407,31 +5239,50 @@ private fun AppCenterScreen(
         scanStatus = if (hebrew) "סורק אפליקציות ועדכונים..." else "Scanning installed apps for updates..."
         if (release == null) onCheckUpdates()
         scope.launch {
+            // Preserve the user's selection across partial/final scan
+            // results: only newly discovered, non-ignored updates are
+            // auto-selected; deselected known apps stay deselected.
+            fun mergeSelection(newUpdates: List<AppUpdate>): Set<String> {
+                val knownPackages = updateItems.mapTo(mutableSetOf()) { it.packageName }
+                val newPackages = newUpdates.mapTo(mutableSetOf()) { it.packageName }
+                val kept = selectedPackages.intersect(newPackages)
+                val newlyFound = newPackages - knownPackages - ignoredPackages
+                return (kept + newlyFound) - ignoredPackages
+            }
             try {
                 val result = withContext(Dispatchers.IO) {
                     UpdateCenterManager.scanInstalledApps(context, preferences) { partial ->
                         withContext(Dispatchers.Main) {
+                            selectedPackages = mergeSelection(partial.updates)
                             updateItems = partial.updates
-                            selectedPackages = partial.updates.map { it.packageName }.filterNot { it in ignoredPackages }.toSet()
-                            scanStatus = if (hebrew) "נמצאו ${partial.updates.size} עדכונים; הסריקה נמשכת..."
-                            else "Found ${partial.updates.size} updates; scan continuing..."
+                            // Same count as the pending ring: ignored apps are
+                            // not pending, so they must not inflate the number.
+                            val pendingSoFar = partial.updates.count { it.packageName !in ignoredPackages }
+                            scanStatus = if (hebrew) "נמצאו $pendingSoFar עדכונים; הסריקה נמשכת..."
+                            else "Found $pendingSoFar updates; scan continuing..."
                         }
                     }
                 }
+                selectedPackages = mergeSelection(result.updates)
                 updateItems = result.updates
-                selectedPackages = result.updates
-                    .asSequence()
-                    .map { it.packageName }
-                    .filterNot { it in ignoredPackages }
-                    .toSet()
                 scanStatus = buildString {
+                    // Match the pending ring exactly: ignored updates are
+                    // listed separately, not counted as pending (14 vs 15).
+                    val pendingCount = result.updates.count { it.packageName !in ignoredPackages }
+                    val ignoredCount = result.updates.size - pendingCount
                     append(
-                        if (result.successfulSources == 0) {
-                            if (hebrew) "סריקת מקורות האפליקציות נכשלה."
-                            else "App source scans failed."
-                        } else {
-                            if (hebrew) "סריקת האפליקציות הסתיימה: ${result.updates.size} עדכונים."
-                            else "App source scan complete: ${result.updates.size} updates."
+                        when {
+                            result.successfulSources == 0 ->
+                                // A failed scan must not read as "no updates".
+                                if (hebrew) "הסריקה לא הושלמה, ולכן לא ניתן לדעת אם יש עדכונים."
+                                else "The scan did not complete, so updates cannot be determined."
+                            result.sourceErrors.isNotEmpty() && pendingCount == 0 ->
+                                if (hebrew) "לא נמצאו עדכונים במקורות שנסרקו, אבל חלק מהמקורות נכשלו."
+                                else "No updates found in the sources that were scanned, but some sources failed."
+                            hebrew -> "סריקת האפליקציות הסתיימה: $pendingCount עדכונים" +
+                                if (ignoredCount > 0) " (ועוד $ignoredCount מוחרגים)." else "."
+                            else -> "App source scan complete: $pendingCount updates" +
+                                if (ignoredCount > 0) " (plus $ignoredCount ignored)." else "."
                         },
                     )
                     if (result.sourceErrors.isNotEmpty()) {
@@ -3486,6 +5337,27 @@ private fun AppCenterScreen(
 
     LaunchedEffect(updatesDisabled) { if (!updatesDisabled) runAppScan() }
 
+    val appCenterLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appCenterLifecycleOwner, updatesDisabled, hebrew, release?.tagName) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                googleAccountConnected = preferences.getString(
+                    UpdateCenterManager.GOOGLE_ACCOUNT_MODE,
+                    UpdateCenterManager.MODE_ANONYMOUS,
+                ) == UpdateCenterManager.MODE_GOOGLE
+                // Returning from an installer/Settings: refresh once,
+                // without disturbing a scan/install already running.
+                if (!updatesDisabled && !scanBusy && !appUpdateBusy && !updateBusy &&
+                    scanStatus.isNotBlank()
+                ) {
+                    runAppScan()
+                }
+            }
+        }
+        appCenterLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { appCenterLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun installOne(update: AppUpdate) {
         if (updatesDisabled || appUpdateBusy || updateBusy) return
         appUpdateBusy = true
@@ -3506,6 +5378,8 @@ private fun AppCenterScreen(
                 }
                 scanStatus = if (hebrew) "ההתקנה של ${update.appName} נשלחה ל-Android." else "Installation of ${update.appName} was submitted to Android."
                 app.recordLog("INFO", "התקנת עדכון נשלחה ל-Android: ${update.packageName}.")
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 scanStatus = if (hebrew) {
                     "עדכון ${update.appName} נכשל (${error.javaClass.simpleName})."
@@ -3535,6 +5409,8 @@ private fun AppCenterScreen(
         }
         appUpdateBusy = true
         scope.launch {
+          var installSelfAfter = false
+          try {
             val failures = mutableListOf<String>()
             selected.forEach { update ->
                 appUpdateProgress = appUpdateProgress + (update.packageName to (false to null))
@@ -3552,6 +5428,8 @@ private fun AppCenterScreen(
                         })
                     }
                     app.recordLog("INFO", "התקנת עדכון נשלחה ל-Android: ${update.packageName}.")
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Exception) {
                     failures += "${update.appName} (${error.javaClass.simpleName})"
                     app.recordLog("ERROR", "התקנת עדכון נכשלה עבור ${update.packageName} (${error.javaClass.simpleName}).")
@@ -3564,8 +5442,15 @@ private fun AppCenterScreen(
                 if (hebrew) "נשלחו ${selected.size - failures.size} עדכונים; נכשלו: ${failures.joinToString()}."
                 else "${selected.size - failures.size} updates submitted; failed: ${failures.joinToString()}."
             }
+            installSelfAfter = release?.hasUpdate == true && selfUpdateSelected &&
+                context.packageName !in ignoredPackages
+          } finally {
+            // Busy/progress always clear, even on cancellation or an
+            // unexpected failure outside the per-app handling.
+            appUpdateProgress = emptyMap()
             appUpdateBusy = false
-            if (release?.hasUpdate == true && selfUpdateSelected && context.packageName !in ignoredPackages) onInstallUpdate()
+          }
+          if (installSelfAfter) onInstallUpdate()
         }
     }
 
@@ -3586,6 +5471,8 @@ private fun AppCenterScreen(
                 } else {
                     "Google account connected and stored encrypted."
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 googleStatus = if (hebrew) {
                     "חיבור חשבון Google נכשל (${error.javaClass.simpleName})."
@@ -3599,11 +5486,20 @@ private fun AppCenterScreen(
     }
 
     fun confirmRemoveGoogleAccount() {
+        if (googleBusy) return
         removeAccountConfirmStep = false
         googleBusy = true
         scope.launch {
+            var credentialsRemoved = false
             try {
                 withContext(NonCancellable) {
+                    // Order matters: remove the stored credentials/token
+                    // first, so a cookie-clearing failure can never leave
+                    // a live token behind a "disconnected" UI. Cookies are
+                    // cleared second and reported separately if they fail.
+                    onRemoveGoogleAccount()
+                    credentialsRemoved = true
+                    googleAccountConnected = false
                     suspendCancellableCoroutine<Unit> { continuation ->
                         val cookies = CookieManager.getInstance()
                         cookies.removeAllCookies {
@@ -3611,21 +5507,33 @@ private fun AppCenterScreen(
                                 cookies.flush()
                                 if (continuation.isActive) continuation.resume(Unit)
                             } catch (error: Exception) {
-                                if (continuation.isActive) continuation.resumeWithException(error)
+                                if (continuation.isActive) {
+                                    continuation.resumeWithException(error)
+                                }
                             }
                         }
                     }
-                    onRemoveGoogleAccount()
                 }
-                googleAccountConnected = false
                 googleStatus = if (hebrew) {
                     "פרטי חשבון Google והאסימונים הוסרו."
                 } else {
                     "Google account credentials and tokens were removed."
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                app.recordLog("ERROR", "Could not remove Google account data (${error.javaClass.simpleName}).")
-                googleStatus = if (hebrew) "הסרת החשבון נכשלה." else "Could not remove the account."
+                app.recordLog(
+                    "ERROR",
+                    "Could not remove Google account data (${error.javaClass.simpleName}).",
+                )
+                googleStatus = when {
+                    credentialsRemoved && hebrew ->
+                        "פרטי החשבון והאסימונים הוסרו, אך ניקוי העוגיות נכשל."
+                    credentialsRemoved ->
+                        "Account credentials and tokens were removed, but clearing cookies failed."
+                    hebrew -> "הסרת החשבון נכשלה."
+                    else -> "Could not remove the account."
+                }
             } finally {
                 googleBusy = false
             }
@@ -3664,6 +5572,8 @@ private fun AppCenterScreen(
     PageShell(
         strings.appCenter, strings.back, onBack, modifier = Modifier.imePadding(),
         scrollable = selectedTab != 1 || showIgnoredApps,
+        onSettings = onOpenSettings,
+        settingsDescription = if (hebrew) "הגדרות" else "Settings",
     ) {
         if (updatesOnly) {
             ManulButton(if (hebrew) "פתיחת ניהול בסיסמת מנהל" else "Unlock management", onClick = onUnlock)
@@ -3758,7 +5668,7 @@ private fun AppCenterScreen(
             )
         } else {
             if (release?.hasUpdate == true && context.packageName !in ignoredPackages) {
-                SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate)
+                SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate, updateStatus)
             }
             Card(
                 border = CardDefaults.outlinedCardBorder(),
@@ -3875,7 +5785,7 @@ private fun AppCenterScreen(
                 }
             }
 
-            if (updateStatus.isNotBlank()) {
+            if (updateStatus.isNotBlank() && release?.hasUpdate != true) {
                 Text(updateStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             visibleUpdates.forEach { update ->
@@ -4065,6 +5975,8 @@ private fun PageShell(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     scrollable: Boolean = true,
+    onSettings: (() -> Unit)? = null,
+    settingsDescription: String = "Settings",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Header stays pinned so the back arrow is always reachable, even
@@ -4087,6 +5999,14 @@ private fun PageShell(
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
             )
+            if (onSettings != null) {
+                IconButton(
+                    onClick = onSettings,
+                    modifier = Modifier.controllerActivation(onSettings).focusRing().focusable(),
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = settingsDescription)
+                }
+            }
         }
         Column(
             (if (scrollable) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize())
@@ -4147,9 +6067,26 @@ private fun OnboardingScreen(
         Text(strings.wizardIntro, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(strings.permissions, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
+        // One row per dedicated Accessibility service: each is approved
+        // separately in Android Settings, so a single combined status
+        // would claim guards are available when their service is off.
         PermissionRow(
-            strings.accessibility,
-            statusText(strings, checked["accessibility"]?.granted),
+            if (strings == HebrewStrings) "נגישות: הגדרות ומגירה" else "Accessibility: Settings & shade",
+            statusText(strings, checked["accessibility_settings"]?.granted),
+            strings.accessibilityOptional,
+            onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            actionLabel = strings.openSettings,
+        )
+        PermissionRow(
+            if (strings == HebrewStrings) "נגישות: WhatsApp" else "Accessibility: WhatsApp",
+            statusText(strings, checked["accessibility_whatsapp"]?.granted),
+            strings.accessibilityOptional,
+            onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            actionLabel = strings.openSettings,
+        )
+        PermissionRow(
+            if (strings == HebrewStrings) "נגישות: מדיה ומילות מפתח" else "Accessibility: Media & keywords",
+            statusText(strings, checked["accessibility_media"]?.granted),
             strings.accessibilityOptional,
             onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
             actionLabel = strings.openSettings,
@@ -4538,7 +6475,7 @@ private fun InfoSheet(
     HorizontalDivider()
 
     if (release?.hasUpdate == true) {
-        SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate)
+        SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate, updateStatus)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -4596,7 +6533,7 @@ private fun InfoSheet(
             enabled = !updatesDisabled && !updateBusy,
         )
     }
-    if (updateStatus.isNotBlank()) {
+    if (updateStatus.isNotBlank() && release?.hasUpdate != true) {
         Text(
             updateStatus,
             color = if (updateStatus.startsWith(strings.updateFailurePrefix)) {
@@ -4650,9 +6587,17 @@ private fun SelfUpdateAction(
     disabled: Boolean,
     progress: Int?,
     onInstall: () -> Unit,
+    status: String = "",
 ) {
     Button(onClick = onInstall, enabled = !disabled, modifier = Modifier.fillMaxWidth()) {
         Text(if (hebrew) "הורד והתקן עדכון (v${release.versionName})" else "Download and install update (v${release.versionName})")
+    }
+    if (status.isNotBlank()) {
+        Text(
+            status,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     if (progress != null) {
         LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())

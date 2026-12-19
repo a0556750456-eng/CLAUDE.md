@@ -19,6 +19,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+    // FCM: processes app/google-services.json (Firebase project Manul).
+    // Version pinned here so no root build file change is needed; the
+    // plugin marker is published to Google Maven / Gradle Plugin Portal.
+    id("com.google.gms.google-services") version "4.4.2"
 }
 
 val signingProperties = Properties().apply {
@@ -54,8 +58,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 46
-        versionName = "1.3.2"
+        versionCode = 47
+        versionName = "1.3.3"
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
@@ -131,9 +135,8 @@ dependencies {
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     // FCM wake-up for remote management (data-only push, no polling).
-    // Needs google-services.json + the google-services Gradle plugin from
-    // the Firebase project before tokens are issued at runtime; see
-    // REMOTE_PUSH_FCM.md. The dependency alone compiles without them.
+    // google-services.json + plugin are in place; tokens are issued once
+    // the app runs with Google Play services. See REMOTE_PUSH_FCM.md.
     implementation("com.google.firebase:firebase-messaging:24.1.0")
 
     // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the

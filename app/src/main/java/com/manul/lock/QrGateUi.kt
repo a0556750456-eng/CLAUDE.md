@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +50,7 @@ import com.manul.lock.security.nfc.HttpsNfcSunVerifier
 import com.manul.lock.security.nfc.NfcChallenge
 import com.manul.lock.security.nfc.NfcRejection
 import com.manul.lock.security.nfc.NfcSessionManager
+import com.manul.lock.security.nfc.PlainNfcCardStore
 import com.manul.lock.security.nfc.NfcSessionScope
 import com.manul.lock.security.nfc.NfcVerifyRequest
 import com.manul.lock.security.nfc.NfcVerifyResult
@@ -69,10 +71,13 @@ import java.util.Date
  * Scanning uses the system camera / photo picker, so no camera
  * permission is needed and nothing is uploaded.
  *
- * NFC: NTAG 424 DNA dynamic SUN only, verified by the server; until the
+ * NFC: NTAG 424 DNA dynamic SUN, verified by the server; until the
  * verifier server is configured every tap fails closed, exactly like
- * NfcUnlockScreen. A verified tap is consumed immediately by the gate
- * that requested it — it does not leave a standing session behind.
+ * the NFC section in password settings. A verified tap is consumed
+ * immediately by the gate that requested it — no standing session.
+ * A registered ordinary (plain UID) card is cloneable, so it is only
+ * ever a kiosk-level credential: it never grants master, never opens a
+ * master-only gate, and a secure tag is never downgraded to plain.
  */
 
 /**
@@ -118,8 +123,10 @@ internal object PasswordGate {
  * NFC tag instead of typing. [allowed] is the set of credentials this
  * gate accepts; [nfcScope] is the server-grant scope for the NFC tap
  * (a verified tag always grants master rights — it is a possession
- * factor held by the admin). [onCredential] must return an error string
- * to show, or null when the gate accepted the credential.
+ * factor held by the admin). A registered ordinary card grants only
+ * [PasswordCredential.KIOSK]. [onCredential] must return an error string
+ * to show, or null when the gate accepted the credential; a QR token is
+ * burned only after that acceptance.
  */
 @Composable
 internal fun GateAlternatives(
@@ -143,8 +150,24 @@ internal fun GateAlternatives(
             }
             return
         }
-        status = when (val result = tokens.verifyAndConsume(payload, allowed)) {
-            is QrGateTokenManager.Result.Granted -> onCredential(result.credential)
+        status = try {
+            when (val result = tokens.verify(payload, allowed)) {
+            is QrGateTokenManager.Result.Granted -> {
+                // Burn only after the gate accepted. A refusal (wrong
+                // gate state, other error) must not waste the one-time
+                // code; an accepted credential whose burn then fails is
+                // reported, never silently treated as a clean QR unlock.
+                val refusal = onCredential(result.credential)
+                when {
+                    refusal != null -> refusal
+                    tokens.consume(result) -> null
+                    else -> if (hebrew) {
+                        "הקוד אומת אך לא ניתן היה לצרוך אותו; הוא לא יעבוד שוב."
+                    } else {
+                        "The code verified but could not be consumed; it will not work again."
+                    }
+                }
+            }
             is QrGateTokenManager.Result.WrongScope -> if (hebrew) {
                 if (result.credential == PasswordCredential.KIOSK) {
                     "זה קוד QR של קיוסק, והשער הזה דורש מנהל. הקוד לא נוצל."
@@ -179,6 +202,14 @@ internal fun GateAlternatives(
                     "This QR code is not a valid Manul gate token."
                 }
             }
+            }
+        } catch (error: Exception) {
+            // Keystore/store failures fail closed with a message, not a crash.
+            if (hebrew) {
+                "בדיקת קוד ה־QR נכשלה במכשיר. נסו סיסמה."
+            } else {
+                "QR verification failed on this device. Use the password."
+            }
         }
     }
 
@@ -208,14 +239,24 @@ internal fun GateAlternatives(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = { status = null; cameraLauncher.launch(null) },
+                onClick = {
+                    status = null
+                    try { cameraLauncher.launch(null) } catch (error: Exception) {
+                        status = if (hebrew) "לא נמצאה אפליקציית מצלמה. אפשר לבחור QR מתמונה." else "No camera app found. You can pick a QR from an image."
+                    }
+                },
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = null)
                 Text(if (hebrew) " סריקת QR" else " Scan QR")
             }
             OutlinedButton(
-                onClick = { status = null; imageLauncher.launch(arrayOf("image/*")) },
+                onClick = {
+                    status = null
+                    try { imageLauncher.launch(arrayOf("image/*")) } catch (error: Exception) {
+                        status = if (hebrew) "לא נמצאה אפליקציה לבחירת תמונה." else "No image picker app found."
+                    }
+                },
                 modifier = Modifier.weight(1f),
             ) {
                 Text(if (hebrew) "QR מתמונה" else "QR from image")
@@ -225,8 +266,9 @@ internal fun GateAlternatives(
             preferences = preferences,
             hebrew = hebrew,
             nfcScope = nfcScope,
+            allowed = allowed,
             onStatus = { status = it },
-            onVerified = { status = onCredential(PasswordCredential.MASTER) },
+            onVerified = { credential -> status = onCredential(credential) },
         )
         status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
@@ -237,22 +279,32 @@ internal fun NfcGateButton(
     preferences: SharedPreferences,
     hebrew: Boolean,
     nfcScope: NfcSessionScope,
+    allowed: Set<PasswordCredential>,
     onStatus: (String?) -> Unit,
-    onVerified: () -> Unit,
+    onVerified: (PasswordCredential) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val reader = remember(activity) { activity?.let { Ntag424SunReader(it) } }
     var listening by remember { mutableStateOf(false) }
+    // Generation guard: cancelling (or leaving the screen) invalidates
+    // every in-flight tap/verification, so a late server grant can never
+    // unlock a gate the user already cancelled. Each start is a new
+    // generation; callbacks from older ones are dropped.
+    var generation by remember { mutableLongStateOf(0L) }
 
     DisposableEffect(reader) {
-        onDispose { reader?.stop() }
+        onDispose {
+            generation++
+            reader?.stop()
+        }
     }
 
     OutlinedButton(
         onClick = {
             if (listening) {
+                generation++
                 reader?.stop()
                 listening = false
                 onStatus(null)
@@ -263,22 +315,50 @@ internal fun NfcGateButton(
                 onStatus(nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew))
                 return@OutlinedButton
             }
-            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL)
+            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
                 .takeIf { it.isConfigured } ?: UnconfiguredNfcSunVerifier
             val nonce = NfcChallenge.newNonce()
             onStatus(
                 if (hebrew) {
-                    "הצמידו את תג ה־NTAG 424 DNA לגב המכשיר…"
+                    "הצמידו תג מאובטח או כרטיס רשום לגב המכשיר…"
                 } else {
-                    "Hold the NTAG 424 DNA tag against the back of the device…"
+                    "Hold a secure tag or a registered card against the back of the device…"
                 },
             )
             listening = true
+            val myGeneration = ++generation
             val started = nfcReader.start { tap ->
                 scope.launch {
+                    if (myGeneration != generation) return@launch
                     nfcReader.stop()
                     listening = false
                     when (tap) {
+                        is Ntag424SunReader.TapResult.PlainCard -> {
+                            // Ordinary card (Rav-Kav/payment): cloneable,
+                            // so kiosk-level only — never master, and
+                            // never a master-only gate. Accepted only if
+                            // the owner registered it after the warning
+                            // AND this gate accepts kiosk credentials.
+                            if (PasswordCredential.KIOSK !in allowed) {
+                                onStatus(
+                                    if (hebrew) {
+                                        "כרטיס רגיל לא פותח שער מנהל. השתמשו בתג מאובטח או בסיסמת מנהל."
+                                    } else {
+                                        "An ordinary card cannot open a master gate. Use a secure tag or the master password."
+                                    },
+                                )
+                            } else if (PlainNfcCardStore(preferences).isRegistered(tap.uid)) {
+                                onVerified(PasswordCredential.KIOSK)
+                            } else {
+                                onStatus(
+                                    if (hebrew) {
+                                        "הכרטיס הזה לא רשום במנעול. רישום כרטיס רגיל נעשה בהגדרות הסיסמאות, באישור מנהל."
+                                    } else {
+                                        "This card is not registered in Manul. Register an ordinary card in password settings, with master approval."
+                                    },
+                                )
+                            }
+                        }
                         is Ntag424SunReader.TapResult.Rejected ->
                             onStatus(nfcRejectionText(tap.reason, hebrew))
                         is Ntag424SunReader.TapResult.Sun -> {
@@ -294,10 +374,26 @@ internal fun NfcGateButton(
                                     appVersion = BuildConfig.VERSION_NAME,
                                 ),
                             )
+                            // Cancelled/disposed while verifying: the
+                            // late grant must not unlock anything.
+                            if (myGeneration != generation) return@launch
                             when (result) {
                                 is NfcVerifyResult.Rejected ->
                                     onStatus(nfcRejectionText(result.reason, hebrew))
                                 is NfcVerifyResult.Granted -> {
+                                    if (PasswordCredential.MASTER !in allowed) {
+                                        // Secure tag = master-level; a gate
+                                        // that does not accept master must
+                                        // not silently downgrade it.
+                                        onStatus(
+                                            if (hebrew) {
+                                                "תג מאובטח מעניק הרשאת מנהל, והשער הזה לא מקבל אותה."
+                                            } else {
+                                                "A secure tag grants master rights, which this gate does not accept."
+                                            },
+                                        )
+                                        return@launch
+                                    }
                                     val sessions = NfcSessionManager.shared
                                     val refusal = sessions.accept(
                                         grant = result.grant,
@@ -314,7 +410,7 @@ internal fun NfcGateButton(
                                             ),
                                         )
                                     } else {
-                                        onVerified()
+                                        onVerified(PasswordCredential.MASTER)
                                     }
                                 }
                             }
@@ -457,9 +553,18 @@ internal fun QrGateIssueSection(
             )
             OutlinedButton(
                 onClick = {
-                    tokens.revokeAll()
-                    issued = null
-                    revision++
+                    failure = try {
+                        tokens.revokeAll()
+                        issued = null
+                        revision++
+                        null
+                    } catch (error: Exception) {
+                        if (hebrew) {
+                            "ביטול הקודים נכשל; ייתכן שהם עדיין פעילים."
+                        } else {
+                            "Could not revoke the codes; they may still be active."
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {

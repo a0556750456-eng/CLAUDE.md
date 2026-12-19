@@ -12,6 +12,23 @@ interface PasswordStore {
     fun putStrings(values: Map<String, String>)
     fun putBoolean(key: String, value: Boolean)
     fun removeStrings(keys: Set<String>)
+
+    /**
+     * One atomic update: string writes, boolean writes and removals land
+     * together or not at all, so a crash mid-delete can never leave e.g.
+     * settings locked with no master password left to open them. The
+     * default is sequential (for simple test stores); the real encrypted
+     * store overrides it with a single committed editor.
+     */
+    fun updateAtomically(
+        strings: Map<String, String> = emptyMap(),
+        booleans: Map<String, Boolean> = emptyMap(),
+        removals: Set<String> = emptySet(),
+    ) {
+        if (removals.isNotEmpty()) removeStrings(removals)
+        if (strings.isNotEmpty()) putStrings(strings)
+        booleans.forEach { (key, value) -> putBoolean(key, value) }
+    }
 }
 
 enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
@@ -66,6 +83,36 @@ class PasswordManager(
 
     fun verifyAppLockPassword(password: String): Boolean = verify("applock", password)
 
+    /**
+     * App-lock gate: the separate app-lock password opens it, and the
+     * master (admin) password always opens it too — including when the
+     * app-lock password was forgotten or is in attempt lockout. A correct
+     * secret for one credential never counts as a failed attempt on the
+     * other; failures are recorded only when it matches neither, for each
+     * credential that is not locked out. Master lockout still applies to
+     * master guesses, so "always" cannot be brute-forced.
+     */
+    fun verifyAppLockOrMaster(secret: String): Boolean {
+        if (secret.isEmpty()) return false
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L && matches("master", secret)) {
+            accept("master", secret)
+            return true
+        }
+        if (hasAppLockPassword && appLockLockRemainingMillis() == 0L && matches("applock", secret)) {
+            accept("applock", secret)
+            return true
+        }
+        // Correct secret for a credential that is currently locked out:
+        // refuse (lockout still applies) but do not count it as a failed
+        // attempt on the other credential, or typing the right master
+        // password during its lockout would lock the app-lock password too.
+        if (hasMasterPassword && masterLockRemainingMillis() > 0L && matches("master", secret)) return false
+        if (hasAppLockPassword && appLockLockRemainingMillis() > 0L && matches("applock", secret)) return false
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L) recordFailedAttempt("master")
+        if (hasAppLockPassword && appLockLockRemainingMillis() == 0L) recordFailedAttempt("applock")
+        return false
+    }
+
     fun appLockLockRemainingMillis(): Long = lockRemainingMillis("applock")
 
     fun clearAppLockPassword() {
@@ -93,6 +140,10 @@ class PasswordManager(
             accept("kiosk", secret)
             return PasswordCredential.KIOSK
         }
+        // Same lockout rule as the app-lock gate: the correct secret for a
+        // locked credential is refused but never counts against the other.
+        if (hasMasterPassword && masterLockRemainingMillis() > 0L && matches("master", secret)) return null
+        if (hasKioskPin && kioskLockRemainingMillis() > 0L && matches("kiosk", secret)) return null
         if (hasMasterPassword && masterLockRemainingMillis() == 0L) recordFailedAttempt("master")
         if (hasKioskPin && kioskLockRemainingMillis() == 0L) recordFailedAttempt("kiosk")
         return null
@@ -105,10 +156,15 @@ class PasswordManager(
     fun kioskLockRemainingMillis(): Long = lockRemainingMillis("kiosk")
 
     fun clearMasterPassword() {
-        // Spec: deleting the master password also deletes the kiosk PIN (not vice versa).
-        store.removeStrings(credentialKeys("master") + credentialKeys("kiosk"))
-        store.putBoolean("settings_locked", false)
-        store.putStrings(mapOf("app_center_access" to AppCenterAccess.OPEN.name))
+        // Spec: deleting the master password also deletes the kiosk PIN
+        // (not vice versa). One atomic update: a crash between separate
+        // writes could leave settings/App Center locked with no master
+        // password left to open them.
+        store.updateAtomically(
+            strings = mapOf("app_center_access" to AppCenterAccess.OPEN.name),
+            booleans = mapOf("settings_locked" to false),
+            removals = credentialKeys("master") + credentialKeys("kiosk"),
+        )
     }
 
     fun clearKioskPin() {
@@ -121,12 +177,17 @@ class PasswordManager(
     )
 
     private fun lockRemainingMillis(prefix: String): Long {
-        val until = store.getString("${prefix}_locked_until")?.toLongOrNull() ?: return 0L
-        return (until - nowMillis()).coerceAtLeast(0L)
+        val raw = store.getString("${prefix}_locked_until") ?: return 0L
+        val until = raw.toLongOrNull() ?: return 0L
+        // Cap the remaining lock at the maximum lock duration: a wall
+        // clock moved backwards must not stretch a 15-minute lockout
+        // into days, and a corrupt/huge stored value must not either.
+        return (until - nowMillis()).coerceIn(0L, MAX_LOCK_MILLIS)
     }
 
     private fun recordFailedAttempt(prefix: String) {
-        val failures = (store.getString("${prefix}_failed_attempts")?.toIntOrNull() ?: 0) + 1
+        val failures = ((store.getString("${prefix}_failed_attempts")?.toIntOrNull() ?: 0)
+            .coerceIn(0, 1_000)) + 1
         val values = mutableMapOf("${prefix}_failed_attempts" to failures.toString())
         if (failures >= MAX_FREE_ATTEMPTS) {
             val shift = (failures - MAX_FREE_ATTEMPTS).coerceAtMost(10)
@@ -151,15 +212,35 @@ class PasswordManager(
     }
 
     private fun save(prefix: String, secret: String) {
-        resetAttempts(prefix)
         val salt = ByteArray(32).also(random::nextBytes)
-        store.putStrings(
-            mapOf(
+        // New hash and cleared attempt counters land atomically: resetting
+        // attempts first in a separate write would reopen guessing against
+        // the old credential if the process died before the new hash saved.
+        store.updateAtomically(
+            strings = mapOf(
                 "${prefix}_salt" to salt.toHex(),
                 "${prefix}_hash" to deriveKey(salt, secret).toHex(),
                 "${prefix}_kdf_version" to KDF_VERSION,
             ),
+            removals = setOf("${prefix}_failed_attempts", "${prefix}_locked_until"),
         )
+    }
+
+    private fun hasCredential(prefix: String): Boolean =
+        store.getString("${prefix}_salt") != null && store.getString("${prefix}_hash") != null
+
+    /**
+     * True when a stored credential exists but its format is unusable
+     * (bad hex, wrong lengths, unknown KDF version). Such a credential
+     * can never match; counting guesses against it would only add a
+     * pointless lockout on top of a format problem the user cannot wait out.
+     */
+    private fun credentialMalformed(prefix: String): Boolean {
+        val salt = store.getString("${prefix}_salt")?.fromHex() ?: return hasCredential(prefix)
+        val expected = store.getString("${prefix}_hash")?.fromHex() ?: return true
+        if (salt.size !in 16..64 || expected.size != HASH_BYTES) return true
+        val version = store.getString("${prefix}_kdf_version")
+        return version != null && version != KDF_VERSION
     }
 
     private fun verify(prefix: String, secret: String): Boolean {
@@ -169,6 +250,9 @@ class PasswordManager(
         // (issue #73). Fail closed without counting it as a failed attempt, so an
         // accidental empty tap cannot lock the user out.
         if (secret.isEmpty()) return false
+        // No credential set: nothing to guess against, and recording
+        // failures would pre-lock a credential that does not exist yet.
+        if (!hasCredential(prefix) || credentialMalformed(prefix)) return false
         if (lockRemainingMillis(prefix) > 0L) return false
         val verified = matches(prefix, secret)
         if (verified) {
@@ -181,9 +265,12 @@ class PasswordManager(
 
     /** Hash comparison only: no attempt recording, no lockout handling. */
     private fun matches(prefix: String, secret: String): Boolean {
+        if (secret.isEmpty()) return false
         val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
         val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
-        if (salt.size != 32 || expected.size != HASH_BYTES) return false
+        // Legacy salts were not always 32 bytes; rejecting them here would
+        // lock out a credential that verified fine before the KDF upgrade.
+        if (salt.size !in 16..64 || expected.size != HASH_BYTES) return false
         return try {
             when (store.getString("${prefix}_kdf_version")) {
                 KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
@@ -220,7 +307,9 @@ class PasswordManager(
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     private fun String.fromHex(): ByteArray? {
-        if (length % 2 != 0 || any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+        // Accept uppercase hex too: a credential written by another build
+        // or restored from backup must not become permanently unverifiable.
+        if (length % 2 != 0 || any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
         return ByteArray(length / 2) { substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 }

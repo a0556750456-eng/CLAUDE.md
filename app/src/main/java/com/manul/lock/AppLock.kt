@@ -7,9 +7,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,8 +20,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -48,13 +50,24 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordManager
 import com.manul.lock.security.nfc.NfcSessionScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * App lock: selected apps open only after the separate app-lock password
- * or a verified NFC tap (NTAG 424 DNA SUN, server-verified, fail-closed
- * until the verifier server exists — same rule as every NFC gate).
+ * App lock: selected apps open only after the separate app-lock password,
+ * the master (admin) password — which always opens the gate, including
+ * when the separate password was forgotten — or a verified NFC tap
+ * (NTAG 424 DNA SUN, server-verified, fail-closed until the verifier
+ * server exists — same rule as every NFC gate). Changing or deleting
+ * the separate password likewise requires the master password (or the
+ * current separate password), so a forgotten one can be removed by the
+ * admin instead of locking the user out.
  *
  * Fully reversible: turning the master switch off releases every app
  * immediately and clears unlock sessions; the selection and password are
@@ -75,48 +88,75 @@ internal object AppLockStore {
         preferences.getBoolean(KEY_ENABLED, false)
 
     fun lockedPackages(preferences: SharedPreferences): Set<String> =
-        preferences.getStringSet(KEY_PACKAGES, emptySet()).orEmpty().toSet()
+        runCatching { preferences.getStringSet(KEY_PACKAGES, emptySet()) }
+            .getOrNull().orEmpty().filter { it.isNotBlank() }.toSet()
+
+    // Unlock sessions live in memory on the monotonic clock only. A
+    // persisted wall-clock deadline could be stretched by moving the
+    // device clock backwards, and would survive reboot/process death;
+    // an in-memory monotonic deadline can do neither (process death
+    // simply relocks, which fails closed).
+    private val unlockDeadlinesElapsedMs = ConcurrentHashMap<String, Long>()
 
     fun setEnabled(preferences: SharedPreferences, enabled: Boolean) {
+        if (enabled) {
+            // Never gate apps with no way in, whoever flips the switch
+            // (local UI, remote mirror, restore): a separate app-lock
+            // password or the master password must exist first.
+            val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
+            check(passwordManager.hasAppLockPassword || passwordManager.hasMasterPassword) {
+                "Set an app-lock or master password before enabling app lock."
+            }
+        }
         val editor = preferences.edit().putBoolean(KEY_ENABLED, enabled)
         if (!enabled) {
-            // Reversible off: drop every live unlock session.
+            // Reversible off: drop every live unlock session, including
+            // any legacy persisted wall-clock deadlines.
             preferences.all.keys
                 .filter { it.startsWith(KEY_UNLOCK_PREFIX) }
                 .forEach { editor.remove(it) }
         }
-        editor.apply()
+        check(editor.commit()) { "Could not save the app-lock switch." }
+        if (!enabled) unlockDeadlinesElapsedMs.clear()
     }
 
     fun setLocked(preferences: SharedPreferences, packageName: String, locked: Boolean) {
         val updated = lockedPackages(preferences).toMutableSet()
         if (locked) updated += packageName else updated -= packageName
-        preferences.edit().putStringSet(KEY_PACKAGES, updated).apply()
+        check(preferences.edit().putStringSet(KEY_PACKAGES, updated).commit()) {
+            "Could not save the app-lock selection."
+        }
         if (!locked) relock(preferences, packageName)
     }
 
-    fun isUnlocked(preferences: SharedPreferences, packageName: String): Boolean =
-        preferences.getLong(KEY_UNLOCK_PREFIX + packageName, 0L) > System.currentTimeMillis()
+    fun isUnlocked(preferences: SharedPreferences, packageName: String): Boolean {
+        val deadline = unlockDeadlinesElapsedMs[packageName] ?: return false
+        if (deadline <= SystemClock.elapsedRealtime()) {
+            unlockDeadlinesElapsedMs.remove(packageName, deadline)
+            return false
+        }
+        return true
+    }
 
     fun unlock(preferences: SharedPreferences, packageName: String) {
-        preferences.edit()
-            .putLong(
-                KEY_UNLOCK_PREFIX + packageName,
-                System.currentTimeMillis() + UNLOCK_MINUTES * 60_000L,
-            )
-            .apply()
+        unlockDeadlinesElapsedMs[packageName] =
+            SystemClock.elapsedRealtime() + UNLOCK_MINUTES * 60_000L
     }
 
     fun relock(preferences: SharedPreferences, packageName: String) {
-        preferences.edit().remove(KEY_UNLOCK_PREFIX + packageName).apply()
+        unlockDeadlinesElapsedMs.remove(packageName)
     }
 
     fun relockAll(preferences: SharedPreferences) {
-        val editor = preferences.edit()
-        preferences.all.keys
-            .filter { it.startsWith(KEY_UNLOCK_PREFIX) }
-            .forEach { editor.remove(it) }
-        editor.apply()
+        unlockDeadlinesElapsedMs.clear()
+        // Clear legacy persisted deadlines too, so an upgraded install
+        // cannot resurrect a wall-clock session.
+        val legacy = preferences.all.keys.filter { it.startsWith(KEY_UNLOCK_PREFIX) }
+        if (legacy.isNotEmpty()) {
+            val editor = preferences.edit()
+            legacy.forEach { editor.remove(it) }
+            editor.commit()
+        }
     }
 
     fun shouldGate(preferences: SharedPreferences, packageName: String?): Boolean {
@@ -159,12 +199,31 @@ internal fun AppLockScreen(
     var locked by remember { mutableStateOf(AppLockStore.lockedPackages(preferences)) }
     var hasPassword by remember { mutableStateOf(passwordManager.hasAppLockPassword) }
     var showPasswordSetup by remember { mutableStateOf(false) }
+    // "change" / "delete": both first require master (or current) password.
+    var pendingPasswordAction by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var serviceOn by remember {
         mutableStateOf(
             isManulAccessibilityServiceEnabled(context, AppLockAccessibilityService::class.java),
         )
+    }
+    // Accessibility-service state is live: returning from Android
+    // settings must refresh the warning without reopening the screen.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                serviceOn = isManulAccessibilityServiceEnabled(
+                    context, AppLockAccessibilityService::class.java,
+                )
+                enabled = AppLockStore.isEnabled(preferences)
+                locked = AppLockStore.lockedPackages(preferences)
+                hasPassword = passwordManager.hasAppLockPassword
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val apps = remember { lockableApps(context) }
     val visibleApps = apps.filter {
@@ -184,12 +243,24 @@ internal fun AppLockScreen(
             showPasswordSetup = true
             return
         }
-        enabled = value
-        AppLockStore.setEnabled(preferences, value)
-        message = null
+        try {
+            AppLockStore.setEnabled(preferences, value)
+            enabled = AppLockStore.isEnabled(preferences)
+            message = null
+        } catch (error: Exception) {
+            enabled = AppLockStore.isEnabled(preferences)
+            message = if (hebrew) {
+                "שינוי מצב הנעילה נכשל."
+            } else {
+                "Could not change the app-lock switch."
+            }
+        }
     }
 
-    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
             Text(
@@ -199,11 +270,12 @@ internal fun AppLockScreen(
         }
         Text(
             if (hebrew) {
-                "אפליקציות נבחרות ייפתחו רק עם סיסמה נפרדת או הצמדת תג NFC. " +
-                    "פתיחה תקפה ל־${AppLockStore.UNLOCK_MINUTES} דקות לאותה אפליקציה."
+                "אפליקציות נבחרות ייפתחו עם סיסמה נפרדת, סיסמת מנהל (תמיד פותחת) " +
+                    "או הצמדת תג NFC. פתיחה תקפה ל־${AppLockStore.UNLOCK_MINUTES} דקות לאותה אפליקציה."
             } else {
-                "Selected apps open only with a separate password or an NFC tap. " +
-                    "An unlock lasts ${AppLockStore.UNLOCK_MINUTES} minutes for that app."
+                "Selected apps open with a separate password, the master password " +
+                    "(always opens), or an NFC tap. An unlock lasts " +
+                    "${AppLockStore.UNLOCK_MINUTES} minutes for that app."
             },
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -256,7 +328,16 @@ internal fun AppLockScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { showPasswordSetup = true }, modifier = Modifier.weight(1f)) {
+            Button(
+                onClick = {
+                    // Changing an existing password requires the master
+                    // password (or the current one) first — otherwise the
+                    // delete protection below could be bypassed by change.
+                    if (hasPassword) pendingPasswordAction = "change"
+                    else showPasswordSetup = true
+                },
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(
                     when {
                         hebrew && hasPassword -> "שינוי סיסמה נפרדת"
@@ -267,16 +348,7 @@ internal fun AppLockScreen(
                 )
             }
             if (hasPassword) {
-                OutlinedButton(onClick = {
-                    passwordManager.clearAppLockPassword()
-                    hasPassword = false
-                    if (enabled) setEnabled(false)
-                    message = if (hebrew) {
-                        "הסיסמה נמחקה והנעילה כובתה."
-                    } else {
-                        "Password removed and the lock turned off."
-                    }
-                }) {
+                OutlinedButton(onClick = { pendingPasswordAction = "delete" }) {
                     Text(if (hebrew) "מחיקת סיסמה" else "Remove password")
                 }
             }
@@ -306,8 +378,10 @@ internal fun AppLockScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(visibleApps, key = { it.packageName }) { app ->
+        // Inline in the page scroll: a nested LazyColumn hid the top
+        // controls/apps and could not be scrolled back up on device.
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            visibleApps.forEach { app ->
                 val isLocked = app.packageName in locked
                 Row(
                     Modifier.fillMaxWidth()
@@ -337,6 +411,61 @@ internal fun AppLockScreen(
         }
     }
 
+    pendingPasswordAction?.let { action ->
+        PasswordModal(
+            title = when {
+                hebrew && action == "delete" ->
+                    "מחיקת סיסמה — הזינו סיסמת מנהל או סיסמה נוכחית"
+                hebrew -> "שינוי סיסמה — הזינו סיסמת מנהל או סיסמה נוכחית"
+                action == "delete" ->
+                    "Remove password — enter master or current password"
+                else -> "Change password — enter master or current password"
+            },
+            hebrew = hebrew,
+            onDismiss = { pendingPasswordAction = null },
+            onSubmit = { secret, _ ->
+                // Master always authorizes, so a forgotten separate
+                // password can be deleted/changed by the admin.
+                if (passwordManager.verifyAppLockOrMaster(secret)) {
+                    if (action == "delete") {
+                        // Atomic disable+delete in one commit: never a
+                        // window where the lock is on but its separate
+                        // password is already gone. The dialog stays
+                        // open on failure so the user can retry.
+                        val deleted = runCatching {
+                            deleteAppLockPasswordAndDisable(preferences)
+                        }.isSuccess
+                        if (!deleted) {
+                            if (hebrew) {
+                                "מחיקת הסיסמה נכשלה; הנעילה לא שונתה."
+                            } else {
+                                "Could not remove the password; the lock was not changed."
+                            }
+                        } else {
+                        hasPassword = false
+                        enabled = false
+                        pendingPasswordAction = null
+                        message = if (hebrew) {
+                            "הסיסמה נמחקה והנעילה כובתה."
+                        } else {
+                            "Password removed and the lock turned off."
+                        }
+                        null
+                        }
+                    } else {
+                        pendingPasswordAction = null
+                        showPasswordSetup = true
+                        null
+                    }
+                } else if (hebrew) {
+                    "סיסמה שגויה."
+                } else {
+                    "Wrong password."
+                }
+            },
+        )
+    }
+
     if (showPasswordSetup) {
         PasswordModal(
             title = if (hebrew) "סיסמת נעילת אפליקציות" else "App-lock password",
@@ -356,6 +485,8 @@ internal fun AppLockScreen(
                     } else {
                         error.message ?: "Passwords do not match."
                     }
+                } catch (error: Exception) {
+                    if (hebrew) "שמירת הסיסמה נכשלה." else "Could not save the password."
                 }
             },
         )
@@ -368,20 +499,80 @@ internal fun AppLockScreen(
  * only: no polling, no wakelock.
  */
 class AppLockAccessibilityService : AccessibilityService() {
-    private var lastGatePackage: String? = null
-    private var lastGateAtMs: Long = 0L
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile private var instance: AppLockAccessibilityService? = null
+
+        /** Screenshot for the floating menu; false when service is off. */
+        internal fun takeScreenshot(): Boolean =
+            instance?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+    }
+
+    // Per-package gate debounce on the monotonic clock. A single
+    // last-package slot let alternating apps (A-B-A) stack gates, and a
+    // wall-clock timestamp could be stretched by clock changes.
+    private val lastGateAtElapsedMs = ConcurrentHashMap<String, Long>()
+    private var foregroundPackage: String? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
         val preferences = (applicationContext as? ManulApplication)?.securePreferences ?: return
-        if (!AppLockStore.shouldGate(preferences, packageName)) return
-        val now = System.currentTimeMillis()
-        // Debounce: one gate per app per few seconds, never a stack.
-        if (packageName == lastGatePackage && now - lastGateAtMs < 3_000L) return
-        lastGatePackage = packageName
-        lastGateAtMs = now
-        runCatching {
+        // Transient system surfaces (keyboard, permission dialogs,
+        // document picker) are not "leaving" the unlocked app.
+        val transientPackages = setOf(
+            "com.android.systemui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+        )
+        val isInputMethod = runCatching {
+            val imm = getSystemService(INPUT_METHOD_SERVICE)
+                as? android.view.inputmethod.InputMethodManager
+            imm?.inputMethodList?.any { it.packageName == packageName } == true
+        }.getOrDefault(false)
+        if (packageName in transientPackages || isInputMethod) return
+        val previousForeground = foregroundPackage
+        foregroundPackage = packageName
+        // Relock on leave: an unlock is for using that app now, not a
+        // reusable 5-minute pass after switching away and back. Manul's
+        // own gate and System UI transients do not count as leaving.
+        if (previousForeground != null && previousForeground != packageName &&
+            packageName != "com.manul.lock" && packageName != "com.android.systemui" &&
+            AppLockStore.isUnlocked(preferences, previousForeground)
+        ) {
+            AppLockStore.relock(preferences, previousForeground)
+        }
+        if (!AppLockStore.shouldGate(preferences, packageName)) {
+            // Foreground moved elsewhere (gate, home, another app): the
+            // next arrival at a locked app must raise the gate again,
+            // never be swallowed by an earlier debounce window. This is
+            // what stops cancel-then-reopen from slipping past the gate.
+            if (packageName != "com.android.systemui") {
+                lastGateAtElapsedMs.keys.removeAll { it != packageName }
+            }
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val lastGate = lastGateAtElapsedMs[packageName] ?: 0L
+        if (now - lastGate < 1_500L) return
+        lastGateAtElapsedMs[packageName] = now
+        val launched = runCatching {
             startActivity(
                 Intent(this, AppLockGateActivity::class.java)
                     .putExtra(AppLockGateActivity.EXTRA_PACKAGE, packageName)
@@ -391,7 +582,9 @@ class AppLockAccessibilityService : AccessibilityService() {
                             Intent.FLAG_ACTIVITY_SINGLE_TOP,
                     ),
             )
-        }
+        }.isSuccess
+        // A failed launch must not debounce-suppress the next attempt.
+        if (!launched) lastGateAtElapsedMs.remove(packageName, now)
     }
 
     override fun onInterrupt() = Unit
@@ -401,6 +594,29 @@ class AppLockAccessibilityService : AccessibilityService() {
 class AppLockGateActivity : ComponentActivity() {
     companion object {
         const val EXTRA_PACKAGE = "com.manul.lock.extra.APP_LOCK_PACKAGE"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // SINGLE_TOP/CLEAR_TOP can deliver a gate for a different app to
+        // this existing instance; without this the gate would unlock the
+        // stale package from onCreate. Recreate against the new target.
+        setIntent(intent)
+        recreate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The lock may have been turned off / the app deselected /
+        // unlocked while this gate sat in the background; a stale gate
+        // must not demand a password for an app that is no longer gated.
+        val targetPackage = intent?.getStringExtra(EXTRA_PACKAGE).orEmpty()
+        val preferences = (applicationContext as? ManulApplication)?.securePreferences
+        if (targetPackage.isNotBlank() && preferences != null &&
+            !AppLockStore.shouldGate(preferences, targetPackage)
+        ) {
+            finish()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -465,13 +681,34 @@ private fun AppLockGateContent(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
+    // System Back must behave exactly like Cancel (go home). The default
+    // finish() would drop the user straight into the locked app behind
+    // the gate, bypassing the password entirely.
+    BackHandler { onCancel() }
+
     fun submit() {
         when {
             secret.isEmpty() ->
                 error = if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
-            passwordManager.verifyAppLockPassword(secret) -> onUnlocked()
+            // Master password always opens the gate too (forgotten
+            // separate password / app-lock lockout included).
+            passwordManager.verifyAppLockOrMaster(secret) -> onUnlocked()
             else -> {
-                val waitSeconds = (passwordManager.appLockLockRemainingMillis() + 999L) / 1000L
+                val remainders = buildList {
+                    if (passwordManager.hasAppLockPassword) {
+                        add(passwordManager.appLockLockRemainingMillis())
+                    }
+                    if (passwordManager.hasMasterPassword) {
+                        add(passwordManager.masterLockRemainingMillis())
+                    }
+                }
+                val waitMillis =
+                    if (remainders.isNotEmpty() && remainders.all { it > 0L }) {
+                        remainders.min()
+                    } else {
+                        0L
+                    }
+                val waitSeconds = (waitMillis + 999L) / 1000L
                 error = when {
                     waitSeconds > 0 && hebrew -> "יותר מדי ניסיונות. נסו שוב בעוד $waitSeconds שניות."
                     waitSeconds > 0 -> "Too many attempts. Try again in $waitSeconds seconds."
@@ -494,9 +731,9 @@ private fun AppLockGateContent(
         )
         Text(
             if (hebrew) {
-                "הזינו את סיסמת נעילת האפליקציות או הצמידו תג NFC."
+                "הזינו את סיסמת נעילת האפליקציות או סיסמת מנהל, או הצמידו תג NFC."
             } else {
-                "Enter the app-lock password or tap an NFC tag."
+                "Enter the app-lock or master password, or tap an NFC tag."
             },
         )
         OutlinedTextField(
@@ -520,6 +757,10 @@ private fun AppLockGateContent(
             preferences = preferences,
             hebrew = hebrew,
             nfcScope = NfcSessionScope.APP_LOCK,
+            // App lock is a lower gate: a registered ordinary card
+            // (kiosk-level) may open it, and so may a secure SUN tag
+            // (master-level). Neither is upgraded beyond this gate.
+            allowed = setOf(PasswordCredential.KIOSK, PasswordCredential.MASTER),
             onStatus = { error = it },
             onVerified = { onUnlocked() },
         )

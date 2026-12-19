@@ -1276,7 +1276,7 @@ internal fun SupabaseRemoteManagementScreen(
                                 "bluetooth_sharing", "tethering", "cell_broadcasts", "printing",
                                 "autofill", "wallpaper", "user_icon", "volume", "add_user",
                                 "remove_user", "modify_accounts", "outgoing_calls", "sms",
-                                "airplane", "assist", "vpn", "private_dns", "password_change",
+                                "airplane", "assist", "vpn", "private_dns",
                                 "remove_work_profile", "lockscreen_notifications", "system_errors",
                             ))
                             if (parentalCapabilities.optBoolean("whatsapp_service_enabled")) {
@@ -1471,6 +1471,37 @@ internal fun SupabaseRemoteManagementScreen(
                                     }
                                 }
                             }
+                        }
+                        // Remote deletion of the separate app-lock password
+                        // (forgotten on the managed device). Staged in the
+                        // draft like every change; Save sends it, the device
+                        // deletes the password and turns app lock off.
+                        Text(
+                            when {
+                                hebrew && mirrorState.has("app_lock_password_set") ->
+                                    "סיסמת נעילת אפליקציות במכשיר: " +
+                                        if (mirrorState.optBoolean("app_lock_password_set")) "מוגדרת" else "לא מוגדרת"
+                                hebrew -> "סיסמת נעילת אפליקציות במכשיר: לא דווח עדיין"
+                                mirrorState.has("app_lock_password_set") ->
+                                    "App-lock password on device: " +
+                                        if (mirrorState.optBoolean("app_lock_password_set")) "set" else "not set"
+                                else -> "App-lock password on device: not reported yet"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            enabled = !busy,
+                            onClick = { stageSimpleCommand("app_lock_password_delete", "now") },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (hebrew) {
+                                    "מחיקת סיסמת נעילת אפליקציות במכשיר (לטיוטה)"
+                                } else {
+                                    "Delete app-lock password on device (stage)"
+                                },
+                            )
                         }
                     }
                 }

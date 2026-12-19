@@ -27,6 +27,15 @@ internal object AppStopBlock {
 
     const val PREF = "block_app_stop_settings"
     private const val RESTORE_ACTIONS_PREF = "block_app_stop_restore_actions"
+    // Ownership ledger: exactly the guarded actions this block itself
+    // added (not ones that already existed or were added manually
+    // while it was on), and whether this block itself turned the manual
+    // DISALLOW_APPS_CONTROL restriction on. Turning off releases only
+    // what the ledger says this block owns, so a manual change made
+    // while the block was on, or Device Owner gained/lost meanwhile,
+    // never makes disabling wipe somebody else's restriction.
+    private const val ADDED_ACTIONS_PREF = "block_app_stop_added_actions"
+    private const val RESTRICTION_OWNED_PREF = "block_app_stop_restriction_owned"
 
     /** App Info actions guarded for Manul's own package. */
     private val guardedActions = setOf("force_stop", "disable", "clear_data")
@@ -76,49 +85,97 @@ internal object AppStopBlock {
                 context,
                 UserManager.DISALLOW_APPS_CONTROL,
             )
+        val previousAdded = preferences.getStringSet(ADDED_ACTIONS_PREF, null)
+            ?.intersect(guardedActions)
+        val previousRestrictionOwned =
+            preferences.getBoolean(RESTRICTION_OWNED_PREF, false)
+        val previousLegacySnapshot = preferences.getStringSet(RESTORE_ACTIONS_PREF, null)
         try {
-            if (enabled && !preferences.contains(RESTORE_ACTIONS_PREF)) {
-                // Snapshot once, so disabling restores the exact prior rules
-                // instead of clearing rules that existed before this block.
+            if (enabled) {
+                // Re-enabling an already-on block keeps the original
+                // ledger; only a fresh enable records what it adds.
+                val added = if (previousEnabled && previousAdded != null) {
+                    previousAdded
+                } else {
+                    guardedActions - previousOwnActions
+                }
+                val restrictionOwned = if (previousEnabled && previousAdded != null) {
+                    previousRestrictionOwned || (deviceOwner && !previousManualRestriction)
+                } else {
+                    deviceOwner && !previousManualRestriction
+                }
                 check(
                     preferences.edit()
-                        .putStringSet(RESTORE_ACTIONS_PREF, previousOwnActions)
+                        .putStringSet(ADDED_ACTIONS_PREF, added)
+                        .putBoolean(RESTRICTION_OWNED_PREF, restrictionOwned)
                         .commit(),
-                ) { "Could not remember the previous App Info rules." }
-            }
-            val targetOwnActions = if (enabled) {
-                previousOwnActions + guardedActions
-            } else {
-                preferences.getStringSet(RESTORE_ACTIONS_PREF, emptySet())
-                    .orEmpty()
-                    .intersect(guardedActions)
-            }
-            writeOwnActions(context, preferences, targetOwnActions)
-            if (deviceOwner) {
-                SettingPolicyEnforcementManager.setManualRestriction(
-                    context,
-                    UserManager.DISALLOW_APPS_CONTROL,
-                    enabled,
-                )
-                check(
-                    SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                ) { "Could not remember the app-stop block ownership." }
+                writeOwnActions(context, preferences, previousOwnActions + guardedActions)
+                if (deviceOwner) {
+                    SettingPolicyEnforcementManager.setManualRestriction(
                         context,
                         UserManager.DISALLOW_APPS_CONTROL,
-                    ) == enabled,
-                ) {
-                    if (hebrew) "Android לא אישר את שינוי חסימת ניהול האפליקציות."
-                    else "Android did not apply the app-control restriction."
+                        true,
+                    )
+                    check(
+                        SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                            context,
+                            UserManager.DISALLOW_APPS_CONTROL,
+                        ),
+                    ) {
+                        if (hebrew) "Android לא אישר את שינוי חסימת ניהול האפליקציות."
+                        else "Android did not apply the app-control restriction."
+                    }
                 }
-            }
-            check(preferences.edit().putBoolean(PREF, enabled).commit()) {
-                "Could not save the app-stop block state."
-            }
-            if (!enabled) {
-                preferences.edit().remove(RESTORE_ACTIONS_PREF).apply()
+                check(preferences.edit().putBoolean(PREF, true).commit()) {
+                    "Could not save the app-stop block state."
+                }
+            } else {
+                // Remove only the actions this block added. Actions the
+                // user added manually while it was on (or that existed
+                // before) stay. Legacy installs have only the old
+                // pre-enable snapshot: what the block added then is
+                // guarded-minus-snapshot.
+                val added = previousAdded
+                    ?: (guardedActions - previousLegacySnapshot.orEmpty())
+                writeOwnActions(context, preferences, previousOwnActions - added)
+                // Release the manual restriction only if this block
+                // turned it on. If Device Owner was gained meanwhile,
+                // the restriction may belong to the user/remote manager;
+                // if it was lost, turning off still succeeds and the
+                // ownership flag is kept so a later restore can release
+                // it if ownership returns.
+                var restrictionOwned = previousRestrictionOwned
+                if (restrictionOwned && deviceOwner) {
+                    SettingPolicyEnforcementManager.setManualRestriction(
+                        context,
+                        UserManager.DISALLOW_APPS_CONTROL,
+                        false,
+                    )
+                    check(
+                        !SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                            context,
+                            UserManager.DISALLOW_APPS_CONTROL,
+                        ),
+                    ) {
+                        if (hebrew) "Android לא אישר את הסרת חסימת ניהול האפליקציות."
+                        else "Android did not release the app-control restriction."
+                    }
+                    restrictionOwned = false
+                }
+                check(
+                    preferences.edit()
+                        .putBoolean(PREF, false)
+                        .remove(ADDED_ACTIONS_PREF)
+                        .remove(RESTORE_ACTIONS_PREF)
+                        .putBoolean(RESTRICTION_OWNED_PREF, restrictionOwned)
+                        .commit(),
+                ) { "Could not save the app-stop block state." }
             }
         } catch (failure: Exception) {
-            // Roll back to the exact previous state; never report a block
-            // that is only half applied.
+            // Roll back to the exact previous state, ledger included;
+            // never report a block that is only half applied, and never
+            // leave a stale ledger for the next enable to inherit.
             runCatching { writeOwnActions(context, preferences, previousOwnActions) }
             if (deviceOwner) {
                 runCatching {
@@ -130,7 +187,14 @@ internal object AppStopBlock {
                 }
             }
             runCatching {
-                preferences.edit().putBoolean(PREF, previousEnabled).commit()
+                val editor = preferences.edit()
+                    .putBoolean(PREF, previousEnabled)
+                    .putBoolean(RESTRICTION_OWNED_PREF, previousRestrictionOwned)
+                if (previousAdded == null) editor.remove(ADDED_ACTIONS_PREF)
+                else editor.putStringSet(ADDED_ACTIONS_PREF, previousAdded)
+                if (previousLegacySnapshot == null) editor.remove(RESTORE_ACTIONS_PREF)
+                else editor.putStringSet(RESTORE_ACTIONS_PREF, previousLegacySnapshot)
+                editor.commit()
             }
             throw failure
         }

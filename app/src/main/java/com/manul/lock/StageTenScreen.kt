@@ -68,6 +68,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
+import com.manul.lock.security.PasswordManager
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,7 +124,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var activePresetId by remember {
         mutableStateOf(preferences.getLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE })
     }
-    var protectedSystemPackage by remember { mutableStateOf<String?>("weekly") }
+    // Null until actually requested; "weekly" here opened the warning
+    // dialog on entry.
+    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
@@ -134,7 +138,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
-    var picker by remember { mutableStateOf<String?>("weekly") }
+    // Null until a picker button is tapped; "weekly" here opened the
+    // app picker on entry.
+    var picker by remember { mutableStateOf<String?>(null) }
     var timePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
     // Personal-mode restrictions live in the same editor as the weekly
     // schedule; they are stored on the linked preset row (existing data).
@@ -219,6 +225,17 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         ) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
+        // Persistent automation failures (quota/geofence/enum/enforcement)
+        // recorded by StageTenAutomation, shown where they were configured.
+        listOf(
+            StageTenAutomation.PREF_AUTOMATION_ERROR,
+            StageTenAutomation.PREF_QUOTA_ERROR,
+            StageTenAutomation.PREF_GEOFENCE_ERROR,
+        ).mapNotNull { preferences.getString(it, null)?.takeIf(String::isNotBlank) }
+            .distinct()
+            .forEach { message ->
+                Text(message, color = MaterialTheme.colorScheme.error)
+            }
         ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
         Button(onClick = {
             editingScheduleId = null
@@ -379,6 +396,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }
                         scope.launch {
                             try {
+                                // One transaction for preset + schedule: a
+                                // failure after the preset write used to
+                                // leave an orphan/changed preset behind.
+                                app.database.withTransaction {
                                 // One editor, existing storage: restrictions
                                 // stay on the linked personal-mode (preset)
                                 // row so saved data and automation are kept.
@@ -433,6 +454,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     parsed,
                                     selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
                                 )
+                                }
                                 val savedEnabled = editingScheduleEnabled
                                 name = ""
                                 days = emptySet()
@@ -497,11 +519,22 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
                             Text(stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" })
-                            val rule = stored.toWeeklyScheduleRule()
-                            val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
-                                .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
-                            val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
-                            Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
+                            // A corrupt/legacy enum value shows as an
+                            // error row instead of crashing the screen.
+                            val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+                            if (rule == null) {
+                                Text(
+                                    if (hebrew) "נתון לא תקין בלוח זה; הוא מדולג באוטומציה."
+                                    else "Invalid data in this schedule; automation skips it.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else {
+                                val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
+                                    .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
+                                val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
+                                Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         Switch(
                             colors = manulSwitchColors(),
@@ -520,7 +553,11 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     }
                     Row {
                         TextButton(onClick = {
-                            val rule = stored.toWeeklyScheduleRule()
+                            val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrElse {
+                                status = if (hebrew) "לא ניתן לערוך לוח עם נתון לא תקין."
+                                else "This schedule has invalid data and cannot be edited."
+                                return@TextButton
+                            }
                             editingScheduleId = stored.schedule.id
                             preservedLegacyPresetId = stored.schedule.presetId
                             editingScheduleEnabled = stored.schedule.enabled
@@ -584,12 +621,27 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     )
                 }
                 TextButton(onClick = {
+                    val editor = preferences.edit()
                     if (activePresetId == preset.id) {
-                        activePresetId = null
-                        preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                        editor.remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID)
                     } else {
-                        activePresetId = preset.id
-                        preferences.edit().putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id).apply()
+                        editor.putLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, preset.id)
+                    }
+                    if (!editor.commit()) {
+                        status = if (hebrew) "לא ניתן לשמור את המצב האישי."
+                        else "Could not save the personal mode."
+                        return@TextButton
+                    }
+                    activePresetId = if (activePresetId == preset.id) null else preset.id
+                    if (activePresetId == preset.id &&
+                        preset.homeMode != null && preset.homeMode != ScheduledHomeMode.NORMAL.name &&
+                        !PasswordManager(EncryptedPasswordStore(preferences)).hasMasterPassword
+                    ) {
+                        status = if (hebrew) {
+                            "מצב הקיוסק/קונסולה לא יופעל עד שתוגדר סיסמת מנהל ליציאה."
+                        } else {
+                            "The kiosk/console mode will not start until a master password is set for exit."
+                        }
                     }
                     refreshAutomation()
                 }) {
@@ -657,8 +709,13 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             } else {
                                 scope.launch {
-                                    app.database.dailyQuotaDao().update(quota.copy(enabled = enabled))
-                                    ScheduleBoundaryReceiver.requestRefresh(context)
+                                    try {
+                                        app.database.dailyQuotaDao().update(quota.copy(enabled = enabled))
+                                        ScheduleBoundaryReceiver.requestRefresh(context)
+                                    } catch (error: Exception) {
+                                        status = error.localizedMessage
+                                            ?: if (hebrew) "לא ניתן לעדכן את המכסה." else "Could not update the quota."
+                                    }
                                 }
                             }
                         })
@@ -673,7 +730,17 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             status = ""
                             showQuotaEditor = true
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
-                        TextButton(onClick = { scope.launch { app.database.dailyQuotaDao().delete(quota.id); refreshAutomation() } }) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    app.database.dailyQuotaDao().delete(quota.id)
+                                    refreshAutomation()
+                                } catch (error: Exception) {
+                                    status = error.localizedMessage
+                                        ?: if (hebrew) "לא ניתן למחוק את המכסה." else "Could not delete the quota."
+                                }
+                            }
+                        }) {
                             Text(if (hebrew) "מחיקה" else "Delete")
                         }
                     }
@@ -790,7 +857,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
         zoneGroups.forEach { group ->
             val first = group.first()
-            val groupEnabled = group.any { it.enabled }
+            // Partially enabled groups are shown as such; the switch is
+            // on only when every place in the group is enabled.
+            val groupEnabled = group.all { it.enabled }
+            val groupPartial = !groupEnabled && group.any { it.enabled }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -804,7 +874,15 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
                                 }
                             }
-                            Text("$placesText · $hoursText", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "$placesText · $hoursText" + if (groupPartial) {
+                                    if (hebrew) " · מופעל חלקית (${group.count { it.enabled }}/${group.size})"
+                                    else " · partially on (${group.count { it.enabled }}/${group.size})"
+                                } else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (groupPartial) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                             if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -822,19 +900,41 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 return@Switch
                             }
                             scope.launch {
-                                val updatedGroup = group.map { it.copy(enabled = enabled) }
-                                updatedGroup.forEach { app.database.geofenceZoneDao().update(it) }
-                                if (!enabled) {
-                                    val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
-                                    preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
-                                }
-                                ScheduleBoundaryReceiver.requestRefresh(context)
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                                    val updatedZones = zones.map { zone ->
-                                        updatedGroup.firstOrNull { it.id == zone.id } ?: zone
-                                    }.filter { it.enabled }
-                                    runCatching { GeofenceAutomation.replaceZones(context, updatedZones) }
-                                        .onFailure { status = it.localizedMessage ?: "Could not register geofence." }
+                                try {
+                                    val updatedGroup = group.map { it.copy(enabled = enabled) }
+                                    // All places in one transaction: a
+                                    // failure mid-group used to leave the
+                                    // zone partially enabled.
+                                    app.database.withTransaction {
+                                        updatedGroup.forEach {
+                                            app.database.geofenceZoneDao().update(it)
+                                        }
+                                    }
+                                    if (!enabled) {
+                                        val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
+                                        preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                    }
+                                    ScheduleBoundaryReceiver.requestRefresh(context)
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                                        val updatedZones = zones.map { zone ->
+                                            updatedGroup.firstOrNull { it.id == zone.id } ?: zone
+                                        }.filter { it.enabled }
+                                        runCatching { GeofenceAutomation.replaceZones(context, updatedZones) }
+                                            .onFailure {
+                                                status = it.localizedMessage ?: "Could not register geofence."
+                                                preferences.edit()
+                                                    .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, status)
+                                                    .apply()
+                                            }
+                                            .onSuccess {
+                                                preferences.edit()
+                                                    .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                                                    .apply()
+                                            }
+                                    }
+                                } catch (error: Exception) {
+                                    status = error.localizedMessage
+                                        ?: if (hebrew) "לא ניתן לעדכן את האזור." else "Could not update the zone."
                                 }
                             }
                         })
@@ -842,7 +942,8 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Row {
                         TextButton(onClick = {
                             editingZoneGroupId = first.effectiveGroupId
-                            editingZoneEnabled = groupEnabled
+                            // Partial group: editing keeps it on and saving makes it uniform.
+                            editingZoneEnabled = group.any { it.enabled }
                             zoneName = first.name
                             zonePlaces = group.map { ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters) }
                             zonePackages = first.packageNames
@@ -856,6 +957,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
                         TextButton(onClick = {
                             scope.launch {
+                              try {
                                 app.database.geofenceZoneDao().deleteGroup(first.effectiveGroupId)
                                 val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                 preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
@@ -868,6 +970,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                     }
                                 }
                                 refreshAutomation()
+                              } catch (error: Exception) {
+                                status = error.localizedMessage
+                                    ?: if (hebrew) "לא ניתן למחוק את האזור." else "Could not delete the zone."
+                              }
                             }
                         }) { Text(if (hebrew) "מחיקה" else "Delete") }
                     }
@@ -1195,57 +1301,15 @@ private fun FloatingMenuIconsButton(
         )
     }
     if (showFloatingIcons) {
-        AlertDialog(
-            onDismissRequest = { showFloatingIcons = false },
-            title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
-            text = {
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 520.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
-                        else "Switch on only what should appear in the floating menu inside the mode.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    kioskFloatingIcons.forEach { item ->
-                        val key = "stage9_qs_tile_${item.key}"
-                        var checked by remember(floatingIconsRevision, key) {
-                            mutableStateOf(preferences.getBoolean(key, false))
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(if (hebrew) item.titleHe else item.titleEn)
-                                Text(
-                                    if (hebrew) "יופיע בתפריט הצף ובתריס בתוך המצב."
-                                    else "Appears in the floating menu and shade inside the mode.",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Switch(
-                                checked = checked,
-                                colors = manulSwitchColors(),
-                                onCheckedChange = { enabled ->
-                                    checked = enabled
-                                    preferences.edit().putBoolean(key, enabled).apply()
-                                    floatingIconsRevision++
-                                },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFloatingIcons = false }) {
-                    Text(if (hebrew) "סיום" else "Done")
-                }
-            },
+        FloatingIconsDraftDialog(
+            preferences = preferences,
+            hebrew = hebrew,
+            checkboxMode = false,
+            controlsOnRight = true,
+            detail = if (hebrew) "יופיע בתפריט הצף ובתריס בתוך המצב."
+            else "Appears in the floating menu and shade inside the mode.",
+            onDismiss = { showFloatingIcons = false },
+            onCommitted = { floatingIconsRevision++ },
         )
     }
 }

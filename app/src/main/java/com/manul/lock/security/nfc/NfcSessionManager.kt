@@ -48,6 +48,16 @@ internal class NfcSessionManager(
             grant.issuedAtEpochMs <= now + CLOCK_SKEW_MS &&
             grant.expiresAtEpochMs > now
         if (!valid) return NfcRejection.INVALID_GRANT
+        // A live session is never silently replaced by a grant for a
+        // different scope (e.g. an app-lock tap wiping an admin session,
+        // or the reverse). Same-scope refresh is fine; otherwise the
+        // existing session must expire or be ended explicitly first.
+        val existing = _active.value
+        if (existing != null && remainingMs() > 0L &&
+            existing.grant.scope != expectedScope
+        ) {
+            return NfcRejection.INVALID_GRANT
+        }
 
         val remainingMs = minOf(grant.expiresAtEpochMs - now, MAX_TTL_MS)
         _active.value = ActiveSession(
