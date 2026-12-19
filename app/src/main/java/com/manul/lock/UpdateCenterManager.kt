@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.JsonReader
 import android.util.JsonToken
-import com.aurora.gplayapi.GooglePlayApi
 import com.aurora.gplayapi.data.models.AuthData
 import com.aurora.gplayapi.data.models.App
 import com.aurora.gplayapi.data.providers.DeviceInfoProvider
@@ -242,18 +241,21 @@ object UpdateCenterManager {
         }
 
     private fun buildGoogleAuthData(context: Context, email: String, aasToken: String): AuthData {
-        val locale = Locale.getDefault()
-        val device = DeviceInfoProvider(loadDeviceProperties(context), locale.toString())
-        val data = AuthData(email, aasToken).apply {
-            this.locale = locale
-            deviceInfoProvider = device
+        // AuthData's constructors and setters are internal to gplayapi;
+        // AuthHelper.build performs the check-in, device-config upload
+        // and token generation and returns the populated AuthData.
+        val data = AuthHelper.build(
+            email,
+            aasToken,
+            loadDeviceProperties(context),
+            Locale.getDefault(),
+        )
+        if (data.gsfId.isBlank() || data.gsfId == "0") {
+            throw IOException("Google Play device check-in failed.")
         }
-        val api = GooglePlayApi(data)
-        val deviceId = api.generateGsfId(device)
-        if (deviceId.isBlank() || deviceId == "0") throw IOException("Google Play device check-in failed.")
-        data.deviceConfigToken = api.uploadDeviceConfig(device).uploadDeviceConfigToken
-        if (data.deviceConfigToken.isBlank()) throw IOException("Google Play device configuration failed.")
-        data.authToken = api.generateToken(aasToken, GooglePlayApi.Service.GOOGLE_PLAY)
+        if (data.deviceConfigToken.isBlank()) {
+            throw IOException("Google Play device configuration failed.")
+        }
         if (data.authToken.isBlank()) throw IOException("Google Play authentication failed.")
         return data
     }
@@ -273,19 +275,15 @@ object UpdateCenterManager {
                 ?: throw IOException("Aurora dispenser did not return an account email.")
             val token = bundle.getString("authToken").takeIf(String::isNotBlank)
                 ?: throw IOException("Aurora dispenser did not return an auth token.")
-            val gsfId = bundle.getString("gsfId").takeIf(String::isNotBlank)
+            // The bundle's gsfId/deviceConfigToken cannot be injected:
+            // AuthData's constructors and setters are internal to
+            // gplayapi. Validate the bundle is complete, then let
+            // buildInsecure perform its own check-in/config upload.
+            bundle.getString("gsfId").takeIf(String::isNotBlank)
                 ?: throw IOException("Aurora dispenser did not return a device ID.")
-            val config = bundle.getString("deviceConfigToken").takeIf(String::isNotBlank)
+            bundle.getString("deviceConfigToken").takeIf(String::isNotBlank)
                 ?: throw IOException("Aurora dispenser did not return a device configuration.")
-            return AuthData(email, token, true).apply {
-                this.locale = locale
-                deviceInfoProvider = device
-                this.gsfId = gsfId
-                deviceConfigToken = config
-                deviceCheckInConsistencyToken = bundle.optString("deviceCheckInConsistencyToken")
-                dfeCookie = bundle.optString("dfeCookie")
-                isAnonymous = true
-            }
+            return AuthHelper.buildInsecure(email, token, locale, device)
         } catch (postError: Exception) {
             try {
                 val tokenResponse = JSONObject(getJson(AURORA_DISPENSER_URL))
