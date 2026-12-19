@@ -1039,9 +1039,6 @@ private fun ManulApp(
             .getStringSet(
                 SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey, emptySet(),
             ).orEmpty()
-        val previousFactoryManual = preferences.getStringSet(
-            SettingRestrictionSource.MANUAL.preferenceKey, emptySet(),
-        ).orEmpty().toSet()
         fun rollbackFactoryReset() {
             if (rule.id != "reset_options") return
             runCatching {
@@ -1355,6 +1352,9 @@ private fun ManulApp(
             .getStringSet(
                 SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey, emptySet(),
             ).orEmpty()
+        val previousFactoryManual = preferences.getStringSet(
+            SettingRestrictionSource.MANUAL.preferenceKey, emptySet(),
+        ).orEmpty().toSet()
         val previousManualWifi = manualRestriction(UserManager.DISALLOW_CONFIG_WIFI)
         val previousManualMobile = manualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
         val previousManualDateTime = manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)
