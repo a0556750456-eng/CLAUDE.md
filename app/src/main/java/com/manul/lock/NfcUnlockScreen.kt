@@ -18,7 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +70,7 @@ internal fun NfcPasswordSection(
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val sessions = remember { NfcSessionManager.shared }
-    val activeSession by sessions.active.collectAsState()
+    val activeSession by sessions.active.collectAsStateWithLifecycle()
 
     val verifier: NfcSunVerifier = remember {
         val https = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
@@ -85,6 +85,7 @@ internal fun NfcPasswordSection(
     var plainWarning by remember { mutableStateOf(false) }
     var plainName by remember { mutableStateOf("") }
     var enrollingPlain by remember { mutableStateOf(false) }
+    var cardPendingRemoval by remember { mutableStateOf<PlainNfcCardStore.Card?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var remainingMs by remember { mutableLongStateOf(0L) }
     var verifyMasterForEnroll by remember { mutableStateOf(false) }
@@ -104,6 +105,25 @@ internal fun NfcPasswordSection(
         onDispose {
             generation++
             reader?.stop()
+        }
+    }
+
+    // Enrollment was just master-verified, so the armed reader must not
+    // stay armed indefinitely: after the timeout it disarms itself and
+    // registering needs the warning + master verification again. A tap
+    // processed first flips enrollingPlain off and cancels this effect;
+    // a tap racing the timeout is dropped by the generation guard in
+    // stopListening().
+    LaunchedEffect(enrollingPlain) {
+        if (!enrollingPlain) return@LaunchedEffect
+        delay(PLAIN_CARD_ENROLL_TIMEOUT_MS)
+        if (enrollingPlain) {
+            stopListening()
+            status = if (hebrew) {
+                "זמן הרישום הסתיים בלי הצמדת כרטיס. לרישום יש להתחיל שוב, עם אימות מנהל."
+            } else {
+                "Registration timed out with no card tapped. Start again, with master verification, to register."
+            }
         }
     }
 
@@ -196,8 +216,8 @@ internal fun NfcPasswordSection(
             status = nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew)
             return
         }
-        status = if (hebrew) "הצמידו את הכרטיס הרגיל (רב־קו/אשראי) לגב המכשיר…"
-        else "Hold the ordinary card (transit/payment) against the back of the device…"
+        status = if (hebrew) "הצמידו את הכרטיס הרגיל (רב־קו/אשראי) לגב המכשיר בתוך 60 שניות…"
+        else "Hold the ordinary card (transit/payment) against the back of the device within 60 seconds…"
         enrollingPlain = true
         listening = false
         val myGeneration = ++generation
@@ -409,18 +429,10 @@ internal fun NfcPasswordSection(
                 plainCardList.forEach { card ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(card.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        OutlinedButton(onClick = {
-                            if (plainCards.remove(card.uidHash)) {
-                                plainCardList = plainCards.cards()
-                                status = if (hebrew) "הכרטיס הוסר." else "Card removed."
-                            } else {
-                                status = if (hebrew) {
-                                    "הסרת הכרטיס נכשלה; הוא עדיין רשום."
-                                } else {
-                                    "Removing the card failed; it is still registered."
-                                }
-                            }
-                        }) {
+                        // Removal needs an explicit confirmation first:
+                        // one stray tap must not silently unregister a
+                        // card the owner relies on at the gates.
+                        OutlinedButton(onClick = { cardPendingRemoval = card }) {
                             Text(if (hebrew) "הסרה" else "Remove")
                         }
                     }
@@ -459,6 +471,45 @@ internal fun NfcPasswordSection(
                 )
             }
         }
+    }
+    cardPendingRemoval?.let { card ->
+        AlertDialog(
+            onDismissRequest = { cardPendingRemoval = null },
+            title = { Text(if (hebrew) "הסרת כרטיס רגיל" else "Remove ordinary card") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "להסיר את הכרטיס \"${card.name}\"? הוא לא יפתח עוד שערי קיוסק ונעילת אפליקציות. " +
+                            "אפשר לרשום אותו שוב אחר כך, באישור מנהל."
+                    } else {
+                        "Remove the card \"${card.name}\"? It will no longer open kiosk and app-lock gates. " +
+                            "It can be registered again later, with master approval."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    cardPendingRemoval = null
+                    if (plainCards.remove(card.uidHash)) {
+                        plainCardList = plainCards.cards()
+                        status = if (hebrew) "הכרטיס הוסר." else "Card removed."
+                    } else {
+                        status = if (hebrew) {
+                            "הסרת הכרטיס נכשלה; הוא עדיין רשום."
+                        } else {
+                            "Removing the card failed; it is still registered."
+                        }
+                    }
+                }) {
+                    Text(if (hebrew) "הסר" else "Remove")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { cardPendingRemoval = null }) {
+                    Text(if (hebrew) "ביטול" else "Cancel")
+                }
+            },
+        )
     }
     if (plainWarning) {
         AlertDialog(
@@ -523,6 +574,9 @@ internal fun NfcPasswordSection(
         )
     }
 }
+
+/** How long a master-verified ordinary-card enrollment stays armed. */
+private const val PLAIN_CARD_ENROLL_TIMEOUT_MS = 60_000L
 
 /** Shared Hebrew/English text for every NFC rejection, used by all gates. */
 internal fun nfcRejectionText(reason: NfcRejection, hebrew: Boolean): String = when (reason) {

@@ -100,10 +100,32 @@ internal class SupabaseRemoteRepository(
             }
         }
 
-    suspend fun registerDevice(deviceId: String, displayName: String, appVersion: String) {
+    suspend fun registerDevice(
+        deviceId: String,
+        displayName: String,
+        appVersion: String,
+        rootAdminAccessAllowed: Boolean,
+    ) {
+        require(displayName.trim().length >= 2) { "A custom registration name is required." }
         val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
-            .put("display_name", displayName).put("app_version", appVersion)
+            .put("display_name", displayName.trim()).put("app_version", appVersion)
+            .put("display_name_is_custom", true)
+            .put("root_admin_access_allowed", rootAdminAccessAllowed)
         request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+    }
+
+    /** The managed device's explicit yes/no choice for Root Admin access. */
+    suspend fun deviceRootAdminAccessAllowed(deviceId: String): Boolean {
+        val result = request(
+            "POST",
+            "/rest/v1/rpc/device_root_admin_access_allowed",
+            JSONObject().put("_device_id", deviceId),
+        )
+        return when (result) {
+            is Boolean -> result
+            is String -> result.trim().equals("true", ignoreCase = true)
+            else -> false
+        }
     }
 
     /** Registers this install's FCM token so Supabase can wake it by push
@@ -558,7 +580,6 @@ internal class SupabaseRemoteRepository(
                 if (code == 401 && authenticated && retryAfterRefresh &&
                     refreshSession(staleAccessToken = tokenUsed)
                 ) {
-                    connection.disconnect()
                     return@withContext request(
                         method = method,
                         path = path,
@@ -577,8 +598,13 @@ internal class SupabaseRemoteRepository(
                 raw.trimStart().startsWith("{") -> JSONObject(raw)
                 else -> raw
             }
-        } finally {
-            connection.disconnect()
+        } catch (error: Exception) {
+            // Body was fully read on the normal/error paths above, so
+            // the socket returns to the keep-alive pool for the next
+            // request instead of a fresh TCP+TLS handshake each time.
+            // Only a mid-request failure disconnects.
+            if (error !is IllegalStateException) connection.disconnect()
+            throw error
         }
     }
 

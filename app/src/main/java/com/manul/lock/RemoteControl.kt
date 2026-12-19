@@ -291,8 +291,13 @@ internal class RemoteControlSignaling(private val preferences: SharedPreferences
                 raw.trimStart().startsWith("{") -> JSONObject(raw)
                 else -> raw
             }
-        } finally {
-            connection.disconnect()
+        } catch (error: Exception) {
+            // Body was fully read on the normal/error paths above, so
+            // the socket returns to the keep-alive pool for the next
+            // request instead of a fresh TCP+TLS handshake each time.
+            // Only a mid-request failure disconnects.
+            if (error !is IllegalStateException) connection.disconnect()
+            throw error
         }
     }
 

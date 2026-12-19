@@ -233,14 +233,7 @@ fun ParentalControlScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(
-                        onClick = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open Accessibility Settings")
-                    }
+                    Text(if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings.")
                 }
             }
         }

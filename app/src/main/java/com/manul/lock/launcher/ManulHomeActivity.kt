@@ -9,9 +9,20 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
@@ -55,10 +66,16 @@ class ManulHomeActivity : ComponentActivity() {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
                 if (!ManulHomeLauncher.isActive(preferences)) {
-                    if (!MainActivity.settingsVisible) {
-                        startActivity(ManulHomeLauncher.stockHomeIntent())
+                    if (ManulHomeLauncher.isDefaultHome(this@ManulHomeActivity)) {
+                        // Manul is still the Home app: show the mode-off
+                        // screen instead of resolving Home to ourselves.
+                        recreate()
+                    } else {
+                        if (!MainActivity.settingsVisible) {
+                            startActivity(ManulHomeLauncher.stockHomeIntent())
+                        }
+                        finish()
                     }
-                    finish()
                 }
             }
         }
@@ -91,14 +108,23 @@ class ManulHomeActivity : ComponentActivity() {
     }
 
     private fun refreshModeIfChanged() {
-        if (activeMode == null) return
         val preferences = (application as ManulApplication).securePreferences
         val mode = ManulHomeLauncher.currentMode(preferences)
+        if (activeMode == null) {
+            // Mode-off screen is showing; a mode turned on meanwhile
+            // (Settings / schedule / remote) replaces it.
+            if (mode != null) recreate()
+            return
+        }
         if (mode == null) {
-            if (!MainActivity.settingsVisible) {
-                startActivity(ManulHomeLauncher.stockHomeIntent())
+            if (ManulHomeLauncher.isDefaultHome(this)) {
+                recreate()
+            } else {
+                if (!MainActivity.settingsVisible) {
+                    startActivity(ManulHomeLauncher.stockHomeIntent())
+                }
+                finish()
             }
-            finish()
             return
         }
         if (mode != activeMode || launchConfig(mode, preferences) != activeLaunchConfig) {
@@ -111,14 +137,19 @@ class ManulHomeActivity : ComponentActivity() {
         stripGatePinExtras(intent)
         val app = application as ManulApplication
         val preferences = app.securePreferences
-        if (!ManulHomeLauncher.reconcile(this, preferences)) {
-            if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
-            finish()
-            return
-        }
+        ManulHomeLauncher.reconcile(this, preferences)
         val mode = ManulHomeLauncher.currentMode(preferences) ?: run {
-            if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
-            finish()
+            if (ManulHomeLauncher.isDefaultHome(this)) {
+                // Manul is the Home app but no launcher mode is on.
+                // The stock-Home intent would resolve back to this
+                // activity forever, so show an explicit off screen:
+                // open Manul settings to turn a mode on, or choose a
+                // different Home app. Never a trap.
+                showModeOffScreen(preferences.getBoolean("hebrew", true))
+            } else {
+                if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
+                finish()
+            }
             return
         }
         activeMode = mode
@@ -195,6 +226,55 @@ class ManulHomeActivity : ComponentActivity() {
                             )
                         },
                     )
+                }
+            }
+        }
+    }
+
+    private fun showModeOffScreen(hebrew: Boolean) {
+        setContent {
+            manulHomeTheme(darkMode = true, hebrew = hebrew) {
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "מנעול מוגדרת כמסך הבית, אבל שום מצב לאונצ'ר לא פעיל."
+                            else "Manul is the Home app, but no launcher mode is on.",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            if (hebrew) {
+                                "כדי שהקונסולה תיפתח בלחיצה על בית, הפעילו אותה בהגדרות > לאונצ'ר ומצבי קיוסק. " +
+                                    "אפשר גם לבחור אפליקציית בית אחרת."
+                            } else {
+                                "Turn the console on in Settings > Launcher & kiosk modes so Home opens it, " +
+                                    "or choose a different Home app."
+                            },
+                        )
+                        Button(
+                            onClick = {
+                                startActivity(Intent(this@ManulHomeActivity, MainActivity::class.java))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (hebrew) "פתיחת הגדרות מנעול" else "Open Manul settings")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                startActivity(
+                                    Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (hebrew) "בחירת אפליקציית בית אחרת" else "Choose a different Home app")
+                        }
+                    }
                 }
             }
         }

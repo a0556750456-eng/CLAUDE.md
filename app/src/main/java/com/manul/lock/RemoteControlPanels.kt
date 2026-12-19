@@ -426,16 +426,7 @@ internal fun RemoteControlManagedCard(hebrew: Boolean) {
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open accessibility settings")
-                }
+                Text(if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings.")
             }
         }
     }

@@ -96,7 +96,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -299,13 +299,9 @@ internal val systemProtections = listOf(
     systemRestriction("system_errors", "Block system error dialogs", "חסימת חלונות שגיאה של המערכת", "Suppress system error dialogs.", "מונעת חלונות שגיאה של המערכת.", "no_system_error_dialogs"),
     systemRestriction("vpn", "Lock VPN configuration", "נעילת הגדרות VPN", "Prevent changing VPN configuration.", "מונעת שינוי הגדרות VPN.", "no_config_vpn"),
     systemRestriction("private_dns", "Lock Private DNS", "נעילת Private DNS", "Prevent changing Private DNS settings.", "מונעת שינוי הגדרות Private DNS.", "no_config_private_dns"),
-    // Android has no Device Owner restriction for changing the lockscreen
-    // credential, so this switch instead blocks entry to Manul's own
-    // password settings: every entry asks for the master password again,
-    // even inside an unlocked admin session. It can only be enabled when
-    // a master password exists, and toggling it either way requires that
-    // password, so it can never lock the admin out.
-    Protection("password_change", "Block entry to password settings", "Every entry to Manul's password settings asks for the master password again, even if settings are already unlocked. Requires a master password; toggling this switch also requires it, so you cannot be locked out.", "חסימת כניסה להגדרות סיסמאות", "כל כניסה להגדרות הסיסמאות של מנעול תדרוש שוב סיסמת מנהל, גם אם ההגדרות כבר פתוחות. דורש סיסמת מנהל; גם הפעלה וכיבוי של המתג דורשים אותה, כך שלא תינעלו בחוץ."),
+    // Password settings (including the "password_change" entry block) live
+    // only in the dedicated Passwords menu at the top of Settings
+    // (PasswordUi.kt), not in this regular protections list.
     systemRestriction("add_user", "Block adding users", "חסימת הוספת משתמשים", "Prevent adding users and guests.", "מונעת הוספת משתמשים ואורחים.", UserManager.DISALLOW_ADD_USER),
     systemRestriction("remove_user", "Block removing users", "חסימת הסרת משתמשים", "Prevent removing users.", "מונעת הסרת משתמשים.", UserManager.DISALLOW_REMOVE_USER),
     systemRestriction("modify_accounts", "Block account changes", "חסימת שינוי חשבונות", "Prevent adding or removing accounts.", "מונעת הוספה והסרה של חשבונות.", UserManager.DISALLOW_MODIFY_ACCOUNTS),
@@ -393,7 +389,7 @@ private val categories = listOf(
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
     Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
     Category("kiosk", "Launcher & Kiosk Modes", "Console and kiosk modes", "⌂", "5", "לאונצ'ר ומצבי קיוסק", "מצבי קונסולה וקיוסק"),
-    Category("protection", "Self-Protection, Remote Control & Passwords", "Protection and administration", "⬡", "6", "הגנה עצמית, שליטה מרחוק וסיסמאות", "הגנה וניהול המכשיר"),
+    Category("protection", "Self-Protection & Remote Control", "Protection and administration", "⬡", "6", "הגנה עצמית ושליטה מרחוק", "הגנה וניהול המכשיר"),
     Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
 )
@@ -2983,7 +2979,7 @@ private fun ManulApp(
                 selectedCategory = null
             }
             screen == "stage_nine" -> {
-                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = stageNineReturnScreen
+                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else { screen = stageNineReturnScreen; selectedCategory = null }
             }
             screen == "passwords" -> {
                 passwordsEntryVerified = false
@@ -2998,13 +2994,15 @@ private fun ManulApp(
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
             screen == "device_health" || screen == "installation_management" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
-            screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
+            screen == "factory_qr" -> screen = "initial_setup"
+            // Settings sub-screens return to Settings, not home.
+            screen == "initial_setup" || screen == "app_management" ||
+                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
-                screen == "favorites" || screen == "parental_controls" -> screen = "home"
+                screen == "favorites" -> screen = "home"
             screen == "wizard" -> screen = "home"
             screen == "dns_filtering" -> backToCategory()
             screen == "frp" || screen == "watermark" -> backToCategory()
-            screen == "app_management" -> screen = "home"
             else -> screen = "home"
         }
     }
@@ -3048,16 +3046,25 @@ private fun ManulApp(
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
-                            screen == "device_health" -> screen = "preferences"
-                            screen == "favorites" || screen == "parental_controls" -> screen = "home"
+                            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
+                            // Same as system back: leave passwords to
+                            // wherever they were opened from, unverified.
+                            screen == "passwords" -> {
+                                passwordsEntryVerified = false
+                                screen = passwordsReturnScreen
+                            }
+                            screen == "favorites" -> screen = "home"
                             screen == "provisioner" -> screen = "initial_setup"
-                            screen == "initial_setup" || screen == "factory_qr" -> screen = "home"
+                            screen == "factory_qr" -> screen = "initial_setup"
+                            // Settings sub-screens return to Settings.
+                            screen == "initial_setup" || screen == "app_management" ||
+                                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
                             screen == "category" -> {
                                 screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                                 selectedCategory = null
                             }
                             screen == "stage_nine" -> {
-                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = stageNineReturnScreen
+                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else { screen = stageNineReturnScreen; selectedCategory = null }
                             }
                             screen == "dns_filtering" || screen == "frp" || screen == "watermark" -> backToCategory()
                             screen != "home" && screen != "wizard" -> {
@@ -3184,13 +3191,35 @@ private fun ManulApp(
                     },
                 )
 
-                "preferences" -> PreferencesScreen(
+                                "quick_preferences" -> QuickPreferencesScreen(
                     strings = strings,
-                    passwordManager = passwordManager,
                     darkMode = darkMode,
                     checkboxMode = checkboxMode,
                     hebrew = hebrew,
                     controlsOnRight = controlsOnRight,
+                    onControlsOnRight = {
+                        controlsOnRight = it
+                        preferences.edit().putBoolean("controls_on_right", it).apply()
+                    },
+                    onDarkMode = {
+                        darkMode = it
+                        preferences.edit().putBoolean("dark_mode", it).apply()
+                    },
+                    onCheckboxMode = {
+                        checkboxMode = it
+                        preferences.edit().putBoolean("checkbox_mode", it).apply()
+                    },
+                    onHebrew = {
+                        hebrew = it
+                        preferences.edit().putBoolean("hebrew", it).apply()
+                    },
+                    onBack = { screen = "home" },
+                )
+
+                "preferences" -> PreferencesScreen(
+                    strings = strings,
+                    checkboxMode = checkboxMode,
+                    hebrew = hebrew,
                     protectionConsent = protectionConsent,
                     protectionError = protectionError,
                     categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
@@ -3209,28 +3238,9 @@ private fun ManulApp(
                             }
                         }
                     },
-                    onPasswords = { openPasswords("preferences") },
                     onSetup = { openSettings { screen = "initial_setup" } },
-                    onFavorites = { openSettings { screen = "favorites" } },
-                    onEmergency = { showEmergency = true },
                     onDeviceHealth = { screen = "device_health" },
                     onInstallationManagement = { screen = "installation_management" },
-                    onControlsOnRight = {
-                        controlsOnRight = it
-                        preferences.edit().putBoolean("controls_on_right", it).apply()
-                    },
-                    onDarkMode = {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark_mode", it).apply()
-                    },
-                    onCheckboxMode = {
-                        checkboxMode = it
-                        preferences.edit().putBoolean("checkbox_mode", it).apply()
-                    },
-                    onHebrew = {
-                        hebrew = it
-                        preferences.edit().putBoolean("hebrew", it).apply()
-                    },
                     onProtectionConsent = { setProtectionConsent(it) },
                     onBack = { screen = "home" },
                 )
@@ -3243,6 +3253,49 @@ private fun ManulApp(
                     settingsDescription = if (hebrew) "הגדרות" else "Settings",
                 ) {
                     PasswordSettings(passwordManager, preferences, hebrew, entryVerified = passwordsEntryVerified)
+                    // Non-management items moved here from the regular
+                    // Settings menu (nothing deleted): appearance and
+                    // language. They also remain in the unchanged
+                    // top-left gear menu, as in 1.3.2.
+                    SettingsSectionHeader(
+                        title = if (hebrew) "מראה ושפה" else "Appearance and language",
+                        subtitle = if (hebrew) "ערכת נושא, שפה ונגישות ממשק." else "Theme, language, and interface accessibility.",
+                    )
+                    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
+                    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+                    ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight) {
+                        darkMode = it
+                        preferences.edit().putBoolean("dark_mode", it).apply()
+                    }
+                    ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight) {
+                        checkboxMode = it
+                        preferences.edit().putBoolean("checkbox_mode", it).apply()
+                    }
+                    ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight) {
+                        hebrew = it
+                        preferences.edit().putBoolean("hebrew", it).apply()
+                    }
+                    ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight) {
+                        controlsOnRight = it
+                        preferences.edit().putBoolean("controls_on_right", it).apply()
+                    }
+                    ToggleRow(
+                        if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
+                        if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
+                        autoCloseUi, checkboxMode, controlsOnRight,
+                    ) {
+                        autoCloseUi = it
+                        preferences.edit().putBoolean("auto_close_ui", it).apply()
+                    }
+                    ToggleRow(
+                        if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
+                        if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
+                        bootMessage, checkboxMode, controlsOnRight,
+                    ) {
+                        bootMessage = it
+                        preferences.edit().putBoolean("boot_message", it).apply()
+                    }
+                    Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 "installation_management" -> InstallationManagementScreen(
@@ -3262,7 +3315,7 @@ private fun ManulApp(
                 )
 
                 "logs" -> {
-                    val entries by app.database.logDao().observeAll().collectAsState(initial = emptyList())
+                    val entries by app.database.logDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
                     LogsScreen(
                         strings = strings,
                         entries = entries,
@@ -3318,7 +3371,7 @@ private fun ManulApp(
                 "app_management" -> PageShell(
                     if (hebrew) "ניהול וחסימת אפליקציות ותוכן" else "App and content management",
                     strings.back,
-                    onBack = { screen = "home" },
+                    onBack = { screen = "preferences"; selectedCategory = null },
                 ) {
                     ManulButton(strings.manageApps, onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" }, modifier = Modifier.fillMaxWidth())
                     ManulCard(
@@ -3352,7 +3405,7 @@ private fun ManulApp(
                             controlsOnRight = controlsOnRight,
                             allowedSsids = allowedSsids,
                             error = categoryProtectionError,
-                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onToggle = { protection, enabled ->
                                 if (toggleProtection(protection, enabled) &&
                                     enabled && protection.id == "watermark"
@@ -3379,7 +3432,7 @@ private fun ManulApp(
                             checkboxMode = checkboxMode,
                             controlsOnRight = controlsOnRight,
                             error = categoryProtectionError,
-                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
                             onUninstallPicker = { screen = "uninstall_picker" },
@@ -3406,12 +3459,12 @@ private fun ManulApp(
                                     screen = "watermark"
                                 }
                             },
-                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" },
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onAccessibility = if (category.id == "system") ({ screen = "stage_five" }) else null,
                             onFrpSettings = if (category.id == "system") ({ screen = "frp" }) else null,
                         )
                     } else if (category.id == "protection") {
-                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" }) {
+                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null }) {
                             ManulCard(
                                 title = if (hebrew) "שליטה וניהול מרחוק (Wi-Fi מכל מקום בעולם)"
                                     else "Remote control & management (Wi-Fi, anywhere)",
@@ -3438,9 +3491,9 @@ private fun ManulApp(
                             )
                         }
                     } else if (category.id == "schedules") {
-                        StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home" })
+                        StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null })
                     } else {
-                        CategoryScreen(category, strings, onBack = { screen = "home" })
+                        CategoryScreen(category, strings, onBack = { screen = "home"; selectedCategory = null })
                     }
                 }
 
@@ -3453,7 +3506,7 @@ private fun ManulApp(
                     adminComponent = adminComponent,
                     onBack = {
                         if (openStageNine || openKioskSettings) (context as? Activity)?.finish()
-                        else screen = stageNineReturnScreen
+                        else { screen = stageNineReturnScreen; selectedCategory = null }
                     },
                     // Restricted kiosk-PIN sessions stay in kiosk settings:
                     // main settings and the Google/updates flow are closed.
@@ -3472,7 +3525,10 @@ private fun ManulApp(
                     // Google account button in the PS5 launcher top bar:
                     // same connection flow as the Updates Center.
                     onConnectGoogleAccount = {
-                        if (!kioskSettingsOnly) screen = "app_center"
+                        // Through the same gate as Updates: LOCKED asks
+                        // for the master password, UPDATES_ONLY opens
+                        // without admin rights.
+                        if (!kioskSettingsOnly) openAppCenter()
                     },
                     initialPage = if (openKioskSettings) "settings" else "overview",
                     kioskSettingsOnly = kioskSettingsOnly,
@@ -3532,7 +3588,7 @@ private fun ManulApp(
 
                 "initial_setup" -> QuickProtectionScreen(
                     hebrew = hebrew,
-                    onBack = { screen = "home" },
+                    onBack = { screen = "preferences" },
                     onProvisioner = { screen = "provisioner" },
                     onFactoryQr = { screen = "factory_qr" },
                     onOpenWizard = { screen = "wizard" },
@@ -3624,7 +3680,7 @@ private fun ManulApp(
                     hebrew = hebrew,
                     checkboxMode = checkboxMode,
                     controlsOnRight = controlsOnRight,
-                    onBack = { screen = "home" },
+                    onBack = { screen = "preferences" },
                 )
 
                 "manul_browser" -> ManulBrowserScreen(
@@ -3646,7 +3702,10 @@ private fun ManulApp(
                     protectionListUnlocked = protectionListUnlocked,
                     darkMode = darkMode,
                     onPreferences = { openSettings { screen = "preferences" } },
+                    onQuickPreferences = { openSettings { screen = "quick_preferences" } },
                     onPasswords = { openPasswords("home") },
+                    onFavorites = { openSettings { screen = "favorites" } },
+                    onEmergency = { showEmergency = true },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onInfo = { showInfo = true },
@@ -3734,29 +3793,42 @@ private fun ManulApp(
                         onRemoteManagement = {
                             openRemoteManagement {
                                 showInfo = false
+                                selectedCategory = null
                                 categoryReturnScreen = "home"
                                 screen = "remote_management"
                             }
                         },
-                        onUpdateChannel = {
-                            updateChannel = it
-                            preferences.edit().putString("update_channel", it.name).apply()
-                            availableRelease = null
+                        // Sensitive entries stay, but behind the same
+                        // settings lock as Settings itself: Info must
+                        // not bypass it. Remote management above is
+                        // already gated by openRemoteManagement.
+                        onUpdateChannel = { channel ->
+                            openSettings {
+                                updateChannel = channel
+                                preferences.edit().putString("update_channel", channel.name).apply()
+                                availableRelease = null
+                            }
                         },
-                        onUpdatesDisabled = {
-                            updatesDisabled = it
-                            preferences.edit().putBoolean("updates_disabled", it).apply()
+                        onUpdatesDisabled = { disabled ->
+                            openSettings {
+                                updatesDisabled = disabled
+                                preferences.edit().putBoolean("updates_disabled", disabled).apply()
+                            }
                         },
-                        onCheckUpdates = checkForUpdates,
-                        onInstallUpdate = installAvailableUpdate,
+                        onCheckUpdates = { openSettings { checkForUpdates() } },
+                        onInstallUpdate = { openSettings { installAvailableUpdate() } },
                         onNetFree = {
-                            managementReturnScreen = "home"
-                            showInfo = false
-                            screen = "netfree"
+                            openSettings {
+                                managementReturnScreen = "home"
+                                showInfo = false
+                                screen = "netfree"
+                            }
                         },
                         onLogs = {
-                            showInfo = false
-                            screen = "logs"
+                            openSettings {
+                                showInfo = false
+                                screen = "logs"
+                            }
                         },
                         onClose = { showInfo = false },
                     )
@@ -4161,7 +4233,10 @@ private fun HomeScreen(
     protectionListUnlocked: Boolean,
     darkMode: Boolean,
     onPreferences: () -> Unit,
+    onQuickPreferences: () -> Unit,
     onPasswords: () -> Unit,
+    onFavorites: () -> Unit,
+    onEmergency: () -> Unit,
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
     onInfo: () -> Unit,
@@ -4195,17 +4270,21 @@ private fun HomeScreen(
                     Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
                     Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
+                // Top-left exactly as in 1.3.2: lock (passwords) beside
+                // the settings gear, then info. The gear opens the small
+                // appearance/language menu; the bottom Settings card
+                // above Updates opens all management settings.
                 IconButton(
                     onClick = onPasswords,
                     modifier = Modifier.controllerActivation(onPasswords).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.text)
+                    Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.danger)
                 }
                 IconButton(
-                    onClick = onPreferences,
-                    modifier = Modifier.controllerActivation(onPreferences).focusRing().focusable(),
+                    onClick = onQuickPreferences,
+                    modifier = Modifier.controllerActivation(onQuickPreferences).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = if (hebrew) "הגדרות" else "Settings", tint = ManulPalette.text)
+                    Icon(Icons.Default.Settings, contentDescription = if (hebrew) "העדפות" else "Preferences", tint = ManulPalette.text)
                 }
                 IconButton(
                     onClick = onInfo,
@@ -4320,28 +4399,23 @@ private fun HomeScreen(
                 }
             }
 
-            ManulCard(
-                title = if (hebrew) "סיסמאות" else "Passwords",
-                subtitle = if (hebrew) "סיסמת מנהל, קיוסק, QR ו־NFC." else "Admin, kiosk, QR and NFC passwords.",
-                icon = "🔒",
-                vectorIcon = Icons.Default.Lock,
-                onClick = onPasswords,
-            )
-            categories.firstOrNull { it.id == "kiosk" }?.let { category ->
-                ManulCard(
-                    title = category.title,
-                    subtitle = if (hebrew) "כל הגדרות הלאונצ׳ר והקיוסק בתוך הקטגוריה." else "All launcher and kiosk settings inside this category.",
-                    icon = category.icon,
-                    vectorIcon = categoryIcon(category.id),
-                    onClick = { onCategory(category) },
-                )
-            }
+            // Bottom Settings, above Favorites/Updates: all management
+            // settings. Passwords live behind the top lock icon, and
+            // non-management items live inside the passwords menu.
             ManulCard(
                 title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "מראה ושאר ההגדרות." else "Appearance and other settings.",
+                subtitle = if (hebrew) "כל הגדרות הניהול." else "All management settings.",
                 icon = "⚙",
                 vectorIcon = Icons.Default.Settings,
                 onClick = onPreferences,
+            )
+
+            ManulCard(
+                title = strings.favorites,
+                subtitle = strings.favoritesDescription,
+                icon = "★",
+                vectorIcon = Icons.Default.Star,
+                onClick = onFavorites,
             )
 
             ManulCard(
@@ -4350,6 +4424,16 @@ private fun HomeScreen(
                 icon = "↓",
                 vectorIcon = Icons.Default.Download,
                 onClick = onUpdates,
+            )
+
+            // Emergency stays on home, outside Settings and without the
+            // admin-password gate, so it is always reachable.
+            ManulCard(
+                title = strings.emergency,
+                subtitle = if (hebrew) "פתיחת אפשרויות חירום." else "Open emergency options.",
+                icon = "!",
+                vectorIcon = Icons.Default.Warning,
+                onClick = onEmergency,
             )
 
         }
@@ -4828,27 +4912,61 @@ private fun WifiAllowlistScreen(
 }
 
 @Composable
-private fun PreferencesScreen(
+private fun QuickPreferencesScreen(
     strings: UiStrings,
-    passwordManager: PasswordManager,
     darkMode: Boolean,
     checkboxMode: Boolean,
     hebrew: Boolean,
     controlsOnRight: Boolean,
-    protectionConsent: Boolean,
-    protectionError: String?,
-    categories: List<Category>,
-    onCategory: (Category) -> Unit,
-    onPasswords: () -> Unit,
-    onSetup: () -> Unit,
-    onFavorites: () -> Unit,
-    onEmergency: () -> Unit,
-    onDeviceHealth: () -> Unit,
-    onInstallationManagement: () -> Unit,
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onCheckboxMode: (Boolean) -> Unit,
     onHebrew: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    // Top gear only: the small appearance/language items. Nothing is
+    // removed -- all of these also remain in the full Settings below.
+    val context = LocalContext.current
+    val preferences = (context.applicationContext as ManulApplication).securePreferences
+    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
+    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
+    PageShell(if (hebrew) "העדפות" else "Preferences", strings.back, onBack) {
+        ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
+        ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
+        ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
+        ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
+        ToggleRow(
+            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
+            if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
+            autoCloseUi, checkboxMode, controlsOnRight,
+        ) {
+            autoCloseUi = it
+            preferences.edit().putBoolean("auto_close_ui", it).apply()
+        }
+        ToggleRow(
+            if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
+            if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
+            bootMessage, checkboxMode, controlsOnRight,
+        ) {
+            bootMessage = it
+            preferences.edit().putBoolean("boot_message", it).apply()
+        }
+        Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun PreferencesScreen(
+    strings: UiStrings,
+    checkboxMode: Boolean,
+    hebrew: Boolean,
+    protectionConsent: Boolean,
+    protectionError: String?,
+    categories: List<Category>,
+    onCategory: (Category) -> Unit,
+    onSetup: () -> Unit,
+    onDeviceHealth: () -> Unit,
+    onInstallationManagement: () -> Unit,
     onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -4857,8 +4975,6 @@ private fun PreferencesScreen(
     val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComponent = manulAdminComponent(context)
     var adminStateRevision by remember { mutableStateOf(0) }
-    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
-    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -4874,29 +4990,17 @@ private fun PreferencesScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    PageShell(strings.preferences, strings.back, onBack) {
-        Text(
-            if (hebrew) "הגדרות" else "Settings",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-        // Protection/management category cards were removed from the top of
-        // Settings (they are not settings); they now live under the home
-        // protections list. Launcher & kiosk remains below, inside Settings.
-        // All active/inactive protection settings live inside Settings,
-        // in their own section -- not in the home menu above.
-        ManulCard(
-            title = if (hebrew) "סיסמאות" else "Passwords",
-            subtitle = if (hebrew) "סיסמת מנהל, קיוסק, QR ו־NFC." else "Admin, kiosk, QR and NFC passwords.",
-            icon = "🔒",
-            vectorIcon = Icons.Default.Lock,
-            onClick = onPasswords,
-        )
+    // Bottom home Settings = management only: protection categories
+    // (launcher/kiosk included, once, in the regular list), setup,
+    // required permissions, Manul administration/full restore, and
+    // device health. Passwords and the non-management appearance/
+    // language items live behind the top lock icon; nothing is deleted.
+    PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
         SettingsSectionHeader(
             title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
             subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
         )
-        categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
+        categories.filterNot { it.id == "updates" }.forEach { category ->
             ManulCard(
                 title = category.title,
                 subtitle = category.subtitle,
@@ -4906,8 +5010,8 @@ private fun PreferencesScreen(
             )
         }
         SettingsSectionHeader(
-            title = if (hebrew) "הקמה, מועדפים וחירום" else "Setup, favorites and emergency",
-            subtitle = if (hebrew) "אשף התקנה, קיצורי דרך ואפשרויות חירום." else "Setup wizard, shortcuts, and emergency options.",
+            title = if (hebrew) "הקמה" else "Setup",
+            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
         )
         ManulCard(
             title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
@@ -4915,20 +5019,6 @@ private fun PreferencesScreen(
             icon = "⌁",
             vectorIcon = Icons.Default.Build,
             onClick = onSetup,
-        )
-        ManulCard(
-            title = strings.favorites,
-            subtitle = strings.favoritesDescription,
-            icon = "★",
-            vectorIcon = Icons.Default.Star,
-            onClick = onFavorites,
-        )
-        ManulCard(
-            title = strings.emergency,
-            subtitle = if (hebrew) "פתיחת אפשרויות חירום." else "Open emergency options.",
-            icon = "!",
-            vectorIcon = Icons.Default.Warning,
-            onClick = onEmergency,
         )
         SettingsSectionHeader(
             title = if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
@@ -4941,7 +5031,7 @@ private fun PreferencesScreen(
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    if (hebrew) "ניהול התקנה, הרשאות והגנת מנעול" else "Installation, permissions & Manul protection",
+                    if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
@@ -5043,48 +5133,10 @@ private fun PreferencesScreen(
             }
         }
         SettingsSectionHeader(
-            title = if (hebrew) "לאונצ׳ר וקיוסק" else "Launcher and kiosk",
-            subtitle = if (hebrew) "קטגוריה נפרדת: כל הגדרות הלאונצ׳ר בפנים." else "Separate category: all launcher settings inside.",
-        )
-        categories.firstOrNull { it.id == "kiosk" }?.let { category ->
-            ManulCard(
-                title = category.title,
-                subtitle = if (hebrew) "הגדרות לאונצ׳ר וקיוסק." else "Launcher and kiosk settings.",
-                icon = category.icon,
-                vectorIcon = categoryIcon(category.id),
-                onClick = { onCategory(category) },
-            )
-        }
-        SettingsSectionHeader(
-            title = if (hebrew) "תקינות, מראה ושפה" else "Health, appearance and language",
-            subtitle = if (hebrew) "בדיקת תקינות, ערכת נושא, שפה ונגישות ממשק." else "Device health, theme, language, and interface accessibility.",
+            title = if (hebrew) "תקינות" else "Health",
+            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
         )
         ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
-        ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight, onDarkMode)
-        ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight, onCheckboxMode)
-        ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
-        ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
-        ToggleRow(
-            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
-            if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
-            autoCloseUi,
-            checkboxMode,
-            controlsOnRight,
-        ) {
-            autoCloseUi = it
-            preferences.edit().putBoolean("auto_close_ui", it).apply()
-        }
-        ToggleRow(
-            if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
-            if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
-            bootMessage,
-            checkboxMode,
-            controlsOnRight,
-        ) {
-            bootMessage = it
-            preferences.edit().putBoolean("boot_message", it).apply()
-        }
-        Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -5099,7 +5151,7 @@ private fun DeviceHealthScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableStateOf(0) }
     val dnsLogFlow = remember(app) { app.database.dnsTrafficLogDao().observeRecent() }
-    val recentDns by dnsLogFlow.collectAsState(initial = emptyList())
+    val recentDns by dnsLogFlow.collectAsStateWithLifecycle(initial = emptyList())
     val checks = remember(revision, hebrew) {
         fun state(enabled: Boolean): String =
             if (enabled) (if (hebrew) "כן" else "Yes") else (if (hebrew) "לא" else "No")
@@ -5200,7 +5252,7 @@ private fun AppCenterScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ignoredDao = remember(app) { app.database.ignoredUpdateDao() }
-    val ignoredUpdates by ignoredDao.observeAll().collectAsState(initial = emptyList())
+    val ignoredUpdates by ignoredDao.observeAll().collectAsStateWithLifecycle(initial = emptyList())
     val ignoredPackages = ignoredUpdates.mapTo(mutableSetOf()) { it.packageName }
     var updateItems by remember { mutableStateOf(emptyList<AppUpdate>()) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }

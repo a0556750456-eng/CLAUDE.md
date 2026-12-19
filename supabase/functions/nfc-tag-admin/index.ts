@@ -9,17 +9,23 @@ Deno.serve(async(req)=>{
  const {data:{user}}=await db.auth.getUser((req.headers.get('Authorization')??'').replace(/^Bearer /,''));
  if(!user)return Response.json({error:'unauthorized'},{status:401});
  const {data:root}=await db.from('root_admins').select('uid').eq('uid',user.id).maybeSingle();
- if(!root)return Response.json({error:'forbidden'},{status:403});
  const b=await req.json().catch(()=>null);
  if(b?.action==='revoke'){
+   const {data:tag}=await db.from('nfc_tags').select('device_id,owner_uid').eq('uid_hex',String(b.uid_hex).toUpperCase()).maybeSingle();
+   if(!tag)return Response.json({error:'unknown tag'},{status:400});
+   const {data:tagDevice}=await db.from('devices').select('root_admin_access_allowed').eq('device_id',tag.device_id).maybeSingle();
+   if(tag.owner_uid!==user.id&&!(root&&tagDevice?.root_admin_access_allowed))
+     return Response.json({error:'forbidden'},{status:403});
    const {error}=await db.from('nfc_tags').update({revoked_at:new Date().toISOString()}).eq('uid_hex',String(b.uid_hex).toUpperCase());
    return error?Response.json({error:'failed'},{status:400}):Response.json({revoked:true});
  }
  if(b?.action!=='register'||!/^[0-9A-Fa-f]{14}$/.test(b.uid_hex??'')||
     !/^[0-9A-Fa-f]{32}$/.test(b.file_read_key_hex??'')||!b.device_id)
    return Response.json({error:'bad request'},{status:400});
- const {data:device}=await db.from('devices').select('owner_uid').eq('device_id',b.device_id).maybeSingle();
+ const {data:device}=await db.from('devices').select('owner_uid,root_admin_access_allowed').eq('device_id',b.device_id).maybeSingle();
  if(!device)return Response.json({error:'unknown device'},{status:400});
+ if(device.owner_uid!==user.id&&!(root&&device.root_admin_access_allowed))
+   return Response.json({error:'forbidden'},{status:403});
  const enc=await encryptTagKeys(hex(b.file_read_key_hex));
  const {error}=await db.from('nfc_tags').upsert({uid_hex:b.uid_hex.toUpperCase(),owner_uid:device.owner_uid,
    device_id:b.device_id,label:String(b.label??''),scopes:b.scopes??['admin_settings','kiosk_exit','app_lock'],

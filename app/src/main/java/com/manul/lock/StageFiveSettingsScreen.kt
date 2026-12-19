@@ -18,7 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,7 +118,7 @@ fun StageFiveSettingsScreen(
         mutableStateOf(preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false))
     }
     var watchdogFavorite by remember { mutableStateOf(preferences.getBoolean("favorite_watchdog", false)) }
-    val watchdogRunning by AccessibilityWatchdogService.running.collectAsState()
+    val watchdogRunning by AccessibilityWatchdogService.running.collectAsStateWithLifecycle()
     var serviceStatus by remember { mutableStateOf(readServiceStatus(context)) }
     val settingsServiceRequired = stageFiveGuardRules.any { rule ->
         rule.id !in setOf("status_bar", "settings_owner_hidden") && enabledStates[rule.id] == true
@@ -338,9 +338,7 @@ fun StageFiveSettingsScreen(
                     Text(if (hebrew) "שירותי נגישות ייעודיים" else "Dedicated Accessibility services", style = MaterialTheme.typography.titleMedium)
                     Text(if (hebrew) "יש שלושה שירותים נפרדים, וכל אחד מאושר בנפרד במסך האישור של Android — אישור אחד לא מפעיל את האחרים. יש להפעיל רק שירותים הדרושים לכללים שבחרתם. הסטטוס מתרענן בחזרה למסך זה." else "There are three separate services, each approved separately in Android's own approval screen — approving one does not enable the others. Enable only services needed by your selected rules. Status refreshes when you return here.")
                     Text(if (hebrew) "הגדרות ומגירה: ${if (serviceStatus.settings) "פעיל" else "כבוי"} · WhatsApp: ${if (serviceStatus.whatsapp) "פעיל" else "כבוי"} · מדיה ומילות מפתח: ${if (serviceStatus.media) "פעיל" else "כבוי"}" else "Settings/shade: ${if (serviceStatus.settings) "On" else "Off"} · WhatsApp: ${if (serviceStatus.whatsapp) "On" else "Off"} · Media/keyword: ${if (serviceStatus.media) "On" else "Off"}")
-                    Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                        Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open Accessibility Settings")
-                    }
+                    Text(if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings.")
                     TextButton(onClick = { serviceStatus = readServiceStatus(context) }) {
                         Text(if (hebrew) "רענון סטטוס" else "Refresh status")
                     }

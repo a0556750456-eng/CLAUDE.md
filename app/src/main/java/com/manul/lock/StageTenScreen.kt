@@ -3,10 +3,14 @@
 package com.manul.lock
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlarmManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.AlertDialog
@@ -47,15 +52,21 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -63,6 +74,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -70,12 +82,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.manul.lock.security.PasswordManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.exp
 import kotlin.math.ln
@@ -86,6 +100,7 @@ private data class ZonePlaceDraft(
     val latitude: Double = 31.7767,
     val longitude: Double = 35.2345,
     val radiusMeters: Float = 500f,
+    val label: String = "",
 )
 
 @Composable
@@ -100,10 +115,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
     val scope = rememberCoroutineScope()
-    val schedules by app.database.weeklyScheduleDao().observeAll().collectAsState(initial = emptyList())
-    val presets by app.database.automationPresetDao().observeAll().collectAsState(initial = emptyList())
-    val quotas by app.database.dailyQuotaDao().observeAll().collectAsState(initial = emptyList())
-    val zones by app.database.geofenceZoneDao().observeAll().collectAsState(initial = emptyList())
+    val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
+    val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
+    val quotas by app.database.dailyQuotaDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
+    val zones by app.database.geofenceZoneDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
@@ -147,8 +162,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var scheduleRestrictions by remember { mutableStateOf(emptySet<String>()) }
     var quotaName by rememberSaveable { mutableStateOf("") }
     var quotaPackages by rememberSaveable { mutableStateOf("") }
-    var quotaMinutes by rememberSaveable { mutableStateOf("") }
-    var showQuotaTimePicker by remember { mutableStateOf(false) }
+    var quotaMinutes by rememberSaveable { mutableStateOf("90") }
     var showQuotaEditor by remember { mutableStateOf(false) }
     var editingQuotaId by remember { mutableStateOf<Long?>(null) }
     var editingQuotaEnabled by remember { mutableStateOf(false) }
@@ -170,41 +184,156 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var zoneTimePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
     var expandedSection by rememberSaveable { mutableStateOf<String?>("weekly") }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
+    // Set only by the explicit "Permissions" button in the location-zones
+    // section: approving precise location there must continue into the
+    // app's Location permission settings (step 2, "Allow all the time"),
+    // not stop at a "geofences updated" message. The zone switch leaves
+    // this off and keeps its in-place flow.
+    var openLocationSettingsAfterGrant by remember { mutableStateOf(false) }
+    var awaitingLocationSettingsReturn by remember { mutableStateOf(false) }
+
+    fun hasBackgroundLocation(): Boolean =
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun refreshGeofences(readyMessage: String) {
+        scope.launch {
+            try {
+                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
+                status = readyMessage
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: "Could not register geofences."
+            }
+        }
+    }
+
+    // Opens this app's Location permission page directly; OEMs without
+    // that deep link fall back to app details (Permissions ← Location).
+    // Same task on purpose: opening app-details in a new task cancelled
+    // the pending Home-app role request.
+    fun openLocationPermissionSettings(): Boolean {
+        val intents = listOf(
+            Intent("android.intent.action.MANAGE_APP_PERMISSION")
+                .putExtra(Intent.EXTRA_PACKAGE_NAME, context.packageName)
+                .putExtra("android.intent.extra.PERMISSION_GROUP_NAME", Manifest.permission_group.LOCATION),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:${context.packageName}")),
+        )
+        for (intent in intents) {
+            try {
+                awaitingLocationSettingsReturn = true
+                context.startActivity(intent)
+                return true
+            } catch (ignored: ActivityNotFoundException) {
+                awaitingLocationSettingsReturn = false
+            } catch (ignored: SecurityException) {
+                awaitingLocationSettingsReturn = false
+            }
+        }
+        return false
+    }
+
+    fun locationSettingsStatus(): String = if (hasBackgroundLocation()) {
+        if (hebrew) "הרשאת המיקום מוכנה — נפתחו הגדרות המיקום לבדיקה או שינוי."
+        else "Location permission is ready — Location settings opened to check or change it."
+    } else if (hebrew) {
+        "בחרו מיקום ← אפשר תמיד, ואז חזרו לכאן."
+    } else {
+        "Choose Location, Allow all the time, then return here."
+    }
+
+    // Returning from Location settings: re-check what was actually
+    // granted there and register the enabled zones, instead of leaving
+    // the pre-settings status on screen.
+    val latestZones by rememberUpdatedState(zones)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingLocationSettingsReturn) {
+                awaitingLocationSettingsReturn = false
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
+                    hasBackgroundLocation()
+                ) {
+                    scope.launch {
+                        try {
+                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
+                            status = if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
+                        } catch (error: Exception) {
+                            status = error.localizedMessage ?: "Could not register geofences."
+                        }
+                    }
+                } else {
+                    status = if (hebrew) {
+                        "עדיין חסרה הרשאת מיקום תמיד — האזורים לא יעבדו בלעדיה."
+                    } else {
+                        "Background location is still missing — zones will not work without it."
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val backgroundLocationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        status = if (granted) {
-            if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
-        } else if (hebrew) {
-            "בחרו מיקום ← אפשר תמיד, ואז חזרו לכאן."
+        if (granted) {
+            refreshGeofences(if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready.")
         } else {
-            "Choose Location, Allow all the time, then return here."
+            // Android 11+ only grants "Allow all the time" in Settings,
+            // so a denied in-app request continues straight there.
+            status = locationSettingsStatus()
+            if (!openLocationPermissionSettings()) {
+                status = if (hebrew) {
+                    "פתחו הגדרות ← אפליקציות ← מנעול ← הרשאות ← מיקום ← אפשר תמיד."
+                } else {
+                    "Open Settings, Apps, Manul, Permissions, Location, Allow all the time."
+                }
+            }
         }
     }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
+        val openSettings = openLocationSettingsAfterGrant
+        openLocationSettingsAfterGrant = false
         if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         ) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
-            ) {
+            if (openSettings) {
+                // Explicit permission setup: approval enters Location
+                // settings for step 2 instead of only reporting that
+                // the zones were updated.
+                status = locationSettingsStatus()
+                if (!openLocationPermissionSettings()) {
+                    status = if (hebrew) {
+                        "פתחו הגדרות ← אפליקציות ← מנעול ← הרשאות ← מיקום ← אפשר תמיד."
+                    } else {
+                        "Open Settings, Apps, Manul, Permissions, Location, Allow all the time."
+                    }
+                }
+            } else if (!hasBackgroundLocation()) {
                 // In-task system request only. Opening app-details in a new
                 // task cancelled the pending Home-app role request.
                 backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             } else {
-                scope.launch {
-                    try {
-                        zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
-                        status = if (hebrew) "אזורי המיקום עודכנו." else "Geofences updated."
-                    } catch (error: Exception) {
-                        status = error.localizedMessage ?: "Could not register geofences."
-                    }
-                }
+                refreshGeofences(if (hebrew) "אזורי המיקום עודכנו." else "Geofences updated.")
             }
         } else {
-            status = if (hebrew) "נדרשת הרשאת מיקום מדויק." else "Precise location permission is required."
+            // Permanently denied: the dialog will not show again, so the
+            // explicit setup button continues into Location settings.
+            // A plain denial in the dialog is respected in place.
+            val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+            val permanentlyDenied = activity != null &&
+                !activity.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (openSettings && permanentlyDenied && openLocationPermissionSettings()) {
+                status = locationSettingsStatus()
+            } else {
+                status = if (hebrew) "נדרשת הרשאת מיקום מדויק." else "Precise location permission is required."
+            }
         }
     }
 
@@ -498,20 +627,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 timePickerTarget = null
             }
         }
-        if (showQuotaTimePicker) {
-            val total = quotaMinutes.toIntOrNull() ?: 60
-            AnalogTimePickerDialog(
-                initialTime = "%02d:%02d".format((total / 60).coerceIn(0, 23), total % 60),
-                hebrew = hebrew,
-                onDismiss = { showQuotaTimePicker = false },
-                onConfirm = { selected ->
-                    val parts = selected.split(":")
-                    val minutes = parts[0].toInt() * 60 + parts[1].toInt()
-                    quotaMinutes = minutes.coerceIn(1, 1440).toString()
-                    showQuotaTimePicker = false
-                },
-            )
-        }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
         schedules.forEach { stored ->
             Card(Modifier.fillMaxWidth()) {
@@ -678,7 +793,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             Text(if (hebrew) "גישה לנתוני שימוש" else "Usage access", modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 usagePermission = hasUsageAccess(context)
-                if (!usagePermission) context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (!usagePermission) status = if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings."
             }) { Text(if (usagePermission) if (hebrew) "מאושר" else "Granted" else if (hebrew) "הענקת הרשאה" else "Grant access") }
         }
         Button(onClick = {
@@ -686,7 +801,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             editingQuotaEnabled = false
             quotaName = ""
             quotaPackages = ""
-            quotaMinutes = ""
+            quotaMinutes = "90"
             status = ""
             showQuotaEditor = true
         }) { Text(if (hebrew) "+ הוסף מכסת זמן" else "+ Add time quota") }
@@ -705,8 +820,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         Switch(checked = quota.enabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                             if (enabled && !hasUsageAccess(context)) {
                                 usagePermission = false
-                                status = if (hebrew) "יש לאשר גישה לנתוני שימוש למנעול לפני הפעלת מכסה." else "Grant Usage Access before enabling a quota."
-                                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                status = if (hebrew) "יש לאשר גישה לנתוני שימוש בהגדרות ← כל ההרשאות והגדרות החובה." else "Grant Usage Access in Settings → All required permissions & settings."
                             } else {
                                 scope.launch {
                                     try {
@@ -726,7 +840,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                             editingQuotaEnabled = quota.enabled
                             quotaName = quota.name
                             quotaPackages = quota.packageNames
-                            quotaMinutes = quota.allowanceMinutes.toString()
+                            quotaMinutes = listOf(60, 90, 120, 180).minByOrNull { kotlin.math.abs(it - quota.allowanceMinutes) }.toString()
                             status = ""
                             showQuotaEditor = true
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
@@ -759,21 +873,11 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(quotaName, { quotaName = it }, label = { Text(if (hebrew) "שם מכסה" else "Quota name") }, modifier = Modifier.fillMaxWidth())
                 AppPickerButton(quotaPackages.parsePackageList().size, hebrew) { picker = "quota" }
-                // Quota duration is picked on the analog clock wheel
-                // (hours -> minutes -> automatic confirm), never typed.
-                Column(
-                    Modifier.fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, ManulShapes.extraSmall)
-                        .clickable { showQuotaTimePicker = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Text(if (hebrew) "משך ביום" else "Duration per day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        quotaMinutes.toIntOrNull()?.let { total ->
-                            if (hebrew) "${total / 60} שעות ו-${total % 60} דקות" else "${total / 60}h ${total % 60}m"
-                        } ?: if (hebrew) "בחר בגלגל השעון" else "Pick on the clock wheel",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                Text(if (hebrew) "משך ביום" else "Duration per day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(60 to if (hebrew) "שעה" else "1 hour", 90 to if (hebrew) "שעה וחצי" else "1.5 hours", 120 to if (hebrew) "שעתיים" else "2 hours", 180 to if (hebrew) "שלוש שעות" else "3 hours").forEach { (minutes, label) ->
+                        FilterChip(selected = quotaMinutes == minutes.toString(), onClick = { quotaMinutes = minutes.toString() }, label = { Text(label) })
+                    }
                 }
             }
             // Approve/save is always visible, never buried in the scroll.
@@ -785,15 +889,16 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         val minutes = quotaMinutes.toIntOrNull()
                         require(quotaName.isNotBlank()) { if (hebrew) "יש לתת שם למכסה." else "Give the quota a name." }
                         require(packages.isNotBlank()) { if (hebrew) "יש לבחור לפחות אפליקציה אחת." else "Choose at least one app." }
-                        require(minutes != null && minutes in 1..1440) { if (hebrew) "יש לבחור משך בגלגל השעון." else "Pick a duration on the clock wheel." }
+                        require(minutes in setOf(60, 90, 120, 180)) { if (hebrew) "יש לבחור משך." else "Choose a duration." }
                         scope.launch {
                             try {
                                 val quota = DailyQuotaEntity(
                                     id = editingQuotaId ?: 0,
                                     name = quotaName.trim(),
                                     packageNames = packages,
-                                    allowanceMinutes = minutes,
+                                    allowanceMinutes = minutes!!,
                                     enabled = editingQuotaEnabled,
+                                    windowEnabled = false,
                                 )
                                 if (editingQuotaId == null) {
                                     app.database.dailyQuotaDao().insert(quota)
@@ -806,7 +911,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                                 editingQuotaEnabled = false
                                 quotaName = ""
                                 quotaPackages = ""
-                                quotaMinutes = ""
+                                quotaMinutes = "90"
                                 status = if (savedEnabled) {
                                     if (hebrew) "המכסה נשמרה ופעילה." else "Quota saved and on."
                                 } else if (hebrew) "המכסה נשמרה כבויה — הפעילו אותה במתג."
@@ -829,8 +934,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values.toList()
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zoneGroups.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) בהגדרות האפליקציה בחרו מיקום ← אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. עשוי להשפיע על הסוללה." else "Location permission in two steps: 1) precise location here, 2) in app settings choose Location, Allow all the time. Without step 2 the zone stays disabled. May affect battery.", modifier = Modifier.weight(1f))
+            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) אחרי האישור ייפתחו הגדרות המיקום — בחרו אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. עשוי להשפיע על הסוללה." else "Location permission in two steps: 1) precise location here, 2) after approval Location settings open — choose Allow all the time. Without step 2 the zone stays disabled. May affect battery.", modifier = Modifier.weight(1f))
             TextButton(onClick = {
+                openLocationSettingsAfterGrant = true
                 locationPermissionLauncher.launch(
                     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                 )
@@ -886,6 +992,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
                             if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                                openLocationSettingsAfterGrant = false
                                 locationPermissionLauncher.launch(
                                     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                                 )
@@ -1008,10 +1115,12 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         latitude = place.latitude,
                         longitude = place.longitude,
                         radiusMeters = place.radiusMeters,
-                        onPoint = { lat, lon ->
+                        placeLabel = place.label,
+                        onPoint = { lat, lon, label ->
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
-                                if (i == index) old.copy(latitude = lat, longitude = lon) else old
+                                if (i == index) old.copy(latitude = lat, longitude = lon, label = label) else old
                             }
+                            if (zoneName.isBlank() && label.isNotBlank()) zoneName = label
                         },
                         onRadius = { radius ->
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
@@ -1168,12 +1277,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
         }
         TextButton(onClick = {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                if (!alarm.canScheduleExactAlarms()) {
-                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
             refreshAutomation()
             usagePermission = hasUsageAccess(context)
         }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
@@ -1393,6 +1496,9 @@ private fun OutlinedTextField(
     label: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     singleLine: Boolean = false,
+    placeholder: (@Composable () -> Unit)? = null,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     MaterialOutlinedTextField(
         value = value,
@@ -1400,6 +1506,9 @@ private fun OutlinedTextField(
         label = label,
         modifier = modifier,
         singleLine = singleLine,
+        placeholder = placeholder,
+        isError = isError,
+        keyboardOptions = keyboardOptions,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = ManulPalette.text,
             unfocusedTextColor = ManulPalette.text,
@@ -1440,19 +1549,176 @@ private val hebrewDayOrder = listOf(
     DayOfWeek.SATURDAY,
 )
 
-private val englishCityNames = mapOf(
-    "ירושלים" to "Jerusalem",
-    "תל אביב" to "Tel Aviv",
-    "חיפה" to "Haifa",
-    "באר שבע" to "Beersheba",
-    "אילת" to "Eilat",
+private data class CityPlace(
+    val hebrewName: String,
+    val englishName: String,
+    val latitude: Double,
+    val longitude: Double,
+    val major: Boolean = false,
+    val aliases: List<String> = emptyList(),
 )
 
+/**
+ * Offline Israeli locality catalog for instant search. Coordinates are
+ * locality centers; Android Geocoder is used as a fallback for streets
+ * and smaller places that are not in this list.
+ */
+private val israelCities = listOf(
+    CityPlace("ירושלים", "Jerusalem", 31.7767, 35.2345, true),
+    CityPlace("תל אביב-יפו", "Tel Aviv-Yafo", 32.0853, 34.7818, true, listOf("תל אביב", "יפו", "תא")),
+    CityPlace("חיפה", "Haifa", 32.7940, 34.9896, true),
+    CityPlace("ראשון לציון", "Rishon LeZion", 31.9730, 34.7925, true),
+    CityPlace("פתח תקווה", "Petah Tikva", 32.0840, 34.8878, true, listOf("פת")),
+    CityPlace("אשדוד", "Ashdod", 31.8044, 34.6553, true),
+    CityPlace("נתניה", "Netanya", 32.3215, 34.8532, true),
+    CityPlace("באר שבע", "Beer Sheva", 31.2520, 34.7915, true, listOf("בש")),
+    CityPlace("בני ברק", "Bnei Brak", 32.0809, 34.8338, true),
+    CityPlace("חולון", "Holon", 32.0117, 34.7748),
+    CityPlace("רמת גן", "Ramat Gan", 32.0684, 34.8248),
+    CityPlace("אשקלון", "Ashkelon", 31.6688, 34.5743, true),
+    CityPlace("רחובות", "Rehovot", 31.8928, 34.8113),
+    CityPlace("בת ים", "Bat Yam", 32.0171, 34.7454),
+    CityPlace("הרצליה", "Herzliya", 32.1624, 34.8447),
+    CityPlace("כפר סבא", "Kfar Saba", 32.1782, 34.9076),
+    CityPlace("חדרה", "Hadera", 32.4340, 34.9197, true),
+    CityPlace("מודיעין-מכבים-רעות", "Modiin", 31.8980, 35.0105, true, listOf("מודיעין")),
+    CityPlace("נצרת", "Nazareth", 32.6996, 35.3035, true),
+    CityPlace("רמלה", "Ramla", 31.9275, 34.8625),
+    CityPlace("לוד", "Lod", 31.9515, 34.8953),
+    CityPlace("רעננה", "Raanana", 32.1848, 34.8713),
+    CityPlace("נהריה", "Nahariya", 33.0059, 35.0981, true),
+    CityPlace("בית שמש", "Beit Shemesh", 31.7470, 34.9880),
+    CityPlace("אילת", "Eilat", 29.5577, 34.9519, true),
+    CityPlace("עכו", "Acre", 32.9275, 35.0833),
+    CityPlace("עפולה", "Afula", 32.6091, 35.2892, true),
+    CityPlace("כרמיאל", "Karmiel", 32.9197, 35.2956),
+    CityPlace("טבריה", "Tiberias", 32.7940, 35.5300, true),
+    CityPlace("צפת", "Safed", 32.9646, 35.4960),
+    CityPlace("קרית גת", "Kiryat Gat", 31.6100, 34.7642),
+    CityPlace("דימונה", "Dimona", 31.0686, 35.0334),
+    CityPlace("ערד", "Arad", 31.2588, 35.2126),
+    CityPlace("שדרות", "Sderot", 31.5250, 34.5960),
+    CityPlace("נתיבות", "Netivot", 31.4239, 34.5880),
+    CityPlace("אופקים", "Ofakim", 31.3145, 34.6202),
+    CityPlace("יבנה", "Yavne", 31.8780, 34.7397),
+    CityPlace("גדרה", "Gedera", 31.8127, 34.7792),
+    CityPlace("קרית אונו", "Kiryat Ono", 32.0631, 34.8553),
+    CityPlace("אור יהודה", "Or Yehuda", 32.0294, 34.8570),
+    CityPlace("יהוד-מונוסון", "Yehud", 32.0322, 34.8897, aliases = listOf("יהוד")),
+    CityPlace("ראש העין", "Rosh HaAyin", 32.0956, 34.9566),
+    CityPlace("הוד השרון", "Hod HaSharon", 32.1500, 34.8883),
+    CityPlace("רמת השרון", "Ramat HaSharon", 32.1461, 34.8394),
+    CityPlace("גבעתיים", "Givatayim", 32.0718, 34.8123),
+    CityPlace("קרית ביאליק", "Kiryat Bialik", 32.8277, 35.0844),
+    CityPlace("קרית מוצקין", "Kiryat Motzkin", 32.8382, 35.0781),
+    CityPlace("קרית ים", "Kiryat Yam", 32.8483, 35.0708),
+    CityPlace("קרית אתא", "Kiryat Ata", 32.8089, 35.1100),
+    CityPlace("נשר", "Nesher", 32.7717, 35.0396),
+    CityPlace("טירת כרמל", "Tirat Carmel", 32.7603, 34.9717),
+    CityPlace("יקנעם עילית", "Yokneam Illit", 32.6590, 35.1094, aliases = listOf("יקנעם")),
+    CityPlace("מגדל העמק", "Migdal HaEmek", 32.6765, 35.2412),
+    CityPlace("נוף הגליל", "Nof HaGalil", 32.7090, 35.3220),
+    CityPlace("מעלות-תרשיחא", "Maalot-Tarshiha", 33.0167, 35.2725, aliases = listOf("מעלות")),
+    CityPlace("קצרין", "Katzrin", 32.9925, 35.6910),
+    CityPlace("בית שאן", "Beit Shean", 32.4975, 35.4969),
+    CityPlace("פרדס חנה-כרכור", "Pardes Hanna-Karkur", 32.4736, 34.9698, aliases = listOf("פרדס חנה", "כרכור")),
+    CityPlace("זכרון יעקב", "Zikhron Yaakov", 32.5733, 34.9533),
+    CityPlace("בנימינה-גבעת עדה", "Binyamina", 32.5142, 34.9456, aliases = listOf("בנימינה")),
+    CityPlace("אור עקיבא", "Or Akiva", 32.5083, 34.9170),
+    CityPlace("חריש", "Harish", 32.4597, 35.0414),
+    CityPlace("קרית מלאכי", "Kiryat Malakhi", 31.7300, 34.7460),
+    CityPlace("מזכרת בתיה", "Mazkeret Batya", 31.8528, 34.8436),
+    CityPlace("שהם", "Shoham", 31.9975, 34.9431),
+    CityPlace("אלעד", "Elad", 32.0520, 34.9510),
+    CityPlace("אריאל", "Ariel", 32.1060, 35.1720),
+    CityPlace("מעלה אדומים", "Maale Adumim", 31.7770, 35.2980),
+    CityPlace("ביתר עילית", "Beitar Illit", 31.6970, 35.1180),
+    CityPlace("מודיעין עילית", "Modiin Illit", 31.9320, 35.0410),
+    CityPlace("גבעת שמואל", "Givat Shmuel", 32.0780, 34.8470),
+    CityPlace("רהט", "Rahat", 31.3920, 34.7540),
+    CityPlace("אום אל-פחם", "Umm al-Fahm", 32.5160, 35.1530),
+    CityPlace("סחנין", "Sakhnin", 32.8640, 35.2970),
+    CityPlace("שפרעם", "Shfaram", 32.8050, 35.1700),
+    CityPlace("טמרה", "Tamra", 32.8530, 35.1990),
+    CityPlace("טייבה", "Tayibe", 32.2660, 35.0090),
+    CityPlace("קלנסווה", "Qalansawe", 32.2890, 34.9800),
+    CityPlace("כפר קאסם", "Kfar Qasim", 32.1140, 34.9760),
+    CityPlace("גני תקווה", "Ganei Tikva", 32.0620, 34.8740),
+    CityPlace("סביון", "Savyon", 32.0450, 34.8810),
+    CityPlace("כוכב יאיר", "Kokhav Yair", 32.2140, 34.9980),
+    CityPlace("קדימה-צורן", "Kadima-Tzoran", 32.2790, 34.9170, aliases = listOf("קדימה", "צורן")),
+    CityPlace("תל מונד", "Tel Mond", 32.2510, 34.9190),
+    CityPlace("אבן יהודה", "Even Yehuda", 32.2710, 34.8870),
+    CityPlace("פרדסיה", "Pardesiya", 32.3000, 34.9140),
+    CityPlace("כפר יונה", "Kfar Yona", 32.3170, 34.9380),
+    CityPlace("גן יבנה", "Gan Yavne", 31.7870, 34.7070),
+    CityPlace("קרית עקרון", "Kiryat Ekron", 31.8640, 34.8230),
+    CityPlace("נס ציונה", "Ness Ziona", 31.9290, 34.7990),
+    CityPlace("באר יעקב", "Beer Yaakov", 31.9410, 34.8370),
+    CityPlace("מצפה רמון", "Mitzpe Ramon", 30.6100, 34.8010),
+    CityPlace("ירוחם", "Yeruham", 30.9880, 34.9310),
+    CityPlace("קרית שמונה", "Kiryat Shmona", 33.2070, 35.5720, true),
+    CityPlace("חצור הגלילית", "Hatzor HaGlilit", 32.9820, 35.5440),
+    CityPlace("ראש פינה", "Rosh Pinna", 32.9690, 35.5420),
+    CityPlace("מטולה", "Metula", 33.2790, 35.5770),
+)
+
+private fun normalizePlaceSearch(value: String): String = value
+    .lowercase(Locale.ROOT)
+    .replace("״", "").replace("\"", "").replace("׳", "").replace("'", "")
+    .replace("-", " ").replace(Regex("\\s+"), " ").trim()
+
+private fun loadIsraelLocalities(context: Context): List<CityPlace> {
+    val fromAsset = runCatching {
+        context.assets.open("israel_localities.tsv").bufferedReader().useLines { lines ->
+            lines.filter { it.isNotBlank() && !it.startsWith("#") }.mapNotNull { line ->
+                val parts = line.split("\t")
+                if (parts.size < 5) return@mapNotNull null
+                val lat = parts[2].toDoubleOrNull() ?: return@mapNotNull null
+                val lon = parts[3].toDoubleOrNull() ?: return@mapNotNull null
+                CityPlace(
+                    hebrewName = parts[0],
+                    englishName = parts[1],
+                    latitude = lat,
+                    longitude = lon,
+                    major = parts[4] == "1",
+                    aliases = parts.getOrNull(5).orEmpty().split(";").filter { it.isNotBlank() },
+                )
+            }.toList()
+        }
+    }.getOrDefault(emptyList())
+    if (fromAsset.isEmpty()) return israelCities
+    // Keep the hand-curated aliases/major flags, add every other locality.
+    val known = israelCities.map { normalizePlaceSearch(it.hebrewName) }.toSet()
+    return israelCities + fromAsset.filter { normalizePlaceSearch(it.hebrewName) !in known }
+}
+
+private fun searchIsraelCities(query: String, catalog: List<CityPlace> = israelCities): List<CityPlace> {
+    val normalized = normalizePlaceSearch(query)
+    if (normalized.length < 2) return emptyList()
+    return catalog.mapNotNull { city ->
+        val names = listOf(city.hebrewName, city.englishName) + city.aliases
+        val score = names.minOfOrNull { name ->
+            val candidate = normalizePlaceSearch(name)
+            when {
+                candidate == normalized -> 0
+                candidate.startsWith(normalized) -> 1
+                candidate.split(" ").any { it.startsWith(normalized) } -> 2
+                candidate.contains(normalized) -> 3
+                else -> Int.MAX_VALUE
+            }
+        } ?: Int.MAX_VALUE
+        if (score == Int.MAX_VALUE) null else score to city
+    }.sortedWith(compareBy<Pair<Int, CityPlace>> { it.first }.thenBy { it.second.hebrewName })
+        .take(8).map { it.second }
+}
+
+private data class PlaceSuggestion(val label: String, val latitude: Double, val longitude: Double)
 
 /**
- * Lightweight offline Israel map: a drawn outline with major cities.
- * Tap to place the zone, slide to size it. No numeric entry, no tiles,
- * no extra weight in the APK.
+ * Search-first location picker: type a city/place and it is identified
+ * automatically (offline catalog first, Android Geocoder for addresses
+ * and smaller places). The clearer map remains for fine adjustment.
  */
 @Composable
 private fun IsraelMapPicker(
@@ -1460,10 +1726,71 @@ private fun IsraelMapPicker(
     latitude: Double,
     longitude: Double,
     radiusMeters: Float,
-    onPoint: (Double, Double) -> Unit,
+    placeLabel: String,
+    onPoint: (Double, Double, String) -> Unit,
     onRadius: (Float) -> Unit,
 ) {
-    // Bounding box covering Israel.
+    val context = LocalContext.current
+    var query by remember(placeLabel) { mutableStateOf(placeLabel) }
+    var remoteSuggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchMessage by remember { mutableStateOf("") }
+    val localityCatalog = remember { loadIsraelLocalities(context) }
+    val localSuggestions = remember(query, localityCatalog) { searchIsraelCities(query, localityCatalog) }
+
+    LaunchedEffect(query) {
+        remoteSuggestions = emptyList()
+        searching = false
+        searchMessage = ""
+        val text = query.trim()
+        // A bare city can use the offline catalog; an address or postal
+        // code (which contains digits) must still go to the geocoder so
+        // the center can be the exact building, not the city center.
+        if (text.length < 3 || (text.none { it.isDigit() } && localSuggestions.any {
+                normalizePlaceSearch(it.hebrewName) == normalizePlaceSearch(text) ||
+                    normalizePlaceSearch(it.englishName) == normalizePlaceSearch(text)
+            })
+        ) return@LaunchedEffect
+        delay(650)
+        if (!Geocoder.isPresent()) return@LaunchedEffect
+        searching = true
+        val results = withContext(Dispatchers.IO) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                Geocoder(context, if (hebrew) Locale("he", "IL") else Locale("en", "IL"))
+                    .getFromLocationName("$text, Israel", 6, 29.3, 34.0, 33.5, 36.1)
+                    .orEmpty()
+                    .mapNotNull { address ->
+                        // Keep the full street/building line and postal
+                        // code so the user can verify this is the exact
+                        // building before choosing it.
+                        val streetLine = address.getAddressLine(0)?.trim().orEmpty()
+                        val label = listOfNotNull(
+                            streetLine.takeIf { it.isNotBlank() },
+                            address.locality?.takeIf { streetLine.isBlank() },
+                            address.postalCode?.takeIf { it.isNotBlank() && !streetLine.contains(it) }
+                                ?.let { if (hebrew) "מיקוד $it" else "Postal code $it" },
+                        ).distinct().joinToString(", ").ifBlank { text }
+                        PlaceSuggestion(label, address.latitude, address.longitude)
+                    }
+                    .distinctBy { "${it.label}|${it.latitude}|${it.longitude}" }
+            }.getOrDefault(emptyList())
+        }
+        searching = false
+        remoteSuggestions = results
+        if (results.isEmpty() && localSuggestions.isEmpty()) {
+            searchMessage = if (hebrew) "לא נמצא מקום. נסו עיר, כתובת מלאה עם מספר בניין, או מיקוד."
+            else "No place found. Try a city, a full address with building number, or a postal code."
+        }
+    }
+
+    fun choose(label: String, lat: Double, lon: Double) {
+        query = label
+        remoteSuggestions = emptyList()
+        searchMessage = ""
+        onPoint(lat, lon, label)
+    }
+
     val minLat = 29.45; val maxLat = 33.35; val minLon = 34.20; val maxLon = 35.95
     val outline = listOf(
         33.28 to 35.57, 33.10 to 35.65, 32.85 to 35.57, 32.60 to 35.57,
@@ -1475,30 +1802,71 @@ private fun IsraelMapPicker(
         32.05 to 34.75, 32.30 to 34.85, 32.55 to 34.95, 32.80 to 35.00,
         33.00 to 35.10, 33.28 to 35.57,
     )
-    val cities = listOf(
-        Triple(if (hebrew) "חיפה" else "Haifa", 32.79, 34.99),
-        Triple(if (hebrew) "תל אביב" else "Tel Aviv", 32.08, 34.78),
-        Triple(if (hebrew) "ירושלים" else "Jerusalem", 31.78, 35.21),
-        Triple(if (hebrew) "באר שבע" else "Beer Sheva", 31.25, 34.79),
-        Triple(if (hebrew) "אילת" else "Eilat", 29.56, 34.95),
-    )
     val land = MaterialTheme.colorScheme.surfaceVariant
     val border = MaterialTheme.colorScheme.primary
     val marker = MaterialTheme.colorScheme.error
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val sea = MaterialTheme.colorScheme.primaryContainer
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text(if (hebrew) "חיפוש עיר, כתובת או מיקוד" else "Search city, address or postal code") },
+            placeholder = { Text(if (hebrew) "לדוגמה: רחוב ומספר בניין, אלעד / מיקוד" else "For example: street and building number, Elad / postal code") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        if (searching) {
+            Text(
+                if (hebrew) "מחפש מקום…" else "Searching…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (searchMessage.isNotBlank()) {
+            Text(searchMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (query.isNotBlank() && normalizePlaceSearch(query) != normalizePlaceSearch(placeLabel)) {
+            localSuggestions.forEach { city ->
+                val label = if (hebrew) city.hebrewName else city.englishName
+                TextButton(onClick = { choose(label, city.latitude, city.longitude) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("⌖  $label", modifier = Modifier.fillMaxWidth())
+                }
+            }
+            remoteSuggestions.forEach { suggestion ->
+                TextButton(
+                    onClick = { choose(suggestion.label, suggestion.latitude, suggestion.longitude) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("⌖  ${suggestion.label}", modifier = Modifier.fillMaxWidth()) }
+            }
+        }
         Text(
-            if (hebrew) "לחצו על המפה לבחירת האזור" else "Tap the map to choose the zone",
+            when {
+                placeLabel.isNotBlank() -> if (hebrew) "נבחר: $placeLabel" else "Selected: $placeLabel"
+                else -> if (hebrew) "אפשר לחפש עיר למעלה או ללחוץ על המפה" else "Search above or tap the map"
+            },
             style = MaterialTheme.typography.titleSmall,
         )
         BoxWithConstraints(
             Modifier.fillMaxWidth().aspectRatio(0.72f)
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                .background(sea, RoundedCornerShape(16.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val lon = minLon + (offset.x / size.width) * (maxLon - minLon)
                         val lat = maxLat - (offset.y / size.height) * (maxLat - minLat)
-                        onPoint(lat.coerceIn(minLat, maxLat), lon.coerceIn(minLon, maxLon))
+                        val chosenLat = lat.coerceIn(minLat, maxLat)
+                        val chosenLon = lon.coerceIn(minLon, maxLon)
+                        val nearest = localityCatalog.minByOrNull {
+                            val dLat = it.latitude - chosenLat
+                            val dLon = it.longitude - chosenLon
+                            dLat * dLat + dLon * dLon
+                        }
+                        val nearLabel = nearest?.takeIf {
+                            kotlin.math.abs(it.latitude - chosenLat) < 0.08 &&
+                                kotlin.math.abs(it.longitude - chosenLon) < 0.08
+                        }?.let { if (hebrew) it.hebrewName else it.englishName }.orEmpty()
+                        query = nearLabel
+                        onPoint(chosenLat, chosenLon, nearLabel)
                     }
                 },
         ) {
@@ -1515,29 +1883,38 @@ private fun IsraelMapPicker(
                 path.close()
                 drawPath(path, land)
                 drawPath(path, border, style = Stroke(width = 3f))
-                cities.forEach { (_, lat, lon) ->
-                    drawCircle(border, radius = 5f, center = point(lat, lon))
+                localityCatalog.forEach { city ->
+                    drawCircle(
+                        border.copy(alpha = if (city.major) 0.95f else 0.45f),
+                        radius = if (city.major) 5f else 3f,
+                        center = point(city.latitude, city.longitude),
+                    )
                 }
                 val center = point(latitude, longitude)
-                // ~111 km per latitude degree; map height spans maxLat-minLat.
                 val radiusPx = (radiusMeters / 1000f / 111f / (maxLat - minLat) * size.height).toFloat()
                     .coerceAtLeast(14f)
                 drawCircle(marker.copy(alpha = 0.22f), radius = radiusPx, center = center)
                 drawCircle(marker, radius = radiusPx, center = center, style = Stroke(width = 3f))
                 drawCircle(marker, radius = 9f, center = center)
             }
-            cities.forEach { (name, lat, lon) ->
+            israelCities.filter { it.major }.forEach { city ->
                 Text(
-                    name,
+                    if (hebrew) city.hebrewName else city.englishName,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(
-                            start = maxWidth * ((lon - minLon) / (maxLon - minLon)).toFloat(),
-                            top = maxHeight * ((maxLat - lat) / (maxLat - minLat)).toFloat(),
+                            start = (maxWidth * ((city.longitude - minLon) / (maxLon - minLon)).toFloat() + 4.dp)
+                                .coerceAtMost(maxWidth - 64.dp),
+                            top = maxHeight * ((maxLat - city.latitude) / (maxLat - minLat)).toFloat(),
                         ),
                 )
             }
+            Text(
+                if (hebrew) "צפון ↑" else "N ↑",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            )
         }
         val sliderValue = remember(radiusMeters) {
             mutableFloatStateOf(
@@ -1550,7 +1927,8 @@ private fun IsraelMapPicker(
                 radiusMeters < 2_000f -> if (hebrew) "גודל אזור: שכונה" else "Zone size: neighborhood"
                 radiusMeters < 10_000f -> if (hebrew) "גודל אזור: עיר" else "Zone size: city"
                 else -> if (hebrew) "גודל אזור: אזור רחב" else "Zone size: wide area"
-            },
+            } + "  •  " + if (radiusMeters < 1000f) "${radiusMeters.toInt()} מ׳"
+            else "%.1f ק״מ".format(radiusMeters / 1000f),
             style = MaterialTheme.typography.bodySmall,
         )
         Slider(
@@ -1565,6 +1943,83 @@ private fun IsraelMapPicker(
             Text(if (hebrew) "שכונה" else "Neighborhood", style = MaterialTheme.typography.labelSmall)
             Text(if (hebrew) "עיר" else "City", style = MaterialTheme.typography.labelSmall)
             Text(if (hebrew) "אזור רחב" else "Wide", style = MaterialTheme.typography.labelSmall)
+        }
+        // Exact radius entry: type e.g. 200 meters or 2 km instead of
+        // guessing with the slider. Presets cover the common cases.
+        var radiusInKm by remember { mutableStateOf(radiusMeters >= 1000f) }
+        var radiusText by remember {
+            mutableStateOf(
+                if (radiusMeters >= 1000f) "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
+                else radiusMeters.toInt().toString(),
+            )
+        }
+        LaunchedEffect(radiusMeters, radiusInKm) {
+            val parsed = radiusText.replace(',', '.').toFloatOrNull()
+                ?.let { if (radiusInKm) it * 1000f else it }
+            if (parsed == null || kotlin.math.abs(parsed - radiusMeters) > 1f) {
+                radiusText = if (radiusInKm) {
+                    "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
+                } else radiusMeters.toInt().toString()
+            }
+        }
+        val enteredRadiusMeters = radiusText.replace(',', '.').toFloatOrNull()
+            ?.let { if (radiusInKm) it * 1000f else it }
+        val radiusValid = enteredRadiusMeters != null && enteredRadiusMeters in 100f..50_000f
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = radiusText,
+                onValueChange = { value ->
+                    radiusText = value.filter { it.isDigit() || it == '.' || it == ',' }
+                    value.replace(',', '.').toFloatOrNull()
+                        ?.let { if (radiusInKm) it * 1000f else it }
+                        ?.takeIf { it in 100f..50_000f }
+                        ?.let(onRadius)
+                },
+                label = { Text(if (hebrew) "רדיוס מדויק" else "Exact radius") },
+                isError = radiusText.isNotBlank() && !radiusValid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = !radiusInKm,
+                onClick = { radiusInKm = false },
+                label = { Text(if (hebrew) "מטרים" else "Meters") },
+            )
+            FilterChip(
+                selected = radiusInKm,
+                onClick = { radiusInKm = true },
+                label = { Text(if (hebrew) "ק״מ" else "Km") },
+            )
+        }
+        if (radiusText.isNotBlank() && !radiusValid) {
+            Text(
+                if (hebrew) "רדיוס תקין: 100 מטר עד 50 ק״מ. מתחת ל־100 מטר זיהוי המיקום לא אמין."
+                else "Valid radius: 100 meters to 50 km. Below 100 meters location detection is unreliable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(100f, 200f, 500f, 1_000f, 2_000f, 5_000f).forEach { preset ->
+                FilterChip(
+                    selected = kotlin.math.abs(radiusMeters - preset) < 1f,
+                    onClick = {
+                        radiusInKm = preset >= 1000f
+                        onRadius(preset)
+                    },
+                    label = {
+                        Text(
+                            if (preset < 1000f) "${preset.toInt()} ${if (hebrew) "מ׳" else "m"}"
+                            else "${(preset / 1000f).toInt()} ${if (hebrew) "ק״מ" else "km"}",
+                        )
+                    },
+                )
+            }
         }
     }
 }

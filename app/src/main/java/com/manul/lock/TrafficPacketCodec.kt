@@ -540,6 +540,7 @@ internal object TrafficPacketCodec {
         packet: ByteArray,
         offset: Int = 0,
         length: Int = packet.size - offset,
+        verifyChecksums: Boolean = true,
     ): ParsedPacket? {
         val ip = parseIpPacket(packet, offset, length) ?: return null
         var tcp: ParsedTcpSegment? = null
@@ -547,10 +548,14 @@ internal object TrafficPacketCodec {
         if (ip.isFirstFragment) {
             when (ip.transportProtocol) {
                 TransportProtocol.TCP -> tcp = parseTcpSegment(
-                    packet, ip.transportOffset, ip.transportLength, ip.source, ip.destination,
+                    packet, ip.transportOffset, ip.transportLength,
+                    ip.source.takeIf { verifyChecksums },
+                    ip.destination.takeIf { verifyChecksums },
                 )
                 TransportProtocol.UDP -> udp = parseUdpDatagram(
-                    packet, ip.transportOffset, ip.transportLength, ip.source, ip.destination,
+                    packet, ip.transportOffset, ip.transportLength,
+                    ip.source.takeIf { verifyChecksums },
+                    ip.destination.takeIf { verifyChecksums },
                 )
                 TransportProtocol.OTHER -> Unit
             }
@@ -740,7 +745,11 @@ internal object TrafficPacketCodec {
         val flagsBits = ((segment[offset + 12].toInt() and 0x01) shl 8) or
             (segment[offset + 13].toInt() and 0xFF)
 
-        val options = ArrayList<TcpOption>()
+        // MSS/window-scale only matter on SYN. On every other segment
+        // (the vast majority) validate the option area's structure
+        // without allocating a list or copying option bytes per packet.
+        val isSyn = flagsBits and TcpFlags.SYN.bits != 0
+        val options: List<TcpOption> = if (isSyn) ArrayList() else emptyList()
         var mss: Int? = null
         var windowScale: Int? = null
         var cursor = offset + 20
@@ -749,25 +758,27 @@ internal object TrafficPacketCodec {
             val kind = segment[cursor].toInt() and 0xFF
             when (kind) {
                 TcpOption.KIND_END_OF_LIST -> {
-                    options.add(TcpOption.endOfList())
+                    if (isSyn) (options as ArrayList).add(TcpOption.endOfList())
                     cursor = optionsEnd
                 }
                 TcpOption.KIND_NO_OPERATION -> {
-                    options.add(TcpOption.noOperation())
+                    if (isSyn) (options as ArrayList).add(TcpOption.noOperation())
                     cursor += 1
                 }
                 else -> {
                     if (cursor + 2 > optionsEnd) return null
                     val optionLength = segment[cursor + 1].toInt() and 0xFF
                     if (optionLength < 2 || cursor + optionLength > optionsEnd) return null
-                    val data = segment.copyOfRange(cursor + 2, cursor + optionLength)
-                    options.add(TcpOption(kind, data))
-                    when {
-                        kind == TcpOption.KIND_MSS && data.size == 2 && mss == null ->
-                            mss = readU16(data, 0)
-                        kind == TcpOption.KIND_WINDOW_SCALE && data.size == 1 &&
-                            windowScale == null ->
-                            windowScale = data[0].toInt() and 0xFF
+                    if (isSyn) {
+                        val data = segment.copyOfRange(cursor + 2, cursor + optionLength)
+                        (options as ArrayList).add(TcpOption(kind, data))
+                        when {
+                            kind == TcpOption.KIND_MSS && data.size == 2 && mss == null ->
+                                mss = readU16(data, 0)
+                            kind == TcpOption.KIND_WINDOW_SCALE && data.size == 1 &&
+                                windowScale == null ->
+                                windowScale = data[0].toInt() and 0xFF
+                        }
                     }
                     cursor += optionLength
                 }

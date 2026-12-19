@@ -41,7 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1290,11 +1290,15 @@ fun NetFreeCertificateScreen(
     var refreshing by remember { mutableStateOf(false) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf("") }
-    var pendingCertificate by remember { mutableStateOf<NetFreeCertificate?>(null) }
+    var pendingCertificates by remember { mutableStateOf<List<NetFreeCertificate>>(emptyList()) }
+    // Manual (non-owner) installs go through Android's installer one
+    // certificate at a time; this queue holds the ones still waiting.
+    var manualInstallQueue by remember { mutableStateOf<List<NetFreeCertificate>>(emptyList()) }
+    var manualInstallTotal by remember { mutableStateOf(0) }
     var refreshGeneration by remember { mutableStateOf(0L) }
     // Live tunnel state: the shield text must follow the real VPN
     // service, never a hardcoded "not active".
-    val vpnStatus by ManulVpnService.status.collectAsState()
+    val vpnStatus by ManulVpnService.status.collectAsStateWithLifecycle()
     // installCaCert/uninstallCaCert work for Device Owner and Profile Owner.
     // Deliberately not remembered: ownership can be granted while this screen
     // is open, and a stale false would send the user to manual Settings
@@ -1345,20 +1349,38 @@ fun NetFreeCertificateScreen(
         // Report the installer's real result: opened != installed, and
         // a cancelled installer must not read as success. The refresh
         // then shows whether a valid certificate is actually present.
-        status = when (result.resultCode) {
-            android.app.Activity.RESULT_OK ->
-                if (hebrew) {
-                    "מתקין התעודות הסתיים. בודק אם התעודה מותקנת ותקפה…"
-                } else {
-                    "Certificate installer finished. Checking whether the certificate is installed and valid…"
-                }
-            android.app.Activity.RESULT_CANCELED ->
-                if (hebrew) {
-                    "התקנת התעודה בוטלה במתקין של Android."
-                } else {
-                    "Certificate installation was cancelled in Android's installer."
-                }
-            else -> strings.installIntentOpened
+        // With several certificates, launch the next one in the queue;
+        // a cancellation stops the queue instead of nagging per cert.
+        val remaining = manualInstallQueue
+        if (result.resultCode == android.app.Activity.RESULT_OK && remaining.isNotEmpty()) {
+            manualInstallQueue = remaining.drop(1)
+            status = if (hebrew) {
+                "מתקין תעודה ${manualInstallTotal - remaining.size + 1} מתוך $manualInstallTotal במתקין של Android…"
+            } else {
+                "Installing certificate ${manualInstallTotal - remaining.size + 1} of $manualInstallTotal in Android's installer…"
+            }
+            keyChainLauncher.launch(
+                NetFreeCertificateManager.createInstallIntent(remaining.first()),
+            )
+        } else {
+            if (result.resultCode != android.app.Activity.RESULT_OK) {
+                manualInstallQueue = emptyList()
+            }
+            status = when (result.resultCode) {
+                android.app.Activity.RESULT_OK ->
+                    if (hebrew) {
+                        "מתקין התעודות הסתיים. בודק אם התעודות מותקנות ותקפות…"
+                    } else {
+                        "Certificate installer finished. Checking whether the certificates are installed and valid…"
+                    }
+                android.app.Activity.RESULT_CANCELED ->
+                    if (hebrew) {
+                        "התקנת התעודה בוטלה במתקין של Android."
+                    } else {
+                        "Certificate installation was cancelled in Android's installer."
+                    }
+                else -> strings.installIntentOpened
+            }
         }
         refreshStatus()
     }
@@ -1368,10 +1390,10 @@ fun NetFreeCertificateScreen(
         status = strings.downloading
         scope.launch {
             try {
-                val certificate = withContext(Dispatchers.IO) {
-                    NetFreeCertificateManager.downloadCertificate()
+                val downloaded = withContext(Dispatchers.IO) {
+                    NetFreeCertificateManager.downloadCertificates()
                 }
-                pendingCertificate = certificate
+                pendingCertificates = downloaded
             } catch (error: Exception) {
                 status = friendlyNetFreeError(error, hebrew, strings.downloadFailed)
             } finally {
@@ -1498,6 +1520,14 @@ fun NetFreeCertificateScreen(
                 Text(strings.certificateInfo, style = MaterialTheme.typography.bodySmall)
                 if (certificateChecked) {
                     Text(if (hebrew) "תעודות NetFree:" else "NetFree certificates:", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text(
+                        if (hebrew) {
+                            "מותקנות ${certificates.size} תעודות. עדכון מוריד ומתקין את כל 10 התעודות האחידות של נטפרי: 5 חדשות (X2) ו־5 ללקוחות RL שטרם עברו לגרסה החדשה."
+                        } else {
+                            "${certificates.size} certificates installed. An update downloads and installs all 10 NetFree united certificates: 5 new (X2) and 5 for RL customers not yet on the new version."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     if (certificates.isEmpty()) {
                         Text(if (hebrew) "✗ תעודת NetFree — לא מותקנת" else "✗ NetFree certificate — not installed")
                     } else {
@@ -1621,19 +1651,19 @@ fun NetFreeCertificateScreen(
         )
     }
 
-    pendingCertificate?.let { certificate ->
+    if (pendingCertificates.isNotEmpty()) { val pending = pendingCertificates
         AlertDialog(
-            onDismissRequest = { if (!busy) pendingCertificate = null },
+            onDismissRequest = { if (!busy) pendingCertificates = emptyList() },
             title = { Text(strings.confirmTitle) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(strings.confirmBody)
                     Text(
                         if (canManageCertificates) {
                             if (hebrew) {
-                                "התעודה החדשה תותקן ותאומת תחילה, ואז התעודות הישנות יוסרו אוטומטית אחת אחרי השנייה."
+                                "${pending.size} התעודות החדשות יותקנו ויאומתו תחילה אחת אחרי השנייה, ואז התעודות הישנות יוסרו אוטומטית אחת אחרי השנייה."
                             } else {
-                                "The new certificate is installed and verified first, then the old certificates are removed automatically, one after another."
+                                "The ${pending.size} new certificates are installed and verified first, one after another, then the old certificates are removed automatically, one after another."
                             }
                         } else if (hebrew) {
                             "בלי Device Owner או Profile Owner, Android דורש אישור ידני במתקין התעודות, והתעודות הישנות לא יוסרו אוטומטית."
@@ -1642,17 +1672,21 @@ fun NetFreeCertificateScreen(
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Text(certificate.subject, style = MaterialTheme.typography.bodySmall)
-                    Text("SHA-256: ${certificate.sha256}", style = MaterialTheme.typography.bodySmall)
+                    pending.forEach { certificate ->
+                        Text(certificate.subject, style = MaterialTheme.typography.bodySmall)
+                        Text("SHA-256: ${certificate.sha256}", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         if (busy) return@TextButton
-                        pendingCertificate = null
+                        pendingCertificates = emptyList()
                         if (!canManageCertificates) {
-                            keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(certificate))
+                            manualInstallTotal = pending.size
+                            manualInstallQueue = pending.drop(1)
+                            keyChainLauncher.launch(NetFreeCertificateManager.createInstallIntent(pending.first()))
                             status = strings.installIntentOpened
                             return@TextButton
                         }
@@ -1665,18 +1699,22 @@ fun NetFreeCertificateScreen(
                         scope.launch {
                             try {
                                 val result = NetFreeCertificateManager
-                                    .installCertificateSequentially(
+                                    .installCertificatesSequentially(
                                         devicePolicyManager = devicePolicyManager,
                                         adminComponent = adminComponent,
-                                        certificate = certificate,
+                                        certificates = pending,
                                     ) { step, totalSteps ->
                                         status = when {
-                                            step <= 1 ->
-                                                if (hebrew) "מתקין את התעודה החדשה…" else "Installing the new certificate…"
+                                            step <= pending.size ->
+                                                if (hebrew) {
+                                                    "מתקין תעודה חדשה $step מתוך ${pending.size}…"
+                                                } else {
+                                                    "Installing new certificate $step of ${pending.size}…"
+                                                }
                                             hebrew ->
-                                                "התעודה החדשה מותקנת. מסיר תעודה ישנה ${step - 1} מתוך ${totalSteps - 1}…"
+                                                "התעודות החדשות מותקנות. מסיר תעודה ישנה ${step - pending.size} מתוך ${totalSteps - pending.size}…"
                                             else ->
-                                                "New certificate installed. Removing old certificate ${step - 1} of ${totalSteps - 1}…"
+                                                "New certificates installed. Removing old certificate ${step - pending.size} of ${totalSteps - pending.size}…"
                                         }
                                     }
                                 status = when {
@@ -1709,7 +1747,7 @@ fun NetFreeCertificateScreen(
                 ) { Text(strings.confirmInstall) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingCertificate = null }) { Text(strings.cancel) }
+                TextButton(onClick = { pendingCertificates = emptyList() }) { Text(strings.cancel) }
             },
         )
     }

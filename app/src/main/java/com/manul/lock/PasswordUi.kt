@@ -141,6 +141,24 @@ internal fun PasswordModal(
     }
     // Open straight on the numeric keyboard, ready to type.
     LaunchedEffect(Unit) { runCatching { secretFocus.requestFocus() } }
+    // Backgrounding wipes whatever was typed: a half-entered (or fully
+    // entered but unsubmitted) secret must not still be sitting in the
+    // dialog when the app comes back. The dialog itself stays composed
+    // so a QR camera/picker round-trip inside gateAlternatives can
+    // still deliver its result.
+    val modalLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(modalLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                secret = ""
+                confirmation = ""
+                visible = false
+                error = null
+            }
+        }
+        modalLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { modalLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -236,19 +254,62 @@ internal fun PasswordSettings(
     // Live state on return: a master password set/deleted remotely (or in
     // another screen) while this screen was open must not leave a stale
     // authorized=true behind, nor stale hasMaster switches.
+    // Going to the background (ON_STOP) resets password authentication:
+    // a verification done before backgrounding must not still be valid
+    // when the app comes back, whoever is holding the phone then. Open
+    // dialogs close with it, and the in-memory NFC admin session ends
+    // too. ON_PAUSE is deliberately not used: a transient overlay or
+    // permission prompt is not leaving the app.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                revision++
-                if (authorizedWithoutMaster && manager.hasMasterPassword) {
-                    authorized = false
-                    authorizedWithoutMaster = false
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    // The verify dialog stays open across backgrounding:
+                    // its QR alternatives launch the camera/image picker,
+                    // which stops this activity, and closing the dialog
+                    // would dispose the launcher and drop the result.
+                    // Authorization is already false while it is open,
+                    // and PasswordModal wipes the typed secret itself.
+                    if (dialog != "verify") dialog = null
+                    pendingRemoval = null
+                    NfcSessionManager.shared.clear()
+                    if (manager.hasMasterPassword) {
+                        authorized = false
+                        authorizedWithoutMaster = false
+                    } else {
+                        // No master password: entry stays free, and the
+                        // free pass is marked as such so a master set
+                        // meanwhile revokes it on resume.
+                        authorizedWithoutMaster = true
+                    }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    revision++
+                    if (authorizedWithoutMaster && manager.hasMasterPassword) {
+                        authorized = false
+                        authorizedWithoutMaster = false
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // A dormant entry block must never wake up by surprise: while there
+    // is no master password, "password_change" is cleared, not merely
+    // shown off. Otherwise a value left behind (master deleted by a path
+    // that did not clear it, a restored backup) would suddenly demand
+    // verification the moment a new master password is set.
+    LaunchedEffect(hasMaster) {
+        if (!hasMaster && preferences.getBoolean("password_change", false)) {
+            if (preferences.edit().putBoolean("password_change", false).commit()) {
+                revision++
+            } else {
+                failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+            }
+        }
     }
     Text(if (hebrew) "סיסמאות והרשאות" else "Passwords and access", style = MaterialTheme.typography.titleLarge)
     if (!authorized) {
@@ -455,7 +516,22 @@ internal fun PasswordSettings(
                     else -> {
                         try {
                             when (current) {
-                                "master" -> manager.setMasterPassword(secret, confirmation)
+                                "master" -> {
+                                    // A brand-new master password starts
+                                    // with a clean entry block: clear any
+                                    // dormant "password_change" first, so
+                                    // it cannot wake up the moment the
+                                    // master exists. Changing an existing
+                                    // master keeps the block as set.
+                                    if (!manager.hasMasterPassword) {
+                                        check(
+                                            preferences.edit()
+                                                .putBoolean("password_change", false)
+                                                .commit(),
+                                        ) { "Could not clear the entry block." }
+                                    }
+                                    manager.setMasterPassword(secret, confirmation)
+                                }
                                 "kiosk" -> manager.setKioskPin(secret, confirmation)
                                 "remove_master" -> pendingRemoval = "master"
                                 "remove_kiosk" -> pendingRemoval = "kiosk"
@@ -483,11 +559,11 @@ internal fun PasswordSettings(
             text = {
                 Text(
                     if (credential == "master") {
-                        if (hebrew) "סיסמת המנהל וקוד הקיוסק יימחקו. נעילת ההגדרות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח." else
-                            "The master password and the kiosk PIN will be removed. Settings and protection-list password gates will turn off, and App Center access will return to Open."
+                        if (hebrew) "סיסמת המנהל וקוד הקיוסק יימחקו, וגם כרטיסי NFC רגילים רשומים וקודי QR. נעילת ההגדרות, חסימת הכניסה להגדרות הסיסמאות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח." else
+                            "The master password and the kiosk PIN will be removed, along with registered ordinary NFC cards and QR codes. Settings lock, the password-settings entry block, and the protection-list password gate will turn off, and App Center access will return to Open."
                     } else {
-                        if (hebrew) "קוד הקיוסק יימחק ולא יהיה צורך להזין אותו בכניסה לקיוסק." else
-                            "The kiosk PIN will be removed."
+                        if (hebrew) "קוד הקיוסק יימחק, וגם כרטיסי NFC רגילים רשומים וקודי QR של קיוסק — הם פותחים שערי קיוסק ונעילת אפליקציות, ולא יישארו פעילים בלי הקוד. אפשר לרשום כרטיס שוב אחר כך, באישור מנהל." else
+                            "The kiosk PIN will be removed, along with registered ordinary NFC cards and kiosk QR codes — they open kiosk and app-lock gates, and must not stay live without the PIN. A card can be registered again later, with master approval."
                     },
                 )
             },
@@ -515,9 +591,25 @@ internal fun PasswordSettings(
                                     .commit(),
                             )
                             manager.clearMasterPassword()
+                            // No master anymore: mark the free pass as
+                            // such, so a master set meanwhile (remote /
+                            // another screen) revokes it on resume
+                            // instead of inheriting this authorization.
+                            authorizedWithoutMaster = true
                         } else {
+                            // Deleting the kiosk PIN also deletes the
+                            // registered ordinary NFC cards (and kiosk
+                            // QR codes): they open kiosk/app-lock gates
+                            // in place of the PIN, so leaving them live
+                            // would keep a cloneable way in after the
+                            // owner removed the code. Alternatives are
+                            // revoked first, the PIN last, so a failure
+                            // leaves the PIN in place and retryable.
                             QrGateTokenManager(preferences)
                                 .revokeScope(PasswordCredential.KIOSK)
+                            check(PlainNfcCardStore(preferences).clear()) {
+                                "Could not remove registered NFC cards."
+                            }
                             manager.clearKioskPin()
                         }
                         authorized = true

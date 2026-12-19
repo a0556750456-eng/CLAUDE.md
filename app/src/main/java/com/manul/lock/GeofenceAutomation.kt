@@ -24,10 +24,13 @@ internal object GeofenceAutomation {
 
     fun replaceZones(context: Context, zones: List<GeofenceZoneEntity>, force: Boolean = false) {
         val preferences = (context.applicationContext as ManulApplication).securePreferences
+        // Geometry only: editing packages/hours/preset must not tear
+        // down and re-register every geofence with Play services.
         val signature = zones.sortedBy { it.id }.joinToString("|") {
-            "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}:${it.packageNames}:${it.homeMode}:${it.presetId}:${it.effectiveGroupId}:${it.activeHoursEnabled}:${it.activeRanges}:${it.activeStartMinute}:${it.activeEndMinute}"
+            "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
         }
         if (zones.isEmpty()) {
+            if (!force && preferences.getString(REGISTERED_SIGNATURE, null) == "") return
             LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context))
                 .addOnSuccessListener { preferences.edit().putString(REGISTERED_SIGNATURE, "").apply() }
                 .addOnFailureListener { Log.e(TAG, "Could not remove geofences", it) }
@@ -118,7 +121,9 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         scope.launch {
             try {
-                StageTenAutomation.refresh(app)
+                // requestRefresh runs the same automation refresh and
+                // re-arms the next boundary alarm; running both was a
+                // duplicate DB/usage/policy pass per transition.
                 ScheduleBoundaryReceiver.requestRefresh(app)
             } catch (error: Exception) {
                 Log.e(TAG, "Could not apply geofence transition", error)

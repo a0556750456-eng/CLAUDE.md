@@ -196,8 +196,22 @@ class SupabaseRemoteManagementService : Service() {
                 }.onFailure {
                     Log.w("ManulSupabaseRemote", "Chat sync failed", it)
                 }
-                val deviceName = preferences.getString("supabase_remote_device_name", Build.MODEL).orEmpty()
-                repository.registerDevice(deviceId, deviceName, BuildConfig.VERSION_NAME)
+                val deviceName = validSavedRegistrationName(
+                    preferences.getString(PREF_REMOTE_CUSTOM_DEVICE_NAME, null),
+                    phoneOwnNames(this),
+                )
+                check(deviceName.isNotBlank()) {
+                    "Custom device registration name is required; phone name is not accepted."
+                }
+                check(preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_CHOSEN, false)) {
+                    "Root Admin access yes/no choice is required before registration."
+                }
+                repository.registerDevice(
+                    deviceId,
+                    deviceName,
+                    BuildConfig.VERSION_NAME,
+                    preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, false),
+                )
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                 val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
                 if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {

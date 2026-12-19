@@ -59,6 +59,14 @@ Deno.serve(async (req) => {
   if (!row) return json({ error: "not_found" }, 404);
   if (row.requester_uid !== userData.user.id) return json({ error: "forbidden" }, 403);
   if (row.status !== "PENDING") return json({ ok: true, skipped: row.status });
+  const { data: device } = await service
+    .from("devices")
+    .select("root_admin_access_allowed")
+    .eq("device_id", row.device_id)
+    .maybeSingle();
+  if (!device?.root_admin_access_allowed) {
+    return json({ ok: true, skipped: "root_admin_access_disabled" });
+  }
   if (row.notification_status === "SENT") return json({ ok: true, alreadySent: true });
 
   // Atomic claim: only one caller moves PENDING/FAILED -> SENDING.
