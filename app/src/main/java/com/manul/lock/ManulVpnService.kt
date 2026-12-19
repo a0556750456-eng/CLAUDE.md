@@ -1708,7 +1708,7 @@ class ManulVpnService : VpnService() {
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                if (capabilitiesChanged(current, network, networkCapabilities)) {
+                if (capabilitiesChanged(current, network, networkCapabilities, "default")) {
                     refreshNetworkStatus(current, network)
                 }
             }
@@ -1734,7 +1734,7 @@ class ManulVpnService : VpnService() {
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                if (capabilitiesChanged(current, network, networkCapabilities)) {
+                if (capabilitiesChanged(current, network, networkCapabilities, "physical")) {
                     refreshPhysicalNetwork(current, network, capabilities = networkCapabilities)
                 }
             }

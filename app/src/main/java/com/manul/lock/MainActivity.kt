@@ -2986,7 +2986,8 @@ private fun ManulApp(
                 screen = passwordsReturnScreen
             }
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-            screen == "remote_management" || screen == "app_lock" -> backToCategory()
+            screen == "remote_management" -> { screen = "home"; selectedCategory = null }
+                            screen == "app_lock" -> backToCategory()
             screen == "stage_five" -> backToCategory()
             screen == "uninstall_picker" -> backToCategory()
             screen == "manul_browser" -> backToCategory()
@@ -3039,7 +3040,8 @@ private fun ManulApp(
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-                            screen == "remote_management" || screen == "app_lock" -> backToCategory()
+                            screen == "remote_management" -> { screen = "home"; selectedCategory = null }
+                            screen == "app_lock" -> backToCategory()
                             screen == "stage_five" -> backToCategory()
                             screen == "uninstall_picker" -> backToCategory()
                             screen == "manul_browser" -> backToCategory()
@@ -3315,7 +3317,7 @@ private fun ManulApp(
                 )
 
                 "logs" -> {
-                    val entries by app.database.logDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
+                    val entries by app.database.logDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
                     LogsScreen(
                         strings = strings,
                         entries = entries,
@@ -3465,19 +3467,6 @@ private fun ManulApp(
                         )
                     } else if (category.id == "protection") {
                         PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null }) {
-                            ManulCard(
-                                title = if (hebrew) "שליטה וניהול מרחוק (Wi-Fi מכל מקום בעולם)"
-                                    else "Remote control & management (Wi-Fi, anywhere)",
-                                subtitle = if (hebrew) "צימוד מוצפן, פקודות מרחוק ויומן ביקורת."
-                                    else "Encrypted pairing, remote commands, and an audit log.",
-                                icon = "↔",
-                                vectorIcon = Icons.Default.Wifi,
-                                onClick = {
-                                    openRemoteManagement {
-                                        screen = "remote_management"
-                                    }
-                                },
-                            )
                             ManulCard(
                                 title = if (hebrew) "נעילת אפליקציות"
                                     else "App lock",
@@ -3647,13 +3636,15 @@ private fun ManulApp(
                     },
                 )
 
+                // Remote management lives only in the top-left menu
+                // (Info sheet), not in the bottom Settings.
                 "remote_management" -> SupabaseRemoteManagementScreen(
                     app = app,
                     preferences = preferences,
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { backToCategory() },
+                    onBack = { screen = "home"; selectedCategory = null },
                 )
 
                 "app_lock" -> AppLockScreen(
@@ -5151,7 +5142,7 @@ private fun DeviceHealthScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableStateOf(0) }
     val dnsLogFlow = remember(app) { app.database.dnsTrafficLogDao().observeRecent() }
-    val recentDns by dnsLogFlow.collectAsStateWithLifecycle(initial = emptyList())
+    val recentDns by dnsLogFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val checks = remember(revision, hebrew) {
         fun state(enabled: Boolean): String =
             if (enabled) (if (hebrew) "כן" else "Yes") else (if (hebrew) "לא" else "No")
@@ -5252,7 +5243,7 @@ private fun AppCenterScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ignoredDao = remember(app) { app.database.ignoredUpdateDao() }
-    val ignoredUpdates by ignoredDao.observeAll().collectAsStateWithLifecycle(initial = emptyList())
+    val ignoredUpdates by ignoredDao.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val ignoredPackages = ignoredUpdates.mapTo(mutableSetOf()) { it.packageName }
     var updateItems by remember { mutableStateOf(emptyList<AppUpdate>()) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }

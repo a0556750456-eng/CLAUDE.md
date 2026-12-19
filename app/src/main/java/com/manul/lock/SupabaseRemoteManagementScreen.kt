@@ -37,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.content.ContextCompat
+import com.manul.lock.security.PasswordManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -210,6 +211,17 @@ internal fun SupabaseRemoteManagementScreen(
     }
     var busy by remember { mutableStateOf(false) }
     var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Cancelling a manager from the managed phone always needs a fresh
+    // master-password verification on this phone. The settings-entry
+    // unlock is deliberately not reused: whoever is holding the managed
+    // device must not be able to revoke the manager, opt out of Root
+    // Admin, sign out, or leave the managed role on their own.
+    val passwordManager = remember(preferences) {
+        PasswordManager(EncryptedPasswordStore(preferences))
+    }
+    var approvedAdminsLoaded by remember { mutableStateOf(false) }
+    var pendingProtectedAction by remember { mutableStateOf<String?>(null) }
+    var pendingProtectedTargetId by remember { mutableStateOf("") }
 
     fun reportError(error: Throwable) {
         status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
@@ -338,6 +350,104 @@ internal fun SupabaseRemoteManagementScreen(
             selectedApps = repository.installedApps(selectedDeviceId)
             unlockRequests = repository.unlockRequests(selectedDeviceId)
             commandHistory = repository.recentCommands(selectedDeviceId)
+        }
+    }
+
+    // Every path that cancels or escapes an existing manager from this
+    // managed phone funnels through here. Fail closed while the approved
+    // manager list has not loaded yet, and when no master password exists
+    // at all: without one there is nothing to verify, so the action is
+    // blocked instead of silently allowed. Approving a new manager also
+    // requires a master password first, so a paired manager can never be
+    // cancelled later without one.
+    fun requireMasterForManagerChange(action: String, targetId: String = "") {
+        if (busy) return
+        if (action != "approve_pairing" && role == "managed" && !approvedAdminsLoaded) {
+            status = if (hebrew) {
+                "רשימת המנהלים עדיין לא נטענה. רעננו ונסו שוב; בינתיים אי אפשר לבטל מנהל."
+            } else {
+                "The manager list has not loaded yet. Refresh and try again; cancelling a manager is blocked meanwhile."
+            }
+            return
+        }
+        if (!passwordManager.hasMasterPassword) {
+            status = if (hebrew) {
+                "אי אפשר לבטל או לשנות מנהל בלי סיסמת מנהל בטלפון הזה. יש להגדיר סיסמת מנהל קודם."
+            } else {
+                "A manager cannot be cancelled or changed without a master password on this phone. Set a master password first."
+            }
+            return
+        }
+        pendingProtectedTargetId = targetId
+        pendingProtectedAction = action
+    }
+
+    fun performProtectedManagerAction(action: String, targetId: String) {
+        when (action) {
+            "revoke_admin" -> scope.launch {
+                busy = true
+                try {
+                    repository.removeApprovedAdmin(deviceId, targetId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    commandHistory = repository.recentCommands(deviceId)
+                    status = if (hebrew) "הרשאת המנהל בוטלה, והשינויים הממתינים שלו בוטלו." else "Administrator access revoked; their queued changes were cancelled."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "approve_pairing" -> scope.launch {
+                busy = true
+                try {
+                    repository.decidePairing(targetId, true)
+                    pairingRequests = repository.pairingRequests(deviceId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    status = if (hebrew) "הרשאת הניהול אושרה." else "Management permission approved."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "register_update" -> scope.launch {
+                busy = true
+                try {
+                    preferences.edit()
+                        .putString(PREF_REMOTE_CUSTOM_DEVICE_NAME, displayName.trim())
+                        .putBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, rootAdminAccessAllowed)
+                        .putBoolean(PREF_ROOT_ADMIN_ACCESS_CHOSEN, true)
+                        .apply()
+                    repository.registerDevice(
+                        deviceId,
+                        displayName.trim(),
+                        BuildConfig.VERSION_NAME,
+                        rootAdminAccessAllowed,
+                    )
+                    repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "switch_to_admin" -> {
+                role = "admin"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, SupabaseRemoteManagementService::class.java),
+                )
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+            }
+            "sign_out" -> {
+                RemoteControlManager.requestEnd()
+                scope.launch {
+                    repository.signOut()
+                    signedIn = false
+                    role = ""
+                    approvedAdmins = JSONArray()
+                    approvedAdminsLoaded = false
+                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                }
+            }
         }
     }
 
@@ -623,6 +733,7 @@ internal fun SupabaseRemoteManagementScreen(
                 if (role == "managed") {
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
                     managedMessages = repository.messages(deviceId)
                     if (managedPanel == "chat") repository.markMessagesRead(deviceId)
                 } else if (role == "admin") {
@@ -651,10 +762,14 @@ internal fun SupabaseRemoteManagementScreen(
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
             Button(onClick = {
-                role = "admin"
-                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
-                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
-                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+                // Leaving the managed role stops the managed service, so
+                // with a manager paired (or not yet known) it needs the
+                // master password on this phone first.
+                if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
+                    requireMasterForManagerChange("switch_to_admin")
+                } else {
+                    performProtectedManagerAction("switch_to_admin", "")
+                }
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
         }
 
@@ -788,24 +903,14 @@ internal fun SupabaseRemoteManagementScreen(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Button(onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                preferences.edit()
-                                    .putString(PREF_REMOTE_CUSTOM_DEVICE_NAME, displayName.trim())
-                                    .putBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, rootAdminAccessAllowed)
-                                    .putBoolean(PREF_ROOT_ADMIN_ACCESS_CHOSEN, true)
-                                    .apply()
-                                repository.registerDevice(
-                                    deviceId,
-                                    displayName.trim(),
-                                    BuildConfig.VERSION_NAME,
-                                    rootAdminAccessAllowed,
-                                )
-                                repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
-                                status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
-                            } catch (error: Exception) { reportError(error) }
-                            finally { busy = false }
+                        // Updating registration can opt out of Root Admin
+                        // access, which disconnects a paired Root Admin on
+                        // the server. With any manager paired (or the list
+                        // not loaded yet) that needs the master password.
+                        if (!approvedAdminsLoaded || approvedAdmins.length() > 0) {
+                            requireMasterForManagerChange("register_update")
+                        } else {
+                            performProtectedManagerAction("register_update", "")
                         }
                     }, enabled = !busy && displayNameValid && rootAdminAccessChosen, modifier = Modifier.fillMaxWidth()) {
                         Text(if (hebrew) "רישום / עדכון מכשיר" else "Register / update device")
@@ -832,17 +937,18 @@ internal fun SupabaseRemoteManagementScreen(
                                 },
                             )
                         }
-                        // Revoking stays available even after expiry, to clean up.
-                        TextButton(onClick = {
-                            scope.launch {
-                                try {
-                                    repository.removeApprovedAdmin(deviceId, admin.optString("admin_uid"))
-                                    approvedAdmins = repository.approvedAdmins(deviceId)
-                                    commandHistory = repository.recentCommands(deviceId)
-                                    status = if (hebrew) "הרשאת המנהל בוטלה, והשינויים הממתינים שלו בוטלו." else "Administrator access revoked; their queued changes were cancelled."
-                                } catch (error: Exception) { reportError(error) }
-                            }
-                        }) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
+                        // Revoking stays available even after expiry, to
+                        // clean up — but always only after a fresh master
+                        // password verification on this managed phone.
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                requireMasterForManagerChange(
+                                    "revoke_admin",
+                                    admin.optString("admin_uid"),
+                                )
+                            },
+                        ) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
                     }
                 }
             }
@@ -869,19 +975,13 @@ internal fun SupabaseRemoteManagementScreen(
                             Button(
                                 enabled = !busy,
                                 onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        try {
-                                            repository.decidePairing(request.optString("id"), true)
-                                            pairingRequests = repository.pairingRequests(deviceId)
-                                            approvedAdmins = repository.approvedAdmins(deviceId)
-                                            status = if (hebrew) "הרשאת הניהול אושרה." else "Management permission approved."
-                                        } catch (error: Exception) {
-                                            reportError(error)
-                                        } finally {
-                                            busy = false
-                                        }
-                                    }
+                                    // Granting a manager requires the master
+                                    // password too, so the manager can never
+                                    // later be cancelled without one.
+                                    requireMasterForManagerChange(
+                                        "approve_pairing",
+                                        request.optString("id"),
+                                    )
                                 },
                                 modifier = Modifier.weight(1f),
                             ) { Text(if (hebrew) "אישור הרשאת ניהול" else "Approve management access") }
@@ -2092,13 +2192,13 @@ internal fun SupabaseRemoteManagementScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
-                RemoteControlManager.requestEnd()
-                scope.launch {
-                    repository.signOut()
-                    signedIn = false
-                    role = ""
-                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                // Signing out on a managed device cuts the manager off, so
+                // with a manager paired (or not yet known) it needs the
+                // master password on this phone first.
+                if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
+                    requireMasterForManagerChange("sign_out")
+                } else {
+                    performProtectedManagerAction("sign_out", "")
                 }
             }) { Text(if (hebrew) "התנתקות" else "Sign out") }
             TextButton(onClick = {
@@ -2108,6 +2208,7 @@ internal fun SupabaseRemoteManagementScreen(
                         else if (role == "managed") {
                             pairingRequests = repository.pairingRequests(deviceId)
                             approvedAdmins = repository.approvedAdmins(deviceId)
+                            approvedAdminsLoaded = true
                             repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                         }
                         status = if (hebrew) "הנתונים עודכנו." else "Data refreshed."
@@ -2117,5 +2218,33 @@ internal fun SupabaseRemoteManagementScreen(
         }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
         Text(if (hebrew) "המכשיר מדווח מצב והגדרות ברקע. שינויים מוצגים לאחר שהמכשיר קיבל ואישר את הפקודה." else "The device reports status and settings in the background. Changes appear after the device receives and acknowledges the command.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+
+    pendingProtectedAction?.let { action ->
+        PasswordModal(
+            title = if (hebrew) "סיסמת מנהל" else "Master password",
+            hebrew = hebrew,
+            onDismiss = {
+                pendingProtectedAction = null
+                pendingProtectedTargetId = ""
+            },
+            onSubmit = { secret, _ ->
+                if (passwordManager.verifyMasterPassword(secret)) {
+                    val targetId = pendingProtectedTargetId
+                    pendingProtectedAction = null
+                    pendingProtectedTargetId = ""
+                    performProtectedManagerAction(action, targetId)
+                    null
+                } else {
+                    val waitSeconds = (passwordManager.masterLockRemainingMillis() + 999L) / 1000L
+                    when {
+                        waitSeconds > 0 && hebrew -> "יותר מדי ניסיונות. נסו שוב בעוד $waitSeconds שניות."
+                        waitSeconds > 0 -> "Too many attempts. Try again in $waitSeconds seconds."
+                        hebrew -> "סיסמת מנהל שגויה. המנהל לא בוטל."
+                        else -> "Incorrect master password. The manager was not cancelled."
+                    }
+                }
+            },
+        )
     }
 }

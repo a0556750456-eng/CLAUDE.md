@@ -115,10 +115,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
     val scope = rememberCoroutineScope()
-    val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
-    val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
-    val quotas by app.database.dailyQuotaDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
-    val zones by app.database.geofenceZoneDao().observeAll().collectAsStateWithLifecycle(initial = emptyList())
+    val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val quotas by app.database.dailyQuotaDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val zones by app.database.geofenceZoneDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")

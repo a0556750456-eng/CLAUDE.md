@@ -127,7 +127,7 @@ internal fun DnsFilteringScreen(
     var pendingEnableRollback by remember { mutableStateOf<String?>(null) }
     val vpnStatus by ManulVpnService.status.collectAsStateWithLifecycle()
     val hotspotProxyStatus by HotspotFilterProxyService.status.collectAsStateWithLifecycle()
-    val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsStateWithLifecycle(initial = emptyList())
+    val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsStateWithLifecycle(initialValue = emptyList())
     // Display numbers only: read the count stored when each list was
     // loaded. Never scan/count list contents here (that read every list
     // and built a unique set on each open/toggle). null = a downloaded

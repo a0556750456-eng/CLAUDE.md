@@ -492,6 +492,16 @@ enrolled server-side. Not built/device tested.
   without it instead of silently ignoring the choice. Not built or
   device/server verified yet.
 
+- Manager cancellation from the managed phone requires the master password
+  (local only, not pushed/built): revoking an approved manager, approving a
+  new pairing, updating registration while a manager is paired (including
+  opting out of Root Admin access, which disconnects a paired Root Admin),
+  leaving the managed role, and signing out on a managed device all ask for
+  a fresh master-password verification on that phone; the settings-entry
+  unlock is not reused. The actions fail closed while the approved-manager
+  list has not loaded and when no master password is set at all. Remote
+  unlink commands remain unsupported. Not built or device-verified yet.
+
 - Location-permission setup now enters Location settings (local only, not
   pushed/built): approving precise location from the "הגדרת הרשאה" button in
   the location-zones section opens the app's Location permission page
@@ -567,3 +577,7 @@ enrolled server-side. Not built/device tested.
   before selection. Radius can be typed exactly in meters or kilometers
   (100 m–50 km) or chosen from 100/200/500 m and 1/2/5 km presets, in
   addition to the slider. Device/geocoder check still required.
+- Remote management entry moved (local only): it now lives only in the
+  top-left menu (Info sheet button, still behind the remote-management
+  gate) and was removed from the bottom Settings protection category,
+  where app lock remains. Back from remote management returns home.
