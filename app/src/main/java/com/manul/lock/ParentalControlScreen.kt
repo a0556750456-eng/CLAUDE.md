@@ -82,7 +82,6 @@ fun ParentalControlScreen(
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ParentalAppFilter.LAUNCHER) }
     var selectedApp by remember { mutableStateOf<ParentalApp?>(null) }
-    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf("") }
     var actionSucceeded by remember { mutableStateOf(false) }
     var enabledSettings by remember { mutableStateOf(loadSettingsRules(preferences)) }
@@ -546,9 +545,7 @@ fun ParentalControlScreen(
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
                         onCheckedChange = { enabled ->
-                            if (enabled && app.system) {
-                                protectedSystemPackage = app.packageName
-                            } else {
+                            run {
                                 val suspendedKey = "parental_suspended_rules_" + app.packageName
                                 val next = if (enabled) {
                                     activeSettings.ifEmpty {
@@ -588,9 +585,7 @@ fun ParentalControlScreen(
                             checkboxMode = checkboxMode,
                             controlAtStart = controlAtStart,
                             onCheckedChange = { enabled ->
-                                if (enabled && app.system) {
-                                    protectedSystemPackage = app.packageName
-                                } else {
+                                run {
                                     val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
                                     val nextSettings = enabledSettings + (app.packageName to next)
                                     // A manual rule change is the new
@@ -626,9 +621,7 @@ fun ParentalControlScreen(
                         checkboxMode = checkboxMode,
                         controlAtStart = controlAtStart,
                         onCheckedChange = { enabled ->
-                            if (enabled && app.system) {
-                                protectedSystemPackage = app.packageName
-                            } else {
+                            run {
                                 val nextMedia = if (enabled) mediaPackages + app.packageName
                                 else mediaPackages - app.packageName
                                 if (preferences.edit().putStringSet(
@@ -649,36 +642,6 @@ fun ParentalControlScreen(
             confirmButton = {
                 TextButton(onClick = { selectedApp = null }) {
                     Text(if (hebrew) "סגירה" else "Close")
-                }
-            },
-        )
-    }
-
-    protectedSystemPackage?.let { packageName ->
-        SystemAppWarningDialog(
-            onDismiss = { protectedSystemPackage = null },
-            onHide = {
-                protectedSystemPackage = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
-                        val nextHidden = hiddenSystemPackages + packageName
-                        check(
-                            preferences.edit()
-                                .putStringSet("parental_hidden_system_packages", nextHidden)
-                                .commit(),
-                        ) { "Could not remember the hidden app for restore." }
-                        hiddenSystemPackages = nextHidden
-                        actionSucceeded = true
-                        actionError = if (hebrew) "האפליקציה הוסתרה; אפשר להציג אותה מחדש מכאן." else
-                            "App hidden; you can unhide it again from this screen."
-                    } catch (failure: SecurityException) {
-                        actionError = failure.localizedMessage ?: "Android denied hiding the app."
-                    } catch (failure: IllegalStateException) {
-                        actionError = failure.localizedMessage ?: "Android did not hide the app."
-                    } catch (failure: IllegalArgumentException) {
-                        actionError = failure.localizedMessage ?: "Invalid app."
-                    }
                 }
             },
         )

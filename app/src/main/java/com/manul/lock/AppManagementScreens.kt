@@ -14,8 +14,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.UserManager
-import android.provider.Settings
-import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -545,14 +543,11 @@ fun AppCatalogScreen(
                                 onCheckedChange = { checked ->
                                     if (busy) return@HorizontalAppSwitch
                                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
-                                    if (checked && apps.firstOrNull { it.packageName == "com.android.vending" }?.system == true) {
-                                        protectedSystemPackage = "com.android.vending"
-                                    } else if (!owner) showOwnerWarning = true
+                                    if (!owner) showOwnerWarning = true
                                     else {
                                         busy = true
                                         val result = runCatching {
                                             val targetState = if (checked) {
-                                                requireUserAppForRestriction(context, "com.android.vending")
                                                 val original = context.packageManager.getApplicationEnabledSetting("com.android.vending")
                                                 rememberOriginalIfAbsent(appStatePreferences, "com.android.vending", "disabled", original.toString())
                                                 AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
@@ -695,7 +690,7 @@ fun AppCatalogScreen(
                                 if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
-                                        requireNonessentialApp(context, app.packageName)
+                                        if (!app.hidden) requireNonessentialApp(context, app.packageName)
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
                                         val targetHidden = if (!app.hidden) {
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "hidden", app.hidden.toString())
@@ -715,14 +710,12 @@ fun AppCatalogScreen(
                         OutlinedButton(
                             enabled = !busy && app.packageName != context.packageName,
                             onClick = {
-                                if (app.system && !app.disabled) protectedSystemPackage = app.packageName
-                                else if (!owner) showOwnerWarning = true
+                                if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
-                                        requireNonessentialApp(context, app.packageName)
+                                        if (!app.disabled) requireNonessentialApp(context, app.packageName)
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
                                         val targetState = if (!app.disabled) {
-                                            requireUserAppForRestriction(context, app.packageName)
                                             val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
                                             AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
@@ -844,15 +837,13 @@ fun AppCatalogScreen(
                                         } else {
                                             "Manul itself cannot be a watchdog target."
                                         }
-                                    selected && app.system ->
-                                        protectedSystemPackage = app.packageName
-                                    selected && !owner -> showOwnerWarning = true
                                     selected && isEssentialPackage(context, app.packageName) ->
                                         status = if (hebrew) {
-                                            "לא ניתן לבחור יישום חיוני לניטור החירום."
+                                            "לא ניתן לחסום אפליקציית מערכת חיונית."
                                         } else {
-                                            "Essential apps cannot be selected for emergency suspension."
+                                            "Essential system apps cannot be blocked."
                                         }
+                                    selected && !owner -> showOwnerWarning = true
                                     else -> {
                                         val updated = if (selected) {
                                             watchdogTargets + app.packageName
@@ -914,9 +905,7 @@ fun AppCatalogScreen(
                         checked = app.packageName in PolicyEnforcementManager.sourcePackages(appStatePreferences, RestrictionSource.MANUAL),
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { suspended ->
-                            if (suspended && app.system) {
-                                protectedSystemPackage = app.packageName
-                            } else if (!owner) {
+                            if (!owner) {
                                 showOwnerWarning = true
                             } else {
                                 performAppAction(app.packageName) {
@@ -924,6 +913,7 @@ fun AppCatalogScreen(
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
                                         val current = PolicyEnforcementManager.sourcePackages(statePreferences, RestrictionSource.MANUAL)
                                         val targetManual = if (suspended) {
+                                            requireNonessentialApp(context, app.packageName)
                                             rememberOriginalIfAbsent(
                                                 statePreferences, app.packageName, "manual_suspended",
                                                 (app.packageName in current).toString(),
@@ -954,14 +944,11 @@ fun AppCatalogScreen(
                         checked = app.disabled,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { disabled ->
-                            if (disabled && app.system) {
-                                protectedSystemPackage = app.packageName
-                            } else performAppAction(app.packageName) {
+                            performAppAction(app.packageName) {
                                 withContext(Dispatchers.IO) {
-                                    requireNonessentialApp(context, app.packageName)
+                                    if (disabled) requireNonessentialApp(context, app.packageName)
                                     val statePreferences = (context.applicationContext as ManulApplication).securePreferences
                                     val targetState = if (disabled) {
-                                        requireUserAppForRestriction(context, app.packageName)
                                         val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
                                         rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
                                         AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
@@ -1037,14 +1024,22 @@ fun AppCatalogScreen(
     }
 
     protectedSystemPackage?.let { packageName ->
-        SystemAppWarningDialog(
-            onDismiss = { protectedSystemPackage = null },
-            onHide = {
-                protectedSystemPackage = null
-                if (!owner) showOwnerWarning = true
-                else performAppAction(packageName) {
-                    withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
-                }
+        // No hide shortcut here: essential system apps cannot be
+        // blocked, and non-essential ones use the regular Hide control.
+        AlertDialog(
+            onDismissRequest = { protectedSystemPackage = null },
+            title = { Text(if (hebrew) "אפליקציית מערכת" else "System app") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "לא ניתן להסיר אפליקציית מערכת ($packageName) או לחסום את הסרתה. אפליקציות מערכת חיוניות גם לא ניתן להסתיר, להשעות או להשבית."
+                    } else {
+                        "A system app ($packageName) cannot be uninstalled or uninstall-blocked. Essential system apps also cannot be hidden, suspended or disabled."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { protectedSystemPackage = null }) { Text(strings.close) }
             },
         )
     }
@@ -1074,35 +1069,26 @@ internal fun requireUserAppForRestriction(context: Context, packageName: String)
     check(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be disabled or blocked." }
 }
 
+/**
+ * Essential system apps cannot be blocked at all: hide, suspend and
+ * disable all refuse them (see [isEssentialPackage]). Callers gate only
+ * applying a block, never releasing one, so a legacy block on an
+ * essential app can always be undone from the same screen. The dedicated
+ * Play Store switches are a separate existing feature and do not use
+ * this generic gate.
+ */
 internal fun requireNonessentialApp(context: Context, packageName: String) {
-    val packageManager = context.packageManager
-    val protectedPackages = mutableSetOf(
-        context.packageName,
-        "android",
-        "com.android.systemui",
-        "com.android.settings",
-        "com.google.android.gms",
-    )
-    listOf(
-        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-        Intent(Intent.ACTION_DIAL),
-        Intent(Settings.ACTION_SETTINGS),
-    ).forEach { intent ->
-        packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-            .mapTo(protectedPackages) { it.activityInfo.packageName }
-    }
-    val inputMethods = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-    inputMethods.inputMethodList.mapTo(protectedPackages) { it.packageName }
-    val info = packageManager.getApplicationInfo(packageName, 0)
-    if (packageName in protectedPackages || info.flags and ApplicationInfo.FLAG_PERSISTENT != 0) {
+    if (isEssentialPackage(context, packageName)) {
         throw IllegalStateException(
             if ((context.applicationContext as ManulApplication).securePreferences.getBoolean("hebrew", true)) {
-                "לא ניתן להסתיר או להשעות אפליקציה חיונית למערכת."
+                "לא ניתן לחסום אפליקציית מערכת חיונית."
             } else {
-                "An essential system application cannot be hidden or suspended."
+                "Essential system apps cannot be blocked."
             },
         )
     }
+    // MATCH_ALL: a hidden/disabled app must still classify.
+    context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL)
 }
 
 @Composable

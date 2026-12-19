@@ -226,17 +226,6 @@ class ManulApplication : Application() {
         }
 
         loggingScope.launch {
-            try {
-                PolicyEnforcementManager.releaseOwnedSystemSuspensions(this@ManulApplication)
-            } catch (error: SecurityException) {
-                Log.e("ManulPolicy", "Could not release system-app restrictions", error)
-                recordLog("ERROR", "שחרור הגבלות מאפליקציות מערכת נכשל: ${error.message}")
-            } catch (error: IllegalStateException) {
-                Log.e("ManulPolicy", "Could not release system-app restrictions", error)
-                recordLog("ERROR", "שחרור הגבלות מאפליקציות מערכת נכשל: ${error.message}")
-            }
-        }
-        loggingScope.launch {
             // Logs are appended forever (every protection toggle, error
             // and update check); keep only the newest entries so the DB
             // and the logs screen stay bounded on long-lived installs.

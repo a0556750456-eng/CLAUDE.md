@@ -522,8 +522,14 @@ internal object DnsFilterPolicy {
             ).forEach { key -> fallback[key] = preferences.getBoolean(key, false) }
             fallback[PrivateDnsManager.PREF_HOST] =
                 preferences.getString(PrivateDnsManager.PREF_HOST, null)
-            fallback[PrivateDnsManager.PREF_ACTIVATING_UNTIL] =
+            // A store/proxy that does not implement getAll() may not
+            // implement getLong() either; treat that as "no activation
+            // in flight" instead of crashing the query.
+            fallback[PrivateDnsManager.PREF_ACTIVATING_UNTIL] = try {
                 preferences.getLong(PrivateDnsManager.PREF_ACTIVATING_UNTIL, 0L)
+            } catch (e: Exception) {
+                0L
+            }
             listOf(PREF_BLACKLIST, PREF_WHITELIST, PREF_KEYWORDS).forEach { key ->
                 fallback[key] = preferences.getStringSet(key, null)
             }

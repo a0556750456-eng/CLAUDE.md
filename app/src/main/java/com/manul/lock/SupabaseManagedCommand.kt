@@ -754,8 +754,9 @@ private suspend fun applyManagedCommandInternal(
             require(operation in setOf("hide", "unhide", "suspend", "resume")) {
                 "Unsupported remote app operation."
             }
-            requireUserAppForRestriction(context, packageName)
-            requireNonessentialApp(context, packageName)
+            if (operation in setOf("hide", "suspend")) {
+                requireNonessentialApp(context, packageName)
+            }
             if (operation in setOf("hide", "unhide")) {
                 // Snapshot/restore like the local UI: hide remembers the
                 // original visibility, unhide restores exactly that

@@ -160,7 +160,6 @@ private fun StageTenContent(
     }
     // Null until actually requested; "weekly" here opened the warning
     // dialog on entry.
-    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
@@ -465,12 +464,7 @@ private fun StageTenContent(
                     Checkbox(
                         checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onCheckedChange = {
-                            val protected = if (!it) apps.firstOrNull { app -> app.system && app.packageName in selectedPackages } else null
-                            if (protected != null) {
-                                protectedSystemPackage = protected.packageName
-                            } else {
-                                appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                            }
+                            appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
                         },
                     )
                     Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
@@ -528,13 +522,6 @@ private fun StageTenContent(
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
                 Button(modifier = Modifier.weight(1f), onClick = {
                     try {
-                        val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
-                            apps.firstOrNull { it.system && it.packageName in selectedPackages }
-                        } else null
-                        if (protected != null) {
-                            protectedSystemPackage = protected.packageName
-                            return@Button
-                        }
                         require(days.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
                         require(ranges.all { it.first.isNotBlank() && it.second.isNotBlank() }) {
                             if (hebrew) "יש למלא שעת התחלה ושעת סיום בכל טווח." else "Enter both a start and end time for every range."
@@ -1365,26 +1352,6 @@ private fun StageTenContent(
             }
             picker = null
         }
-    }
-    protectedSystemPackage?.let { packageName ->
-        SystemAppWarningDialog(
-            onDismiss = { protectedSystemPackage = null },
-            onHide = {
-                protectedSystemPackage = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
-                        status = if (hebrew) "האפליקציה הוסתרה." else "App hidden."
-                    } catch (failure: SecurityException) {
-                        status = failure.localizedMessage ?: "Android denied hiding the app."
-                    } catch (failure: IllegalStateException) {
-                        status = failure.localizedMessage ?: "Android did not hide the app."
-                    } catch (failure: IllegalArgumentException) {
-                        status = failure.localizedMessage ?: "Invalid app."
-                    }
-                }
-            },
-        )
     }
 }
 
