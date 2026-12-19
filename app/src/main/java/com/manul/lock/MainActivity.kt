@@ -949,27 +949,6 @@ private fun ManulApp(
         }
     }
 
-    /**
-     * UI entry point for protection switches. The password-settings entry
-     * block is special: toggling it in either direction requires a fresh
-     * master-password verification (otherwise anyone could just switch the
-     * block off), and it cannot be enabled at all without a master
-     * password, so it can never lock the admin out.
-     */
-    fun toggleProtection(protection: Protection, enabled: Boolean): Boolean {
-        if (protection.id != "password_change") return applyProtection(protection, enabled)
-        if (!passwordManager.hasMasterPassword) {
-            categoryProtectionError = if (hebrew) {
-                "יש להגדיר סיסמת מנהל לפני הפעלת חסימת הכניסה להגדרות הסיסמאות."
-            } else {
-                "Set a master password before enabling the password-settings entry block."
-            }
-            refreshProtections()
-            return false
-        }
-        pendingPasswordAction = { applyProtection(protection, enabled) }
-        return false
-    }
 
     fun applyProtection(protection: Protection, enabled: Boolean): Boolean {
         // Turning a protection OFF is always allowed: it never requires
@@ -2547,6 +2526,28 @@ private fun ManulApp(
             refreshProtections()
             if (navigateToFrp) screen = "frp"
         }
+    }
+
+    /**
+     * UI entry point for protection switches. The password-settings entry
+     * block is special: toggling it in either direction requires a fresh
+     * master-password verification (otherwise anyone could just switch the
+     * block off), and it cannot be enabled at all without a master
+     * password, so it can never lock the admin out.
+     */
+    fun toggleProtection(protection: Protection, enabled: Boolean): Boolean {
+        if (protection.id != "password_change") return applyProtection(protection, enabled)
+        if (!passwordManager.hasMasterPassword) {
+            categoryProtectionError = if (hebrew) {
+                "יש להגדיר סיסמת מנהל לפני הפעלת חסימת הכניסה להגדרות הסיסמאות."
+            } else {
+                "Set a master password before enabling the password-settings entry block."
+            }
+            refreshProtections()
+            return false
+        }
+        pendingPasswordAction = { applyProtection(protection, enabled) }
+        return false
     }
 
     fun applySelfProtection() {

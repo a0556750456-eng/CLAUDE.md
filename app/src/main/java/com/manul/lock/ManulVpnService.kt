@@ -742,11 +742,11 @@ internal object DnsFilterPolicy {
  * tunnel failed to establish, was revoked by Android, or silently
  * downgraded from the strict full-traffic engine to split-tunnel DNS.
  */
-internal enum class ManulVpnRunState {
+enum class ManulVpnRunState {
     OFF, STARTING, RUNNING_SPLIT, RUNNING_FULL, DOWNGRADED_SPLIT, FAILED, REVOKED,
 }
 
-internal data class ManulVpnStatus(
+data class ManulVpnStatus(
     val state: ManulVpnRunState = ManulVpnRunState.OFF,
     val detail: String = "",
 )
