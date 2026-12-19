@@ -1,6 +1,6 @@
 # NFC unlock — NTAG 424 DNA SUN only
 
-Status: client implemented, **server not deployed yet**. Until
+Status: client + server implemented locally, **not applied/deployed yet** (migration 016, `nfc-sun-verify`, `nfc-tag-admin`; owner approval required). Until
 `MANUL_NFC_SUN_VERIFY_URL` points at a real HTTPS verifier, every tap fails
 closed (`SERVER_NOT_CONFIGURED`). There is deliberately no UID, static-code,
 or local fallback — those are cloneable and must never unlock Manul.
@@ -28,8 +28,7 @@ or local fallback — those are cloneable and must never unlock Manul.
   must call `consume(scope)` (single-use), not trust a stored flag.
 - `NfcUnlockScreen.kt` — Hebrew/English UI explaining the NTAG 424 DNA-only
   rule, static/UID rejection, server-not-connected state, and the live
-  session countdown with "end session now". Entry: Settings → protection
-  category → "פתיחה ב־NFC (NTAG 424 DNA)".
+  session countdown with "end session now". Entry: password settings, after QR section.
 
 ### AndroidManifest (now in this overlay)
 

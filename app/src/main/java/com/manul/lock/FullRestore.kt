@@ -2,14 +2,22 @@ package com.manul.lock
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.media.AudioManager
+import android.net.Uri
+import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.Process
 import android.os.UserManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -36,45 +44,88 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.manul.lock.security.PasswordManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
- * Full restore before deactivating Manul's administration.
+ * Full restore before deactivating Manul's administration. Always available
+ * in Settings (and in the installation-management screen), behind a
+ * confirmation and the master password when one is set. Its job is to turn
+ * off and undo everything Manul itself turned on, so nothing Manul did is
+ * left orphaned once the admin role is gone.
  *
  * Scope and safety rules:
+ *  - Automation is switched off first (schedules, presets, daily quotas,
+ *    geofence zones, Shabbat preset and the remote_block_* switches), so
+ *    nothing re-applies a restriction during or after the restore. The
+ *    definitions themselves are kept, disabled; they are not deleted.
+ *  - The app-stop block is turned off before the App Info guard lists
+ *    (SETTINGS_PREFIX) are cleared, because turning it off restores the
+ *    exact snapshot it took from those lists.
  *  - Only enforcement that Manul itself turned on is turned off / restored.
  *    User restrictions are released through Manul's own ledgers
  *    ([SettingPolicyEnforcementManager] manual + Manul source ledgers and
  *    [PolicyEnforcementManager] suspension sources), never by clearing
  *    restrictions wholesale, so a policy owned by another administrator
- *    (for example Switch or SecureGuard) is not touched. If a restriction
- *    is still present after Manul's ledger entry is released, the report
- *    says so instead of claiming it was removed.
- *  - Hidden / uninstall-blocked packages are restored only while Manul is
- *    Device Owner (the only role that could have set them through Manul's
- *    admin component). Disabled packages are restored only when
- *    [AppStateMemory] recorded the original enabled state, so apps the
- *    user or the OEM disabled are left alone.
- *  - Configuration is kept (passwords, selections, lists); enforcement
- *    switches are turned off so nothing silently re-applies after the
- *    admin role is gone. Schedules, presets and remote management are not
- *    deleted: if deactivation is cancelled they may re-apply on their next
- *    refresh, and the report states that.
- *  - Every step is reported as success / skipped / failed. Deactivation
- *    ([deactivateAdministration]) refuses to run while any critical step
- *    failed, so the device is never left with orphaned Manul policy and
- *    no admin left to release it.
+ *    (for example Switch or SecureGuard) is not touched. Disabled apps are
+ *    restored only when [AppStateMemory] recorded the original enabled
+ *    state, so apps the user or the OEM disabled are left alone (no
+ *    over-restore without a ledger). Hidden / uninstall-blocked packages
+ *    are released while Manul is Device Owner or Profile Owner, because
+ *    only that owner role could have set them through Manul's admin
+ *    component (including remote hide, which has no ledger entry); leaving
+ *    them would trap the user once ownership is gone. If a restriction is
+ *    still present after Manul's ledger entry is released, the report says
+ *    so instead of claiming it was removed.
+ *  - A failed package scan is a critical failure in every step that needs
+ *    the package list, never an empty "nothing to do" result.
+ *  - VPN, watermark and watchdog shutdown is verified against the running
+ *    services list, not assumed from stopService returning.
+ *  - Radio/rotation snapshots are removed only after the restore is
+ *    verified; an unverified restore keeps its snapshot for a retry and is
+ *    reported as partial. Both accelerometer rotation and user rotation
+ *    are restored.
+ *  - NetFree CA certificates in the user store are removed one after
+ *    another while Manul is Device/Profile Owner, re-scanning after each
+ *    removal. Without ownership Android allows no automatic removal, so
+ *    the report says so and offers a button to the security settings.
+ *    System-store copies cannot be removed by any app and are only
+ *    reported. There is no fingerprint ledger distinguishing a certificate
+ *    Manul installed from one installed manually or by another provider,
+ *    so every user-store NetFree CA is treated the same way the existing
+ *    certificate screen treats them.
+ *  - Manul's own runtime permissions are revoked where Android allows it:
+ *    revokeSelfPermissionsOnKill on API 31+ (effective when the process is
+ *    killed), or a DevicePolicyManager denied grant state for an owner on
+ *    older versions. Special access that Android does not let an app
+ *    revoke for itself (Accessibility services, overlay, usage access,
+ *    VPN consent, exact alarms, notification listener, write-settings,
+ *    battery-optimization exemption, install-packages) is reported
+ *    honestly with a button to the relevant system screen for each grant
+ *    that is still present.
+ *  - Configuration and data are kept: passwords, selections, lists,
+ *    schedule/preset/quota/zone definitions and the remote-management
+ *    pairing are not deleted. The report states this explicitly.
+ *    Uninstalling Manul afterwards deletes its data like any app.
+ *  - Every step is reported as success / partial / skipped / failed.
+ *    Deactivation ([deactivateAdministration]) refuses to run while any
+ *    critical step failed or while Manul is a Profile Owner (Android has
+ *    no API to release profile ownership; the work profile must be removed
+ *    in Settings), re-verifies the restored state before it acts, and
+ *    re-verifies ownership/admin afterwards: success is claimed only when
+ *    the role is verified gone, a sent-but-unconfirmed removal is
+ *    reported as partial.
  *  - Device Owner release is attempted only after a clean critical
  *    restore, only for Manul's own package, and only when there is a
  *    single user profile (Android refuses to clear a Device Owner that
- *    still owns secondary users / a work profile). The result is verified
- *    with [DevicePolicyManager.isDeviceOwnerApp]; if Android refuses, the
- *    report says ownership was not released instead of claiming success.
- *    This path has not been verified on a physical device yet.
+ *    still owns secondary users / a work profile). This path has not been
+ *    verified on a physical device yet.
  */
-internal enum class FullRestoreStatus { SUCCESS, SKIPPED, FAILED }
+internal enum class FullRestoreStatus { SUCCESS, PARTIAL, SKIPPED, FAILED }
 
 internal data class FullRestoreStep(
     val id: String,
@@ -87,29 +138,191 @@ internal data class FullRestoreStep(
     fun title(hebrew: Boolean): String = if (hebrew) titleHe else titleEn
 }
 
+/** A system screen the user can open to finish a manual-only cleanup. */
+internal data class FullRestoreManualAction(
+    val id: String,
+    val titleHe: String,
+    val titleEn: String,
+    val action: String,
+    val packageUri: Boolean,
+) {
+    fun title(hebrew: Boolean): String = if (hebrew) titleHe else titleEn
+}
+
 internal data class FullRestoreReport(
     val steps: List<FullRestoreStep>,
     val deviceOwner: Boolean,
     val profileOwner: Boolean,
     val adminActive: Boolean,
     val hebrew: Boolean,
+    val manualActions: List<FullRestoreManualAction> = emptyList(),
 ) {
     val criticalFailures: List<FullRestoreStep>
         get() = steps.filter { it.critical && it.status == FullRestoreStatus.FAILED }
 
-    /** Deactivation may proceed only when no critical step failed. */
-    val canDeactivate: Boolean get() = criticalFailures.isEmpty()
+    /**
+     * Deactivation may proceed only when no critical step failed and Manul
+     * is not a Profile Owner (profile ownership cannot be released here).
+     */
+    val canDeactivate: Boolean get() = criticalFailures.isEmpty() && !profileOwner
 }
 
 private class FullRestoreSkip(val detail: String) : Exception(detail)
 
+private data class FullRestoreOutcome(val status: FullRestoreStatus, val detail: String)
+
+private fun fullRestoreSuccess(detail: String) =
+    FullRestoreOutcome(FullRestoreStatus.SUCCESS, detail)
+
+private fun fullRestorePartial(detail: String) =
+    FullRestoreOutcome(FullRestoreStatus.PARTIAL, detail)
+
 internal object FullRestore {
+
+    /** Guard switches cleared by the guards step and re-checked at the end. */
+    private val guardBooleanKeys = listOf(
+        "disable_archive",
+        "force_stop_clear",
+        "open_app",
+        "watermark",
+        "incoming_calls",
+        "play_store_disabled",
+        "play_store_hidden",
+    )
+
+    private val parentalBooleanKeys = listOf(
+        ParentalControlPreferences.WHATSAPP_FILTER,
+        ParentalControlPreferences.WHATSAPP_CHANNELS,
+        ParentalControlPreferences.WHATSAPP_STATUS,
+        ParentalControlPreferences.WEBVIEW,
+        ParentalControlPreferences.VIDEO,
+        ParentalControlPreferences.EXTERNAL_VIDEO,
+        ParentalControlPreferences.SHORTS,
+        ParentalControlPreferences.REELS,
+    )
+
+    private val vpnBooleanKeys = listOf(
+        DnsFilterPolicy.PREF_MASTER,
+        DnsFilterPolicy.PREF_STRICT_NETFREE,
+        DnsFilterPolicy.PREF_ALWAYS_ON,
+        DnsFilterPolicy.PREF_BLOCK_HOTSPOT,
+        DnsFilterPolicy.PREF_FILTER_HOTSPOT,
+        DnsFilterPolicy.PREF_FULL_TRAFFIC,
+        PrivateDnsManager.PREF_ENABLED,
+        "dns_filter_safe_search",
+    )
+
+    /** Every restriction Manul can put in its manual ledger. */
+    private fun manualRestrictions(): List<String> = (
+        devicePolicyProtections.mapNotNull { it.restriction } + listOf(
+            UserManager.DISALLOW_CONFIG_WIFI,
+            UserManager.DISALLOW_CONFIG_BLUETOOTH,
+            UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+            UserManager.DISALLOW_OUTGOING_BEAM,
+            UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
+            UserManager.DISALLOW_CONFIG_DATE_TIME,
+            UserManager.DISALLOW_APPS_CONTROL,
+            UserManager.DISALLOW_CONFIG_TETHERING,
+        )
+        ).distinct()
+
+    private fun suspensionSources(): List<RestrictionSource> = listOf(
+        RestrictionSource.MANUAL,
+        RestrictionSource.SCHEDULE,
+        RestrictionSource.PRESET,
+        RestrictionSource.QUOTA,
+        RestrictionSource.SHABBAT,
+        RestrictionSource.GEOFENCE,
+        RestrictionSource.REMOTE,
+        RestrictionSource.ACCESSIBILITY_WATCHDOG,
+    )
+
+    private fun settingSources(): List<SettingRestrictionSource> = listOf(
+        SettingRestrictionSource.PRESET,
+        SettingRestrictionSource.REMOTE,
+        SettingRestrictionSource.REMOTE_PROTECTION,
+    )
+
+    /**
+     * Installed packages with MATCH_ALL (keeps owner-hidden packages
+     * visible). Null plus an error message when the scan failed or came
+     * back empty: callers must treat that as a critical failure, never as
+     * "no packages".
+     */
+    private fun scanPackages(context: Context): Pair<List<String>?, String?> = try {
+        val packages = context.packageManager
+            .getInstalledApplications(PackageManager.MATCH_ALL)
+            .map { it.packageName }
+        if (packages.isEmpty()) {
+            null to "package scan returned no packages"
+        } else {
+            packages to null
+        }
+    } catch (failure: Exception) {
+        null to (failure.localizedMessage ?: failure.javaClass.simpleName)
+    }
+
+    /** Class names of Manul's own currently running services. */
+    @Suppress("DEPRECATION")
+    private fun runningServiceNames(context: Context): Set<String> {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return manager.getRunningServices(Int.MAX_VALUE)
+            .mapNotNull { it.service?.className }
+            .toSet()
+    }
+
+    /**
+     * Polls until the named services are gone or the timeout passes.
+     * Returns the names still running (empty means verified stopped).
+     * Blocking: call off the main thread.
+     */
+    private fun awaitServicesStopped(
+        context: Context,
+        classNames: Collection<String>,
+        timeoutMillis: Long = 3_000L,
+    ): List<String> {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (true) {
+            val stillRunning = classNames.filter { it in runningServiceNames(context) }
+            if (stillRunning.isEmpty() || System.currentTimeMillis() >= deadline) {
+                return stillRunning
+            }
+            try {
+                Thread.sleep(100L)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return stillRunning
+            }
+        }
+    }
+
+    private data class AutomationCounts(
+        val schedules: Int,
+        val presets: Int,
+        val quotas: Int,
+        val zones: Int,
+    ) {
+        val total: Int get() = schedules + presets + quotas + zones
+    }
+
+    /** Enabled automation definitions still in the database. */
+    private fun enabledAutomationCounts(app: ManulApplication): AutomationCounts =
+        runBlocking {
+            AutomationCounts(
+                schedules = app.database.weeklyScheduleDao().getAll()
+                    .count { it.schedule.enabled },
+                presets = app.database.automationPresetDao().observeAll().first()
+                    .count { it.enabled },
+                quotas = app.database.dailyQuotaDao().getAll().count { it.enabled },
+                zones = app.database.geofenceZoneDao().getAll().count { it.enabled },
+            )
+        }
 
     /**
      * Runs the restore in a safe order and returns a per-step report.
-     * Blocking work (package scans, policy calls): call off the main thread.
-     * Does not deactivate the admin and does not launch the stock Home;
-     * the caller shows the report first, then calls
+     * Blocking work (package scans, policy calls, service polls): call off
+     * the main thread. Does not deactivate the admin and does not launch
+     * the stock Home; the caller shows the report first, then calls
      * [deactivateAdministration] only if [FullRestoreReport.canDeactivate].
      */
     fun restore(
@@ -122,7 +335,9 @@ internal object FullRestore {
         val admin = manulAdminComponent(appContext)
         val deviceOwner = dpm.isDeviceOwnerApp(appContext.packageName)
         val profileOwner = dpm.isProfileOwnerApp(appContext.packageName)
+        val owner = deviceOwner || profileOwner
         val adminActive = activeManulAdminComponent(appContext) != null
+        val manualActions = mutableListOf<FullRestoreManualAction>()
 
         fun t(he: String, en: String): String = if (hebrew) he else en
 
@@ -131,9 +346,10 @@ internal object FullRestore {
             titleHe: String,
             titleEn: String,
             critical: Boolean,
-            block: () -> String,
+            block: () -> FullRestoreOutcome,
         ): FullRestoreStep = try {
-            FullRestoreStep(id, titleHe, titleEn, critical, FullRestoreStatus.SUCCESS, block())
+            val outcome = block()
+            FullRestoreStep(id, titleHe, titleEn, critical, outcome.status, outcome.detail)
         } catch (skip: FullRestoreSkip) {
             FullRestoreStep(id, titleHe, titleEn, critical, FullRestoreStatus.SKIPPED, skip.detail)
         } catch (failure: Exception) {
@@ -145,26 +361,167 @@ internal object FullRestore {
 
         val steps = mutableListOf<FullRestoreStep>()
 
-        // 1. Accessibility-enforced guards and app lock first, so nothing
-        //    keeps intercepting screens while the rest is restored.
+        // 1. Automation off first, so no schedule / preset / quota /
+        //    geofence / remote switch re-applies a restriction during or
+        //    after the restore. Definitions are kept, disabled.
+        steps += step(
+            "automation_off",
+            "לוחות זמנים, פריסטים, מכסות, אזורי מיקום וחסימות מרחוק",
+            "Schedules, presets, quotas, geofences and remote blocks",
+            true,
+        ) {
+            val app = appContext as? ManulApplication ?: throw IllegalStateException(
+                t("הקשר האפליקציה אינו זמין.", "Application context is unavailable."),
+            )
+            val disabledCounts = runBlocking {
+                val scheduleDao = app.database.weeklyScheduleDao()
+                val schedules = scheduleDao.getAll().filter { it.schedule.enabled }
+                schedules.forEach { stored ->
+                    scheduleDao.save(
+                        stored.schedule.copy(enabled = false), stored.ranges, stored.apps,
+                    )
+                }
+                val quotaDao = app.database.dailyQuotaDao()
+                val quotas = quotaDao.getAll().filter { it.enabled }
+                quotas.forEach { quotaDao.update(it.copy(enabled = false)) }
+                val zoneDao = app.database.geofenceZoneDao()
+                val zones = zoneDao.getAll().filter { it.enabled }
+                zones.forEach { zoneDao.update(it.copy(enabled = false)) }
+                val presetDao = app.database.automationPresetDao()
+                val presets = presetDao.observeAll().first().filter { it.enabled }
+                presets.forEach { presetDao.update(it.copy(enabled = false)) }
+                AutomationCounts(schedules.size, presets.size, quotas.size, zones.size)
+            }
+            check(
+                preferences.edit()
+                    .remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID)
+                    .remove(StageTenAutomation.PREF_SHABBAT_PRESET_ID)
+                    .putBoolean(StageTenAutomation.PREF_SHABBAT_ENABLED, false)
+                    .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+                    .putBoolean("remote_block_wifi", false)
+                    .putBoolean("remote_block_bluetooth", false)
+                    .remove("supabase_remote_schedule_restore_ids")
+                    .remove("supabase_remote_maintenance_end")
+                    .commit(),
+            ) { t("לא ניתן לשמור כיבוי אוטומציה.", "Could not save automation shutdown.") }
+            // Unregister geofences and cancel the schedule-boundary alarm;
+            // with every definition disabled a later refresh computes no
+            // restrictions and cancels the alarm itself, so a failure here
+            // is reported but does not block the restore.
+            val notes = mutableListOf<String>()
+            runCatching { GeofenceAutomation.replaceZones(appContext, emptyList()) }
+                .onFailure {
+                    notes += t(
+                        "ביטול רישום אזורי המיקום נכשל (${it.localizedMessage}); האזורים כבויים במסד הנתונים ולכן לא יפעילו הגבלות.",
+                        "Geofence unregistration failed (${it.localizedMessage}); the zones are disabled in the database, so they will not apply restrictions.",
+                    )
+                }
+            runCatching {
+                val alarms = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val boundary = PendingIntent.getBroadcast(
+                    appContext,
+                    0,
+                    Intent(appContext, ScheduleBoundaryReceiver::class.java)
+                        .setAction("com.manul.lock.SCHEDULE_BOUNDARY"),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                alarms.cancel(boundary)
+            }.onFailure {
+                notes += t(
+                    "ביטול אזעקת גבול לוח הזמנים נכשל (${it.localizedMessage}); רענון הבא יבטל אותה כי אין לוח פעיל.",
+                    "Cancelling the schedule-boundary alarm failed (${it.localizedMessage}); the next refresh cancels it because no schedule is enabled.",
+                )
+            }
+            // Clear the automation-owned enforcement sources now as well;
+            // the later steps clear every source again and verify.
+            listOf(
+                RestrictionSource.SCHEDULE,
+                RestrictionSource.PRESET,
+                RestrictionSource.QUOTA,
+                RestrictionSource.SHABBAT,
+                RestrictionSource.GEOFENCE,
+                RestrictionSource.REMOTE,
+            ).forEach { source ->
+                runCatching {
+                    PolicyEnforcementManager.setSourcePackages(appContext, source, emptySet())
+                }.onFailure {
+                    notes += t(
+                        "ניקוי מקור ההשעיה $source נכשל כעת (${it.localizedMessage}); ינוסה שוב בהמשך.",
+                        "Clearing suspension source $source failed now (${it.localizedMessage}); it is retried below.",
+                    )
+                }
+            }
+            settingSources().forEach { source ->
+                runCatching {
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        appContext, source, emptySet(),
+                    )
+                }.onFailure {
+                    notes += t(
+                        "ניקוי מקור ההגבלות $source נכשל כעת (${it.localizedMessage}); ינוסה שוב בהמשך.",
+                        "Clearing restriction source $source failed now (${it.localizedMessage}); it is retried below.",
+                    )
+                }
+            }
+            val remaining = enabledAutomationCounts(app)
+            check(remaining.total == 0) {
+                t(
+                    "עדיין פעילים: ${remaining.schedules} לוחות זמנים, ${remaining.presets} פריסטים, ${remaining.quotas} מכסות, ${remaining.zones} אזורי מיקום.",
+                    "Still enabled: ${remaining.schedules} schedules, ${remaining.presets} presets, ${remaining.quotas} quotas, ${remaining.zones} geofence zones.",
+                )
+            }
+            check(
+                !preferences.contains(StageTenAutomation.PREF_ACTIVE_PRESET_ID) &&
+                    !preferences.getBoolean("remote_block_wifi", false) &&
+                    !preferences.getBoolean("remote_block_bluetooth", false) &&
+                    preferences.getStringSet(
+                        GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                    ).orEmpty().isEmpty(),
+            ) { t("מתגי אוטומציה עדיין פעילים.", "Automation switches are still on.") }
+            val detail = t(
+                "כובו ${disabledCounts.schedules} לוחות זמנים, ${disabledCounts.presets} פריסטים, ${disabledCounts.quotas} מכסות ו־${disabledCounts.zones} אזורי מיקום; פריסט פעיל, שבת ו־remote_block כובו. ההגדרות עצמן נשמרו כבויות ולא נמחקו, ולכן שום דבר לא יפעיל הגבלות מחדש.",
+                "Disabled ${disabledCounts.schedules} schedules, ${disabledCounts.presets} presets, ${disabledCounts.quotas} quotas and ${disabledCounts.zones} geofence zones; the active preset, Shabbat preset and remote_block switches are off. The definitions are kept disabled, not deleted, so nothing re-applies restrictions.",
+            )
+            if (notes.isEmpty()) {
+                fullRestoreSuccess(detail)
+            } else {
+                fullRestorePartial(detail + " " + notes.joinToString(" "))
+            }
+        }
+
+        // 2. AppStopBlock before the App Info guard lists are cleared:
+        //    turning it off restores the exact snapshot it took from those
+        //    lists, so clearing them first would destroy the snapshot and
+        //    then re-add Manul's own rules.
+        steps += step("app_stop_block", "חסימת עצירת מנעול מההגדרות", "Block stopping Manul from Settings", true) {
+            val wasEnabled = AppStopBlock.isEnabled(preferences)
+            AppStopBlock.setEnabled(appContext, preferences, false, hebrew)
+            check(!AppStopBlock.isEnabled(preferences)) {
+                t("חסימת העצירה עדיין פעילה.", "The app-stop block is still enabled.")
+            }
+            fullRestoreSuccess(
+                if (wasEnabled) {
+                    t("החסימה כובתה והמצב הקודם של מידע האפליקציה שוחזר.", "Block turned off; the previous App Info state was restored.")
+                } else {
+                    t("החסימה לא הייתה פעילה.", "The block was not enabled.")
+                },
+            )
+        }
+
+        // 3. Accessibility-enforced guards and app lock, so nothing keeps
+        //    intercepting screens while the rest is restored. Watermark
+        //    and watchdog shutdown is verified, not assumed.
         steps += step("guards", "נעילת אפליקציות ושומרי נגישות", "App lock and Accessibility guards", true) {
             AppLockStore.setEnabled(preferences, false)
             val editor = preferences.edit()
                 .putBoolean(AppLockStore.KEY_ENABLED, false)
-                .putBoolean("disable_archive", false)
-                .putBoolean("force_stop_clear", false)
-                .putBoolean("open_app", false)
-                .putBoolean("watermark", false)
-                .putBoolean("incoming_calls", false)
-                .putBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
-                .putBoolean(ParentalControlPreferences.WHATSAPP_CHANNELS, false)
-                .putBoolean(ParentalControlPreferences.WHATSAPP_STATUS, false)
-                .putBoolean(ParentalControlPreferences.WEBVIEW, false)
-                .putBoolean(ParentalControlPreferences.VIDEO, false)
-                .putBoolean(ParentalControlPreferences.EXTERNAL_VIDEO, false)
-                .putBoolean(ParentalControlPreferences.SHORTS, false)
-                .putBoolean(ParentalControlPreferences.REELS, false)
                 .putBoolean(AccessibilityWatchdogService.ENABLED, false)
+                // Password-settings entry block off too: full restore is
+                // already behind master verification, and afterwards entry
+                // must be normal again.
+                .putBoolean("password_change", false)
+            guardBooleanKeys.forEach { editor.putBoolean(it, false) }
+            parentalBooleanKeys.forEach { editor.putBoolean(it, false) }
             stageFiveGuardRules.forEach { editor.putBoolean(it.preferenceKey, false) }
             // Manul's App Info accessibility rules (force stop / disable /
             // clear data / uninstall per package) are Manul's own lists.
@@ -177,33 +534,45 @@ internal object FullRestore {
             check(!AppLockStore.isEnabled(preferences)) {
                 t("נעילת האפליקציות עדיין פעילה.", "App lock is still enabled.")
             }
-            t(
-                "נעילת אפליקציות, שומרי הגדרות/תוכן, סימן מים וכלב השמירה כובו. הבחירות והסיסמאות נשמרו.",
-                "App lock, Settings/content guards, watermark and watchdog are off. Selections and passwords were kept.",
+            val stillGuarded = ParentalControlPreferences.settingsActions.filter { action ->
+                preferences.getStringSet(
+                    ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet(),
+                ).orEmpty().isNotEmpty()
+            }
+            check(stillGuarded.isEmpty()) {
+                t(
+                    "רשימות שומרי מידע־האפליקציה עדיין מלאות: ${stillGuarded.joinToString()}",
+                    "App Info guard lists are still populated: ${stillGuarded.joinToString()}",
+                )
+            }
+            val stillRunning = awaitServicesStopped(
+                appContext,
+                listOf(
+                    WatermarkOverlayService::class.java.name,
+                    AccessibilityWatchdogService::class.java.name,
+                ),
+            )
+            check(stillRunning.isEmpty()) {
+                t(
+                    "שירותים עדיין רצים אחרי בקשת עצירה: ${stillRunning.joinToString()}",
+                    "Services still running after the stop request: ${stillRunning.joinToString()}",
+                )
+            }
+            fullRestoreSuccess(
+                t(
+                    "נעילת אפליקציות, שומרי הגדרות/תוכן, סימן מים וכלב השמירה כובו ועצירתם אומתה. הבחירות והסיסמאות נשמרו.",
+                    "App lock, Settings/content guards, watermark and watchdog are off and their shutdown was verified. Selections and passwords were kept.",
+                ),
             )
         }
 
-        // 2. AppStopBlock before the restriction ledger is cleared: turning
-        //    it off restores the exact App Info snapshot it took.
-        steps += step("app_stop_block", "חסימת עצירת מנעול מההגדרות", "Block stopping Manul from Settings", true) {
-            val wasEnabled = AppStopBlock.isEnabled(preferences)
-            AppStopBlock.setEnabled(appContext, preferences, false, hebrew)
-            check(!AppStopBlock.isEnabled(preferences)) {
-                t("חסימת העצירה עדיין פעילה.", "The app-stop block is still enabled.")
-            }
-            if (wasEnabled) {
-                t("החסימה כובתה והמצב הקודם של מידע האפליקציה שוחזר.", "Block turned off; the previous App Info state was restored.")
-            } else {
-                t("החסימה לא הייתה פעילה.", "The block was not enabled.")
-            }
-        }
-
-        // 3. VPN/DNS: release Always-on first (restoring the remembered
+        // 4. VPN/DNS: release Always-on first (restoring the remembered
         //    previous package), then switch the filters off and stop the
-        //    service, so Android does not restart the tunnel.
+        //    services, so Android does not restart the tunnel. Shutdown of
+        //    the VPN and hotspot proxy is verified.
         steps += step("vpn_dns", "VPN מקומי וסינון DNS", "Local VPN and DNS filtering", true) {
             val notes = mutableListOf<String>()
-            if (deviceOwner) {
+            if (owner) {
                 val currentAlwaysOn = dpm.getAlwaysOnVpnPackage(admin)
                 if (currentAlwaysOn == appContext.packageName ||
                     preferences.contains("always_on_vpn_restore_package")
@@ -221,6 +590,20 @@ internal object FullRestore {
                         t("Always-on VPN שוחרר.", "Always-on VPN released.")
                     }
                 }
+                // System Private DNS Manul set as Device Owner: restore
+                // the snapshotted mode/host.
+                if (preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false) ||
+                    preferences.contains("private_dns_restore_mode")
+                ) {
+                    val exact = PrivateDnsManager.restore(appContext, admin, preferences)
+                    check(exact) {
+                        t(
+                            "DNS פרטי של מנעול לא שוחזר בדיוק למצב הקודם.",
+                            "Manul's Private DNS was not restored exactly to the previous state.",
+                        )
+                    }
+                    notes += t("DNS פרטי שוחזר למצב הקודם.", "Private DNS restored to the previous state.")
+                }
                 // Hotspot guard is Manul's own restriction source.
                 SettingPolicyEnforcementManager.setHotspotRestriction(
                     appContext, enabled = false, netFree = false,
@@ -234,22 +617,17 @@ internal object FullRestore {
                 }
             } else {
                 notes += t(
-                    "מנעול אינה בעלת מכשיר, לכן אין Always-on VPN שלה לשחרר.",
-                    "Manul is not Device Owner, so it has no Always-on VPN to release.",
+                    "מנעול אינה בעלת מכשיר/פרופיל, לכן אין Always-on VPN שלה לשחרר.",
+                    "Manul is not Device/Profile Owner, so it has no Always-on VPN to release.",
                 )
             }
-            check(
-                preferences.edit()
-                    .putBoolean(DnsFilterPolicy.PREF_MASTER, false)
-                    .putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
-                    .putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)
-                    .putBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
-                    .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
-                    .putBoolean("dns_filter_safe_search", false)
-                    .remove("always_on_vpn_restore_package")
-                    .remove("dns_strict_owns_master")
-                    .commit(),
-            ) { t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.") }
+            val editor = preferences.edit()
+                .remove("always_on_vpn_restore_package")
+                .remove("dns_strict_owns_master")
+            vpnBooleanKeys.forEach { editor.putBoolean(it, false) }
+            check(editor.commit()) {
+                t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.")
+            }
             runCatching {
                 appContext.startService(
                     Intent(appContext, ManulVpnService::class.java)
@@ -257,28 +635,39 @@ internal object FullRestore {
                 )
             }
             runCatching { appContext.stopService(Intent(appContext, ManulVpnService::class.java)) }
-            notes += t(
-                "הסינון כובה ונשלחה בקשת עצירה לשירות ה-VPN; הרשאת ה-VPN עצמה נשארת בידי המשתמש.",
-                "Filtering is off and the VPN service was asked to stop; the VPN permission itself remains the user's to revoke.",
+            runCatching { HotspotFilterProxyService.sync(appContext) }
+            runCatching { appContext.stopService(Intent(appContext, HotspotFilterProxyService::class.java)) }
+            val stillRunning = awaitServicesStopped(
+                appContext,
+                listOf(
+                    ManulVpnService::class.java.name,
+                    HotspotFilterProxyService::class.java.name,
+                ),
             )
-            notes.joinToString(" ")
+            check(stillRunning.isEmpty()) {
+                t(
+                    "שירותי VPN/נקודה חמה עדיין רצים אחרי בקשת עצירה: ${stillRunning.joinToString()}",
+                    "VPN/hotspot services still running after the stop request: ${stillRunning.joinToString()}",
+                )
+            }
+            notes += t(
+                "הסינון כובה ועצירת שירותי ה־VPN והנקודה החמה אומתה; הרשאת ה־VPN עצמה מדווחת בשלב ההרשאות המיוחדות.",
+                "Filtering is off and VPN/hotspot service shutdown was verified; the VPN permission itself is reported in the special-access step.",
+            )
+            fullRestoreSuccess(notes.joinToString(" "))
         }
 
-        // 4. Launcher/kiosk: turn every Manul Home mode off, restore the
+        // 5. Launcher/kiosk: turn every Manul Home mode off, restore the
         //    original Home app and release Manul's Lock Task entries.
         //    The stock Home is not launched yet, so the report stays visible.
         steps += step("launcher_kiosk", "לאונצ'ר, קיוסק ומסך בית מקורי", "Launcher, kiosk and original Home", true) {
             val wasActive = ManulHomeLauncher.isActive(preferences)
-            val scheduledWasActive = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) in
-                setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")
-            val ownedLockTask = preferences
-                .getStringSet("stage9_lock_task_owned_packages", emptySet()).orEmpty().toSet()
             check(
                 preferences.edit()
                     .putBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
                     .putBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)
                     .putBoolean(ManulHomeLauncher.CONSOLE_ENABLED, false)
-                    .putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, scheduledWasActive)
+                    .putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
                     .remove(ManulHomeLauncher.SCHEDULED_HOME_MODE)
                     .putBoolean("stage9_status_bar_disabled", false)
                     .commit(),
@@ -287,16 +676,21 @@ internal object FullRestore {
             // Manul's Home component, removes only Manul-owned Lock Task
             // packages and broadcasts stop-lock-task to Manul Home.
             ManulHomeLauncher.reconcile(appContext, preferences)
-            if (deviceOwner) {
+            if (owner) {
                 check(dpm.setStatusBarDisabled(admin, false)) {
                     t("Android לא שחרר את שורת המצב.", "Android did not release the status bar.")
                 }
-                val remainingLockTask = dpm.getLockTaskPackages(admin).toSet()
-                val stillOwned = ownedLockTask.intersect(remainingLockTask)
-                check(stillOwned.isEmpty()) {
+                // The Lock Task list is Manul's own admin policy; clear any
+                // entries reconcile() left (for example set without the
+                // owned-packages ledger) so none survive deactivation.
+                if (dpm.getLockTaskPackages(admin).isNotEmpty()) {
+                    dpm.setLockTaskPackages(admin, emptyArray())
+                }
+                val remainingLockTask = dpm.getLockTaskPackages(admin)
+                check(remainingLockTask.isEmpty()) {
                     t(
-                        "רשומות Lock Task של מנעול עדיין קיימות: ${stillOwned.joinToString()}",
-                        "Manul Lock Task entries remain: ${stillOwned.joinToString()}",
+                        "רשומות Lock Task של מנעול עדיין קיימות: ${remainingLockTask.joinToString()}",
+                        "Manul Lock Task entries remain: ${remainingLockTask.joinToString()}",
                     )
                 }
             }
@@ -317,38 +711,43 @@ internal object FullRestore {
                     "The device is still in Lock Task mode. Exit the kiosk and retry.",
                 )
             }
-            if (wasActive) {
-                t("הקיוסק/לאונצ'ר כובה ומסך הבית המקורי שוחזר.", "Kiosk/launcher off; the original Home app was restored.")
-            } else {
-                t("לא היה לאונצ'ר פעיל; מסך הבית אינו של מנעול.", "No launcher was active; Home is not Manul.")
-            }
+            fullRestoreSuccess(
+                if (wasActive) {
+                    t("הקיוסק/לאונצ'ר כובה ומסך הבית המקורי שוחזר.", "Kiosk/launcher off; the original Home app was restored.")
+                } else {
+                    t("לא היה לאונצ'ר פעיל; מסך הבית אינו של מנעול.", "No launcher was active; Home is not Manul.")
+                },
+            )
         }
 
-        // Installed packages once, reused by the app-state steps. MATCH_ALL
-        // keeps Device-Owner-hidden packages visible for restoration.
-        val installedPackages: List<String> = runCatching {
-            appContext.packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
-                .map { it.packageName }
-        }.getOrDefault(emptyList())
+        // Installed packages once, reused by the app-state steps. A failed
+        // scan is critical in each of those steps, never "nothing to do".
+        val (installedPackages, packageScanError) = scanPackages(appContext)
 
-        // 5. Hidden apps: only the Device Owner could hide them through
-        //    Manul's admin, so while Manul is Device Owner every hidden
+        fun requirePackages(): List<String> = installedPackages ?: throw IllegalStateException(
+            t(
+                "סריקת האפליקציות נכשלה ($packageScanError); לא ניתן לוודא שחזור ולכן ביטול הניהול נעצר.",
+                "Package scan failed ($packageScanError); restoration cannot be verified, so deactivation is stopped.",
+            ),
+        )
+
+        // 6. Hidden apps: only the Device/Profile Owner could hide them
+        //    through Manul's admin (including remote hide, which has no
+        //    ledger entry), so while Manul holds that role every hidden
         //    package is shown again (including Settings and Manul itself).
         steps += step("hidden_apps", "אפליקציות מוסתרות", "Hidden apps", true) {
-            if (!deviceOwner) {
+            val packages = requirePackages()
+            if (!owner) {
                 throw FullRestoreSkip(
                     t(
-                        "מנעול אינה בעלת מכשיר; הסתרה דרכה אינה פעילה כעת ולא נגענו באפליקציות מוסתרות של מנהל אחר.",
-                        "Manul is not Device Owner; hiding through it is not active and another administrator's hidden apps were not touched.",
+                        "מנעול אינה בעלת מכשיר/פרופיל; הסתרה דרכה אינה פעילה כעת ולא נגענו באפליקציות מוסתרות של מנהל אחר.",
+                        "Manul is not Device/Profile Owner; hiding through it is not active and another administrator's hidden apps were not touched.",
                     ),
                 )
             }
-            check(installedPackages.isNotEmpty()) {
-                t("סריקת האפליקציות נכשלה; לא ניתן לוודא הצגה.", "Package scan failed; unhiding cannot be verified.")
-            }
             val failures = mutableListOf<String>()
             var restored = 0
-            installedPackages.forEach { packageName ->
+            packages.forEach { packageName ->
                 try {
                     if (dpm.isApplicationHidden(admin, packageName)) {
                         check(dpm.setApplicationHidden(admin, packageName, false)) {
@@ -358,10 +757,8 @@ internal object FullRestore {
                         restored++
                     }
                     if (AppStateMemory.originalValue(preferences, packageName, "hidden") != null) {
-                        runCatching {
-                            AppStateMemory.setHidden(preferences, packageName, false, true)
-                            AppStateMemory.clearOriginalValue(preferences, packageName, "hidden")
-                        }
+                        AppStateMemory.setHidden(preferences, packageName, false, true)
+                        AppStateMemory.clearOriginalValue(preferences, packageName, "hidden")
                     }
                 } catch (failure: Exception) {
                     failures += "$packageName: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
@@ -370,39 +767,30 @@ internal object FullRestore {
             check(failures.isEmpty()) {
                 t("הצגת אפליקציות נכשלה עבור: ", "Unhiding failed for: ") + failures.joinToString("; ")
             }
-            t("הוצגו מחדש $restored אפליקציות.", "$restored apps were unhidden.")
+            fullRestoreSuccess(t("הוצגו מחדש $restored אפליקציות.", "$restored apps were unhidden."))
         }
 
-        // 6. Disabled apps (only ledger-recorded originals) and every
-        //    Manul suspension source.
+        // 7. Disabled apps (only ledger-recorded originals; no
+        //    over-restore of apps the user/OEM disabled, including
+        //    Settings) and every Manul suspension source.
         steps += step("disabled_suspended", "אפליקציות מושבתות ומושעות", "Disabled and suspended apps", true) {
+            val packages = requirePackages()
             val failures = mutableListOf<String>()
             var restored = 0
-            installedPackages.forEach { packageName ->
+            packages.forEach { packageName ->
                 val original = AppStateMemory.originalValue(preferences, packageName, "disabled")
-                val settingsAppDisabled = packageName == "com.android.settings" &&
-                    appContext.packageManager.getApplicationEnabledSetting(packageName) in
-                    setOf(
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                    )
-                if (original == null && !settingsAppDisabled) return@forEach
+                    ?: return@forEach
                 try {
-                    val targetState = original?.toIntOrNull()
-                        ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    val targetState = original.toIntOrNull()
+                        ?: throw IllegalStateException("ledger value is not a state: $original")
                     appContext.packageManager.setApplicationEnabledSetting(packageName, targetState, 0)
                     check(
                         appContext.packageManager.getApplicationEnabledSetting(packageName) == targetState,
                     ) { "enabled state not restored" }
-                    if (original != null) {
-                        runCatching {
-                            AppStateMemory.setDisabled(
-                                preferences, packageName, false, true, targetState,
-                            )
-                            AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
-                        }
-                    }
+                    AppStateMemory.setDisabled(
+                        preferences, packageName, false, true, targetState,
+                    )
+                    AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
                     restored++
                 } catch (failure: Exception) {
                     failures += "$packageName: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
@@ -410,16 +798,7 @@ internal object FullRestore {
             }
             // Suspended apps: clear every Manul-owned source; the manager
             // releases a suspension only when no Manul source owns it.
-            listOf(
-                RestrictionSource.MANUAL,
-                RestrictionSource.SCHEDULE,
-                RestrictionSource.PRESET,
-                RestrictionSource.QUOTA,
-                RestrictionSource.SHABBAT,
-                RestrictionSource.GEOFENCE,
-                RestrictionSource.REMOTE,
-                RestrictionSource.ACCESSIBILITY_WATCHDOG,
-            ).forEach { source ->
+            suspensionSources().forEach { source ->
                 try {
                     PolicyEnforcementManager.setSourcePackages(appContext, source, emptySet())
                     check(PolicyEnforcementManager.sourcePackages(preferences, source).isEmpty()) {
@@ -429,7 +808,7 @@ internal object FullRestore {
                     failures += "suspend/$source: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
                 }
             }
-            installedPackages.forEach { packageName ->
+            packages.forEach { packageName ->
                 listOf("manual_suspended", "remote_suspended").forEach { key ->
                     if (AppStateMemory.originalValue(preferences, packageName, key) != null) {
                         runCatching { AppStateMemory.clearOriginalValue(preferences, packageName, key) }
@@ -439,132 +818,141 @@ internal object FullRestore {
             check(failures.isEmpty()) {
                 t("שחזור אפליקציות נכשל עבור: ", "App restoration failed for: ") + failures.joinToString("; ")
             }
-            t(
-                "הופעלו מחדש $restored אפליקציות וכל מקורות ההשעיה של מנעול נוקו. אפליקציות שהמשתמש או היצרן השביתו לא נגעו.",
-                "$restored apps were re-enabled and all Manul suspension sources cleared. Apps disabled by the user or OEM were not touched.",
+            fullRestoreSuccess(
+                t(
+                    "הופעלו מחדש $restored אפליקציות לפי הספר וכל מקורות ההשעיה של מנעול נוקו. אפליקציות שהמשתמש או היצרן השביתו בלי רישום בספר לא נגעו.",
+                    "$restored apps were re-enabled per the ledger and all Manul suspension sources cleared. Apps disabled by the user or OEM without a ledger entry were not touched.",
+                ),
             )
         }
 
-        // 7. Device Owner policies that are not user restrictions.
-        steps += step("device_policies", "מדיניות בעל מכשיר נוספת", "Other Device Owner policies", true) {
-            if (!deviceOwner) {
+        // 8. Owner policies that are not user restrictions. These are
+        //    Manul's own admin policies, so clearing them cannot release
+        //    another administrator's policy. Every item is attempted; the
+        //    step fails with the full list, not the first failure.
+        steps += step("device_policies", "מדיניות בעל מכשיר/פרופיל נוספת", "Other owner policies", true) {
+            if (!owner && !adminActive) {
                 throw FullRestoreSkip(
                     t(
-                        "מנעול אינה בעלת מכשיר; אין מדיניות בעל מכשיר שלה לשחרר.",
-                        "Manul is not Device Owner; it has no Device Owner policies to release.",
+                        "למנעול אין בעלות או הרשאת מנהל; אין מדיניות שלה לשחרר.",
+                        "Manul has no ownership or admin permission; it has no policies to release.",
                     ),
                 )
             }
+            val failures = mutableListOf<String>()
             val notes = mutableListOf<String>()
-            // Camera: restore the remembered pre-Manul state.
-            val cameraTarget = if (preferences.contains("camera_restore_disabled")) {
-                preferences.getBoolean("camera_restore_disabled", false)
-            } else {
-                false
-            }
-            dpm.setCameraDisabled(admin, cameraTarget)
-            check(dpm.getCameraDisabled(admin) == cameraTarget) {
-                t("מדיניות המצלמה לא שוחזרה.", "Camera policy was not restored.")
-            }
-            // Screen capture (Manul's own admin policy only).
-            dpm.setScreenCaptureDisabled(admin, false)
-            check(!dpm.getScreenCaptureDisabled(admin)) {
-                t("חסימת צילום המסך של מנעול לא שוחררה.", "Manul's screen-capture block was not released.")
-            }
-            // Keyguard + secure-notification flag (other flags preserved).
-            check(dpm.setKeyguardDisabled(admin, false)) {
-                t("Android לא שחרר את מסך הנעילה.", "Android did not release the keyguard.")
-            }
-            val keyguardFlags = dpm.getKeyguardDisabledFeatures(admin)
-            val clearedFlags = keyguardFlags and
-                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS.inv()
-            if (clearedFlags != keyguardFlags) {
-                dpm.setKeyguardDisabledFeatures(admin, clearedFlags)
-                check(dpm.getKeyguardDisabledFeatures(admin) == clearedFlags) {
-                    t("דגל התראות מסך הנעילה לא שוחרר.", "Lockscreen notification flag was not released.")
+            fun attempt(label: String, block: () -> Unit) {
+                try {
+                    block()
+                } catch (failure: Exception) {
+                    failures += "$label: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
                 }
             }
-            // Backup service: restore remembered state (default enabled).
-            val backupTarget = if (preferences.contains("backup_restore_enabled")) {
-                preferences.getBoolean("backup_restore_enabled", true)
-            } else {
-                true
+            // Camera is a per-admin policy: clear Manul's own.
+            attempt("camera") {
+                dpm.setCameraDisabled(admin, false)
+                check(!dpm.getCameraDisabled(admin)) { "camera policy not cleared" }
+                preferences.edit().remove("camera_restore_disabled").commit()
             }
-            dpm.setBackupServiceEnabled(admin, backupTarget)
-            check(dpm.isBackupServiceEnabled(admin) == backupTarget) {
-                t("שירות הגיבוי לא שוחזר.", "Backup service was not restored.")
-            }
-            // Wi-Fi SSID allowlist set by Manul as Device Owner.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                dpm.wifiSsidPolicy != null
-            ) {
-                dpm.setWifiSsidPolicy(null)
-                check(dpm.wifiSsidPolicy == null) {
-                    t("רשימת ה-Wi-Fi המותרת לא שוחררה.", "Wi-Fi allowlist was not released.")
-                }
-                notes += t("רשימת Wi-Fi מותרת שוחררה.", "Wi-Fi allowlist released.")
-            }
-            // Custom FRP policy.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val frp = runCatching { dpm.getFactoryResetProtectionPolicy(admin) }.getOrNull()
-                if (frp?.isFactoryResetProtectionEnabled == true) {
-                    dpm.setFactoryResetProtectionPolicy(admin, null)
-                    val after = runCatching { dpm.getFactoryResetProtectionPolicy(admin) }.getOrNull()
-                    check(after?.isFactoryResetProtectionEnabled != true) {
-                        t("מדיניות FRP של מנעול לא שוחררה.", "Manul's FRP policy was not released.")
+            if (owner) {
+                attempt("screen_capture") {
+                    dpm.setScreenCaptureDisabled(admin, false)
+                    check(!dpm.getScreenCaptureDisabled(admin)) {
+                        "screen-capture block not released"
                     }
-                    notes += t("מדיניות FRP שוחררה.", "FRP policy released.")
+                }
+                attempt("keyguard_features") {
+                    val flags = dpm.getKeyguardDisabledFeatures(admin)
+                    val cleared = flags and
+                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS.inv()
+                    if (cleared != flags) {
+                        dpm.setKeyguardDisabledFeatures(admin, cleared)
+                        check(dpm.getKeyguardDisabledFeatures(admin) == cleared) {
+                            "lockscreen notification flag not released"
+                        }
+                    }
+                }
+                attempt("backup") {
+                    dpm.setBackupServiceEnabled(admin, true)
+                    check(dpm.isBackupServiceEnabled(admin)) { "backup service not restored" }
+                    preferences.edit().remove("backup_restore_enabled").commit()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    attempt("wifi_ssid") {
+                        if (dpm.wifiSsidPolicy != null) {
+                            dpm.setWifiSsidPolicy(null)
+                            check(dpm.wifiSsidPolicy == null) { "Wi-Fi allowlist not released" }
+                            notes += t("רשימת Wi-Fi מותרת שוחררה.", "Wi-Fi allowlist released.")
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    // Automatic time/timezone are global settings: restore
+                    // only the remembered pre-Manul values, and drop each
+                    // snapshot only after its restore succeeded.
+                    if (preferences.contains("auto_time_restore_enabled")) {
+                        attempt("auto_time") {
+                            dpm.setAutoTimeEnabled(
+                                admin, preferences.getBoolean("auto_time_restore_enabled", true),
+                            )
+                            preferences.edit().remove("auto_time_restore_enabled").commit()
+                        }
+                    }
+                    if (preferences.contains("auto_timezone_restore_enabled")) {
+                        attempt("auto_timezone") {
+                            dpm.setAutoTimeZoneEnabled(
+                                admin,
+                                preferences.getBoolean("auto_timezone_restore_enabled", true),
+                            )
+                            preferences.edit().remove("auto_timezone_restore_enabled").commit()
+                        }
+                    }
                 }
             }
-            // Automatic time / timezone: restore remembered values; the
-            // date-time restriction itself is released in the next step.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (preferences.contains("auto_time_restore_enabled")) {
-                    dpm.setAutoTimeEnabled(
-                        admin, preferences.getBoolean("auto_time_restore_enabled", true),
-                    )
+            if (deviceOwner) {
+                attempt("keyguard") {
+                    check(dpm.setKeyguardDisabled(admin, false)) {
+                        "Android did not release the keyguard"
+                    }
                 }
-                if (preferences.contains("auto_timezone_restore_enabled")) {
-                    dpm.setAutoTimeZoneEnabled(
-                        admin, preferences.getBoolean("auto_timezone_restore_enabled", true),
-                    )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    attempt("frp") {
+                        val frp = dpm.getFactoryResetProtectionPolicy(admin)
+                        if (frp?.isFactoryResetProtectionEnabled == true) {
+                            dpm.setFactoryResetProtectionPolicy(admin, null)
+                            val after = dpm.getFactoryResetProtectionPolicy(admin)
+                            check(after?.isFactoryResetProtectionEnabled != true) {
+                                "FRP policy not released"
+                            }
+                            notes += t("מדיניות FRP שוחררה.", "FRP policy released.")
+                        }
+                    }
                 }
-            } else {
-                @Suppress("DEPRECATION")
-                dpm.setAutoTimeRequired(admin, false)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    attempt("auto_time_required") {
+                        @Suppress("DEPRECATION")
+                        dpm.setAutoTimeRequired(admin, false)
+                    }
+                }
             }
-            check(
-                preferences.edit()
-                    .remove("camera_restore_disabled")
-                    .remove("backup_restore_enabled")
-                    .remove("auto_time_restore_enabled")
-                    .remove("auto_timezone_restore_enabled")
-                    .commit(),
-            ) { t("לא ניתן לנקות מצבי שחזור.", "Could not clear restore snapshots.") }
+            check(failures.isEmpty()) {
+                t("שחרור מדיניות נכשל עבור: ", "Releasing policies failed for: ") +
+                    failures.joinToString("; ")
+            }
             notes += t(
-                "מצלמה, צילום מסך, מסך נעילה, גיבוי ושעה אוטומטית שוחזרו למצב שלפני מנעול.",
-                "Camera, screen capture, keyguard, backup and automatic time were restored to their pre-Manul state.",
+                "מצלמה, צילום מסך, מסך נעילה, גיבוי ושעה אוטומטית שוחזרו/שוחררו מצד מנעול.",
+                "Camera, screen capture, keyguard, backup and automatic time were restored/released from Manul's side.",
             )
-            notes.joinToString(" ")
+            fullRestoreSuccess(notes.joinToString(" "))
         }
 
-        // 8. System restrictions from Manul's manual ledger (and Manul's
+        // 9. System restrictions from Manul's manual ledger (and Manul's
         //    preset/remote sources). Other administrators are never touched.
-        val manualRestrictions = (
-            devicePolicyProtections.mapNotNull { it.restriction } + listOf(
-                UserManager.DISALLOW_CONFIG_WIFI,
-                UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
-                UserManager.DISALLOW_OUTGOING_BEAM,
-                UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
-                UserManager.DISALLOW_CONFIG_DATE_TIME,
-                UserManager.DISALLOW_APPS_CONTROL,
-                UserManager.DISALLOW_CONFIG_TETHERING,
-            )
-            ).distinct()
+        val manualRestrictionKeys = manualRestrictions()
         steps += step("restrictions", "הגבלות מערכת מהספר הידני", "System restrictions from the manual ledger", true) {
             val failures = mutableListOf<String>()
             var released = 0
-            manualRestrictions.forEach { restriction ->
+            manualRestrictionKeys.forEach { restriction ->
                 try {
                     if (SettingPolicyEnforcementManager.isManualRestrictionEnabled(appContext, restriction)) {
                         SettingPolicyEnforcementManager.setManualRestriction(appContext, restriction, false)
@@ -577,12 +965,7 @@ internal object FullRestore {
                     failures += "$restriction: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
                 }
             }
-            // Manul's own preset / remote sources, through the same ledger.
-            listOf(
-                SettingRestrictionSource.PRESET,
-                SettingRestrictionSource.REMOTE,
-                SettingRestrictionSource.REMOTE_PROTECTION,
-            ).forEach { source ->
+            settingSources().forEach { source ->
                 try {
                     SettingPolicyEnforcementManager.setSourceRestrictions(appContext, source, emptySet())
                 } catch (failure: Exception) {
@@ -601,13 +984,13 @@ internal object FullRestore {
                 t("שחרור הגבלות נכשל עבור: ", "Releasing restrictions failed for: ") +
                     failures.joinToString("; ")
             }
-            val stillPresent = if (deviceOwner) {
+            val stillPresent = if (owner) {
                 val current = dpm.getUserRestrictions(admin)
-                manualRestrictions.filter { current.getBoolean(it, false) }
+                manualRestrictionKeys.filter { current.getBoolean(it, false) }
             } else {
                 emptyList()
             }
-            buildString {
+            val detail = buildString {
                 append(
                     t(
                         "שוחררו $released הגבלות מהספר הידני ומקורות מנעול נוקו.",
@@ -624,97 +1007,192 @@ internal object FullRestore {
                     )
                 }
             }
+            if (stillPresent.isEmpty()) fullRestoreSuccess(detail) else fullRestorePartial(detail)
         }
 
-        // 8b. Radios / rotation that Manul changed: best-effort restore to
-        //     the remembered state. Failure here does not block deactivation
-        //     because the restrictions locking them are already released.
+        // 9b. Radios / rotation that Manul changed: restore the remembered
+        //     state and remove each snapshot only after verified success.
+        //     Failure here does not block deactivation because the
+        //     restrictions locking them are already released, but it is
+        //     reported as partial and the snapshot is kept for a retry.
         steps += step("radios_rotation", "Wi-Fi, נתונים סלולריים, מיקרופון וסיבוב", "Wi-Fi, mobile data, microphone and rotation", false) {
             val notes = mutableListOf<String>()
+            var incomplete = false
             if (preferences.contains("wifi_lock_restore_enabled")) {
                 val shouldRestore = preferences.getBoolean("wifi_lock_restore_enabled", false)
                 val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                val wifiLockedByOther = deviceOwner &&
+                val wifiLockedByOther = owner &&
                     dpm.getUserRestrictions(admin).getBoolean(UserManager.DISALLOW_CONFIG_WIFI, false)
-                if (shouldRestore && !wifiLockedByOther && !wifi.isWifiEnabled) {
-                    @Suppress("DEPRECATION")
-                    notes += if (wifi.setWifiEnabled(true)) {
-                        t("Wi-Fi הופעל מחדש כפי שהיה.", "Wi-Fi was turned back on as before.")
-                    } else {
-                        t("לא ניתן להפעיל Wi-Fi אוטומטית; אפשר ידנית בהגדרות.", "Wi-Fi could not be turned on automatically; enable it in Settings.")
+                when {
+                    !shouldRestore -> {
+                        preferences.edit().remove("wifi_lock_restore_enabled").commit()
+                    }
+                    wifi.isWifiEnabled -> {
+                        preferences.edit().remove("wifi_lock_restore_enabled").commit()
+                        notes += t("Wi-Fi כבר פעיל כפי שהיה.", "Wi-Fi is already on as before.")
+                    }
+                    wifiLockedByOther -> {
+                        incomplete = true
+                        notes += t(
+                            "Wi-Fi נעול במדיניות אחרת; המצב הקודם נשמר לניסיון נוסף אחרי שחרורה.",
+                            "Wi-Fi is locked by another policy; the previous state was kept for a retry after it is released.",
+                        )
+                    }
+                    else -> {
+                        @Suppress("DEPRECATION")
+                        val requested = runCatching { wifi.setWifiEnabled(true) }.getOrDefault(false)
+                        val deadline = System.currentTimeMillis() + 3_000L
+                        while (!wifi.isWifiEnabled && System.currentTimeMillis() < deadline) {
+                            try {
+                                Thread.sleep(100L)
+                            } catch (interrupted: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                break
+                            }
+                        }
+                        if (wifi.isWifiEnabled) {
+                            preferences.edit().remove("wifi_lock_restore_enabled").commit()
+                            notes += t("Wi-Fi הופעל מחדש כפי שהיה ואומת.", "Wi-Fi was turned back on as before and verified.")
+                        } else {
+                            incomplete = true
+                            notes += t(
+                                "לא ניתן להפעיל Wi-Fi אוטומטית (בקשה ${if (requested) "נשלחה" else "נדחתה"}); המצב הקודם נשמר, אפשר להפעיל ידנית בהגדרות.",
+                                "Wi-Fi could not be turned on automatically (request ${if (requested) "sent" else "rejected"}); the previous state was kept, enable it in Settings.",
+                            )
+                        }
                     }
                 }
-                preferences.edit().remove("wifi_lock_restore_enabled").apply()
             }
             if (preferences.contains("mobile_data_restore_enabled")) {
                 val shouldRestore = preferences.getBoolean("mobile_data_restore_enabled", false)
-                preferences.edit().remove("mobile_data_restore_enabled").apply()
-                if (shouldRestore) {
+                if (!shouldRestore) {
+                    preferences.edit().remove("mobile_data_restore_enabled").commit()
+                } else {
                     val attempt = runCatching { requestMobileDataOn(appContext) }.getOrNull()
-                    notes += when (attempt) {
-                        MobileDataAttempt.DISABLED ->
-                            t("הנתונים הסלולריים הוחזרו.", "Mobile data was restored.")
-                        else ->
-                            t("נשלחה בקשת הפעלת נתונים; יש לוודא במכשיר.", "A mobile-data restore request was sent; verify on the device.")
+                    if (attempt == MobileDataAttempt.DISABLED) {
+                        // DISABLED is this helper's "applied and verified".
+                        preferences.edit().remove("mobile_data_restore_enabled").commit()
+                        notes += t("הנתונים הסלולריים הוחזרו ואומתו.", "Mobile data was restored and verified.")
+                    } else {
+                        incomplete = true
+                        notes += t(
+                            "נשלחה בקשת הפעלת נתונים אך היא לא אומתה; המצב הקודם נשמר לניסיון נוסף ויש לוודא במכשיר.",
+                            "A mobile-data restore request was sent but not verified; the previous state was kept for a retry, verify on the device.",
+                        )
                     }
                 }
             }
             if (preferences.contains("microphone_restore_muted")) {
+                val target = preferences.getBoolean("microphone_restore_muted", false)
                 val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                audio.isMicrophoneMute = preferences.getBoolean("microphone_restore_muted", false)
-                preferences.edit().remove("microphone_restore_muted").apply()
-                notes += t("המיקרופון שוחזר למצב הקודם.", "Microphone mute was restored.")
+                val restored = runCatching {
+                    audio.isMicrophoneMute = target
+                    audio.isMicrophoneMute == target
+                }.getOrDefault(false)
+                if (restored) {
+                    preferences.edit().remove("microphone_restore_muted").commit()
+                    notes += t("המיקרופון שוחזר למצב הקודם ואומת.", "Microphone mute was restored and verified.")
+                } else {
+                    incomplete = true
+                    notes += t(
+                        "שחזור המיקרופון לא אומת; המצב הקודם נשמר לניסיון נוסף.",
+                        "Microphone restore was not verified; the previous state was kept for a retry.",
+                    )
+                }
             }
-            val rotationRestore = when {
+            // Rotation: restore accelerometer rotation and, when Manul
+            // recorded it, user rotation too. Snapshots are removed only
+            // after both values read back as restored.
+            val autoRotateSnapshot = when {
                 preferences.contains("auto_rotate_restore_value") ->
                     "auto_rotate_restore_value" to preferences.getInt("auto_rotate_restore_value", 1)
                 preferences.contains("stage9_original_auto_rotate") ->
                     "stage9_original_auto_rotate" to preferences.getInt("stage9_original_auto_rotate", 1)
                 else -> null
             }
-            if (rotationRestore != null) {
-                if (Settings.System.canWrite(appContext)) {
-                    val ok = Settings.System.putInt(
-                        appContext.contentResolver,
-                        Settings.System.ACCELEROMETER_ROTATION,
-                        rotationRestore.second,
+            val userRotationSnapshot = if (preferences.contains("stage9_original_user_rotation")) {
+                preferences.getInt("stage9_original_user_rotation", 0)
+            } else {
+                null
+            }
+            if (autoRotateSnapshot != null || userRotationSnapshot != null) {
+                if (!Settings.System.canWrite(appContext)) {
+                    incomplete = true
+                    manualActions += FullRestoreManualAction(
+                        "write_settings",
+                        "פתיחת הרשאת שינוי הגדרות מערכת",
+                        "Open modify-system-settings permission",
+                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        packageUri = true,
                     )
-                    if (ok) {
-                        preferences.edit()
-                            .remove(rotationRestore.first)
-                            .remove("stage9_original_user_rotation")
-                            .apply()
-                        notes += t("סיבוב אוטומטי שוחזר.", "Auto-rotate was restored.")
-                    } else {
-                        notes += t("שחזור הסיבוב האוטומטי נכשל.", "Auto-rotate restore failed.")
-                    }
-                } else {
                     notes += t(
-                        "לשחזור סיבוב אוטומטי נדרש אישור שינוי הגדרות מערכת; הערך הקודם נשמר.",
-                        "Restoring auto-rotate needs the modify-system-settings permission; the previous value was kept.",
+                        "לשחזור סיבוב נדרש אישור שינוי הגדרות מערכת; הערכים הקודמים נשמרו לניסיון נוסף.",
+                        "Restoring rotation needs the modify-system-settings permission; the previous values were kept for a retry.",
                     )
+                } else {
+                    val resolver = appContext.contentResolver
+                    var restored = true
+                    if (autoRotateSnapshot != null) {
+                        restored = Settings.System.putInt(
+                            resolver,
+                            Settings.System.ACCELEROMETER_ROTATION,
+                            autoRotateSnapshot.second,
+                        ) && Settings.System.getInt(
+                            resolver, Settings.System.ACCELEROMETER_ROTATION, -1,
+                        ) == autoRotateSnapshot.second && restored
+                    }
+                    if (userRotationSnapshot != null) {
+                        restored = Settings.System.putInt(
+                            resolver,
+                            Settings.System.USER_ROTATION,
+                            userRotationSnapshot,
+                        ) && Settings.System.getInt(
+                            resolver, Settings.System.USER_ROTATION, -1,
+                        ) == userRotationSnapshot && restored
+                    }
+                    if (restored) {
+                        val editor = preferences.edit()
+                            .remove("auto_rotate_restore_value")
+                            .remove("stage9_original_auto_rotate")
+                            .remove("stage9_original_user_rotation")
+                        check(editor.commit()) {
+                            t("לא ניתן לנקות מצב סיבוב.", "Could not clear rotation snapshot.")
+                        }
+                        notes += t(
+                            "סיבוב אוטומטי וסיבוב משתמש שוחזרו ואומתו.",
+                            "Auto-rotate and user rotation were restored and verified.",
+                        )
+                    } else {
+                        incomplete = true
+                        notes += t(
+                            "שחזור הסיבוב לא אומת; הערכים הקודמים נשמרו לניסיון נוסף.",
+                            "Rotation restore was not verified; the previous values were kept for a retry.",
+                        )
+                    }
                 }
             }
-            if (notes.isEmpty()) {
+            val detail = if (notes.isEmpty()) {
                 t("לא היה מצב רדיו/סיבוב לשחזר.", "No radio/rotation state to restore.")
             } else {
                 notes.joinToString(" ")
             }
+            if (incomplete) fullRestorePartial(detail) else fullRestoreSuccess(detail)
         }
 
-        // 9. Uninstall blocks on other apps (Manul's own Device Owner blocks).
+        // 10. Uninstall blocks on other apps (Manul's own owner blocks).
         steps += step("uninstall_blocks", "חסימות הסרה של אפליקציות אחרות", "Uninstall blocks on other apps", true) {
-            if (!deviceOwner) {
+            val packages = requirePackages()
+            if (!owner) {
                 throw FullRestoreSkip(
                     t(
-                        "מנעול אינה בעלת מכשיר; אין חסימות הסרה שלה לשחרר.",
-                        "Manul is not Device Owner; it has no uninstall blocks to release.",
+                        "מנעול אינה בעלת מכשיר/פרופיל; אין חסימות הסרה שלה לשחרר.",
+                        "Manul is not Device/Profile Owner; it has no uninstall blocks to release.",
                     ),
                 )
             }
             val failures = mutableListOf<String>()
             var released = 0
-            installedPackages.filter { it != appContext.packageName }.forEach { packageName ->
+            packages.filter { it != appContext.packageName }.forEach { packageName ->
                 try {
                     if (dpm.isUninstallBlocked(admin, packageName)) {
                         dpm.setUninstallBlocked(admin, packageName, false)
@@ -722,10 +1200,8 @@ internal object FullRestore {
                         released++
                     }
                     if (AppStateMemory.originalValue(preferences, packageName, "uninstall_blocked") != null) {
-                        runCatching {
-                            AppStateMemory.setUninstallBlocked(preferences, packageName, false, true)
-                            AppStateMemory.clearOriginalValue(preferences, packageName, "uninstall_blocked")
-                        }
+                        AppStateMemory.setUninstallBlocked(preferences, packageName, false, true)
+                        AppStateMemory.clearOriginalValue(preferences, packageName, "uninstall_blocked")
                     }
                 } catch (failure: Exception) {
                     failures += "$packageName: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
@@ -735,20 +1211,22 @@ internal object FullRestore {
                 t("שחרור חסימות הסרה נכשל עבור: ", "Releasing uninstall blocks failed for: ") +
                     failures.joinToString("; ")
             }
-            t("שוחררו $released חסימות הסרה.", "$released uninstall blocks released.")
+            fullRestoreSuccess(t("שוחררו $released חסימות הסרה.", "$released uninstall blocks released."))
         }
 
-        // 10. Manul's self uninstall block, last, so the app stays
-        //     protected until everything else is restored.
+        // 11. Manul's self uninstall block, last among the blocks, so the
+        //     app stays protected until everything else is restored. The
+        //     consent switch is turned off only after the release is
+        //     verified, so a failure leaves the state honest.
         steps += step("self_uninstall", "חסימת הסרה עצמית של מנעול", "Manul self uninstall block", true) {
-            check(preferences.edit().putBoolean("self_protection_consent", false).commit()) {
-                t("לא ניתן לשמור כיבוי הגנה עצמית.", "Could not save self-protection shutdown.")
-            }
-            if (!deviceOwner) {
+            if (!owner) {
+                check(preferences.edit().putBoolean("self_protection_consent", false).commit()) {
+                    t("לא ניתן לשמור כיבוי הגנה עצמית.", "Could not save self-protection shutdown.")
+                }
                 throw FullRestoreSkip(
                     t(
-                        "מנעול אינה בעלת מכשיר; אין חסימת הסרה עצמית שלה. אם עדיין אי אפשר להסיר אותה, מנהל אחר חוסם.",
-                        "Manul is not Device Owner; it has no self uninstall block. If it still cannot be removed, another administrator is blocking it.",
+                        "מנעול אינה בעלת מכשיר/פרופיל; אין חסימת הסרה עצמית שלה וההגנה העצמית כובתה. אם עדיין אי אפשר להסיר אותה, מנהל אחר חוסם.",
+                        "Manul is not Device/Profile Owner; it has no self uninstall block and self-protection is off. If it still cannot be removed, another administrator is blocking it.",
                     ),
                 )
             }
@@ -756,62 +1234,254 @@ internal object FullRestore {
             check(!dpm.isUninstallBlocked(admin, appContext.packageName)) {
                 t("חסימת ההסרה העצמית עדיין פעילה.", "The self uninstall block is still active.")
             }
+            check(preferences.edit().putBoolean("self_protection_consent", false).commit()) {
+                t("לא ניתן לשמור כיבוי הגנה עצמית.", "Could not save self-protection shutdown.")
+            }
             runCatching {
                 AppStateMemory.clearOriginalValue(preferences, appContext.packageName, "self_uninstall_blocked")
             }
-            t("מנעול ניתנת כעת להסרה (מצידה).", "Manul can now be uninstalled (from its side).")
+            fullRestoreSuccess(t("מנעול ניתנת כעת להסרה (מצידה).", "Manul can now be uninstalled (from its side)."))
         }
 
-        // 11. Final verification of the invariants that would trap the user
-        //     if the admin role were removed now.
-        steps += step("verification", "אימות סופי לפני ביטול ניהול", "Final verification before deactivation", true) {
-            val problems = mutableListOf<String>()
-            if (AppLockStore.isEnabled(preferences)) problems += t("נעילת אפליקציות פעילה", "app lock on")
-            if (AppStopBlock.isEnabled(preferences)) problems += t("חסימת עצירה פעילה", "app-stop block on")
-            if (ManulHomeLauncher.isActive(preferences)) problems += t("לאונצ'ר מנעול פעיל", "Manul launcher active")
-            if (ManulHomeLauncher.isDefaultHome(appContext)) problems += t("מנעול היא מסך הבית", "Manul is Home")
-            if (preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) {
-                problems += t("סינון DNS פעיל", "DNS filtering on")
+        // 12. Profile Owner cannot be released by any Android API. The
+        //     cleanup above still ran with profile-owner rights, but
+        //     deactivation must not be offered as if it could succeed:
+        //     this critical failure (and canDeactivate) blocks it until
+        //     the work profile is removed in Settings and restore reruns.
+        if (profileOwner) {
+            steps += step("profile_owner", "בעלות פרופיל עבודה", "Work-profile ownership", true) {
+                throw IllegalStateException(
+                    t(
+                        "מנעול היא בעלת פרופיל עבודה. הניקוי שלמעלה בוצע בזכויות בעלת פרופיל, אבל Android אינו מאפשר לאפליקציה לשחרר בעלות פרופיל או לבטל אותה מכאן, ולכן ביטול הניהול חסום. יש להסיר את פרופיל העבודה דרך הגדרות Android ואז להריץ שחזור מלא שוב.",
+                        "Manul is a work-profile owner. The cleanup above ran with profile-owner rights, but Android does not let an app release profile ownership or deactivate it from here, so deactivation is blocked. Remove the work profile in Android Settings, then run full restore again.",
+                    ),
+                )
             }
-            if (deviceOwner) {
-                if (dpm.getAlwaysOnVpnPackage(admin) == appContext.packageName) {
-                    problems += t("Always-on VPN של מנעול", "Manul Always-on VPN")
+        }
+
+        // 13. NetFree CA certificates: sequential removal while owner,
+        //     honest manual instructions without ownership.
+        steps += step("netfree_certs", "תעודות NetFree", "NetFree certificates", false) {
+            val initial = NetFreeCertificateManager.installedCertificates()
+            val initialUser = initial.count { it.userInstalled }
+            val initialSystem = initial.count { !it.userInstalled }
+            if (initial.isEmpty()) {
+                return@step fullRestoreSuccess(
+                    t("לא נמצאו תעודות NetFree מותקנות.", "No installed NetFree certificates were found."),
+                )
+            }
+            if (!owner) {
+                manualActions += FullRestoreManualAction(
+                    "certificates",
+                    "פתיחת הגדרות אבטחה להסרת תעודות",
+                    "Open security settings to remove certificates",
+                    Settings.ACTION_SECURITY_SETTINGS,
+                    packageUri = false,
+                )
+                return@step fullRestorePartial(
+                    t(
+                        "נמצאו $initialUser תעודות NetFree בחנות המשתמש ו־$initialSystem בחנות המערכת. בלי בעלות מכשיר/פרופיל Android לא מאפשר למנעול להסיר אותן לבד: יש להסיר ידנית בהגדרות > אבטחה > הצפנה ואישורים > אישורים מהימנים > משתמש > NetFree > הסר, לכל תעודה. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
+                        "Found $initialUser NetFree certificates in the user store and $initialSystem in the system store. Without Device/Profile Owner, Android does not let Manul remove them itself: remove each manually in Settings > Security > Encryption & credentials > Trusted credentials > User > NetFree > Remove. A system-store certificate cannot be removed by any app.",
+                    ),
+                )
+            }
+            // Sequential: re-scan before and after each removal, one
+            // certificate at a time, retrying a stubborn one a few times
+            // without stopping the rest (same approach as the existing
+            // certificate screen, synchronous because restore is blocking).
+            var removed = 0
+            val attempts = mutableMapOf<String, Int>()
+            val maxAttempts = 5
+            var passes = 0
+            val maxPasses = (initialUser + 1) * (maxAttempts + 1)
+            while (passes < maxPasses) {
+                passes++
+                val current = NetFreeCertificateManager.installedCertificates()
+                val target = current.filter {
+                    it.userInstalled && it.encoded.isNotEmpty() &&
+                        (attempts[it.sha256] ?: 0) < maxAttempts
+                }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
+                attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
+                val accepted = runCatching {
+                    dpm.uninstallCaCert(admin, target.encoded)
+                }.isSuccess
+                val stillThere = accepted && NetFreeCertificateManager
+                    .installedCertificates()
+                    .any { it.userInstalled && it.sha256 == target.sha256 }
+                if (accepted && !stillThere) {
+                    removed++
+                } else if ((attempts[target.sha256] ?: 0) < maxAttempts) {
+                    try {
+                        Thread.sleep(250L)
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                 }
-                if (dpm.isUninstallBlocked(admin, appContext.packageName)) {
-                    problems += t("הסרת מנעול חסומה", "Manul uninstall blocked")
+            }
+            val remaining = NetFreeCertificateManager.installedCertificates()
+            val remainingUser = remaining.count { it.userInstalled }
+            val remainingSystem = remaining.count { !it.userInstalled }
+            val detail = t(
+                "הוסרו $removed תעודות NetFree מחנות המשתמש אחת אחרי השנייה ואומתו בסריקה חוזרת. נשארו $remainingUser בחנות המשתמש ו־$remainingSystem בחנות המערכת. אין ספר טביעות־אצבע שמבדיל תעודה שמנעול התקינה מתעודה שהותקנה ידנית או על ידי ספק אחר, ולכן כל תעודות NetFree בחנות המשתמש טופלו אותו דבר. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
+                "Removed $removed NetFree certificates from the user store one after another, verified by re-scan. $remainingUser remain in the user store and $remainingSystem in the system store. There is no fingerprint ledger distinguishing a certificate Manul installed from one installed manually or by another provider, so every user-store NetFree CA was treated the same. A system-store certificate cannot be removed by any app.",
+            )
+            if (remainingUser == 0 && remainingSystem == 0) {
+                fullRestoreSuccess(detail)
+            } else {
+                if (remainingUser > 0) {
+                    manualActions += FullRestoreManualAction(
+                        "certificates",
+                        "פתיחת הגדרות אבטחה להסרת תעודות",
+                        "Open security settings to remove certificates",
+                        Settings.ACTION_SECURITY_SETTINGS,
+                        packageUri = false,
+                    )
                 }
-                if (runCatching { dpm.isApplicationHidden(admin, "com.android.settings") }
-                        .getOrDefault(false)
-                ) {
-                    problems += t("הגדרות Android מוסתרות", "Android Settings hidden")
+                fullRestorePartial(detail)
+            }
+        }
+
+        // 14. Manul's own runtime permissions, revoked where Android
+        //     allows an app to revoke its own.
+        steps += step("self_permissions", "הרשאות רגילות של מנעול", "Manul runtime permissions", false) {
+            val granted = grantedDangerousPermissions(appContext)
+            if (granted.isEmpty()) {
+                return@step fullRestoreSuccess(
+                    t("למנעול אין הרשאות רגילות מאושרות.", "Manul holds no granted runtime permissions."),
+                )
+            }
+            val names = granted.joinToString { it.substringAfterLast('.') }
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    appContext.revokeSelfPermissionsOnKill(granted)
+                    fullRestorePartial(
+                        t(
+                            "סומנו לביטול ${granted.size} הרשאות של מנעול ($names). Android מבטל אותן כשהתהליך של מנעול נהרג/נסגר בכוח, לא מיד; עד אז הן עדיין מאושרות. אפשר גם לבטל ידנית בהגדרות האפליקציה.",
+                            "Marked ${granted.size} of Manul's permissions for revocation ($names). Android revokes them when Manul's process is killed/force-stopped, not immediately; until then they remain granted. They can also be revoked manually in app settings.",
+                        ),
+                    )
                 }
-                val stillManual = manualRestrictions.filter {
-                    SettingPolicyEnforcementManager.isManualRestrictionEnabled(appContext, it)
+                owner -> {
+                    val failures = mutableListOf<String>()
+                    granted.forEach { permission ->
+                        val applied = runCatching {
+                            dpm.setPermissionGrantState(
+                                admin,
+                                appContext.packageName,
+                                permission,
+                                DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED,
+                            ) && dpm.getPermissionGrantState(
+                                admin, appContext.packageName, permission,
+                            ) == DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED
+                        }.getOrDefault(false)
+                        if (!applied) failures += permission.substringAfterLast('.')
+                    }
+                    if (failures.isEmpty()) {
+                        fullRestoreSuccess(
+                            t(
+                                "נדחו ${granted.size} הרשאות של מנעול במדיניות בעלים ($names). אחרי ביטול הניהול ייתכן שיידרש לאשר אותן מחדש בהגדרות אם מנעול נשארת מותקנת.",
+                                "Denied ${granted.size} of Manul's permissions by owner policy ($names). After deactivation they may need to be granted again in Settings if Manul stays installed.",
+                            ),
+                        )
+                    } else {
+                        manualActions += FullRestoreManualAction(
+                            "app_permissions",
+                            "פתיחת הגדרות האפליקציה להרשאות",
+                            "Open app settings for permissions",
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            packageUri = true,
+                        )
+                        fullRestorePartial(
+                            t(
+                                "חלק מההרשאות לא נדחו במדיניות (${failures.joinToString()}); יש לבטל ידנית בהגדרות האפליקציה. שאר ההרשאות ($names) טופלו.",
+                                "Some permissions were not denied by policy (${failures.joinToString()}); revoke them manually in app settings. The rest ($names) were handled.",
+                            ),
+                        )
+                    }
                 }
-                if (stillManual.isNotEmpty()) {
-                    problems += t(
-                        "הגבלות ידניות פעילות: ${stillManual.joinToString()}",
-                        "manual restrictions active: ${stillManual.joinToString()}",
+                else -> {
+                    manualActions += FullRestoreManualAction(
+                        "app_permissions",
+                        "פתיחת הגדרות האפליקציה להרשאות",
+                        "Open app settings for permissions",
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        packageUri = true,
+                    )
+                    fullRestorePartial(
+                        t(
+                            "בגרסת Android זו ובלי בעלות, מנעול לא יכולה לבטל לבד את ${granted.size} ההרשאות שלה ($names); יש לבטל ידנית בהגדרות האפליקציה > הרשאות.",
+                            "On this Android version without ownership, Manul cannot revoke its own ${granted.size} permissions ($names); revoke them manually in app settings > Permissions.",
+                        ),
                     )
                 }
             }
+        }
+
+        // 15. Special access Android does not let an app revoke for
+        //     itself: report each remaining grant honestly, with a button
+        //     to the relevant system screen.
+        steps += step("special_access", "הרשאות מיוחדות שדורשות הסרה ידנית", "Special access requiring manual removal", false) {
+            val (grantedLabels, actions) = specialAccess(appContext, hebrew)
+            manualActions += actions
+            if (grantedLabels.isEmpty()) {
+                fullRestoreSuccess(
+                    t(
+                        "לא נמצאו הרשאות מיוחדות פעילות של מנעול (נגישות/שכבה/שימוש/VPN/אזעקה מדויקת/התראות/שינוי הגדרות).",
+                        "No active Manul special access was found (Accessibility/overlay/usage/VPN/exact alarm/notifications/write-settings).",
+                    ),
+                )
+            } else {
+                fullRestorePartial(
+                    t(
+                        "Android לא מאפשר לאפליקציה להסיר לבד את ההרשאות המיוחדות האלה, ולכן הן עדיין פעילות עד להסרה ידנית: ${grantedLabels.joinToString()}. מתחת לדוח יש כפתור לכל מסך מערכת רלוונטי. שירותי הנגישות עצמם כובו בשלב השומרים, אבל אישור הנגישות במערכת נשאר עד שמכבים אותו בהגדרות הנגישות.",
+                        "Android does not let an app remove this special access itself, so it stays active until removed manually: ${grantedLabels.joinToString()}. A button for each relevant system screen is under the report. The Accessibility guards themselves were switched off above, but the system Accessibility approval remains until turned off in Accessibility settings.",
+                    ),
+                )
+            }
+        }
+
+        // 16. Final verification of every invariant that would trap the
+        //     user if the admin role were removed now. Any exception while
+        //     checking counts as a problem, never as a pass.
+        steps += step("verification", "אימות סופי לפני ביטול ניהול", "Final verification before deactivation", true) {
+            val problems = verificationProblems(appContext, preferences, hebrew)
             check(problems.isEmpty()) {
                 t("נמצאו בעיות: ", "Problems found: ") + problems.joinToString("; ")
             }
-            t("כל הבדיקות הקריטיות עברו.", "All critical checks passed.")
+            val profileWarning = if (deviceOwner) {
+                val profiles = (appContext.getSystemService(Context.USER_SERVICE) as UserManager)
+                    .userProfiles.size
+                if (profiles > 1) {
+                    t(
+                        " שימו לב: קיימים $profiles פרופילי משתמש/עבודה, ולכן שחרור בעלות המכשיר ייכשל עד להסרתם בהגדרות.",
+                        " Note: $profiles user/work profiles exist, so Device Owner release will fail until they are removed in Settings.",
+                    )
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+            fullRestoreSuccess(
+                t("כל הבדיקות הקריטיות עברו.", "All critical checks passed.") + profileWarning,
+            )
         }
 
-        // 12. Honest limits: what a restore deliberately does not do.
+        // 17. Honest limits: what a restore deliberately does not do.
         steps += step("notes", "מה לא שונה", "What was not changed", false) {
             throw FullRestoreSkip(
                 t(
-                    "סיסמאות, שירותי נגישות, הרשאות (VPN/שכבה/סוללה), תעודת NetFree, לוחות זמנים, פריסטים וניהול מרחוק לא נמחקו. אם ביטול הניהול לא יושלם, לוח זמנים/פריסט/פקודה מרחוק עלולים להפעיל הגבלות מחדש. מדיניות של Switch, SecureGuard או מנהל אחר לא נגעו בה.",
-                    "Passwords, Accessibility services, permissions (VPN/overlay/battery), the NetFree certificate, schedules, presets and remote management were not deleted. If deactivation is not completed, a schedule/preset/remote command may re-apply restrictions. Policies owned by Switch, SecureGuard or another administrator were not touched.",
+                    "סיסמאות ונתוני מנעול לא נמחקו: סיסמת מנהל/נעילת אפליקציות, בחירות, רשימות, הגדרות לוחות זמנים/פריסטים/מכסות/אזורים (כבויות) וחיבור הניהול מרחוק נשמרו. לוחות הזמנים והפריסטים כבויים ולכן לא יפעילו הגבלות מחדש, אבל מנהל מרוחק מחובר עדיין יכול לשלוח פקודה חדשה אם השירות רץ. הסרת מנעול אחרי ביטול הניהול מוחקת את הנתונים שלה כמו כל אפליקציה. מדיניות של Switch, SecureGuard או מנהל אחר לא נגעו בה.",
+                    "Passwords and Manul data were not deleted: master/app-lock passwords, selections, lists, schedule/preset/quota/zone definitions (disabled) and the remote-management pairing were kept. Schedules and presets are off, so they will not re-apply restrictions, but a paired remote manager can still send a new command if its service runs. Uninstalling Manul after deactivation deletes its data like any app. Policies owned by Switch, SecureGuard or another administrator were not touched.",
                 ),
             )
         }
 
-        val report = FullRestoreReport(steps, deviceOwner, profileOwner, adminActive, hebrew)
+        val report = FullRestoreReport(
+            steps, deviceOwner, profileOwner, adminActive, hebrew,
+            manualActions.distinctBy { it.id },
+        )
         (appContext as? ManulApplication)?.recordLog(
             if (report.canDeactivate) "INFO" else "ERROR",
             "שחזור מלא לפני ביטול ניהול: " + steps.joinToString { "${it.id}=${it.status}" },
@@ -820,10 +1490,279 @@ internal object FullRestore {
     }
 
     /**
+     * Every invariant that must hold before the admin role is removed.
+     * Each check is guarded: an exception while checking is itself a
+     * problem, never a silent pass. Used by the verification step and
+     * again by [deactivateAdministration], because state can change
+     * between the report and the deactivation tap.
+     */
+    private fun verificationProblems(
+        context: Context,
+        preferences: SharedPreferences,
+        hebrew: Boolean,
+    ): List<String> {
+        val appContext = context.applicationContext
+        val dpm = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = manulAdminComponent(appContext)
+        val deviceOwner = dpm.isDeviceOwnerApp(appContext.packageName)
+        val owner = deviceOwner || dpm.isProfileOwnerApp(appContext.packageName)
+        fun t(he: String, en: String): String = if (hebrew) he else en
+        val problems = mutableListOf<String>()
+        fun check(labelHe: String, labelEn: String, block: () -> Boolean) {
+            try {
+                if (!block()) problems += t(labelHe, labelEn)
+            } catch (failure: Exception) {
+                problems += t(
+                    "בדיקת $labelHe נכשלה (${failure.localizedMessage ?: failure.javaClass.simpleName})",
+                    "check $labelEn failed (${failure.localizedMessage ?: failure.javaClass.simpleName})",
+                )
+            }
+        }
+
+        check("אוטומציה כבויה", "automation off") {
+            val app = appContext as? ManulApplication ?: return@check false
+            enabledAutomationCounts(app).total == 0 &&
+                !preferences.contains(StageTenAutomation.PREF_ACTIVE_PRESET_ID) &&
+                !preferences.getBoolean(StageTenAutomation.PREF_SHABBAT_ENABLED, false) &&
+                !preferences.getBoolean("remote_block_wifi", false) &&
+                !preferences.getBoolean("remote_block_bluetooth", false) &&
+                preferences.getStringSet(
+                    GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                ).orEmpty().isEmpty()
+        }
+        check("נעילת אפליקציות כבויה", "app lock off") { !AppLockStore.isEnabled(preferences) }
+        check("חסימת עצירה כבויה", "app-stop block off") { !AppStopBlock.isEnabled(preferences) }
+        check("שומרים כבויים", "guards off") {
+            guardBooleanKeys.none { preferences.getBoolean(it, false) } &&
+                parentalBooleanKeys.none { preferences.getBoolean(it, false) } &&
+                stageFiveGuardRules.none { preferences.getBoolean(it.preferenceKey, false) } &&
+                !preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
+        }
+        check("רשימות שומרי מידע־אפליקציה ריקות", "App Info guard lists empty") {
+            ParentalControlPreferences.settingsActions.all { action ->
+                preferences.getStringSet(
+                    ParentalControlPreferences.SETTINGS_PREFIX + action, emptySet(),
+                ).orEmpty().isEmpty()
+            }
+        }
+        check("שירותי סימן מים/watchdog/VPN עצורים", "watermark/watchdog/VPN services stopped") {
+            val running = runningServiceNames(appContext)
+            listOf(
+                WatermarkOverlayService::class.java.name,
+                AccessibilityWatchdogService::class.java.name,
+                ManulVpnService::class.java.name,
+                HotspotFilterProxyService::class.java.name,
+            ).none { it in running }
+        }
+        check("סינון DNS כבוי", "DNS filtering off") {
+            vpnBooleanKeys.none { preferences.getBoolean(it, false) }
+        }
+        check("לאונצ'ר מנעול כבוי", "Manul launcher inactive") {
+            !ManulHomeLauncher.isActive(preferences) &&
+                preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == null &&
+                !preferences.getBoolean("stage9_status_bar_disabled", false)
+        }
+        check("מנעול אינה מסך הבית", "Manul is not Home") {
+            !ManulHomeLauncher.isDefaultHome(appContext)
+        }
+        check("אין מצב Lock Task", "no Lock Task mode") {
+            (appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
+                .lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE
+        }
+        check("הגנה עצמית כבויה", "self-protection off") {
+            !preferences.getBoolean("self_protection_consent", false)
+        }
+        check("מקורות השעיה ריקים", "suspension sources empty") {
+            suspensionSources().all {
+                PolicyEnforcementManager.sourcePackages(preferences, it).isEmpty()
+            }
+        }
+        check("הגבלות ידניות משוחררות", "manual restrictions released") {
+            manualRestrictions().none {
+                SettingPolicyEnforcementManager.isManualRestrictionEnabled(appContext, it)
+            }
+        }
+        // Package-level invariants need a successful scan; a failed scan
+        // is a problem in itself.
+        val (packages, scanError) = scanPackages(appContext)
+        if (packages == null) {
+            problems += t(
+                "סריקת אפליקציות נכשלה ($scanError)",
+                "package scan failed ($scanError)",
+            )
+        } else {
+            check("אין רישומי השבתה בספר", "no disabled-app ledger entries") {
+                packages.none {
+                    AppStateMemory.originalValue(preferences, it, "disabled") != null
+                }
+            }
+            if (owner) {
+                check("אין אפליקציות מוסתרות", "no hidden apps") {
+                    packages.none { dpm.isApplicationHidden(admin, it) }
+                }
+                check("אין חסימות הסרה", "no uninstall blocks") {
+                    packages.none { dpm.isUninstallBlocked(admin, it) }
+                }
+                check("אין Always-on VPN של מנעול", "no Manul Always-on VPN") {
+                    dpm.getAlwaysOnVpnPackage(admin) != appContext.packageName
+                }
+                check("רשימת Lock Task ריקה", "Lock Task list empty") {
+                    dpm.getLockTaskPackages(admin).isEmpty()
+                }
+                check("מדיניות בעלים משוחררת", "owner policies released") {
+                    !dpm.getCameraDisabled(admin) &&
+                        !dpm.getScreenCaptureDisabled(admin) &&
+                        dpm.isBackupServiceEnabled(admin) &&
+                        dpm.getKeyguardDisabledFeatures(admin) and
+                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS == 0
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    check("אין רשימת Wi-Fi מותרת", "no Wi-Fi allowlist") {
+                        dpm.wifiSsidPolicy == null
+                    }
+                }
+            }
+            if (deviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                check("אין מדיניות FRP של מנעול", "no Manul FRP policy") {
+                    dpm.getFactoryResetProtectionPolicy(admin)
+                        ?.isFactoryResetProtectionEnabled != true
+                }
+            }
+        }
+        return problems
+    }
+
+    /** Granted dangerous (runtime) permissions Manul currently holds. */
+    private fun grantedDangerousPermissions(context: Context): List<String> {
+        val packageManager = context.packageManager
+        val requested = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(
+                context.packageName, PackageManager.GET_PERMISSIONS,
+            ).requestedPermissions.orEmpty().toList()
+        } catch (failure: Exception) {
+            emptyList()
+        }
+        return requested.filter { permission ->
+            context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED &&
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPermissionInfo(permission, 0).protectionLevel and
+                        PermissionInfo.PROTECTION_MASK_BASE ==
+                        PermissionInfo.PROTECTION_DANGEROUS
+                }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Special access still granted to Manul that Android does not let an
+     * app revoke for itself, with a system-screen action for each.
+     */
+    private fun specialAccess(
+        context: Context,
+        hebrew: Boolean,
+    ): Pair<List<String>, List<FullRestoreManualAction>> {
+        fun t(he: String, en: String): String = if (hebrew) he else en
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<FullRestoreManualAction>()
+        fun granted(
+            id: String,
+            labelHe: String,
+            labelEn: String,
+            action: String,
+            packageUri: Boolean,
+            isGranted: () -> Boolean,
+        ) {
+            val present = runCatching(isGranted).getOrDefault(false)
+            if (present) {
+                labels += t(labelHe, labelEn)
+                actions += FullRestoreManualAction(
+                    id,
+                    "פתיחת הגדרות: $labelHe",
+                    "Open settings: $labelEn",
+                    action,
+                    packageUri,
+                )
+            }
+        }
+        granted(
+            "accessibility", "שירותי נגישות", "Accessibility services",
+            Settings.ACTION_ACCESSIBILITY_SETTINGS, false,
+        ) {
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ).orEmpty()
+            enabled.split(':').any { entry ->
+                entry.trim().substringBefore('/') == context.packageName
+            }
+        }
+        granted(
+            "overlay", "הצגה מעל אפליקציות אחרות (שכבה)", "Display over other apps (overlay)",
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true,
+        ) { Settings.canDrawOverlays(context) }
+        granted(
+            "usage_access", "גישה לנתוני שימוש", "Usage access",
+            Settings.ACTION_USAGE_ACCESS_SETTINGS, false,
+        ) {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName,
+            ) == AppOpsManager.MODE_ALLOWED
+        }
+        granted(
+            "vpn_consent", "אישור VPN", "VPN consent",
+            Settings.ACTION_VPN_SETTINGS, false,
+        ) { VpnService.prepare(context) == null }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            granted(
+                "exact_alarm", "אזעקות מדויקות", "Exact alarms",
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, true,
+            ) {
+                val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                alarms.canScheduleExactAlarms()
+            }
+        }
+        granted(
+            "notification_listener", "גישה להתראות", "Notification listener access",
+            Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, false,
+        ) {
+            val enabled = Settings.Secure.getString(
+                context.contentResolver, "enabled_notification_listeners",
+            ).orEmpty()
+            enabled.split(':').any { entry ->
+                entry.trim().substringBefore('/') == context.packageName
+            }
+        }
+        granted(
+            "write_settings", "שינוי הגדרות מערכת", "Modify system settings",
+            Settings.ACTION_MANAGE_WRITE_SETTINGS, true,
+        ) { Settings.System.canWrite(context) }
+        granted(
+            "battery_optimization", "פטור מאופטימיזציית סוללה", "Battery-optimization exemption",
+            Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, false,
+        ) {
+            val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            power.isIgnoringBatteryOptimizations(context.packageName)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            granted(
+                "install_packages", "התקנת אפליקציות ממקור זה", "Install packages from this source",
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, true,
+            ) { context.packageManager.canRequestPackageInstalls() }
+        }
+        return labels to actions
+    }
+
+    /**
      * Deactivates Manul's administration after a clean restore.
      * Refuses (failed step, nothing changed) when a critical restore step
-     * failed, when Manul is a profile owner, or when Device Owner release
-     * would be unsafe (secondary users / work profile present).
+     * failed, when Manul is a Profile Owner, when re-verification finds
+     * the state changed since the report, or when Device Owner release
+     * would be unsafe (secondary users / work profile present). After
+     * acting it re-verifies the role: success only when verified gone,
+     * partial when a removal request was sent but Android has not
+     * confirmed it yet.
      */
     fun deactivateAdministration(context: Context, report: FullRestoreReport): FullRestoreStep {
         val appContext = context.applicationContext
@@ -834,7 +1773,11 @@ internal object FullRestore {
             "deactivate", "ביטול ניהול / שחרור בעלות", "Deactivate administration / release ownership",
             true, status, detail,
         )
-        if (!report.canDeactivate) {
+        fun stateNow(): String = t(
+            "מצב כעת: בעלת מכשיר=${dpm.isDeviceOwnerApp(appContext.packageName)}, בעלת פרופיל=${dpm.isProfileOwnerApp(appContext.packageName)}, מנהל פעיל=${activeManulAdminComponent(appContext) != null}.",
+            "State now: deviceOwner=${dpm.isDeviceOwnerApp(appContext.packageName)}, profileOwner=${dpm.isProfileOwnerApp(appContext.packageName)}, adminActive=${activeManulAdminComponent(appContext) != null}.",
+        )
+        if (report.criticalFailures.isNotEmpty()) {
             return result(
                 FullRestoreStatus.FAILED,
                 t(
@@ -843,15 +1786,47 @@ internal object FullRestore {
                 ),
             )
         }
-        return try {
-            when {
-                dpm.isProfileOwnerApp(appContext.packageName) -> result(
+        if (dpm.isProfileOwnerApp(appContext.packageName)) {
+            return result(
+                FullRestoreStatus.FAILED,
+                t(
+                    "מנעול היא בעלת פרופיל עבודה; Android אינו מאפשר לשחרר בעלות פרופיל מכאן. יש להסיר את פרופיל העבודה דרך הגדרות Android ואז להריץ שחזור מלא שוב. שום דבר לא שונה כעת.",
+                    "Manul is a work-profile owner; Android does not allow releasing profile ownership from here. Remove the work profile in Android Settings, then run full restore again. Nothing was changed now.",
+                ),
+            )
+        }
+        // Re-verify: the state may have changed since the report (a guard
+        // re-enabled, a service restarted, an app hidden again). Acting on
+        // a stale clean report could orphan policy.
+        val preferences = (appContext as? ManulApplication)?.securePreferences
+        if (preferences != null) {
+            val problems = verificationProblems(appContext, preferences, hebrew)
+            if (problems.isNotEmpty()) {
+                return result(
                     FullRestoreStatus.FAILED,
                     t(
-                        "מנעול היא בעלת פרופיל עבודה; שחרור בעלות פרופיל אינו מתבצע כאן. יש להסיר את פרופיל העבודה דרך הגדרות Android.",
-                        "Manul is a work-profile owner; profile ownership is not released here. Remove the work profile in Android Settings.",
+                        "הביטול נעצר: אימות חוזר לפני ביטול מצא בעיות (${problems.joinToString("; ")}). יש להריץ שחזור מלא שוב. הניהול לא בוטל.",
+                        "Deactivation stopped: re-verification before deactivation found problems (${problems.joinToString("; ")}). Run full restore again. Administration was not deactivated.",
                     ),
                 )
+            }
+        }
+        fun awaitAdminGone(): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (activeManulAdminComponent(appContext) != null &&
+                System.currentTimeMillis() < deadline
+            ) {
+                try {
+                    Thread.sleep(100L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            return activeManulAdminComponent(appContext) == null
+        }
+        return try {
+            when {
                 dpm.isDeviceOwnerApp(appContext.packageName) -> {
                     val userManager =
                         appContext.getSystemService(Context.USER_SERVICE) as UserManager
@@ -860,37 +1835,47 @@ internal object FullRestore {
                         result(
                             FullRestoreStatus.FAILED,
                             t(
-                                "שחרור בעלות לא בוצע: קיימים $profiles פרופילי משתמש/עבודה. Android אינו מאפשר לשחרר בעל מכשיר שעדיין בעל משתמשים נוספים; יש להסיר אותם קודם בהגדרות. השחזור עצמו הושלם.",
-                                "Ownership was not released: $profiles user/work profiles exist. Android does not allow clearing a Device Owner that still owns other users; remove them first in Settings. The restore itself completed.",
-                            ),
+                                "שחרור בעלות לא בוצע: קיימים $profiles פרופילי משתמש/עבודה. Android אינו מאפשר לשחרר בעל מכשיר שעדיין בעל משתמשים נוספים; יש להסיר אותם קודם בהגדרות. השחזור עצמו הושלם. ",
+                                "Ownership was not released: $profiles user/work profiles exist. Android does not allow clearing a Device Owner that still owns other users; remove them first in Settings. The restore itself completed. ",
+                            ) + stateNow(),
                         )
                     } else {
                         @Suppress("DEPRECATION")
                         dpm.clearDeviceOwnerApp(appContext.packageName)
                         check(!dpm.isDeviceOwnerApp(appContext.packageName)) {
                             t(
-                                "Android לא שחרר את בעלות המכשיר; מנעול עדיין בעלת המכשיר.",
-                                "Android did not release Device Owner; Manul is still the Device Owner.",
-                            )
+                                "Android לא שחרר את בעלות המכשיר; מנעול עדיין בעלת המכשיר. ",
+                                "Android did not release Device Owner; Manul is still the Device Owner. ",
+                            ) + stateNow()
                         }
                         val remainingAdmin = activeManulAdminComponent(appContext)
-                        if (remainingAdmin != null) {
-                            dpm.removeActiveAdmin(remainingAdmin)
+                        if (remainingAdmin == null) {
                             result(
                                 FullRestoreStatus.SUCCESS,
                                 t(
-                                    "בעלות המכשיר שוחררה ואומתה. נשלחה גם בקשת ביטול מנהל רגיל; Android עשוי לבקש אישור.",
-                                    "Device Owner was released and verified. A standard admin removal was also requested; Android may ask for confirmation.",
-                                ),
+                                    "בעלות המכשיר שוחררה ואומתה; למנעול אין עוד הרשאת מנהל. ",
+                                    "Device Owner was released and verified; Manul no longer has admin permission. ",
+                                ) + stateNow(),
                             )
                         } else {
-                            result(
-                                FullRestoreStatus.SUCCESS,
-                                t(
-                                    "בעלות המכשיר שוחררה ואומתה; למנעול אין עוד הרשאת מנהל.",
-                                    "Device Owner was released and verified; Manul no longer has admin permission.",
-                                ),
-                            )
+                            dpm.removeActiveAdmin(remainingAdmin)
+                            if (awaitAdminGone()) {
+                                result(
+                                    FullRestoreStatus.SUCCESS,
+                                    t(
+                                        "בעלות המכשיר שוחררה ואומתה, וגם הרשאת המנהל בוטלה ואומתה. ",
+                                        "Device Owner was released and verified, and admin permission was deactivated and verified. ",
+                                    ) + stateNow(),
+                                )
+                            } else {
+                                result(
+                                    FullRestoreStatus.PARTIAL,
+                                    t(
+                                        "בעלות המכשיר שוחררה ואומתה, אבל הרשאת מנהל רגילה עדיין פעילה: נשלחה בקשת ביטול ו־Android עשוי לבקש אישור. יש לאשר אם מופיעה בקשה, ואז ללחוץ בדיקה חוזרת. ",
+                                        "Device Owner was released and verified, but standard admin permission is still active: a removal request was sent and Android may ask for confirmation. Confirm if prompted, then tap re-check. ",
+                                    ) + stateNow(),
+                                )
+                            }
                         }
                     }
                 }
@@ -900,26 +1885,36 @@ internal object FullRestore {
                         result(
                             FullRestoreStatus.SKIPPED,
                             t(
-                                "למנעול אין הרשאת מנהל פעילה; אין מה לבטל.",
-                                "Manul has no active admin permission; nothing to deactivate.",
-                            ),
+                                "למנעול אין הרשאת מנהל פעילה; אין מה לבטל. ",
+                                "Manul has no active admin permission; nothing to deactivate. ",
+                            ) + stateNow(),
                         )
                     } else {
                         dpm.removeActiveAdmin(activeAdmin)
-                        result(
-                            FullRestoreStatus.SUCCESS,
-                            t(
-                                "נשלחה בקשת ביטול ניהול של מנעול בלבד; Android עשוי לבקש אישור. זה אינו מסיר את Switch או SecureGuard.",
-                                "A deactivation request for Manul only was sent; Android may ask for confirmation. This does not remove Switch or SecureGuard.",
-                            ),
-                        )
+                        if (awaitAdminGone()) {
+                            result(
+                                FullRestoreStatus.SUCCESS,
+                                t(
+                                    "הרשאת הניהול של מנעול בוטלה ואומתה. זה אינו מסיר את Switch או SecureGuard. ",
+                                    "Manul's admin permission was deactivated and verified. This does not remove Switch or SecureGuard. ",
+                                ) + stateNow(),
+                            )
+                        } else {
+                            result(
+                                FullRestoreStatus.PARTIAL,
+                                t(
+                                    "נשלחה בקשת ביטול ניהול של מנעול בלבד, אבל ההרשאה עדיין פעילה: Android עשוי לבקש אישור. יש לאשר אם מופיעה בקשה, ואז ללחוץ בדיקה חוזרת. זה אינו מסיר את Switch או SecureGuard. ",
+                                    "A deactivation request for Manul only was sent, but the permission is still active: Android may ask for confirmation. Confirm if prompted, then tap re-check. This does not remove Switch or SecureGuard. ",
+                                ) + stateNow(),
+                            )
+                        }
                     }
                 }
             }
         } catch (failure: Exception) {
             result(
                 FullRestoreStatus.FAILED,
-                failure.localizedMessage ?: failure.javaClass.simpleName,
+                (failure.localizedMessage ?: failure.javaClass.simpleName) + " " + stateNow(),
             )
         }
     }
@@ -928,8 +1923,15 @@ internal object FullRestore {
 /**
  * Shared UI: confirm -> master password (only when one is set) -> full
  * restore with a per-step report -> deactivation, which stays blocked
- * while a critical step failed. Used by the administration card in
- * MainActivity and by InstallationManagementScreen.
+ * while a critical step failed or Manul is a Profile Owner. Used by the
+ * administration card in Settings (always visible there) and by
+ * InstallationManagementScreen.
+ *
+ * [onFinished] also switches self-protection off in the callers, so it is
+ * called only after a clean restore / verified deactivation, never after
+ * a failed or partial one. (Splitting the callers' state refresh from
+ * self-protection would need a MainActivity change; until then a failed
+ * restore simply does not refresh the surrounding switches.)
  */
 @Composable
 internal fun FullRestoreSection(
@@ -948,12 +1950,14 @@ internal fun FullRestoreSection(
     var busy by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<FullRestoreReport?>(null) }
     var deactivation by remember { mutableStateOf<FullRestoreStep?>(null) }
+    var fatalError by remember { mutableStateOf<String?>(null) }
 
     fun runRestore() {
         if (busy) return
         busy = true
         report = null
         deactivation = null
+        fatalError = null
         // If this activity is pinned, release Lock Task on the main thread
         // before the background restore verifies it is gone.
         (context as? Activity)?.let { activity ->
@@ -964,21 +1968,61 @@ internal fun FullRestoreSection(
             }
         }
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                FullRestore.restore(context, preferences, hebrew)
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    FullRestore.restore(context, preferences, hebrew)
+                }
+                report = result
+                // Self-protection is switched off by the caller only after
+                // a clean restore; a failed/partial one keeps it as is.
+                if (result.canDeactivate) onFinished()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                fatalError = failure.localizedMessage ?: failure.javaClass.simpleName
+            } finally {
+                busy = false
             }
-            report = result
-            busy = false
-            onFinished()
+        }
+    }
+
+    fun runDeactivation(currentReport: FullRestoreReport) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val step = withContext(Dispatchers.IO) {
+                    FullRestore.deactivateAdministration(context, currentReport)
+                }
+                deactivation = step
+                if (step.status == FullRestoreStatus.SUCCESS ||
+                    step.status == FullRestoreStatus.SKIPPED
+                ) {
+                    onFinished()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                deactivation = FullRestoreStep(
+                    "deactivate",
+                    "ביטול ניהול / שחרור בעלות",
+                    "Deactivate administration / release ownership",
+                    true,
+                    FullRestoreStatus.FAILED,
+                    failure.localizedMessage ?: failure.javaClass.simpleName,
+                )
+            } finally {
+                busy = false
+            }
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             if (hebrew) {
-                "שחזור מלא מכבה ומשחזר את מה שמנעול הפעילה — הגבלות מהספר הידני, חסימת עצירה, נעילת אפליקציות, לאונצ'ר/קיוסק וחזרה למסך הבית המקורי, VPN/DNS, אפליקציות מוסתרות/מושבתות וחסימת הסרה עצמית — ורק אז מאפשר ביטול ניהול. מדיניות של מנהל אחר (Switch/SecureGuard) לא נגעו בה."
+                "שחזור מלא מכבה ומשחזר את כל מה שמנעול הפעילה — לוחות זמנים/פריסטים/מכסות/אזורים וחסימות מרחוק, חסימת עצירה, נעילת אפליקציות ושומרים, לאונצ'ר/קיוסק וחזרה למסך הבית המקורי, VPN/DNS, אפליקציות מוסתרות/מושבתות/מושעות, הגבלות, תעודות NetFree, הרשאות וחסימת הסרה עצמית — ורק אז מאפשר ביטול ניהול. סיסמאות ונתונים לא נמחקים. מדיניות של מנהל אחר (Switch/SecureGuard) לא נגעו בה."
             } else {
-                "Full restore turns off and restores what Manul enabled — manual-ledger restrictions, app-stop block, app lock, launcher/kiosk with return to the original Home, VPN/DNS, hidden/disabled apps and the self uninstall block — and only then allows deactivation. Another administrator's policy (Switch/SecureGuard) is not touched."
+                "Full restore turns off and restores everything Manul enabled — schedules/presets/quotas/geofences and remote blocks, app-stop block, app lock and guards, launcher/kiosk with return to the original Home, VPN/DNS, hidden/disabled/suspended apps, restrictions, NetFree certificates, permissions and the self uninstall block — and only then allows deactivation. Passwords and data are not deleted. Another administrator's policy (Switch/SecureGuard) is not touched."
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
@@ -1008,9 +2052,9 @@ internal fun FullRestoreSection(
             text = {
                 Text(
                     if (hebrew) {
-                        "כל ההגנות של מנעול יכובו וישוחזרו לפי הדוח שיוצג, כולל חזרה למסך הבית המקורי והצגת אפליקציות מוסתרות. סיסמאות והגדרות נשמרות. אם שלב קריטי ייכשל, ביטול הניהול ייעצר. בבעלות מכשיר, שחרור הבעלות ינוסה רק אחרי שחזור נקי ורק כשאין פרופילי משתמש נוספים; אם Android יסרב, יוצג זאת בכנות."
+                        "כל ההגנות של מנעול יכובו וישוחזרו לפי הדוח שיוצג: אוטומציה תכובה (ההגדרות נשמרות כבויות), חזרה למסך הבית המקורי, הצגת אפליקציות מוסתרות, שחרור הגבלות וחסימות הסרה, הסרת תעודות NetFree בבעלות, וביטול הרשאות של מנעול ככל ש־Android מאפשר. סיסמאות ונתונים לא נמחקים. הרשאות מיוחדות ש־Android לא מאפשר להסיר לבד יוצגו עם כפתור למסך המערכת. אם שלב קריטי ייכשל או שמנעול בעלת פרופיל עבודה, ביטול הניהול ייעצר. בבעלות מכשיר, שחרור הבעלות ינוסה רק אחרי שחזור נקי ורק כשאין פרופילי משתמש נוספים; אם Android יסרב, יוצג זאת בכנות."
                     } else {
-                        "All Manul protections will be turned off and restored per the report shown, including returning to the original Home and unhiding apps. Passwords and settings are kept. If a critical step fails, deactivation stops. As Device Owner, ownership release is attempted only after a clean restore and only with no extra user profiles; if Android refuses, that is reported honestly."
+                        "All Manul protections will be turned off and restored per the report shown: automation switched off (definitions kept disabled), return to the original Home, unhiding apps, releasing restrictions and uninstall blocks, removing NetFree certificates as owner, and revoking Manul's permissions where Android allows. Passwords and data are not deleted. Special access Android does not let an app remove itself is shown with a button to the system screen. If a critical step fails or Manul is a work-profile owner, deactivation stops. As Device Owner, ownership release is attempted only after a clean restore and only with no extra user profiles; if Android refuses, that is reported honestly."
                     },
                 )
             },
@@ -1051,6 +2095,27 @@ internal fun FullRestoreSection(
         )
     }
 
+    fatalError?.let { error ->
+        AlertDialog(
+            onDismissRequest = { fatalError = null },
+            title = { Text(if (hebrew) "השחזור המלא נכשל" else "Full restore failed") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "השחזור נעצר בשגיאה לא צפויה ולא הושלם: $error. הניהול לא בוטל."
+                    } else {
+                        "The restore stopped with an unexpected error and did not complete: $error. Administration was not deactivated."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { fatalError = null }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
+    }
+
     report?.let { currentReport ->
         val allSteps = currentReport.steps + listOfNotNull(deactivation)
         AlertDialog(
@@ -1067,7 +2132,13 @@ internal fun FullRestoreSection(
                 ) {
                     if (!currentReport.canDeactivate) {
                         Text(
-                            if (hebrew) {
+                            if (currentReport.profileOwner) {
+                                if (hebrew) {
+                                    "מנעול בעלת פרופיל עבודה — ביטול הניהול חסום עד להסרת פרופיל העבודה בהגדרות Android והרצת שחזור מלא שוב."
+                                } else {
+                                    "Manul is a work-profile owner — deactivation is blocked until the work profile is removed in Android Settings and full restore is run again."
+                                }
+                            } else if (hebrew) {
                                 "שלב קריטי נכשל — ביטול הניהול נעצר כדי לא להשאיר מדיניות בלי מנהל שיכול לשחרר אותה. תקנו ונסו שוב."
                             } else {
                                 "A critical step failed — deactivation is stopped so policy is not left without an admin able to release it. Fix and retry."
@@ -1080,11 +2151,13 @@ internal fun FullRestoreSection(
                             Text(
                                 when (step.status) {
                                     FullRestoreStatus.SUCCESS -> "✓"
+                                    FullRestoreStatus.PARTIAL -> "◐"
                                     FullRestoreStatus.SKIPPED -> "–"
                                     FullRestoreStatus.FAILED -> "✗"
                                 },
                                 color = when (step.status) {
                                     FullRestoreStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                                    FullRestoreStatus.PARTIAL -> MaterialTheme.colorScheme.tertiary
                                     FullRestoreStatus.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
                                     FullRestoreStatus.FAILED -> MaterialTheme.colorScheme.error
                                 },
@@ -1107,6 +2180,32 @@ internal fun FullRestoreSection(
                             }
                         }
                     }
+                    if (currentReport.manualActions.isNotEmpty()) {
+                        Text(
+                            if (hebrew) {
+                                "הסרה ידנית במסכי המערכת:"
+                            } else {
+                                "Manual removal in system screens:"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        currentReport.manualActions.forEach { action ->
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(action.action)
+                                        if (action.packageUri) {
+                                            intent.data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(action.title(hebrew))
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1114,6 +2213,17 @@ internal fun FullRestoreSection(
                     deactivation?.status == FullRestoreStatus.FAILED -> {
                         TextButton(onClick = { report = null }) {
                             Text(if (hebrew) "סגירה" else "Close")
+                        }
+                    }
+                    deactivation?.status == FullRestoreStatus.PARTIAL -> {
+                        // Removal was requested but not verified yet (Android
+                        // confirmation may be pending): re-check instead of
+                        // claiming success.
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { runDeactivation(currentReport) },
+                        ) {
+                            Text(if (hebrew) "בדיקה חוזרת" else "Re-check")
                         }
                     }
                     deactivation != null -> {
@@ -1127,17 +2237,7 @@ internal fun FullRestoreSection(
                     currentReport.canDeactivate -> {
                         TextButton(
                             enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    val step = withContext(Dispatchers.IO) {
-                                        FullRestore.deactivateAdministration(context, currentReport)
-                                    }
-                                    deactivation = step
-                                    busy = false
-                                    onFinished()
-                                }
-                            },
+                            onClick = { runDeactivation(currentReport) },
                         ) {
                             Text(
                                 when {

@@ -8,9 +8,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -71,11 +71,13 @@ internal class FullTrafficEngine(
     private val log: (String, String, String) -> Unit,
     private val isActive: () -> Boolean,
 ) {
+    // IpAddress has value equals/hashCode; keying on it avoids building
+    // two address strings for every packet on the hot path.
     private data class FlowKey(
         val protocol: Int,
-        val source: String,
+        val source: TrafficPacketCodec.IpAddress,
         val sourcePort: Int,
-        val destination: String,
+        val destination: TrafficPacketCodec.IpAddress,
         val destinationPort: Int,
     )
 
@@ -125,7 +127,16 @@ internal class FullTrafficEngine(
         var expectedClientSeq: Long = TrafficPacketCodec.tcpSequencePlus(clientIsn, 1)
         @Volatile var serverSeqNext: Long = TrafficPacketCodec.tcpSequencePlus(serverIsn, 1)
         @Volatile var ackedByClient: Long = serverSeqNext
-        @Volatile var clientWindow: Int = 65535
+        @Volatile var clientWindow: Long = 65535
+        // Client's window-scale shift from its SYN (applied only because
+        // our SYN-ACK offers scaling too). Without scaling the client
+        // window is capped at 64KB, which throttled every download.
+        var clientWindowScale: Int = 0
+        // Per-flow packet queue: segments are processed strictly in
+        // arrival order by one actor. Launching a coroutine per segment
+        // on Dispatchers.IO reordered them, causing out-of-order
+        // buffering, duplicate ACKs, retransmits and stalls.
+        val inbox = Channel<TrafficPacketCodec.ParsedPacket>(Channel.UNLIMITED)
         // Signalled by onClientAck when the send window opens; replaces
         // the old delay(20) window polling in the upstream pump.
         @Volatile var windowSignal: CompletableDeferred<Unit>? = null
@@ -142,13 +153,18 @@ internal class FullTrafficEngine(
         // Sent-but-unacknowledged server segments, for retransmission.
         val unacked = ArrayDeque<Pair<Long, ByteArray>>()
         var duplicateAcks: Int = 0
+        var segmentsSinceAck: Int = 0
         val lastActivityMillis = AtomicLong(System.currentTimeMillis())
         var connectTimer: Job? = null
         val flowClosed = AtomicBoolean(false)
 
         fun touch() = lastActivityMillis.set(System.currentTimeMillis())
 
-        fun sendToClient(flags: TrafficPacketCodec.TcpFlags, seq: Long, ack: Long, payload: ByteArray = ByteArray(0)) {
+        fun sendToClient(
+            flags: TrafficPacketCodec.TcpFlags, seq: Long, ack: Long,
+            payload: ByteArray = ByteArray(0),
+            tcpOptions: List<TrafficPacketCodec.TcpOption> = emptyList(),
+        ) {
             if (flowClosed.get()) return
             val packet = TrafficPacketCodec.buildTcpPacket(
                 source = serverAddress,
@@ -160,6 +176,7 @@ internal class FullTrafficEngine(
                 flags = flags,
                 windowSize = 65535,
                 payload = payload,
+                tcpOptions = tcpOptions,
             )
             writePacket(packet)
         }
@@ -167,6 +184,7 @@ internal class FullTrafficEngine(
         fun close(sendRst: Boolean) {
             if (!flowClosed.compareAndSet(false, true)) return
             connectTimer?.cancel()
+            inbox.close()
             windowSignal?.complete(Unit)
             if (sendRst) {
                 runCatching {
@@ -191,8 +209,8 @@ internal class FullTrafficEngine(
         val tcp = parsed.tcp ?: return
         val key = FlowKey(
             TrafficPacketCodec.PROTOCOL_TCP,
-            parsed.ip.source.toString(), tcp.sourcePort,
-            parsed.ip.destination.toString(), tcp.destinationPort,
+            parsed.ip.source, tcp.sourcePort,
+            parsed.ip.destination, tcp.destinationPort,
         )
         val existing = tcpFlows[key]
         if (existing == null) {
@@ -210,16 +228,20 @@ internal class FullTrafficEngine(
                 key, parsed.ip.source, parsed.ip.destination,
                 tcp.sourcePort, tcp.destinationPort, tcp.sequenceNumber,
             )
-            flow.clientWindow = tcp.windowSize.coerceAtLeast(8192)
+            flow.clientWindowScale = (tcp.windowScale ?: 0).coerceIn(0, 14)
+            flow.clientWindow = scaledWindow(flow, tcp.windowSize)
             val raced = tcpFlows.putIfAbsent(key, flow)
             if (raced != null) {
-                scope.launch { processTcpSegment(raced, parsed) }
+                raced.inbox.trySend(parsed)
                 return
             }
-            scope.launch { initTcpFlow(flow, parsed) }
+            scope.launch(Dispatchers.IO) {
+                initTcpFlow(flow, parsed)
+                for (segment in flow.inbox) processTcpSegment(flow, segment)
+            }
             return
         }
-        scope.launch { processTcpSegment(existing, parsed) }
+        existing.inbox.trySend(parsed)
     }
 
     private suspend fun initTcpFlow(flow: TcpFlow, syn: TrafficPacketCodec.ParsedPacket) {
@@ -263,6 +285,10 @@ internal class FullTrafficEngine(
                 TrafficPacketCodec.TcpFlags.SYN_ACK,
                 seq = flow.serverIsn,
                 ack = flow.expectedClientSeq,
+                tcpOptions = listOf(
+                    TrafficPacketCodec.TcpOption.mss(MAX_SEGMENT_BYTES),
+                    TrafficPacketCodec.TcpOption.windowScale(SERVER_WINDOW_SCALE),
+                ),
             )
             flow.connectTimer = scope.launch {
                 delay(SNI_WAIT_MILLIS)
@@ -289,11 +315,15 @@ internal class FullTrafficEngine(
                         TrafficPacketCodec.TcpFlags.SYN_ACK,
                         seq = flow.serverIsn,
                         ack = flow.expectedClientSeq,
+                        tcpOptions = listOf(
+                            TrafficPacketCodec.TcpOption.mss(MAX_SEGMENT_BYTES),
+                            TrafficPacketCodec.TcpOption.windowScale(SERVER_WINDOW_SCALE),
+                        ),
                     )
                 }
                 return
             }
-            flow.clientWindow = tcp.windowSize.coerceAtLeast(8192)
+            flow.clientWindow = scaledWindow(flow, tcp.windowSize)
             // A window update may arrive without the ACK advancing.
             flow.windowSignal?.complete(Unit)
             if (tcp.flags.ack) onClientAck(flow, tcp.acknowledgementNumber)
@@ -339,24 +369,32 @@ internal class FullTrafficEngine(
             return
         }
         var chunk: ByteArray? = data
+        var deliveredBytes = 0
         while (chunk != null) {
             flow.expectedClientSeq =
                 TrafficPacketCodec.tcpSequencePlus(flow.expectedClientSeq, chunk.size.toLong())
+            deliveredBytes += chunk.size
             deliverClientBytes(flow, chunk)
             chunk = flow.outOfOrder.remove(flow.expectedClientSeq)
         }
-        sendAck(flow)
+        // Delayed ACK: one ACK per two segments instead of one per
+        // segment halves ACK packets on uploads; a lone small request
+        // is ACKed piggybacked on the upstream response (pump sends
+        // ack=expectedClientSeq), and FIN/out-of-order still ACK at once.
+        flow.segmentsSinceAck++
+        if (flow.segmentsSinceAck >= 2 || deliveredBytes >= 2 * MAX_SEGMENT_BYTES) {
+            flow.segmentsSinceAck = 0
+            sendAck(flow)
+        }
     }
 
     private suspend fun deliverClientBytes(flow: TcpFlow, chunk: ByteArray) {
         val socket = flow.upstream
         if (socket != null) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    socket.getOutputStream().write(chunk)
-                    socket.getOutputStream().flush()
-                }.onFailure { flow.close(sendRst = true) }
-            }
+            // Already on Dispatchers.IO (flow actor); socket streams are
+            // unbuffered, so no per-chunk dispatch or flush is needed.
+            runCatching { socket.getOutputStream().write(chunk) }
+                .onFailure { flow.close(sendRst = true) }
             return
         }
         flow.pendingClientData.write(chunk)
@@ -393,17 +431,18 @@ internal class FullTrafficEngine(
                 }
                 result != null && result.needsMoreData && !force &&
                     buffered.size < MAX_SNI_BYTES -> return // wait for more bytes
-                force || buffered.size >= MAX_SNI_BYTES -> {
-                    // No hostname visible: DNS-learned domain (if any) was
-                    // already checked at SYN; allow without logging.
+                else -> {
+                    // No hostname visible (no SNI / ECH / not TLS-HTTP), or
+                    // forced: DNS-learned domain (if any) was already
+                    // checked at SYN. Connect now — waiting for the timer
+                    // added 350ms to every such connection.
                     flow.decided = true
                 }
-                else -> return
             }
         }
         flow.connecting = true
         flow.connectTimer?.cancel()
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             try {
                 val socket = Socket()
                 if (!protectSocket(socket)) {
@@ -413,15 +452,17 @@ internal class FullTrafficEngine(
                 }
                 runCatching { underlyingNetwork()?.bindSocket(socket) }
                 socket.tcpNoDelay = true
+                runCatching { socket.receiveBufferSize = SOCKET_BUFFER_BYTES }
+                runCatching { socket.sendBufferSize = SOCKET_BUFFER_BYTES }
                 // Idle expiry via blocking-read timeout in the pump; no
                 // per-flow housekeeping polling loop.
                 socket.soTimeout = TCP_IDLE_TIMEOUT_MILLIS.toInt()
-                withContext(Dispatchers.IO) {
-                    socket.connect(
-                        InetSocketAddress(flow.serverAddress.toInetAddress(), flow.serverPort),
-                        CONNECT_TIMEOUT_MILLIS,
-                    )
-                }
+                // Already on Dispatchers.IO; a withContext here was a
+                // redundant dispatch on every connection.
+                socket.connect(
+                    InetSocketAddress(flow.serverAddress.toInetAddress(), flow.serverPort),
+                    CONNECT_TIMEOUT_MILLIS,
+                )
                 // Replay buffered bytes before publishing the socket, so
                 // later client bytes cannot overtake the ClientHello.
                 while (true) {
@@ -436,13 +477,11 @@ internal class FullTrafficEngine(
                         if (replay.isEmpty()) flow.upstream = socket
                     }
                     if (replay.isEmpty()) break
-                    withContext(Dispatchers.IO) {
-                        socket.getOutputStream().write(replay)
-                        socket.getOutputStream().flush()
-                    }
+                    socket.getOutputStream().write(replay)
+                    socket.getOutputStream().flush()
                 }
                 if (flow.clientFinSeen) runCatching { socket.shutdownOutput() }
-                scope.launch { pumpUpstreamToClient(flow, socket) }
+                scope.launch(Dispatchers.IO) { pumpUpstreamToClient(flow, socket) }
             } catch (error: Exception) {
                 flow.close(sendRst = true)
             } finally {
@@ -452,12 +491,12 @@ internal class FullTrafficEngine(
     }
 
     private suspend fun pumpUpstreamToClient(flow: TcpFlow, socket: Socket) {
-        val buffer = ByteArray(16384)
+        val buffer = ByteArray(65536)
         try {
-            val input = withContext(Dispatchers.IO) { socket.getInputStream() }
+            val input = socket.getInputStream()
             while (isActive() && !flow.flowClosed.get()) {
                 val read = try {
-                    withContext(Dispatchers.IO) { input.read(buffer) }
+                    input.read(buffer)
                 } catch (timeout: java.net.SocketTimeoutException) {
                     // Blocking-read timeout (no polling): expire the flow
                     // only when the client has also been idle that long.
@@ -473,6 +512,10 @@ internal class FullTrafficEngine(
                 flow.touch()
                 var offset = 0
                 while (offset < read) {
+                    // Segments that fit the client window go out under
+                    // one mutex hold (below), not one lock per segment;
+                    // the window wait itself stays outside the lock so
+                    // client ACKs can always be processed.
                     // Respect the client's advertised window, waiting on
                     // an ACK signal instead of polling with delay().
                     while (!flow.flowClosed.get() &&
@@ -490,21 +533,29 @@ internal class FullTrafficEngine(
                         signal.await()
                     }
                     if (flow.flowClosed.get()) return
-                    val chunkSize = minOf(MAX_SEGMENT_BYTES, read - offset)
-                    val chunk = buffer.copyOfRange(offset, offset + chunkSize)
+                    val allowance = flow.clientWindow -
+                        seqDistance(flow.ackedByClient, flow.serverSeqNext)
+                    if (allowance <= 0) continue
+                    val burst = minOf(read - offset, allowance.toInt())
                     flow.mutex.withLock {
-                        val seq = flow.serverSeqNext
-                        flow.serverSeqNext =
-                            TrafficPacketCodec.tcpSequencePlus(seq, chunk.size.toLong())
-                        if (flow.unacked.size < 256) flow.unacked.addLast(seq to chunk)
-                        flow.sendToClient(
-                            TrafficPacketCodec.TcpFlags.PSH_ACK,
-                            seq = seq,
-                            ack = flow.expectedClientSeq,
-                            payload = chunk,
-                        )
+                        var sent = 0
+                        while (sent < burst) {
+                            val chunkSize = minOf(MAX_SEGMENT_BYTES, burst - sent)
+                            val chunk = buffer.copyOfRange(offset + sent, offset + sent + chunkSize)
+                            val seq = flow.serverSeqNext
+                            flow.serverSeqNext =
+                                TrafficPacketCodec.tcpSequencePlus(seq, chunk.size.toLong())
+                            if (flow.unacked.size < 1024) flow.unacked.addLast(seq to chunk)
+                            flow.sendToClient(
+                                TrafficPacketCodec.TcpFlags.PSH_ACK,
+                                seq = seq,
+                                ack = flow.expectedClientSeq,
+                                payload = chunk,
+                            )
+                            sent += chunkSize
+                        }
                     }
-                    offset += chunkSize
+                    offset += burst
                 }
             }
         } catch (error: Exception) {
@@ -527,6 +578,9 @@ internal class FullTrafficEngine(
             flow.close(sendRst = false)
         }
     }
+
+    private fun scaledWindow(flow: TcpFlow, rawWindow: Int): Long =
+        (rawWindow.toLong() shl flow.clientWindowScale).coerceAtLeast(8192L)
 
     private fun onClientAck(flow: TcpFlow, ack: Long) {
         if (seqDistance(flow.ackedByClient, ack) > 0 &&
@@ -581,16 +635,19 @@ internal class FullTrafficEngine(
         val serverAddress: TrafficPacketCodec.IpAddress,
         val clientPort: Int,
         val serverPort: Int,
-        val packages: List<String>,
-        val mode: DnsAppMode,
+        var packages: List<String>,
+        var mode: DnsAppMode,
     ) {
         val mutex = Mutex()
+        // In-order datagram queue, same reason as TcpFlow.inbox.
+        val inbox = Channel<ByteArray>(Channel.UNLIMITED)
         var socket: DatagramSocket? = null
         val lastActivityMillis = AtomicLong(System.currentTimeMillis())
         val flowClosed = AtomicBoolean(false)
 
         fun close() {
             if (!flowClosed.compareAndSet(false, true)) return
+            inbox.close()
             runCatching { socket?.close() }
             udpFlows.remove(key, this)
         }
@@ -600,8 +657,8 @@ internal class FullTrafficEngine(
         val udp = parsed.udp ?: return
         val key = FlowKey(
             TrafficPacketCodec.PROTOCOL_UDP,
-            parsed.ip.source.toString(), udp.sourcePort,
-            parsed.ip.destination.toString(), udp.destinationPort,
+            parsed.ip.source, udp.sourcePort,
+            parsed.ip.destination, udp.destinationPort,
         )
         val payload = parsed.payloadBytes()
         if (udp.destinationPort == DNS_PORT) {
@@ -632,66 +689,80 @@ internal class FullTrafficEngine(
         }
         val existing = udpFlows[key]
         if (existing != null) {
-            scope.launch { processUdpDatagram(existing, payload) }
+            existing.inbox.trySend(payload)
             return
         }
         if (udpFlows.size >= MAX_UDP_FLOWS) return
-        scope.launch {
-            val packages = ownerPackages(
+        // Insert synchronously so following datagrams queue in order
+        // behind this one instead of racing the owner lookup.
+        val flow = UdpFlow(
+            key, parsed.ip.source, parsed.ip.destination,
+            udp.sourcePort, udp.destinationPort, emptyList(), DnsAppMode.FILTERED,
+        )
+        val raced = udpFlows.putIfAbsent(key, flow)
+        if (raced != null) {
+            raced.inbox.trySend(payload)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            flow.packages = ownerPackages(
                 TrafficPacketCodec.PROTOCOL_UDP,
                 parsed.ip.source.toInetAddress(), udp.sourcePort,
                 parsed.ip.destination.toInetAddress(), udp.destinationPort,
             )
-            val mode = appMode(packages)
+            flow.mode = appMode(flow.packages)
             val domain = domainForIp(parsed.ip.destination.toInetAddress())
-            val flow = UdpFlow(
-                key, parsed.ip.source, parsed.ip.destination,
-                udp.sourcePort, udp.destinationPort, packages, mode,
-            )
-            val raced = udpFlows.putIfAbsent(key, flow)
-            if (raced != null) {
-                processUdpDatagram(raced, payload)
-                return@launch
-            }
+            val mode = flow.mode
             when {
                 mode == DnsAppMode.BLOCKED -> {
-                    logBlocked(packages, domain, decide(packages, domain))
+                    logBlocked(flow.packages, domain, decide(flow.packages, domain))
+                    TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                     flow.close()
+                    return@launch
                 }
-                udp.destinationPort == DNS_PORT -> processUdpDatagram(flow, payload)
                 strictBypassBlocking && udp.destinationPort == DNS_OVER_TLS_PORT &&
                     mode == DnsAppMode.FILTERED -> {
                     log(
-                        packages.joinToString(",").ifEmpty { "—" }, domain ?: "DoT",
+                        flow.packages.joinToString(",").ifEmpty { "—" }, domain ?: "DoT",
                         "חסום — מצב Strict: DNS מוצפן (DoT/853) חסום",
                     )
+                    TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                     flow.close()
+                    return@launch
                 }
                 else -> {
                     // Domain decision first: a known blocked domain is
                     // refused on any port, QUIC included.
-                    val decision = cachedDecide(packages, domain)
+                    val decision = cachedDecide(flow.packages, domain)
                     when {
                         decision.blocked -> {
-                            logBlocked(packages, domain, decision)
+                            logBlocked(flow.packages, domain, decision)
+                            TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                             flow.close()
+                            return@launch
                         }
                         strictBypassBlocking && udp.destinationPort == QUIC_PORT &&
                             mode == DnsAppMode.FILTERED -> {
                             // Strict only: refuse QUIC so the app falls
                             // back to TCP, where the SNI domain check
-                            // applies. Logged once per flow (throttled
-                            // again in the service log).
+                            // applies. ICMP port-unreachable makes the
+                            // fallback immediate; silently dropping made
+                            // apps wait out their QUIC timeout (seconds)
+                            // on every connection — a main cause of the
+                            // "VPN is a turtle" feel in shopping apps.
                             log(
-                                packages.joinToString(",").ifEmpty { "—" }, domain ?: "QUIC",
+                                flow.packages.joinToString(",").ifEmpty { "—" }, domain ?: "QUIC",
                                 "חסום — מצב Strict: QUIC חסום לאפליקציה מסוננת כדי לאכוף בדיקת דומיין (מעבר ל-TCP)",
                             )
+                            TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                             flow.close()
+                            return@launch
                         }
-                        else -> processUdpDatagram(flow, payload)
                     }
                 }
             }
+            processUdpDatagram(flow, payload)
+            for (datagram in flow.inbox) processUdpDatagram(flow, datagram)
         }
     }
 
@@ -723,6 +794,8 @@ internal class FullTrafficEngine(
                 }
                 runCatching { underlyingNetwork()?.bindSocket(socket) }
                 socket.soTimeout = UDP_SOCKET_TIMEOUT_MILLIS
+                runCatching { socket.receiveBufferSize = SOCKET_BUFFER_BYTES }
+                runCatching { socket.sendBufferSize = SOCKET_BUFFER_BYTES }
                 runCatching {
                     socket.connect(
                         InetSocketAddress(flow.serverAddress.toInetAddress(), flow.serverPort),
@@ -732,21 +805,20 @@ internal class FullTrafficEngine(
                     return
                 }
                 flow.socket = socket
-                scope.launch { pumpUdpResponses(flow, socket) }
+                scope.launch(Dispatchers.IO) { pumpUdpResponses(flow, socket) }
             }
-            withContext(Dispatchers.IO) {
-                runCatching { socket.send(DatagramPacket(payload, payload.size)) }
-                    .onFailure { flow.close() }
-            }
+            runCatching { socket.send(DatagramPacket(payload, payload.size)) }
+                .onFailure { flow.close() }
         }
     }
 
     private suspend fun pumpUdpResponses(flow: UdpFlow, socket: DatagramSocket) {
         val buffer = ByteArray(65535)
+        val packet = DatagramPacket(buffer, buffer.size)
         while (isActive() && !flow.flowClosed.get()) {
             try {
-                val packet = DatagramPacket(buffer, buffer.size)
-                withContext(Dispatchers.IO) { socket.receive(packet) }
+                packet.setLength(buffer.size)
+                socket.receive(packet)
                 flow.lastActivityMillis.set(System.currentTimeMillis())
                 val payload = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
                 writePacket(
@@ -798,11 +870,12 @@ internal class FullTrafficEngine(
         const val QUIC_PORT = 443
         const val MAX_TCP_FLOWS = 512
         const val MAX_UDP_FLOWS = 512
-        const val MAX_SEGMENT_BYTES = 1400
+        const val MAX_SEGMENT_BYTES = 1440
+        const val SERVER_WINDOW_SCALE = 4
         const val MAX_PENDING_BYTES = 64 * 1024
         const val MAX_SNI_BYTES = 16 * 1024
         const val SNI_WAIT_MILLIS = 350L
-        const val CONNECT_TIMEOUT_MILLIS = 10_000
+        const val CONNECT_TIMEOUT_MILLIS = 5_000
         const val FIN_CLOSE_DELAY_MILLIS = 5_000L
         const val TCP_IDLE_TIMEOUT_MILLIS = 180_000L
         const val UDP_IDLE_TIMEOUT_MILLIS = 60_000L
@@ -810,5 +883,6 @@ internal class FullTrafficEngine(
         const val UDP_SOCKET_TIMEOUT_MILLIS = 60_000
         const val DECISION_CACHE_MILLIS = 30_000L
         const val MAX_DECISION_CACHE = 2_048
+        const val SOCKET_BUFFER_BYTES = 256 * 1024
     }
 }

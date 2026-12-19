@@ -26,7 +26,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Development permission: only effective when granted via ADB/provisioning.
+         Lets Manul restore its own accessibility services if Android drops
+         them during an app update; never granted by a normal install. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- NFC unlock (NTAG 424 DNA SUN, foreground reader mode only). -->
     <uses-permission android:name="android.permission.NFC" />
@@ -291,6 +296,19 @@
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+        </service>
+
+        <!-- Hotspot filtering proxy: Android does not route tethered
+             clients through the VPN, so connected devices that set this
+             phone as their Wi-Fi proxy are filtered with the regular
+             DNS blocks. Only runs while its toggle is on. -->
+        <service
+            android:name=".HotspotFilterProxyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Filtering HTTP proxy for hotspot clients that opt in via Wi-Fi proxy settings, applying the user's domain policies." />
         </service>
 
         <!-- App lock: password / NFC gate over selected apps. -->

@@ -57,6 +57,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -117,11 +118,13 @@ import java.util.Locale
 private const val CONSOLE_ENABLED = "stage9_console_enabled"
 private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
 private const val GLOBAL_LANDSCAPE = "stage9_global_landscape"
-private const val TV_TILES = "stage9_tv_tiles"
+// Single source for the large-tiles key, shared with ManulHomeScreen.
+internal const val TV_TILES = "stage9_tv_tiles"
 private const val NOTCH_SPACER = "stage9_notch_spacer"
 private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
-private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
-private const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
+internal const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
+internal const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
+internal const val TOP_EDGE_SHADE = "stage9_top_edge_shade"
 // Each launcher keeps its own app selection. They used to share one
 // "stage9_selected_app" key: launching an app in the console/minimal
 // launcher overwrote the single-app kiosk selection and choosing the
@@ -172,8 +175,9 @@ internal fun saveLauncherAppAssignment(
 // The two launcher categories exist in the console launcher only:
 // filter 0 = All shows only apps assigned "all", filter 1 = Games shows
 // only apps assigned "games", and apps assigned "none" are hidden from
-// both console menus. The drawer, multi-app kiosk, single-app kiosk and
-// locked website never use these categories; they show their own list.
+// both console menus, including console search/drawer: search only
+// finds apps already assigned to the current menu. Multi-app kiosk,
+// single-app kiosk and locked website show their own approved list.
 internal fun launcherCategoryMatches(assignment: String, filter: Int): Boolean =
     if (filter == 1) assignment == "games" else assignment == "all"
 
@@ -293,6 +297,33 @@ internal fun StageNineScreen(
         )
     }
     var floatingExpandRequest by remember { mutableIntStateOf(0) }
+    // Settle a pending Home-role request when returning from the system
+    // dialog: confirmed if Manul became Home, rolled back if refused.
+    // The first ON_RESUME is skipped because it fires before any dialog.
+    DisposableEffect(lifecycleOwner, preferences) {
+        var resumedOnce = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (!resumedOnce) {
+                    resumedOnce = true
+                } else if (ManulHomeLauncher.hasPendingHome(preferences)) {
+                    if (ManulHomeLauncher.resolvePendingHome(context, preferences)) {
+                        android.widget.Toast.makeText(
+                            context,
+                            if (hebrew) {
+                                "מנעול לא אושר כאפליקציית הבית, ולכן המצב הוחזר לקודם."
+                            } else {
+                                "Manul was not approved as the Home app, so the mode was rolled back."
+                            },
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -462,6 +493,7 @@ internal fun StageNineScreen(
         }
     }
 
+    var autoConsoleOpened by remember { mutableStateOf(false) }
     DisposableEffect(preferences, page, consoleEnabled, settingsRevision, kioskSettingsOnly) {
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         val listener = object : android.hardware.display.DisplayManager.DisplayListener {
@@ -474,10 +506,17 @@ internal fun StageNineScreen(
                     if (externalDisplayConnected && page == "overview" &&
                         preferences.getBoolean(CONSOLE_ENABLED, false)
                     ) {
+                        autoConsoleOpened = true
                         page = "console"
-                    } else if (!externalDisplayConnected && page == "console") {
+                    } else if (!externalDisplayConnected && page == "console" && autoConsoleOpened) {
+                        // Only leave the console automatically if this
+                        // feature opened it; a manually opened console
+                        // stays put when a display disconnects.
+                        autoConsoleOpened = false
                         page = "overview"
                     }
+                } else if (!externalDisplayConnected) {
+                    autoConsoleOpened = false
                 }
             }
 
@@ -514,7 +553,7 @@ internal fun StageNineScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(preferences, page, kioskSettingsOnly) {
+            .pointerInput(preferences, page, kioskSettingsOnly, settingsRevision) {
                 // Only install the tap detector when the triple-tap shade is on;
                 // an always-on detector on the root Box can swallow tile clicks.
                 // It opens the floating menu only, and never in a restricted
@@ -644,6 +683,7 @@ internal fun StageNineScreen(
                 // the single-app kiosk its one app); settings are reached
                 // through the floating gear / floating menu.
             } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     when {
                         // Restricted session: Back closes it (subpage ->
@@ -662,11 +702,17 @@ internal fun StageNineScreen(
                         }
                     }
                 }) { Text(strings.back) }
+                if (page != "settings") {
+                    IconButton(onClick = { page = "settings" }, modifier = Modifier.stageNineFocusRing().focusable()) {
+                        Icon(Icons.Default.Settings, contentDescription = if (hebrew) "הגדרות לאונצ׳ר" else "Launcher settings")
+                    }
+                }
+                }
             }
             when (page) {
                 "console", "drawer" -> {
-                    // No category tabs in the drawer: it is just the
-                    // searchable app list. All/Games live in the console.
+                    // No category tabs in the drawer, but it searches
+                    // only the current console menu's assigned apps.
                     if (page == "drawer") {
                         OutlinedTextField(
                             value = tileQuery,
@@ -678,18 +724,28 @@ internal fun StageNineScreen(
                     }
                     val visibleApps = apps.filter { app ->
                             val assignment = appAssignments[app.packageName] ?: "all"
-                            // Categories filter the console only. The
-                            // drawer is just the full searchable list,
-                            // with no All/Games/None filtering.
-                            (page != "console" ||
-                                (launcherCategoryMatches(assignment, filter) &&
-                                    (pinnedApps.isEmpty() || app.packageName in pinnedApps))) &&
+                            // Console and its search drawer share the
+                            // same approved set: assigned to the current
+                            // All/Games menu (never "none") and pinned
+                            // to the console Home selection. Empty pinned
+                            // shows nothing, not everything.
+                            launcherCategoryMatches(assignment, filter) &&
+                                app.packageName in pinnedApps &&
                                 (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
                         }
                     val launchSelectedApp: (LauncherApp) -> Unit = { app ->
                             consoleSelectedPackage = app.packageName
                             preferences.edit().putString(CONSOLE_SELECTED_APP, app.packageName).apply()
+                            recordLastLaunched(preferences, app.packageName)
                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                        }
+                    // Focus alone is the console selection: persist it so
+                    // re-entering the console returns to the same app.
+                    val selectConsoleApp: (LauncherApp) -> Unit = { app ->
+                            if (consoleSelectedPackage != app.packageName) {
+                                consoleSelectedPackage = app.packageName
+                                preferences.edit().putString(CONSOLE_SELECTED_APP, app.packageName).apply()
+                            }
                         }
                     val togglePinnedApp: (LauncherApp) -> Unit = { app ->
                             val wasPinned = app.packageName in pinnedApps
@@ -725,9 +781,10 @@ internal fun StageNineScreen(
                                 KeyEvent.KEYCODE_BUTTON_A,
                             ),
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = false,
+                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
+                            onSelect = selectConsoleApp,
                             strings = strings,
                         )
                     } else {
@@ -741,7 +798,7 @@ internal fun StageNineScreen(
                             ),
                             pinnedApps = pinnedApps,
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = false,
+                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
                             hebrew = hebrew,
@@ -799,10 +856,13 @@ internal fun StageNineScreen(
                         onEndLockTask = {
                             try {
                                 ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                                try {
-                                    (context as? Activity)?.stopLockTask()
-                                } catch (_: IllegalStateException) {}
-                                notice = strings.lockTaskEnded
+                                if (ManulHomeLauncher.stopLockTaskVerified(context)) {
+                                    notice = strings.lockTaskEnded
+                                } else {
+                                    error = strings.policyFailed(
+                                        if (hebrew) "ההצמדה עדיין פעילה." else "Screen pinning is still active.",
+                                    )
+                                }
                             } catch (security: SecurityException) {
                                 error = strings.policyFailed(security.localizedMessage.orEmpty())
                             } catch (failure: IllegalStateException) {
@@ -897,11 +957,13 @@ internal fun StageNineScreen(
                                         ),
                                         onClick = {
                                             multiSelectedPackage = app.packageName
+                                            recordLastLaunched(preferences, app.packageName)
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         },
                                         modifier = Modifier.weight(1f)
                                             .controllerActivation {
                                                 multiSelectedPackage = app.packageName
+                                                recordLastLaunched(preferences, app.packageName)
                                                 launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                             }.stageNineFocusRing().focusable(),
                                     ) {
@@ -927,11 +989,13 @@ internal fun StageNineScreen(
                                     ),
                                     onClick = {
                                         multiSelectedPackage = app.packageName
+                                        recordLastLaunched(preferences, app.packageName)
                                         launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                         .controllerActivation {
                                             multiSelectedPackage = app.packageName
+                                            recordLastLaunched(preferences, app.packageName)
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         }.stageNineFocusRing().focusable(),
                                 ) {
@@ -973,21 +1037,46 @@ internal fun StageNineScreen(
                         adminComponent = adminComponent,
                         context = context,
                         consoleEnabled = consoleEnabled,
+                        restricted = kioskSettingsOnly,
                         onEditHomeApps = { page = "console_editor" },
                         onOpenAppAssignments = { page = "app_assignments" },
-                        onConsoleEnabled = {
-                            consoleEnabled = it
-                            ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.CONSOLE_ENABLED, it)
+                        onConsoleEnabled = { enabled ->
+                            try {
+                                ManulHomeLauncher.setMode(
+                                    context, preferences,
+                                    ManulHomeLauncher.CONSOLE_ENABLED, enabled,
+                                )
+                                consoleEnabled =
+                                    preferences.getBoolean(CONSOLE_ENABLED, false)
+                            } catch (failure: SecurityException) {
+                                consoleEnabled =
+                                    preferences.getBoolean(CONSOLE_ENABLED, false)
+                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                            } catch (failure: IllegalStateException) {
+                                consoleEnabled =
+                                    preferences.getBoolean(CONSOLE_ENABLED, false)
+                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                            }
                         },
                         selectedWallpaper = selectedWallpaper,
                         onWallpaper = {
                             selectedWallpaper = it
-                            preferences.edit().putInt("stage9_wallpaper", it).apply()
+                            customWallpaperUri = null
+                            preferences.edit()
+                                .putInt("stage9_wallpaper", it)
+                                .remove("stage9_custom_wallpaper_uri")
+                                .apply()
                         },
                         customWallpaperUri = customWallpaperUri,
-                        onCustomWallpaper = {
-                            customWallpaperUri = it
-                            preferences.edit().putString("stage9_custom_wallpaper_uri", it).apply()
+                        onCustomWallpaper = { uri ->
+                            customWallpaperUri = uri
+                            val editor = preferences.edit()
+                            if (uri == null) {
+                                editor.remove("stage9_custom_wallpaper_uri")
+                            } else {
+                                editor.putString("stage9_custom_wallpaper_uri", uri)
+                            }
+                            editor.apply()
                         },
                         strings = strings,
                         onFeatureChanged = { settingsRevision += 1 },
@@ -1160,7 +1249,7 @@ internal fun StageNineScreen(
         if (!kioskSettingsOnly && preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
             Box(
                 Modifier.align(Alignment.CenterStart).width(18.dp).fillMaxHeight()
-                    .pointerInput(Unit) {
+                    .pointerInput(settingsRevision) {
                         var dragAmount = 0f
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> dragAmount += amount },
@@ -1173,10 +1262,10 @@ internal fun StageNineScreen(
                     },
             )
         }
-        if (!kioskSettingsOnly) {
+        if (!kioskSettingsOnly && preferences.getBoolean(TOP_EDGE_SHADE, true)) {
             Box(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
-                    .pointerInput(Unit) {
+                    .pointerInput(settingsRevision) {
                         var dragAmount = 0f
                         detectVerticalDragGestures(
                             onVerticalDrag = { _, amount -> dragAmount += amount },
@@ -1385,7 +1474,7 @@ private fun BoxWithConstraintsForTiles(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "Y" else "Y"}",
+                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "△" else "Y"}",
                         color = if (app.packageName == selectedPackage) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1416,8 +1505,8 @@ private fun LauncherAppAssignmentsPanel(
             fontWeight = FontWeight.Bold,
         )
         Text(
-            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול. מצבי הקיוסק והמגירה אינם מושפעים."
-            else "Choose where each app appears in the console launcher only: the All menu, the Games menu, or None (hidden from both). Default is All. Kiosk modes and the drawer are not affected.",
+            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול. חיפוש הקונסולה מחפש רק בתפריט הנוכחי. מצבי הקיוסק אינם מושפעים."
+            else "Choose where each app appears in the console launcher only: the All menu, the Games menu, or None (hidden from both). Default is All. Console search searches only the current menu. Kiosk modes are not affected.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
@@ -1498,6 +1587,7 @@ private fun ConsoleLauncherLayout(
     usePlayStationGlyphs: Boolean,
     onLaunch: (LauncherApp) -> Unit,
     onPin: (LauncherApp) -> Unit,
+    onSelect: (LauncherApp) -> Unit = {},
     strings: StageNineStrings,
 ) {
     // Console home: real wallpaper image behind (drawn by the caller),
@@ -1633,6 +1723,7 @@ private fun ConsoleLauncherLayout(
                                         focused = it.isFocused
                                         if (it.isFocused) {
                                             focusedPackage = app.packageName
+                                            onSelect(app)
                                             scope.launch { bringIntoView.bringIntoView() }
                                         }
                                     }
@@ -1740,12 +1831,15 @@ private fun loadRealAppIcon(context: Context, packageName: String): android.grap
 @Composable
 internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val icon by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
-        initialValue = launcherIconBitmapCache[app.packageName],
-        context, app.packageName,
-    ) {
-        if (value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    // Keyed by package: produceState does not reset its value when keys
+    // change, so a reused list slot kept the previous app's icon (and the
+    // null check then never loaded the new one) — wrong icons sometimes.
+    var icon by remember(app.packageName) {
+        mutableStateOf(launcherIconBitmapCache[app.packageName])
+    }
+    LaunchedEffect(app.packageName) {
+        if (icon == null) {
+            icon = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 loadRealAppIcon(context, app.packageName)
             }
         }
@@ -2037,40 +2131,14 @@ private fun MultiKioskPanel(
             )
         }
         if (showFloatingIcons) {
-            AlertDialog(
-                onDismissRequest = { showFloatingIcons = false },
-                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
-                text = {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
-                            else "Switch on only what should appear in the floating menu inside the mode.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        kioskFloatingIcons.forEach { item ->
-                            KioskToggle(
-                                preferences,
-                                checkboxMode,
-                                true,
-                                "stage9_qs_tile_${item.key}",
-                                if (hebrew) item.titleHe else item.titleEn,
-                                strings.quickTileVisibilityDetail,
-                                default = false,
-                                onChanged = { floatingIconsRevision++ },
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showFloatingIcons = false }) {
-                        Text(if (hebrew) "סיום" else "Done")
-                    }
-                },
+            FloatingIconsDraftDialog(
+                preferences = preferences,
+                hebrew = hebrew,
+                checkboxMode = checkboxMode,
+                controlsOnRight = true,
+                detail = strings.quickTileVisibilityDetail,
+                onDismiss = { showFloatingIcons = false },
+                onCommitted = { floatingIconsRevision++ },
             )
         }
         Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
@@ -2098,6 +2166,22 @@ private fun MultiKioskPanel(
             onClick = { imagePicker.launch(arrayOf("image/*")) },
             modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
         ) { Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device") }
+        if (selectedWallpaper == -1) {
+            OutlinedButton(
+                onClick = {
+                    preferences.edit().remove("stage9_custom_wallpaper_uri").apply()
+                    selectedWallpaper = Math.floorMod(
+                        preferences.getInt("stage9_wallpaper", 0), MANUL_WALLPAPER_COUNT,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+            ) {
+                Text(
+                    if (hebrew) "הסרת תמונת הרקע המותאמת"
+                    else "Remove custom wallpaper image",
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onGrid(true) },
@@ -2208,6 +2292,128 @@ private fun MultiKioskPanel(
     }
 }
 
+
+/**
+ * Floating-menu icon picker as a draft: toggles change only local state
+ * until Done commits them in one editor transaction; dismissing the
+ * dialog discards the draft instead of half-applying it.
+ */
+@Composable
+internal fun FloatingIconsDraftDialog(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
+    detail: String,
+    onDismiss: () -> Unit,
+    onCommitted: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    var draft by remember(preferences) {
+        mutableStateOf(
+            kioskFloatingIcons.associate {
+                it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false)
+            },
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons")
+        },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב. השינויים חלים רק באישור."
+                    else "Switch on only what should appear in the floating menu inside the mode. Changes apply only on Done.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                kioskFloatingIcons.forEach { item ->
+                    val checked = draft[item.key] == true
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { draft = draft + (item.key to !checked) }
+                            .stageNineFocusRing().focusable()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (controlsOnRight) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hebrew) item.titleHe else item.titleEn,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        val onChange: (Boolean) -> Unit = { draft = draft + (item.key to it) }
+                        if (checkboxMode) {
+                            Checkbox(
+                                checked, onChange,
+                                modifier = Modifier.stageNineFocusRing().focusable(),
+                            )
+                        } else {
+                            Switch(
+                                checked, onChange,
+                                modifier = Modifier.stageNineFocusRing().focusable(),
+                                colors = manulSwitchColors(),
+                            )
+                        }
+                        if (!controlsOnRight) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hebrew) item.titleHe else item.titleEn,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val editor = preferences.edit()
+                draft.forEach { (key, enabled) ->
+                    editor.putBoolean("stage9_qs_tile_$key", enabled)
+                }
+                if (editor.commit()) {
+                    onCommitted()
+                    onDismiss()
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        if (hebrew) "לא ניתן לשמור את האייקונים." else "Could not save the icons.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }) {
+                Text(if (hebrew) "סיום" else "Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (hebrew) "ביטול" else "Cancel")
+            }
+        },
+    )
+}
+
 @Composable
 private fun MultiAppChoice(
     app: LauncherApp,
@@ -2251,13 +2457,16 @@ private fun KioskSettingsPanel(
     adminComponent: android.content.ComponentName,
     context: Context,
     consoleEnabled: Boolean,
+    // Restricted kiosk-PIN session: mode switches are hidden entirely,
+    // not merely disabled, so the PIN can never change the mode.
+    restricted: Boolean = false,
     onEditHomeApps: () -> Unit,
     onOpenAppAssignments: () -> Unit = {},
     onConsoleEnabled: (Boolean) -> Unit,
     selectedWallpaper: Int,
     onWallpaper: (Int) -> Unit,
     customWallpaperUri: String?,
-    onCustomWallpaper: (String) -> Unit,
+    onCustomWallpaper: (String?) -> Unit,
     strings: StageNineStrings,
     onFeatureChanged: () -> Unit,
     onError: (String) -> Unit,
@@ -2373,40 +2582,14 @@ private fun KioskSettingsPanel(
             )
         }
         if (showFloatingIcons) {
-            AlertDialog(
-                onDismissRequest = { showFloatingIcons = false },
-                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
-                text = {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
-                            else "Switch on only what should appear in the floating menu inside the mode.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        kioskFloatingIcons.forEach { item ->
-                            KioskToggle(
-                                preferences,
-                                checkboxMode,
-                                controlsOnRight,
-                                "stage9_qs_tile_${item.key}",
-                                if (hebrew) item.titleHe else item.titleEn,
-                                strings.quickTileVisibilityDetail,
-                                default = false,
-                                onChanged = { floatingIconsRevision++; onFeatureChanged() },
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showFloatingIcons = false }) {
-                        Text(if (hebrew) "סיום" else "Done")
-                    }
-                },
+            FloatingIconsDraftDialog(
+                preferences = preferences,
+                hebrew = hebrew,
+                checkboxMode = checkboxMode,
+                controlsOnRight = controlsOnRight,
+                detail = strings.quickTileVisibilityDetail,
+                onDismiss = { showFloatingIcons = false },
+                onCommitted = { floatingIconsRevision++; onFeatureChanged() },
             )
         }
         var globalLandscape by remember {
@@ -2482,9 +2665,21 @@ private fun KioskSettingsPanel(
             default = false,
             onChanged = onFeatureChanged,
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(strings.consoleEnabled, Modifier.weight(1f))
-            StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
+        KioskToggle(
+            preferences,
+            checkboxMode,
+            controlsOnRight,
+            TOP_EDGE_SHADE,
+            if (hebrew) "פתיחת התפריט הצף מהקצה העליון" else "Open floating menu from top edge",
+            if (hebrew) "גרירה מהקצה העליון פותחת את התפריט הצף." else "Dragging from the top edge opens the floating menu.",
+            default = true,
+            onChanged = onFeatureChanged,
+        )
+        if (!restricted) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(strings.consoleEnabled, Modifier.weight(1f))
+                StageNineToggleControl(consoleEnabled, checkboxMode, onConsoleEnabled)
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(strings.buttonGlyphs, Modifier.weight(1f))
@@ -2535,7 +2730,17 @@ private fun KioskSettingsPanel(
             }
             StageNineToggleControl(statusDisabled, checkboxMode, { enabled ->
                 if (!devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                    onError(strings.ownerRequired)
+                    if (!enabled) {
+                        // Turning the local switch off must always work,
+                        // even after Device Owner was lost; otherwise the
+                        // preference is stuck on forever. (Android's own
+                        // shade state can then only be restored by an
+                        // owner, which the disclosure already states.)
+                        statusDisabled = false
+                        preferences.edit().putBoolean(STATUS_BAR_DISABLED, false).apply()
+                    } else {
+                        onError(strings.ownerRequired)
+                    }
                 } else {
                     try {
                         val applied = devicePolicyManager.setStatusBarDisabled(
@@ -2543,7 +2748,11 @@ private fun KioskSettingsPanel(
                         )
                         if (applied) {
                             statusDisabled = enabled
-                            preferences.edit().putBoolean(STATUS_BAR_DISABLED, enabled).apply()
+                            check(
+                                preferences.edit()
+                                    .putBoolean(STATUS_BAR_DISABLED, enabled)
+                                    .commit(),
+                            ) { "Could not save the status bar setting." }
                         }
                         if (!applied) onError(strings.policyNotApplied)
                     } catch (security: SecurityException) {
@@ -2597,7 +2806,18 @@ private fun KioskSettingsPanel(
             onClick = { imagePicker.launch(arrayOf("image/*")) },
             modifier = Modifier.controllerActivation { imagePicker.launch(arrayOf("image/*")) }.stageNineFocusRing().focusable(),
         ) { Text(strings.chooseWallpaper) }
-        customWallpaperUri?.let { Text(strings.customWallpaperSelected, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        customWallpaperUri?.let {
+            Text(strings.customWallpaperSelected, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(
+                onClick = { onCustomWallpaper(null) },
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+            ) {
+                Text(
+                    if (hebrew) "הסרת תמונת הרקע המותאמת"
+                    else "Remove custom wallpaper image",
+                )
+            }
+        }
     }
 }
 
@@ -2694,12 +2914,38 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
 internal fun LockedWebTile(url: String, hebrew: Boolean, showHeader: Boolean = true, onBack: () -> Unit) {
     val context = LocalContext.current
     val strings = StageNineStrings(hebrew)
-    val batteryStatus = remember {
-        context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    // Live clock/battery header instead of values frozen at first
+    // composition.
+    var headerNow by remember { mutableStateOf(Date()) }
+    var batteryLabel by remember { mutableStateOf("—") }
+    DisposableEffect(context) {
+        fun update(intent: Intent?) {
+            headerNow = Date()
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            batteryLabel = if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "—"
+        }
+        update(
+            context.registerReceiver(
+                null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ),
+        )
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_BATTERY_CHANGED) update(intent)
+                else headerNow = Date()
+            }
+        }
+        val filter = android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            context, receiver, filter,
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+        )
+        onDispose { context.unregisterReceiver(receiver) }
     }
-    val batteryLevel = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-    val batteryScale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-    val batteryLabel = if (batteryLevel >= 0 && batteryScale > 0) "${batteryLevel * 100 / batteryScale}%" else "—"
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (showHeader) Row(
             Modifier.fillMaxWidth().padding(10.dp),
@@ -2709,7 +2955,7 @@ internal fun LockedWebTile(url: String, hebrew: Boolean, showHeader: Boolean = t
             Column(Modifier.weight(1f)) {
                 Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())} · $batteryLabel",
+                    "${DateFormat.getTimeInstance(DateFormat.SHORT).format(headerNow)} · $batteryLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2759,6 +3005,38 @@ internal fun LockedWebTile(url: String, hebrew: Boolean, showHeader: Boolean = t
                         }
                     }
                     loadUrl(url)
+                    tag = url
+                }
+            },
+            update = { webView ->
+                // Without update, changing the locked URL kept showing
+                // (and allowing) the previous site.
+                if (webView.tag != url) {
+                    val allowedOrigin = Uri.parse(url)
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                            !isWithinLockedWebDomain(allowedOrigin.toString(), request.url.toString())
+
+                        @Suppress("DEPRECATION")
+                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                            !isWithinLockedWebDomain(allowedOrigin.toString(), url)
+
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                            if (!isWithinLockedWebDomain(allowedOrigin.toString(), request.url.toString())) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Blocked by Manul kiosk",
+                                    emptyMap(),
+                                    java.io.ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+                    webView.tag = url
+                    webView.loadUrl(url)
                 }
             },
         )
@@ -2816,12 +3094,13 @@ private fun stopKioskLock(
     strings: StageNineStrings,
     onError: (String) -> Unit,
 ) {
-    try {
-        activity?.stopLockTask()
-    } catch (security: SecurityException) {
-        onError(strings.policyFailed(security.localizedMessage.orEmpty()))
-    } catch (failure: IllegalStateException) {
-        onError(strings.policyFailed(failure.localizedMessage.orEmpty()))
+    if (activity == null) return
+    if (!ManulHomeLauncher.stopLockTaskVerified(activity)) {
+        onError(
+            strings.policyFailed(
+                if (strings.hebrew) "ההצמדה עדיין פעילה." else "Screen pinning is still active.",
+            ),
+        )
     }
 }
 

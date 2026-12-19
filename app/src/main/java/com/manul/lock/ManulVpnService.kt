@@ -25,6 +25,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -131,6 +134,11 @@ internal object DnsFilterPolicy {
     const val PREF_FULL_TRAFFIC = "dns_filter_full_traffic"
     const val PREF_STRICT_NETFREE = "dns_filter_strict_netfree"
     const val PREF_BLOCK_HOTSPOT = "dns_filter_block_hotspot"
+    // Filter hotspot clients with the regular blocks. Android never
+    // routes tethered traffic through the VPN (Device Owner included),
+    // so this runs the filtering proxy in HotspotFilterProxyService and
+    // connected devices opt in through their Wi-Fi proxy settings.
+    const val PREF_FILTER_HOTSPOT = "dns_filter_filter_hotspot"
     const val PREF_ALWAYS_ON = "dns_filter_always_on"
     const val PREF_BLACKLIST = "dns_filter_blacklist"
     const val PREF_WHITELIST = "dns_filter_whitelist"
@@ -242,11 +250,27 @@ internal object DnsFilterPolicy {
         "dns.alidns.com", "doh.pub",
     )
 
+    // Exempt from the ads/trackers category ONLY (every other category
+    // still blocks them): connectivity checks, Google sign-in, and the
+    // login/API/CDN domains shopping apps need to sign in at all. HaGeZi
+    // pro.mini lists several of these as trackers, which broke AliExpress
+    // account login ("שגיאת התחברות לחשבון") while filtering was on.
     private val essentialConnectivityDomains = setOf(
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
         "googleapis.com",
         "lh3.googleusercontent.com",
+        "accounts.google.com",
+        "android.clients.google.com",
+        "aliexpress.com",
+        "alicdn.com",
+        "alibaba.com",
+        "aliyuncs.com",
+        "alipay.com",
+        "taobao.com",
+        "tmall.com",
+        "umeng.com",
+        "graph.facebook.com",
     )
 
     /**
@@ -712,11 +736,27 @@ internal object DnsFilterPolicy {
         ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
 }
 
+/**
+ * Real tunnel state, as opposed to the saved switch preferences: the UI
+ * must never claim filtering is on just because a switch is on when the
+ * tunnel failed to establish, was revoked by Android, or silently
+ * downgraded from the strict full-traffic engine to split-tunnel DNS.
+ */
+internal enum class ManulVpnRunState {
+    OFF, STARTING, RUNNING_SPLIT, RUNNING_FULL, DOWNGRADED_SPLIT, FAILED, REVOKED,
+}
+
+internal data class ManulVpnStatus(
+    val state: ManulVpnRunState = ManulVpnRunState.OFF,
+    val detail: String = "",
+)
+
 class ManulVpnService : VpnService() {
     private inner class TunnelSession(
         val descriptor: ParcelFileDescriptor,
         val startId: Int,
         val fullTraffic: Boolean = false,
+        val strictNetFree: Boolean = false,
     ) {
         var trafficEngine: FullTrafficEngine? = null
         val active = AtomicBoolean(true)
@@ -751,6 +791,11 @@ class ManulVpnService : VpnService() {
     @Volatile private var lastCapacityWarningMillis = 0L
     @Volatile private var lastUpstreamWarningMillis = 0L
     @Volatile private var lastPacketWarningMillis = 0L
+    // Last resolver that actually answered. Trying a dead first resolver
+    // cost its full per-resolver timeout on EVERY uncached query, which
+    // is what made browsing feel like a turtle on networks whose first
+    // DNS server is slow/dead.
+    @Volatile private var lastGoodResolver: String? = null
 
     // Background-refreshed policy/blocklist state. Nothing heavy (disk list
     // loading, encrypted-preference decryption, NetFree HTTP check) runs on
@@ -778,10 +823,37 @@ class ManulVpnService : VpnService() {
     private val ipDomainCache = LruTtlCache<String, String>(MAX_CACHED_IP_DOMAINS)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Hotspot filtering proxy follows its own toggle; syncing here
+        // also covers a remote-mirror change, which restarts the VPN.
+        HotspotFilterProxyService.sync(this)
         if (intent?.action == ACTION_STOP) {
             startJob?.cancel()
             startJob = null
             stopFiltering()
+            publishStatus(ManulVpnRunState.OFF)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        // ACTION_START/RECONFIGURE (including a system restart of a
+        // sticky service) must never establish a tunnel when every
+        // switch that needs one is off. A system Always-on assignment
+        // to Manul counts as a switch even if the saved preference was
+        // lost, so Android's own restart still gets its tunnel.
+        val preferences = (application as ManulApplication).securePreferences
+        val systemAlwaysOn = runCatching {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            dpm.getAlwaysOnVpnPackage(manulAdminComponent(this)) == packageName
+        }.getOrDefault(false)
+        val tunnelWanted = systemAlwaysOn ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+        if (!tunnelWanted) {
+            startJob?.cancel()
+            startJob = null
+            stopFiltering()
+            publishStatus(ManulVpnRunState.OFF)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -790,6 +862,7 @@ class ManulVpnService : VpnService() {
             val shouldReconfigure = intent?.action == ACTION_RECONFIGURE
             val alreadyRunning = session?.active?.get() == true
             if (shouldReconfigure || !alreadyRunning) {
+                publishStatus(ManulVpnRunState.STARTING)
                 startJob?.cancel()
                 startJob = serviceScope.launch {
                     try {
@@ -808,14 +881,17 @@ class ManulVpnService : VpnService() {
                     } catch (error: SecurityException) {
                         (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
                         stopFiltering()
+                        publishStatus(ManulVpnRunState.FAILED, error.message ?: "")
                         stopSelf(startId)
                     } catch (error: IllegalStateException) {
                         (application as ManulApplication).recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
                         stopFiltering()
+                        publishStatus(ManulVpnRunState.FAILED, error.message ?: "")
                         stopSelf(startId)
                     } catch (error: Exception) {
                         (application as ManulApplication).recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
                         stopFiltering()
+                        publishStatus(ManulVpnRunState.FAILED, error.message ?: "")
                         stopSelf(startId)
                     }
                 }
@@ -823,10 +899,12 @@ class ManulVpnService : VpnService() {
         } catch (error: SecurityException) {
             (application as ManulApplication).recordLog("ERROR", "Android דחה הפעלת VPN מקומי: ${error.message}")
             stopFiltering()
+            publishStatus(ManulVpnRunState.FAILED, error.message ?: "")
             stopSelf(startId)
         } catch (error: IllegalStateException) {
             (application as ManulApplication).recordLog("ERROR", "הפעלת VPN מקומי נכשלה: ${error.message}")
             stopFiltering()
+            publishStatus(ManulVpnRunState.FAILED, error.message ?: "")
             stopSelf(startId)
         }
         return START_STICKY
@@ -970,15 +1048,76 @@ class ManulVpnService : VpnService() {
         startJob = null
         serviceScope.cancel()
         stopFiltering()
+        // Keep FAILED/REVOKED visible in the UI after the service dies;
+        // only a tunnel that was actually up (or starting) becomes OFF.
+        if (status.value.state == ManulVpnRunState.RUNNING_SPLIT ||
+            status.value.state == ManulVpnRunState.RUNNING_FULL ||
+            status.value.state == ManulVpnRunState.DOWNGRADED_SPLIT ||
+            status.value.state == ManulVpnRunState.STARTING
+        ) {
+            publishStatus(ManulVpnRunState.OFF)
+        }
         super.onDestroy()
     }
 
     override fun onRevoke() {
+        // Android took the tunnel away (another VPN, permission
+        // withdrawn): the switches may still be on, but filtering is
+        // not. Publish that instead of leaving the UI claiming active.
         stopFiltering()
+        publishStatus(ManulVpnRunState.REVOKED)
+        (application as ManulApplication).recordLog(
+            "ERROR", "Android ביטל את ה-VPN המקומי (onRevoke); הסינון אינו פעיל.",
+        )
+        stopSelf()
         super.onRevoke()
     }
 
+    /**
+     * Reconfigure rollback: establishing the new tunnel first tears the
+     * old one down, so a failure used to leave no filtering at all even
+     * though the previous configuration worked. On failure, re-establish
+     * the previous session's mode (full/split + Strict) before giving
+     * up; the saved preferences keep the user's new choice, and the
+     * published status says the tunnel is running the rolled-back mode.
+     */
     private fun startFiltering(startId: Int) {
+        val previous = session?.takeIf { it.active.get() }
+        try {
+            startFilteringInternal(startId, overrideFullTraffic = null, overrideStrictNetFree = null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (previous == null) throw failure
+            (application as ManulApplication).recordLog(
+                "ERROR",
+                "הקמת המנהרה החדשה נכשלה (${failure.message}); משחזר את המנהרה הקודמת.",
+            )
+            try {
+                startFilteringInternal(
+                    startId,
+                    overrideFullTraffic = previous.fullTraffic,
+                    overrideStrictNetFree = previous.strictNetFree,
+                )
+                publishStatus(
+                    if (previous.fullTraffic) ManulVpnRunState.RUNNING_FULL
+                    else ManulVpnRunState.DOWNGRADED_SPLIT,
+                    "rollback: ${failure.message ?: ""}",
+                )
+            } catch (rollbackFailure: Exception) {
+                (application as ManulApplication).recordLog(
+                    "ERROR", "גם שחזור המנהרה הקודמת נכשל: ${rollbackFailure.message}",
+                )
+                throw failure
+            }
+        }
+    }
+
+    private fun startFilteringInternal(
+        startId: Int,
+        overrideFullTraffic: Boolean?,
+        overrideStrictNetFree: Boolean?,
+    ) {
         stopFiltering(removeNotification = false)
         val preferences = (application as ManulApplication).securePreferences
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -989,10 +1128,10 @@ class ManulVpnService : VpnService() {
         // toggle must not resurrect the stale snapshot's mode. A dirty
         // snapshot is likewise ignored for app modes below.
         val snapshot = policySnapshot?.takeIf { !policyDirty.get() }
-        val requestedFullTraffic =
-            preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
-        val strictNetFree =
-            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        val requestedFullTraffic = overrideFullTraffic
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+        val strictNetFree = overrideStrictNetFree
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
         // Prefer the background snapshot; only the very first start (before
         // the first background refresh) scans encrypted preferences.
         val appModes = snapshot?.appModes ?: preferences.all.entries
@@ -1029,6 +1168,16 @@ class ManulVpnService : VpnService() {
                 .setMtu(1500)
                 .addAddress(TUN_ADDRESS, 32)
                 .addDnsServer(DNS_ADDRESS)
+            // Declare the physical underlay before establish(), not only
+            // after: with no underlay declared at establish time some
+            // devices treat the tunnel itself as the tethering upstream,
+            // and hotspot clients lose internet the moment the VPN turns
+            // on (their forwarded traffic is not app traffic and this
+            // tunnel does not forward it). Tethering must stay on the
+            // physical network; only this phone's apps enter the tunnel.
+            if (selectedUnderlyingNetworks.isNotEmpty()) {
+                builder.setUnderlyingNetworks(selectedUnderlyingNetworks)
+            }
             var focusedAdded = 0
             if (fullTraffic) {
                 // Focused apps' packets enter the tunnel and are proxied
@@ -1037,6 +1186,35 @@ class ManulVpnService : VpnService() {
                 // IPv6 included so they cannot walk around the filter on
                 // a v6 network. Non-focused apps bypass entirely.
                 builder.addRoute("0.0.0.0", 0)
+                // Full mode only (default split-tunnel untouched):
+                // inherit the underlying network's metered state so
+                // focused apps are not throttled as if on a metered
+                // VPN, and keep LAN/private destinations off the
+                // userspace proxy entirely (API 33+ split tunneling).
+                builder.setMetered(false)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    listOf(
+                        "10.0.0.0" to 8, "172.16.0.0" to 12,
+                        "192.168.0.0" to 16, "169.254.0.0" to 16,
+                    ).forEach { (address, prefix) ->
+                        runCatching {
+                            builder.excludeRoute(
+                                android.net.IpPrefix(
+                                    InetAddress.getByName(address), prefix,
+                                ),
+                            )
+                        }
+                    }
+                    if (withIpv6) {
+                        runCatching {
+                            builder.excludeRoute(
+                                android.net.IpPrefix(
+                                    InetAddress.getByName("fe80::"), 10,
+                                ),
+                            )
+                        }
+                    }
+                }
                 if (withIpv6) {
                     builder.addAddress(TUN_ADDRESS_V6, 128)
                     builder.addDnsServer(DNS_ADDRESS_V6)
@@ -1108,7 +1286,7 @@ class ManulVpnService : VpnService() {
         val establishedDescriptor = descriptor
             ?: error("Android refused to establish the Local VPN.")
 
-        val newSession = TunnelSession(establishedDescriptor, startId, effectiveFullTraffic)
+        val newSession = TunnelSession(establishedDescriptor, startId, effectiveFullTraffic, strictNetFree)
         if (effectiveFullTraffic) {
             newSession.trafficEngine = FullTrafficEngine(
                 scope = newSession.scope,
@@ -1141,6 +1319,18 @@ class ManulVpnService : VpnService() {
             start()
         }
         registerNetworkMonitor(newSession)
+        publishStatus(
+            when {
+                effectiveFullTraffic -> ManulVpnRunState.RUNNING_FULL
+                requestedFullTraffic -> ManulVpnRunState.DOWNGRADED_SPLIT
+                else -> ManulVpnRunState.RUNNING_SPLIT
+            },
+            if (requestedFullTraffic && !effectiveFullTraffic) {
+                "strict full-traffic unavailable; split-tunnel DNS only"
+            } else {
+                ""
+            },
+        )
         refreshNetworkStatus(newSession, null)
         // Event-driven background load after establish (policy, lists,
         // NetFree state); no periodic polling from here on.
@@ -1493,8 +1683,12 @@ class ManulVpnService : VpnService() {
         val selected = upstream.network
         val candidate = capabilities ?: connectivity.getNetworkCapabilities(network)
         val previous = selected?.let { connectivity.getNetworkCapabilities(it) }
+        // A hotspot downstream also looks like validated Wi-Fi; it must
+        // never replace cellular as the underlay (see candidates filter).
         val preferWifi = candidate?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
             candidate.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            candidate.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) &&
+            !isTetheringDownstream(connectivity, network) &&
             previous?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
         val preferred = network.takeIf { selected == null || selected == it || connectivity.activeNetwork == it || preferWifi }
         refreshNetworkStatus(current, preferred, updatedNetwork = network, properties = properties)
@@ -1568,6 +1762,24 @@ class ManulVpnService : VpnService() {
         }
     }
 
+    /**
+     * True for a tethering downstream interface (the hotspot/USB/Bluetooth
+     * side serving other devices), by interface name. Such a network is
+     * never a valid VPN underlay. Wi-Fi client interfaces (wlan0) and
+     * cellular (rmnet/ccmni) do not match.
+     */
+    private fun isTetheringDownstream(
+        connectivity: ConnectivityManager,
+        network: Network,
+    ): Boolean {
+        val iface = connectivity.getLinkProperties(network)?.interfaceName
+            ?.lowercase() ?: return false
+        return iface.startsWith("ap") || iface.startsWith("softap") ||
+            iface.startsWith("swlan") || iface.startsWith("rndis") ||
+            iface.startsWith("usb") || iface.startsWith("bt-pan") ||
+            iface.startsWith("pan") || iface.startsWith("ncm")
+    }
+
     private fun refreshUnderlyingNetworks(
         activeNetwork: Network? = null,
         lost: Network? = null,
@@ -1582,8 +1794,17 @@ class ManulVpnService : VpnService() {
         // could select a network without working DNS while a good one exists.
         val candidates = connectivity.allNetworks.filter { network ->
             val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filter false
+            // Never pick a tethering downstream (the hotspot itself) or a
+            // restricted carrier network as the VPN underlay: declaring
+            // the hotspot as underlay makes a loop (hotspot upstream =
+            // VPN, VPN underlay = hotspot) and hotspot clients lose
+            // internet as soon as the VPN turns on. A real underlay is
+            // an unrestricted internet network (cellular/Wi-Fi client/
+            // Ethernet), matching NetworkRequest's default capabilities.
             network != lost && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) &&
+                !isTetheringDownstream(connectivity, network)
         }.sortedByDescending { network ->
             connectivity.getNetworkCapabilities(network)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
@@ -1642,7 +1863,11 @@ class ManulVpnService : VpnService() {
             } else {
                 VpnPacketCodec.selectDnsResolvers(false, false, upstreamState.servers)
             }
-        var resolvers = resolversFor(selected)
+        var resolvers = resolversFor(selected).let { list ->
+            val good = lastGoodResolver
+            if (good == null) list
+            else list.sortedByDescending { it.hostAddress == good }
+        }
         if (resolvers.isEmpty() && (strict || netFreeDetected != false)) {
             // Physical DNS list may be momentarily empty after a network
             // transition; refresh once before giving up on this query.
@@ -1698,6 +1923,7 @@ class ManulVpnService : VpnService() {
                             VpnPacketCodec.readU16(bytes, returnedQuestion.questionEnd - 2) !=
                             VpnPacketCodec.readU16(query, question.questionEnd - 2)
                         ) throw java.io.IOException("Invalid upstream DNS response.")
+                        lastGoodResolver = resolver.hostAddress
                         return bytes
                     } finally {
                         synchronized(current.sockets) { current.sockets.remove(socket) }
@@ -1963,7 +2189,16 @@ class ManulVpnService : VpnService() {
             .build()
     }
 
+    private fun publishStatus(state: ManulVpnRunState, detail: String = "") {
+        mutableStatus.value = ManulVpnStatus(state, detail)
+    }
+
     companion object {
+        private val mutableStatus = MutableStateFlow(ManulVpnStatus())
+
+        /** Real tunnel state for the UI; switches alone never prove it. */
+        val status: StateFlow<ManulVpnStatus> = mutableStatus.asStateFlow()
+
         const val ACTION_START = "com.manul.lock.action.START_DNS_VPN"
         const val ACTION_RECONFIGURE = "com.manul.lock.action.RECONFIGURE_DNS_VPN"
         const val ACTION_STOP = "com.manul.lock.action.STOP_DNS_VPN"

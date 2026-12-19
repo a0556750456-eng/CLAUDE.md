@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,11 @@ fun ParentalControlScreen(
     var whatsappFilter by remember {
         mutableStateOf(preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
     }
+    var hiddenSystemPackages by remember {
+        mutableStateOf(
+            preferences.getStringSet("parental_hidden_system_packages", emptySet()).orEmpty().toSet(),
+        )
+    }
     var settingsServiceEnabled by remember {
         mutableStateOf(isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java))
     }
@@ -117,9 +123,29 @@ fun ParentalControlScreen(
         apps = withContext(Dispatchers.IO) { loadParentalApps(context) }
     }
 
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            // External changes (remote mirror, AppStopBlock, another
+            // screen) sync this screen instead of leaving stale rules.
+            enabledSettings = loadSettingsRules(preferences)
+            mediaPackages = preferences
+                .getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet()
+            whatsappFilter = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
+            hiddenSystemPackages = preferences
+                .getStringSet("parental_hidden_system_packages", emptySet()).orEmpty().toSet()
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // Configured is not active: without its Accessibility service a
+    // rule protects nothing, so it is not counted as Protected (the
+    // badge below says "configured, not active" instead).
+    fun appActivelyProtected(packageName: String): Boolean =
+        (enabledSettings[packageName].orEmpty().isNotEmpty() && settingsServiceEnabled) ||
+            (packageName in mediaPackages && mediaServiceEnabled)
     val visibleApps = apps.filter { app ->
-        val hasRules = enabledSettings[app.packageName].orEmpty().isNotEmpty() ||
-            app.packageName in mediaPackages
+        val hasRules = appActivelyProtected(app.packageName)
         val matchesFilter = when (filter) {
             ParentalAppFilter.LAUNCHER -> app.launcher
             ParentalAppFilter.USER -> !app.system
@@ -237,21 +263,53 @@ fun ParentalControlScreen(
                     Button(
                         onClick = {
                             actionSucceeded = false
+                            // Atomic restore: snapshot everything first,
+                            // apply, verify by reading back, and roll the
+                            // whole thing back on any failure — never a
+                            // half-restored state reported as success.
+                            val previousRules = enabledSettings
+                            val previousForceStopClear =
+                                preferences.getBoolean("force_stop_clear", false)
+                            val previousAppStop = AppStopBlock.isEnabled(preferences)
+                            val previousUninstallRestriction = runCatching {
+                                SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                                    context, UserManager.DISALLOW_UNINSTALL_APPS,
+                                )
+                            }.getOrDefault(false)
                             try {
-                                // Cancel the app-stop block first (restores its
-                                // snapshot), then clear the remaining local rules.
+                                // Cancel the app-stop block first (restores
+                                // only what it owned), then clear the
+                                // remaining local rules.
                                 AppStopBlock.setEnabled(context, preferences, false, hebrew)
                                 val nextRules = enabledSettings.mapValues { (_, actions) ->
                                     actions - setOf("uninstall", "clear_data", "force_stop")
                                 }.filterValues { it.isNotEmpty() }
-                                saveSettingsRules(preferences, nextRules)
-                                enabledSettings = nextRules
+                                check(saveSettingsRules(preferences, nextRules)) {
+                                    "Could not save the restored rules."
+                                }
                                 check(preferences.edit().putBoolean("force_stop_clear", false).commit()) {
                                     "Could not turn off the clear-data protection."
                                 }
                                 SettingPolicyEnforcementManager.setManualRestriction(
                                     context, UserManager.DISALLOW_UNINSTALL_APPS, false,
                                 )
+                                // Verify: preferences read back as intended
+                                // and Manul's own manual restriction is gone.
+                                check(loadSettingsRules(preferences) == nextRules) {
+                                    "Restored rules did not read back as saved."
+                                }
+                                check(!preferences.getBoolean("force_stop_clear", true)) {
+                                    "Clear-data protection is still on."
+                                }
+                                check(!AppStopBlock.isEnabled(preferences)) {
+                                    "App-stop block is still on."
+                                }
+                                check(
+                                    !SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                                        context, UserManager.DISALLOW_UNINSTALL_APPS,
+                                    ),
+                                ) { "Manul's uninstall restriction is still applied." }
+                                enabledSettings = nextRules
                                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                                 val restrictions = if (dpm.isDeviceOwnerApp(context.packageName)) {
                                     dpm.getUserRestrictions(manulAdminComponent(context))
@@ -265,13 +323,32 @@ fun ParentalControlScreen(
                                     if (hebrew) "עדיין קיימת הגבלה על הסרה או ניהול אפליקציות ממקור אחר. מנעול לא הסיר אותה." else
                                         "An uninstall or app-control restriction remains from another management source. Manul did not remove it."
                                 } else {
-                                    if (hebrew) "חסימות ההסרה וניקוי הנתונים של מנעול כובו." else
-                                        "Manul's uninstall and clear-data blocks were turned off."
+                                    if (hebrew) "חסימות ההסרה וניקוי הנתונים של מנעול כובו ואומתו." else
+                                        "Manul's uninstall and clear-data blocks were turned off and verified."
                                 }
                             } catch (failure: Exception) {
+                                // Roll back every piece to the snapshot.
+                                runCatching { saveSettingsRules(preferences, previousRules) }
+                                runCatching {
+                                    preferences.edit()
+                                        .putBoolean("force_stop_clear", previousForceStopClear).commit()
+                                }
+                                runCatching {
+                                    SettingPolicyEnforcementManager.setManualRestriction(
+                                        context,
+                                        UserManager.DISALLOW_UNINSTALL_APPS,
+                                        previousUninstallRestriction,
+                                    )
+                                }
+                                if (previousAppStop) {
+                                    runCatching {
+                                        AppStopBlock.setEnabled(context, preferences, true, hebrew)
+                                    }
+                                }
+                                enabledSettings = loadSettingsRules(preferences)
                                 actionSucceeded = false
-                                actionError = failure.localizedMessage ?: if (hebrew) "לא ניתן לשחזר את אפשרויות הניהול." else
-                                    "Could not restore app-management actions."
+                                actionError = failure.localizedMessage ?: if (hebrew) "לא ניתן לשחזר את אפשרויות הניהול; המצב הקודם שוחזר." else
+                                    "Could not restore app-management actions; the previous state was rolled back."
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -293,11 +370,71 @@ fun ParentalControlScreen(
                 checked = whatsappFilter,
                 checkboxMode = checkboxMode,
                 controlAtStart = controlAtStart,
-                onCheckedChange = {
-                    whatsappFilter = it
-                    preferences.edit().putBoolean(ParentalControlPreferences.WHATSAPP_FILTER, it).apply()
+                onCheckedChange = { next ->
+                    if (preferences.edit()
+                            .putBoolean(ParentalControlPreferences.WHATSAPP_FILTER, next).commit()
+                    ) {
+                        whatsappFilter = next
+                    } else {
+                        actionSucceeded = false
+                        actionError = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
                 },
             )
+        }
+        if (hiddenSystemPackages.isNotEmpty()) item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hebrew) "אפליקציות מערכת שהוסתרו מכאן" else "System apps hidden from here",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    hiddenSystemPackages.sorted().forEach { packageName ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(packageName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                                                as DevicePolicyManager
+                                            check(dpm.isDeviceOwnerApp(context.packageName)) {
+                                                if (hebrew) "נדרשת בעלות על המכשיר כדי להציג מחדש." else
+                                                    "Device Owner is required to unhide."
+                                            }
+                                            val admin = manulAdminComponent(context)
+                                            if (dpm.isApplicationHidden(admin, packageName)) {
+                                                check(dpm.setApplicationHidden(admin, packageName, false)) {
+                                                    "Android did not unhide the app."
+                                                }
+                                            }
+                                            check(!dpm.isApplicationHidden(admin, packageName)) {
+                                                "App is still hidden."
+                                            }
+                                        }
+                                        val nextHidden = hiddenSystemPackages - packageName
+                                        check(
+                                            preferences.edit().putStringSet(
+                                                "parental_hidden_system_packages", nextHidden,
+                                            ).commit(),
+                                        ) { "Could not save the hidden-apps list." }
+                                        hiddenSystemPackages = nextHidden
+                                        actionSucceeded = true
+                                        actionError = if (hebrew) "האפליקציה מוצגת מחדש." else "The app is visible again."
+                                    } catch (failure: Exception) {
+                                        actionSucceeded = false
+                                        actionError = failure.localizedMessage
+                                            ?: if (hebrew) "הצגת האפליקציה מחדש נכשלה." else "Could not unhide the app."
+                                    }
+                                }
+                            }) { Text(if (hebrew) "הצג מחדש" else "Unhide") }
+                        }
+                    }
+                }
+            }
         }
         item {
             Text(
@@ -365,12 +502,22 @@ fun ParentalControlScreen(
                         )
                     }
                     if (activeSettings.isNotEmpty() || mediaBlocked) {
+                        val activelyProtected = appActivelyProtected(app.packageName)
                         Surface(
                             shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            color = if (activelyProtected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
                         ) {
                             Text(
-                                if (hebrew) "מוגנת" else "Protected",
+                                when {
+                                    activelyProtected && hebrew -> "מוגנת"
+                                    activelyProtected -> "Protected"
+                                    hebrew -> "מוגדר — לא פעיל"
+                                    else -> "Configured — not active"
+                                },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.labelSmall,
                             )
@@ -414,11 +561,27 @@ fun ParentalControlScreen(
                                             ?: setOf("uninstall")
                                     }
                                 } else {
-                                    preferences.edit().putStringSet(suspendedKey, activeSettings).apply()
                                     emptySet()
                                 }
-                                enabledSettings = enabledSettings + (app.packageName to next)
-                                saveSettingsRules(preferences, enabledSettings)
+                                val nextSettings = enabledSettings + (app.packageName to next)
+                                // Rules + suspended snapshot commit
+                                // together, verified; the UI only moves
+                                // when the save really landed.
+                                val editor = preferences.edit()
+                                ParentalControlPreferences.settingsActions.forEach { action ->
+                                    editor.putStringSet(
+                                        ParentalControlPreferences.SETTINGS_PREFIX + action,
+                                        nextSettings.filterValues { action in it }.keys,
+                                    )
+                                }
+                                if (enabled) editor.remove(suspendedKey)
+                                else editor.putStringSet(suspendedKey, activeSettings)
+                                if (editor.commit()) {
+                                    enabledSettings = nextSettings
+                                } else {
+                                    actionSucceeded = false
+                                    actionError = if (hebrew) "שמירת הכללים נכשלה." else "Could not save the rules."
+                                }
                             }
                         },
                     )
@@ -434,8 +597,29 @@ fun ParentalControlScreen(
                                     protectedSystemPackage = app.packageName
                                 } else {
                                     val next = if (enabled) activeSettings + rule.id else activeSettings - rule.id
-                                    enabledSettings = enabledSettings + (app.packageName to next)
-                                    saveSettingsRules(preferences, enabledSettings)
+                                    val nextSettings = enabledSettings + (app.packageName to next)
+                                    // A manual rule change is the new
+                                    // intent: update the suspended
+                                    // snapshot to match, so re-enabling
+                                    // protection never resurrects rules
+                                    // the user manually removed (or drops
+                                    // ones they manually added).
+                                    val suspendedKey = "parental_suspended_rules_" + app.packageName
+                                    val editor = preferences.edit()
+                                    ParentalControlPreferences.settingsActions.forEach { action ->
+                                        editor.putStringSet(
+                                            ParentalControlPreferences.SETTINGS_PREFIX + action,
+                                            nextSettings.filterValues { action in it }.keys,
+                                        )
+                                    }
+                                    if (next.isEmpty()) editor.remove(suspendedKey)
+                                    else editor.putStringSet(suspendedKey, next)
+                                    if (editor.commit()) {
+                                        enabledSettings = nextSettings
+                                    } else {
+                                        actionSucceeded = false
+                                        actionError = if (hebrew) "שמירת הכללים נכשלה." else "Could not save the rules."
+                                    }
                                 }
                             },
                         )
@@ -450,11 +634,18 @@ fun ParentalControlScreen(
                             if (enabled && app.system) {
                                 protectedSystemPackage = app.packageName
                             } else {
-                                mediaPackages = if (enabled) mediaPackages + app.packageName else mediaPackages - app.packageName
-                                preferences.edit().putStringSet(
-                                    ParentalControlPreferences.MEDIA_PACKAGES,
-                                    mediaPackages.toSet(),
-                                ).apply()
+                                val nextMedia = if (enabled) mediaPackages + app.packageName
+                                else mediaPackages - app.packageName
+                                if (preferences.edit().putStringSet(
+                                        ParentalControlPreferences.MEDIA_PACKAGES,
+                                        nextMedia.toSet(),
+                                    ).commit()
+                                ) {
+                                    mediaPackages = nextMedia
+                                } else {
+                                    actionSucceeded = false
+                                    actionError = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                                }
                             }
                         },
                     )
@@ -476,7 +667,16 @@ fun ParentalControlScreen(
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
-                        actionError = ""
+                        val nextHidden = hiddenSystemPackages + packageName
+                        check(
+                            preferences.edit()
+                                .putStringSet("parental_hidden_system_packages", nextHidden)
+                                .commit(),
+                        ) { "Could not remember the hidden app for restore." }
+                        hiddenSystemPackages = nextHidden
+                        actionSucceeded = true
+                        actionError = if (hebrew) "האפליקציה הוסתרה; אפשר להציג אותה מחדש מכאן." else
+                            "App hidden; you can unhide it again from this screen."
                     } catch (failure: SecurityException) {
                         actionError = failure.localizedMessage ?: "Android denied hiding the app."
                     } catch (failure: IllegalStateException) {
@@ -492,6 +692,12 @@ fun ParentalControlScreen(
     androidx.compose.runtime.DisposableEffect(context, lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                enabledSettings = loadSettingsRules(preferences)
+                mediaPackages = preferences
+                    .getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet()).orEmpty().toSet()
+                whatsappFilter = preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false)
+                hiddenSystemPackages = preferences
+                    .getStringSet("parental_hidden_system_packages", emptySet()).orEmpty().toSet()
                 settingsServiceEnabled =
                     isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
                 whatsappServiceEnabled =
@@ -596,15 +802,18 @@ private fun loadSettingsRules(preferences: SharedPreferences): Map<String, Set<S
     return result.mapValues { it.value.toSet() }
 }
 
-private fun saveSettingsRules(preferences: SharedPreferences, rules: Map<String, Set<String>>) {
-    preferences.edit().apply {
-        ParentalControlPreferences.settingsActions.forEach { action ->
-            putStringSet(
-                ParentalControlPreferences.SETTINGS_PREFIX + action,
-                rules.filterValues { action in it }.keys,
-            )
-        }
-    }.apply()
+private fun saveSettingsRules(
+    preferences: SharedPreferences,
+    rules: Map<String, Set<String>>,
+): Boolean {
+    val editor = preferences.edit()
+    ParentalControlPreferences.settingsActions.forEach { action ->
+        editor.putStringSet(
+            ParentalControlPreferences.SETTINGS_PREFIX + action,
+            rules.filterValues { action in it }.keys,
+        )
+    }
+    return editor.commit()
 }
 
 private fun loadParentalApps(context: Context): List<ParentalApp> {

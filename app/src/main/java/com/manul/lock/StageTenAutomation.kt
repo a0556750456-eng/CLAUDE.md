@@ -10,6 +10,8 @@ import android.os.Process
 import android.util.Log
 import java.time.Instant
 import java.time.ZoneId
+import com.manul.lock.security.PasswordManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 internal data class AutomationPreset(
@@ -32,6 +34,12 @@ internal object StageTenAutomation {
     const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
     private const val PREF_LEGACY_SHABBAT_CLEANED = "stage10_legacy_shabbat_cleaned"
+    // Last automation failures, shown in StageTenScreen instead of only
+    // being logged: a quota/geofence/enum problem must be visible where
+    // the user configured it. Cleared on the next successful refresh.
+    const val PREF_QUOTA_ERROR = "stage10_quota_error"
+    const val PREF_GEOFENCE_ERROR = "stage10_geofence_error"
+    const val PREF_AUTOMATION_ERROR = "stage10_automation_error"
 
     suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
         val now = Instant.now()
@@ -54,7 +62,19 @@ internal object StageTenAutomation {
                     .commit(),
             ) { "Could not retire legacy automatic holiday rules." }
         }
-        val schedules = app.database.weeklyScheduleDao().getAll().map { it.toWeeklyScheduleRule() }
+        val schedules = app.database.weeklyScheduleDao().getAll().mapNotNull { stored ->
+            // One corrupt/legacy enum value must not kill every
+            // automation refresh; skip that rule and surface the error.
+            runCatching { stored.toWeeklyScheduleRule() }
+                .onFailure { error ->
+                    Log.e(TAG, "Skipping schedule ${stored.schedule.id} with invalid data", error)
+                    app.recordLog("ERROR", "לוח זמנים ${stored.schedule.id} דולג בגלל נתון לא תקין: ${error.message}")
+                    preferences.edit()
+                        .putString(PREF_AUTOMATION_ERROR, "schedule:${stored.schedule.id}:${error.message}")
+                        .apply()
+                }
+                .getOrNull()
+        }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val activeZoneIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
@@ -69,15 +89,23 @@ internal object StageTenAutomation {
             .takeIf { it != Long.MIN_VALUE }
             ?.let(activePresetIds::add)
 
-        val customPresets = app.database.automationPresetDao().observeAll().first().map { entity ->
-            AutomationPreset(
-                entity.id,
-                entity.name,
-                entity.packageNames.parsePackageList(),
-                entity.homeMode?.let(ScheduledHomeMode::valueOf),
-                ScheduledAppPolicy.valueOf(entity.appPolicy),
-                entity.userRestrictions.parsePackageList(),
-            )
+        val customPresets = app.database.automationPresetDao().observeAll().first().mapNotNull { entity ->
+            runCatching {
+                AutomationPreset(
+                    entity.id,
+                    entity.name,
+                    entity.packageNames.parsePackageList(),
+                    entity.homeMode?.let(ScheduledHomeMode::valueOf),
+                    ScheduledAppPolicy.valueOf(entity.appPolicy),
+                    entity.userRestrictions.parsePackageList(),
+                )
+            }.onFailure { error ->
+                Log.e(TAG, "Skipping preset ${entity.id} with invalid data", error)
+                app.recordLog("ERROR", "מצב אישי ${entity.id} דולג בגלל נתון לא תקין: ${error.message}")
+                preferences.edit()
+                    .putString(PREF_AUTOMATION_ERROR, "preset:${entity.id}:${error.message}")
+                    .apply()
+            }.getOrNull()
         }
         val presetById = customPresets.associateBy { it.id }
         val presetPackages = activePresetIds.flatMapTo(mutableSetOf()) { id ->
@@ -99,53 +127,141 @@ internal object StageTenAutomation {
             presetById[preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)]?.homeMode
         } else null
         val quotaDecision = try {
-            evaluateQuotas(app, now, zone)
-        } catch (error: IllegalStateException) {
+            evaluateQuotas(app, now, zone).also {
+                if (preferences.contains(PREF_QUOTA_ERROR)) {
+                    preferences.edit().remove(PREF_QUOTA_ERROR).apply()
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Any quota failure (permission, usage-stats, bad data) is a
+            // visible state, not a silent "no quota": keep enforcing
+            // nothing for quotas, record why, and retry soon below.
             Log.e(TAG, "Daily quota evaluation is unavailable", error)
-            app.recordLog("ERROR", "מכסות זמן יומיות אינן פעילות: ${error.message}")
-            QuotaDecision(emptyMap(), emptySet(), null)
-        } catch (error: SecurityException) {
-            Log.e(TAG, "Daily quota evaluation is unavailable", error)
-            app.recordLog("ERROR", "מכסות זמן יומיות דורשות הרשאת Usage Access.")
-            QuotaDecision(emptyMap(), emptySet(), null)
+            val message = if (error is SecurityException) {
+                "מכסות זמן יומיות דורשות הרשאת Usage Access."
+            } else {
+                "מכסות זמן יומיות אינן פעילות: ${error.message}"
+            }
+            app.recordLog("ERROR", message)
+            preferences.edit().putString(PREF_QUOTA_ERROR, message).apply()
+            QuotaDecision(emptyMap(), emptySet(), now.plusSeconds(300))
         }
-        PolicyEnforcementManager.setSourcePackages(
-            app,
-            RestrictionSource.SCHEDULE,
-            schedule.blockedPackages,
-        )
-        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
-        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
-        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
-        SettingPolicyEnforcementManager.setSourceRestrictions(
-            app,
-            SettingRestrictionSource.PRESET,
-            presetRestrictions,
-        )
-
+        // Geofence registration first: if it fails, the recorded active
+        // zones are stale, so zone enforcement is dropped (and the
+        // failure is a visible state) instead of enforcing old zones.
+        var geofenceFailed = false
         try {
             GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
+            if (preferences.contains(PREF_GEOFENCE_ERROR)) {
+                preferences.edit().remove(PREF_GEOFENCE_ERROR).apply()
+            }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
+            geofenceFailed = true
             Log.e(TAG, "Geofence registration is unavailable", error)
-            app.recordLog("ERROR", "אזורי מיקום אינם פעילים: ${error.message}")
+            val message = "אזורי מיקום אינם פעילים: ${error.message}"
+            app.recordLog("ERROR", message)
+            preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
         }
-        val zonePackages = activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zonePackages)
+        val zonePackages = if (geofenceFailed) emptySet() else
+            activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+
+        // Apply every restriction source as one unit with one retry: a
+        // failure halfway used to leave a mix of old and new sources
+        // enforced with no indication. All decisions above are already
+        // computed, so retrying the apply block is idempotent.
+        var enforcementError: Exception? = null
+        repeat(2) { attempt ->
+            if (attempt == 0 || enforcementError != null) {
+                try {
+                    PolicyEnforcementManager.setSourcePackages(
+                        app,
+                        RestrictionSource.SCHEDULE,
+                        schedule.blockedPackages,
+                    )
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zonePackages)
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        app,
+                        SettingRestrictionSource.PRESET,
+                        presetRestrictions,
+                    )
+                    enforcementError = null
+                    return@repeat
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    enforcementError = error
+                    Log.e(TAG, "Automation enforcement attempt ${attempt + 1} failed", error)
+                }
+            }
+        }
+        if (enforcementError != null) {
+            val message = "החלת הגבלות האוטומציה נכשלה ותנוסה שוב: ${enforcementError?.message}"
+            app.recordLog("ERROR", message)
+            preferences.edit().putString(PREF_AUTOMATION_ERROR, message).apply()
+            // Do not change the Home mode on top of failed enforcement;
+            // ask for a near retry instead of waiting for a boundary.
+            val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
+            return listOfNotNull(
+                schedule.nextBoundary,
+                quotaDecision.nextDeadline,
+                zoneBoundary,
+                now.plusSeconds(300),
+            ).minOrNull()
+        }
+        if (preferences.contains(PREF_AUTOMATION_ERROR) &&
+            !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("schedule:") &&
+            !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("preset:")
+        ) {
+            preferences.edit().remove(PREF_AUTOMATION_ERROR).apply()
+        }
 
         val chosenHome = linkedHome
             ?: schedule.homeMode
             ?: activeZones.asSequence().mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }.firstOrNull()
             ?: activeZones.asSequence().mapNotNull { it.presetId?.let { id -> presetById[id]?.homeMode } }.firstOrNull()
             ?: manualPresetHome
+        // Automation must never trap the user: a scheduled/zone/preset
+        // kiosk or console is applied only when a master password exists
+        // to exit with (same rule as manual setMode). Without one the
+        // scheduled mode is dropped, which is also the free-exit path
+        // for a mode that was already active when the password was removed.
+        val hasMaster = PasswordManager(EncryptedPasswordStore(preferences)).hasMasterPassword
+        val guardedHome = if (!hasMaster && chosenHome != null &&
+            chosenHome != ScheduledHomeMode.NORMAL
+        ) {
+            val message = "מצב קיוסק/קונסולה מתוזמן לא הופעל כי לא הוגדרה סיסמת מנהל ליציאה."
+            Log.e(TAG, message)
+            app.recordLog("ERROR", message)
+            preferences.edit().putString(PREF_AUTOMATION_ERROR, message).apply()
+            null
+        } else {
+            chosenHome
+        }
         synchronized(ManulHomeLauncher) {
             val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
             val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
-            val scheduledMode = chosenHome?.name
-            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(scheduledMode, exitingHome)
-            if (exitingHome && (scheduledMode == null || scheduledMode == "NORMAL")) {
-                check(preferences.edit().putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false).commit()) {
-                    "Could not clear the Home exit override."
-                }
+            val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
+            val scheduledMode = guardedHome?.name
+            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(
+                scheduledMode, exitingHome, overrideMode,
+            )
+            // The override ends with its own window: once that window is
+            // gone, or a different scheduled mode takes over, clear it so
+            // the next window applies normally.
+            if (exitingHome && newHome == scheduledMode) {
+                check(
+                    preferences.edit()
+                        .putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
+                        .remove(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE)
+                        .commit(),
+                ) { "Could not clear the Home exit override." }
             }
             if (oldHome != newHome) {
                 check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {

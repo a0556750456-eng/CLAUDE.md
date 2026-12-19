@@ -73,7 +73,12 @@ internal class HttpsNfcSunVerifier(
 ) : NfcSunVerifier {
 
     val isConfigured: Boolean
-        get() = endpointUrl.startsWith("https://", ignoreCase = true)
+        get() {
+            if (!endpointUrl.startsWith("https://", ignoreCase = true)) return false
+            val uri = runCatching { java.net.URI(endpointUrl) }.getOrNull() ?: return false
+            // No userinfo/fragment tricks, and a real host is required.
+            return !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null
+        }
 
     override suspend fun verify(request: NfcVerifyRequest): NfcVerifyResult {
         if (!isConfigured) {
@@ -86,6 +91,16 @@ internal class HttpsNfcSunVerifier(
     }
 
     private fun postVerify(request: NfcVerifyRequest): NfcVerifyResult {
+        // A signed-in user JWT is mandatory. The publishable/anon key
+        // alone must never be enough to ask the server for a grant, so
+        // without a JWT we fail closed before any network call.
+        val jwt = authTokenProvider()?.trim().orEmpty()
+        if (jwt.isBlank() || jwt.length > MAX_TOKEN_LENGTH ||
+            request.deviceId.isBlank() || request.deviceId.length > 128 ||
+            request.nonce.length != 64 || request.appVersion.length > 64
+        ) {
+            return NfcVerifyResult.Rejected(NfcRejection.SERVER_NOT_CONFIGURED)
+        }
         val body = JSONObject()
             .put("picc_data", request.payload.piccDataHex)
             .put("cmac", request.payload.cmacHex)
@@ -106,15 +121,30 @@ internal class HttpsNfcSunVerifier(
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Accept", "application/json")
-            authTokenProvider()?.takeIf { it.isNotBlank() }?.let { token ->
-                connection.setRequestProperty("Authorization", "Bearer $token")
-            }
+            connection.setRequestProperty("apikey", com.manul.lock.BuildConfig.SUPABASE_PUBLISHABLE_KEY)
+            connection.setRequestProperty("Authorization", "Bearer $jwt")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
 
             val status = connection.responseCode
+            // Capped read: a grant response is a few hundred bytes; an
+            // unbounded readText() lets a broken/hostile endpoint stream
+            // the app out of memory.
             val responseText = runCatching {
-                (if (status in 200..299) connection.inputStream else connection.errorStream)
-                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                val stream = if (status in 200..299) {
+                    connection.inputStream
+                } else {
+                    connection.errorStream
+                } ?: return@runCatching ""
+                stream.use { input ->
+                    val buffer = ByteArray(MAX_RESPONSE_BYTES + 1)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val read = input.read(buffer, total, buffer.size - total)
+                        if (read < 0) break
+                        total += read
+                    }
+                    if (total > MAX_RESPONSE_BYTES) "" else String(buffer, 0, total, Charsets.UTF_8)
+                }
             }.getOrNull().orEmpty()
 
             if (status !in 200..299) {
@@ -146,5 +176,7 @@ internal class HttpsNfcSunVerifier(
 
     private companion object {
         const val TIMEOUT_MS = 10_000
+        const val MAX_RESPONSE_BYTES = 16_384
+        const val MAX_TOKEN_LENGTH = 8_192
     }
 }

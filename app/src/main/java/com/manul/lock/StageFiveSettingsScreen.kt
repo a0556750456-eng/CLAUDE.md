@@ -96,6 +96,22 @@ fun StageFiveSettingsScreen(
     var keywords by remember {
         mutableStateOf(preferences.getStringSet("guard_keywords", emptySet()).orEmpty().joinToString("\n"))
     }
+    var syncedKeywords by remember { mutableStateOf(keywords) }
+    var deviceOwner by remember {
+        mutableStateOf(
+            (context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                as android.app.admin.DevicePolicyManager).isDeviceOwnerApp(context.packageName),
+        )
+    }
+    var settingsHidden by remember {
+        mutableStateOf(
+            deviceOwner && runCatching {
+                (context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                    as android.app.admin.DevicePolicyManager)
+                    .isApplicationHidden(manulAdminComponent(context), "com.android.settings")
+            }.getOrDefault(false),
+        )
+    }
     var message by remember { mutableStateOf("") }
     var watchdogMessage by remember { mutableStateOf("") }
     var watchdogEnabled by remember {
@@ -115,11 +131,38 @@ fun StageFiveSettingsScreen(
         (settingsServiceRequired && !serviceStatus.settings) ||
             (whatsappServiceRequired && !serviceStatus.whatsapp) ||
             (mediaServiceRequired && !serviceStatus.media)
+    // Configured is not active: a rule counts only when the layer that
+    // enforces it is really present (Accessibility service, or Device
+    // Owner for the owner rules, plus saved keywords for the keyword
+    // guard). The header and badges below use this, never the raw
+    // switch count.
+    fun ruleActive(rule: StageFiveGuardRule): Boolean {
+        if (enabledStates[rule.id] != true) return false
+        return when (rule.id) {
+            "status_bar" -> deviceOwner
+            "settings_owner_hidden" -> deviceOwner && settingsHidden
+            "on_screen_keyword" -> serviceStatus.media &&
+                preferences.getStringSet("guard_keywords", emptySet()).orEmpty().isNotEmpty()
+            else -> serviceStatus.settings
+        }
+    }
+    val activeRuleCount = stageFiveGuardRules.count { ruleActive(it) }
+    val configuredRuleCount = enabledStates.values.count { it }
 
     DisposableEffect(context, lifecycleOwner, enabledStates) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 serviceStatus = readServiceStatus(context)
+                enabledStates = stageFiveGuardRules.associate { rule ->
+                    rule.id to preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)
+                }
+                deviceOwner = (context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                    as android.app.admin.DevicePolicyManager).isDeviceOwnerApp(context.packageName)
+                settingsHidden = deviceOwner && runCatching {
+                    (context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                        as android.app.admin.DevicePolicyManager)
+                        .isApplicationHidden(manulAdminComponent(context), "com.android.settings")
+                }.getOrDefault(false)
                 watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
                 val settingsRulesActive = stageFiveGuardRules.any { rule ->
                     rule.id !in setOf("status_bar", "settings_owner_hidden") && enabledStates[rule.id] == true
@@ -142,8 +185,34 @@ fun StageFiveSettingsScreen(
 
     DisposableEffect(preferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == AccessibilityWatchdogService.ENABLED) {
-                watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
+            // External changes (remote mirror, another screen) sync the
+            // whole screen, not only the watchdog switch. The keyword
+            // editor is only overwritten when it has no unsaved edits.
+            when {
+                key == null -> {
+                    enabledStates = stageFiveGuardRules.associate { rule ->
+                        rule.id to preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)
+                    }
+                    watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
+                    watchdogFavorite = preferences.getBoolean("favorite_watchdog", false)
+                }
+                key == AccessibilityWatchdogService.ENABLED ->
+                    watchdogEnabled = preferences.getBoolean(AccessibilityWatchdogService.ENABLED, false)
+                key == "favorite_watchdog" ->
+                    watchdogFavorite = preferences.getBoolean("favorite_watchdog", false)
+                key == "guard_keywords" -> {
+                    val external = preferences.getStringSet("guard_keywords", emptySet())
+                        .orEmpty().joinToString("\n")
+                    if (keywords == syncedKeywords) keywords = external
+                    syncedKeywords = external
+                }
+                key.startsWith("guard_") -> {
+                    val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
+                    if (rule != null) {
+                        enabledStates = enabledStates +
+                            (rule.id to preferences.getBoolean(key, rule.defaultEnabled))
+                    }
+                }
             }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
@@ -158,7 +227,10 @@ fun StageFiveSettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
                 Text(
-                    if (hebrew) "הגנות מערכת ונגישות · ${enabledStates.values.count { it }}/${stageFiveGuardRules.size}" else "System & Accessibility Guards · ${enabledStates.values.count { it }}/${stageFiveGuardRules.size}",
+                    if (hebrew) "הגנות מערכת ונגישות · פעיל $activeRuleCount/${stageFiveGuardRules.size}" +
+                        if (configuredRuleCount > activeRuleCount) " · מוגדר אך לא פעיל ${configuredRuleCount - activeRuleCount}" else ""
+                    else "System & Accessibility Guards · active $activeRuleCount/${stageFiveGuardRules.size}" +
+                        if (configuredRuleCount > activeRuleCount) " · configured but inactive ${configuredRuleCount - activeRuleCount}" else "",
                     style = MaterialTheme.typography.headlineSmall,
                 )
             }
@@ -184,8 +256,10 @@ fun StageFiveSettingsScreen(
                     )
                 }
                 TextButton(onClick = {
-                    watchdogFavorite = !watchdogFavorite
-                    preferences.edit().putBoolean("favorite_watchdog", watchdogFavorite).apply()
+                    val next = !watchdogFavorite
+                    if (preferences.edit().putBoolean("favorite_watchdog", next).commit()) {
+                        watchdogFavorite = next
+                    }
                 }) { Text(if (watchdogFavorite) "★" else "☆") }
                 val setWatchdog: (Boolean) -> Unit = { checked ->
                     val dpm = context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
@@ -195,30 +269,48 @@ fun StageFiveSettingsScreen(
                         checked && preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet()).orEmpty().isEmpty() ->
                             watchdogMessage = if (hebrew) "בחרו אפליקציות לניטור חירום במרכז האפליקציות." else "Select emergency-watchdog apps in App Center."
                         else -> {
-                            preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, checked).apply()
+                            val previous = watchdogEnabled
                             try {
                                 if (checked) {
+                                    check(
+                                        preferences.edit()
+                                            .putBoolean(AccessibilityWatchdogService.ENABLED, true)
+                                            .commit(),
+                                    ) { "Could not save the watchdog state." }
                                     context.startForegroundService(Intent(context, AccessibilityWatchdogService::class.java))
+                                    watchdogEnabled = true
+                                    watchdogMessage = ""
                                 } else {
-                                    context.stopService(Intent(context, AccessibilityWatchdogService::class.java))
+                                    // Release the watchdog's suspensions
+                                    // first; only a verified release may
+                                    // mark it off. A failed release keeps
+                                    // the switch (and preference) ON, so
+                                    // the UI never claims apps were freed
+                                    // when they are still suspended.
                                     PolicyEnforcementManager.setSourcePackages(
                                         context,
                                         RestrictionSource.ACCESSIBILITY_WATCHDOG,
                                         emptySet(),
                                     )
+                                    context.stopService(Intent(context, AccessibilityWatchdogService::class.java))
+                                    check(
+                                        preferences.edit()
+                                            .putBoolean(AccessibilityWatchdogService.ENABLED, false)
+                                            .commit(),
+                                    ) { "Could not save the watchdog state." }
+                                    watchdogEnabled = false
+                                    watchdogMessage = if (hebrew) "השעיה תוסר רק לאחר שכל מקורות החסימה הוסרו." else "A suspension is released only after every owning restriction is removed."
                                 }
-                                watchdogEnabled = checked
-                                watchdogMessage = if (!checked) {
-                                    if (hebrew) "השעיה תוסר רק לאחר שכל מקורות החסימה הוסרו." else "A suspension is released only after every owning restriction is removed."
-                                } else ""
                             } catch (error: SecurityException) {
-                                preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, false).apply()
-                                watchdogEnabled = false
-                                watchdogMessage = error.localizedMessage ?: "Cannot start accessibility watchdog."
+                                preferences.edit()
+                                    .putBoolean(AccessibilityWatchdogService.ENABLED, previous).commit()
+                                watchdogEnabled = previous
+                                watchdogMessage = error.localizedMessage ?: "Cannot change accessibility watchdog."
                             } catch (error: IllegalStateException) {
-                                preferences.edit().putBoolean(AccessibilityWatchdogService.ENABLED, false).apply()
-                                watchdogEnabled = false
-                                watchdogMessage = error.localizedMessage ?: "Cannot start accessibility watchdog."
+                                preferences.edit()
+                                    .putBoolean(AccessibilityWatchdogService.ENABLED, previous).commit()
+                                watchdogEnabled = previous
+                                watchdogMessage = error.localizedMessage ?: "Cannot change accessibility watchdog."
                             }
                         }
                     }
@@ -258,10 +350,80 @@ fun StageFiveSettingsScreen(
         }
         items(stageFiveGuardRules, key = { it.id }) { rule ->
             val enabled = enabledStates[rule.id] == true
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (rule.id == "settings_owner_hidden") {
+                // Not a dead switch: hiding Android Settings is
+                // intentionally unavailable (recovery access), so this
+                // row offers no enable toggle at all. If Settings is
+                // hidden or the old preference is on, it offers the one
+                // real action — restore — which always clears the
+                // preference, with or without Device Owner.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            when {
+                                settingsHidden && hebrew -> "הגדרות המערכת מוסתרות כרגע."
+                                settingsHidden -> "System Settings is currently hidden."
+                                hebrew -> "הסתרת הגדרות Android אינה זמינה, כדי לשמור על גישת שחזור למכשיר."
+                                else -> "Hiding Android Settings is unavailable, to preserve device recovery access."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (settingsHidden || enabled) {
+                        TextButton(onClick = {
+                            var restored = true
+                            if (deviceOwner) {
+                                restored = runCatching {
+                                    val dpm = context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                                        as android.app.admin.DevicePolicyManager
+                                    val admin = manulAdminComponent(context)
+                                    if (dpm.isApplicationHidden(admin, "com.android.settings")) {
+                                        check(dpm.setApplicationHidden(admin, "com.android.settings", false))
+                                    }
+                                    check(
+                                        dpm.setStatusBarDisabled(
+                                            admin,
+                                            preferences.getBoolean("guard_status_bar", false),
+                                        ),
+                                    )
+                                    !dpm.isApplicationHidden(admin, "com.android.settings")
+                                }.getOrDefault(false)
+                            }
+                            val saved = preferences.edit()
+                                .putBoolean(rule.preferenceKey, false).commit()
+                            if (saved) {
+                                enabledStates = enabledStates + (rule.id to false)
+                            }
+                            settingsHidden = deviceOwner && runCatching {
+                                (context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
+                                    as android.app.admin.DevicePolicyManager)
+                                    .isApplicationHidden(manulAdminComponent(context), "com.android.settings")
+                            }.getOrDefault(false)
+                            message = when {
+                                restored && saved && hebrew -> "הגישה להגדרות המערכת שוחזרה."
+                                restored && saved -> "Access to System Settings was restored."
+                                !deviceOwner && hebrew -> "ההעדפה כובתה, אבל בלי בעלות על המכשיר אי אפשר לוודא שההגדרות גלויות."
+                                !deviceOwner -> "Preference cleared, but without Device Owner the Settings visibility cannot be verified."
+                                hebrew -> "שחזור הגישה להגדרות נכשל."
+                                else -> "Restoring access to Settings failed."
+                            }
+                        }) { Text(if (hebrew) "שחזור גישה" else "Restore access") }
+                    }
+                }
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(if (hebrew) rule.titleHe else rule.title, style = MaterialTheme.typography.titleSmall)
                     Text(if (hebrew) rule.descriptionHe else rule.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (enabled && !ruleActive(rule)) {
+                        Text(
+                            if (hebrew) "מוגדר אבל לא פעיל — חסר שירות הנגישות או בעלות על המכשיר."
+                            else "Configured but not active — Accessibility service or Device Owner is missing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
                 TextButton(onClick = { onFavorite(rule, favoriteStates[rule.preferenceKey] != true) }) {
                     Text(if (favoriteStates[rule.preferenceKey] == true) "★" else "☆")
@@ -297,11 +459,17 @@ fun StageFiveSettingsScreen(
                 label = { Text(if (hebrew) "ביטוי אחד בכל שורה" else "One phrase per line") },
             )
             Button(onClick = {
-                preferences.edit().putStringSet(
+                val saved = preferences.edit().putStringSet(
                     "guard_keywords",
                     keywords.lineSequence().map(String::trim).filter(String::isNotEmpty).toSet(),
-                ).apply()
-                message = if (hebrew) "נשמר במכשיר." else "Saved on this device."
+                ).commit()
+                if (saved) syncedKeywords = keywords
+                message = when {
+                    saved && hebrew -> "נשמר במכשיר."
+                    saved -> "Saved on this device."
+                    hebrew -> "שמירת מילות המפתח נכשלה."
+                    else -> "Could not save the keywords."
+                }
             }) {
                 Text(if (hebrew) "שמירת מילות מפתח" else "Save keywords")
             }

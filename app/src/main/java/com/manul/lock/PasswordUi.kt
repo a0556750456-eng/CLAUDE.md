@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -46,7 +47,12 @@ import com.manul.lock.security.PasswordManager
 import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordStore
 import com.manul.lock.security.QrGateTokenManager
+import com.manul.lock.security.nfc.NfcSessionManager
 import com.manul.lock.security.nfc.NfcSessionScope
+import com.manul.lock.security.nfc.PlainNfcCardStore
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 internal class EncryptedPasswordStore(private val preferences: SharedPreferences) : PasswordStore {
     override fun getString(key: String): String? = preferences.getString("password_$key", null)
@@ -66,6 +72,38 @@ internal class EncryptedPasswordStore(private val preferences: SharedPreferences
         keys.forEach { editor.remove("password_$it") }
         check(editor.commit()) { "Could not remove password settings." }
     }
+    override fun updateAtomically(
+        strings: Map<String, String>,
+        booleans: Map<String, Boolean>,
+        removals: Set<String>,
+    ) {
+        // Single editor, single commit: all-or-nothing on disk.
+        val editor = preferences.edit()
+        removals.forEach { editor.remove("password_$it") }
+        strings.forEach { (key, value) -> editor.putString("password_$key", value) }
+        booleans.forEach { (key, value) -> editor.putBoolean("password_$key", value) }
+        check(editor.commit()) { "Could not save password settings." }
+    }
+}
+
+/**
+ * Deletes the separate app-lock password AND turns app lock off in one
+ * committed editor. Order/atomicity matter: deleting the password first
+ * and disabling second (separate writes) can crash in between and leave
+ * apps gated with the separate password gone. Keys mirror
+ * [EncryptedPasswordStore]'s "password_" prefix and [AppLockStore].
+ */
+internal fun deleteAppLockPasswordAndDisable(preferences: SharedPreferences) {
+    val editor = preferences.edit()
+    listOf("salt", "hash", "kdf_version", "failed_attempts", "locked_until")
+        .forEach { editor.remove("password_applock_$it") }
+    editor.putBoolean(AppLockStore.KEY_ENABLED, false)
+    // Drop any legacy persisted unlock deadlines in the same commit.
+    preferences.all.keys
+        .filter { it.startsWith("app_lock_unlocked_until_") }
+        .forEach { editor.remove(it) }
+    check(editor.commit()) { "Could not delete the app-lock password." }
+    AppLockStore.relockAll(preferences)
 }
 
 @Composable
@@ -88,10 +126,17 @@ internal fun PasswordModal(
     val secretFocus = remember { FocusRequester() }
     val confirmationFocus = remember { FocusRequester() }
     fun submit() {
-        error = if (secret.isEmpty()) {
-            if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
-        } else {
-            onSubmit(secret, confirmation)
+        error = try {
+            if (secret.isEmpty()) {
+                if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
+            } else {
+                onSubmit(secret, confirmation)
+            }
+        } catch (failure: Exception) {
+            // A store/KDF failure must surface as an error in the dialog,
+            // never crash the gate the user is trying to pass.
+            Log.e("PasswordModal", "Password submit failed", failure)
+            if (hebrew) "שמירת/בדיקת הסיסמה נכשלה. נסו שוב." else "Password check failed. Try again."
         }
     }
     // Open straight on the numeric keyboard, ready to type.
@@ -164,9 +209,20 @@ internal fun PasswordModal(
 }
 
 @Composable
-internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPreferences, hebrew: Boolean) {
+internal fun PasswordSettings(
+    manager: PasswordManager,
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    // True when the entry gate just verified the master password for this
+    // visit (password-settings entry block); avoids asking twice in a row.
+    entryVerified: Boolean = false,
+) {
     var revision by remember { mutableStateOf(0) }
-    var authorized by remember { mutableStateOf(!manager.hasMasterPassword) }
+    var authorized by remember { mutableStateOf(!manager.hasMasterPassword || entryVerified) }
+    // True only while authorization came from "no master password yet"
+    // rather than a verification; a master appearing meanwhile (remote
+    // or another screen) must revoke that free pass on resume.
+    var authorizedWithoutMaster by remember { mutableStateOf(!manager.hasMasterPassword) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var pendingRemoval by remember { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -176,6 +232,24 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
     val settingsLocked = remember(revision) { manager.settingsLocked }
     val access = remember(revision) { manager.appCenterAccess }
     val protectionListLocked = remember(revision) { preferences.getBoolean("protection_list_requires_password", false) }
+    val passwordEntryBlocked = remember(revision) { preferences.getBoolean("password_change", false) }
+    // Live state on return: a master password set/deleted remotely (or in
+    // another screen) while this screen was open must not leave a stale
+    // authorized=true behind, nor stale hasMaster switches.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                revision++
+                if (authorizedWithoutMaster && manager.hasMasterPassword) {
+                    authorized = false
+                    authorizedWithoutMaster = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     Text(if (hebrew) "סיסמאות והרשאות" else "Passwords and access", style = MaterialTheme.typography.titleLarge)
     if (!authorized) {
         OutlinedButton(onClick = { dialog = "verify" }) {
@@ -214,6 +288,39 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                         failure = null
                     } catch (error: Exception) {
                         Log.e("PasswordSettings", "Could not save setting", error)
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (hebrew) "חסימת כניסה להגדרות סיסמאות" else "Block entry to password settings")
+                Text(
+                    if (hebrew) {
+                        if (hasMaster) "כל כניסה לכאן תדרוש שוב סיסמת מנהל, גם אם ההגדרות כבר פתוחות. כיבוי המתג כאן, אחרי אימות מנהל, מחזיר כניסה רגילה — אי אפשר להינעל בחוץ."
+                        else "יש להגדיר סיסמת מנהל למעלה לפני הפעלת החסימה, כדי שלא תינעלו בחוץ."
+                    } else {
+                        if (hasMaster) "Every entry here asks for the master password again, even if settings are already unlocked. Turning this off here, after master verification, restores normal entry — you cannot be locked out."
+                        else "Set a master password above before enabling this block, so you cannot be locked out."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                colors = manulSwitchColors(),
+                checked = passwordEntryBlocked && hasMaster,
+                // Only reachable in the authorized section, and enabling
+                // needs a master password to verify against.
+                enabled = hasMaster,
+                onCheckedChange = { enabled ->
+                    try {
+                        check(preferences.edit().putBoolean("password_change", enabled).commit())
+                        revision++
+                        failure = null
+                    } catch (error: Exception) {
+                        Log.e("PasswordSettings", "Could not save entry block", error)
                         failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
                     }
                 },
@@ -271,6 +378,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
     }
     if (authorized) {
         QrGateIssueSection(preferences, hebrew, hasMaster, hasKiosk)
+        NfcPasswordSection(preferences, hebrew, hasMaster)
     }
     failure?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp)) }
     dialog?.let { current ->
@@ -293,6 +401,7 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                         nfcScope = NfcSessionScope.ADMIN_SETTINGS,
                         onCredential = {
                             authorized = true
+                            authorizedWithoutMaster = false
                             dialog = null
                             null
                         },
@@ -303,14 +412,40 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             },
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
+                // Lockout-aware refusal text: "wrong password" during a
+                // lockout sends the user guessing and extending it.
+                fun lockedText(remainingMs: Long): String? {
+                    if (remainingMs <= 0L) return null
+                    val seconds = (remainingMs + 999L) / 1000L
+                    return if (hebrew) {
+                        "יותר מדי ניסיונות. נסו שוב בעוד $seconds שניות."
+                    } else {
+                        "Too many attempts. Try again in $seconds seconds."
+                    }
+                }
                 when {
                     current == "verify" && !manager.verifyMasterPassword(secret) ->
-                        if (hebrew) "סיסמה שגויה." else "Incorrect password."
+                        lockedText(manager.masterLockRemainingMillis())
+                            ?: if (hebrew) "סיסמה שגויה." else "Incorrect password."
                     current == "remove_master" && !manager.verifyMasterPassword(secret) ->
-                        if (hebrew) "סיסמת מנהל שגויה." else "Incorrect master password."
+                        lockedText(manager.masterLockRemainingMillis())
+                            ?: if (hebrew) "סיסמת מנהל שגויה." else "Incorrect master password."
+                    // Either credential authorizes kiosk-PIN removal, via
+                    // the dual verifier: checking kiosk first and master
+                    // second would count a correct master password as a
+                    // failed kiosk attempt (and eventually lock the PIN).
                     current == "remove_kiosk" && manager.hasMasterPassword &&
-                        !manager.verifyKioskPin(secret) && !manager.verifyMasterPassword(secret) ->
-                        if (hebrew) "קוד הקיוסק או סיסמת המנהל שגויים." else "Incorrect kiosk PIN or master password."
+                        manager.verifyMasterOrKiosk(secret) == null ->
+                        lockedText(
+                            listOf(
+                                manager.masterLockRemainingMillis(),
+                                manager.kioskLockRemainingMillis(),
+                            ).filter { it > 0L }.minOrNull() ?: 0L,
+                        ) ?: if (hebrew) {
+                            "קוד הקיוסק או סיסמת המנהל שגויים."
+                        } else {
+                            "Incorrect kiosk PIN or master password."
+                        }
                     (current == "master" || current == "kiosk") && secret != confirmation ->
                         if (hebrew) "הערכים אינם תואמים." else "Entries do not match."
                     current == "master" && secret.isBlank() ->
@@ -326,6 +461,9 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                                 "remove_kiosk" -> pendingRemoval = "kiosk"
                             }
                             authorized = true
+                            if (current == "verify" || current == "master") {
+                                authorizedWithoutMaster = false
+                            }
                             revision++
                             dialog = null
                             null
@@ -357,13 +495,30 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                 TextButton(onClick = {
                     try {
                         if (credential == "master") {
-                            manager.clearMasterPassword()
+                            // Revoke every alternative credential FIRST,
+                            // delete the master password LAST. A failure
+                            // or crash in between then leaves the master
+                            // password in place (retryable) instead of
+                            // leaving live QR/plain-card bearer access
+                            // behind after the master is gone.
                             QrGateTokenManager(preferences).revokeAll()
-                            check(preferences.edit().putBoolean("protection_list_requires_password", false).commit())
+                            check(PlainNfcCardStore(preferences).clear()) {
+                                "Could not remove registered NFC cards."
+                            }
+                            NfcSessionManager.shared.clear()
+                            check(
+                                preferences.edit()
+                                    .putBoolean("protection_list_requires_password", false)
+                                    // No master password = no entry block,
+                                    // so nobody is locked out.
+                                    .putBoolean("password_change", false)
+                                    .commit(),
+                            )
+                            manager.clearMasterPassword()
                         } else {
-                            manager.clearKioskPin()
                             QrGateTokenManager(preferences)
                                 .revokeScope(PasswordCredential.KIOSK)
+                            manager.clearKioskPin()
                         }
                         authorized = true
                         revision++

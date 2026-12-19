@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.os.UserManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,7 +64,30 @@ internal fun InstallationManagementScreen(
     var actionError by remember { mutableStateOf<String?>(null) }
 
     val owner = remember(revision) { dpm.isDeviceOwnerApp(context.packageName) }
-    val accessibility = remember(revision) { isParentalControlServiceEnabled(context) }
+    // Per-service detail: each Accessibility service is approved
+    // separately in Android, so one combined boolean hides exactly
+    // which protection is missing.
+    val accessibilityServices = remember(revision, hebrew) {
+        listOf(
+            (if (hebrew) "נגישות: הגדרות ומגירה" else "Accessibility: Settings & shade") to
+                isManulAccessibilityServiceEnabled(
+                    context, SettingsAndShadeAccessibilityService::class.java,
+                ),
+            (if (hebrew) "נגישות: WhatsApp" else "Accessibility: WhatsApp") to
+                isManulAccessibilityServiceEnabled(
+                    context, WhatsAppGuardAccessibilityService::class.java,
+                ),
+            (if (hebrew) "נגישות: מדיה ומילות מפתח" else "Accessibility: media & keywords") to
+                isManulAccessibilityServiceEnabled(
+                    context, MediaAndKeywordAccessibilityService::class.java,
+                ),
+            (if (hebrew) "נגישות: נעילת אפליקציות" else "Accessibility: app lock") to
+                isManulAccessibilityServiceEnabled(
+                    context, AppLockAccessibilityService::class.java,
+                ),
+        )
+    }
+    val accessibility = accessibilityServices.any { it.second }
     val overlay = remember(revision) { Settings.canDrawOverlays(context) }
     val battery = remember(revision) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || power.isIgnoringBatteryOptimizations(context.packageName)
@@ -71,6 +95,37 @@ internal fun InstallationManagementScreen(
     val vpn = remember(revision) { VpnService.prepare(context) == null }
     val installPackages = remember(revision) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+    }
+    // Unknown-sources detail: "can install" alone does not say whether
+    // a Device Owner restriction blocks unknown sources device-wide,
+    // which changes what the user must do next.
+    val unknownSourcesDetail = remember(revision, hebrew, installPackages, owner) {
+        val restricted = runCatching {
+            dpm.getUserRestrictions(admin)
+                .getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false)
+        }.getOrDefault(false)
+        when {
+            restricted -> if (hebrew) {
+                "חסום במדיניות Device Owner (מקורות לא ידועים אסורים במכשיר)"
+            } else {
+                "Blocked by Device Owner policy (unknown sources disallowed on this device)"
+            }
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> if (hebrew) {
+                "גרסת Android ישנה — אין הרשאה נפרדת למקורות לא ידועים"
+            } else {
+                "Older Android — no separate unknown-sources permission"
+            }
+            installPackages -> if (hebrew) {
+                "מותר למנעול להתקין חבילות ממקורות לא ידועים"
+            } else {
+                "Manul may install packages from unknown sources"
+            }
+            else -> if (hebrew) {
+                "לא אושר למנעול — יש לאשר בהגדרות Android למטה"
+            } else {
+                "Not granted to Manul — approve it in Android settings below"
+            }
+        }
     }
     val allFilesAccessStatus = remember(revision, hebrew) {
         when {
@@ -190,11 +245,31 @@ internal fun InstallationManagementScreen(
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission status", style = MaterialTheme.typography.titleMedium)
                 PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner", owner, hebrew)
-                PermissionStatusRow(if (hebrew) "שירות נגישות" else "Accessibility service", accessibility, hebrew)
+                accessibilityServices.forEach { (title, enabled) ->
+                    PermissionStatusRow(title, enabled, hebrew)
+                }
+                if (accessibilityServices.any { !it.second }) {
+                    Text(
+                        if (hebrew) {
+                            "שירות נגישות עלול להתכבות פתאום אחרי עדכון אפליקציה או על ידי חיסכון הסוללה של היצרן. פתחו \"שירות נגישות\" למטה, הפעילו מחדש את שירותי מנעול החסרים, וחזרו לכאן — הסטטוס מתרענן לבד. אם זה חוזר, בטלו חיסכון סוללה למנעול."
+                        } else {
+                            "An accessibility service can suddenly turn off after an app update or due to the manufacturer's battery saving. Open \"Accessibility\" below, re-enable the missing Manul services, and return here — the status refreshes itself. If it recurs, exempt Manul from battery saving."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = { revision++ }) {
+                        Text(if (hebrew) "רענון סטטוס" else "Refresh status")
+                    }
+                }
                 PermissionStatusRow(if (hebrew) "הצגה מעל אפליקציות" else "Display over apps", overlay, hebrew)
                 PermissionStatusRow(if (hebrew) "פטור מחיסכון בסוללה" else "Battery optimization exemption", battery, hebrew)
                 PermissionStatusRow(if (hebrew) "הרשאת VPN מקומי" else "Local VPN permission", vpn, hebrew)
                 PermissionStatusRow(if (hebrew) "התקנת חבילות" else "Install packages", installPackages, hebrew)
+                PermissionInfoRow(
+                    if (hebrew) "מקורות לא ידועים" else "Unknown sources",
+                    unknownSourcesDetail,
+                )
                 PermissionInfoRow(if (hebrew) "גישה לכל הקבצים" else "All Files access", allFilesAccessStatus)
                 Button(onClick = onOpenWizard, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "פתיחת אשף התקנה ו־ADB" else "Open setup & ADB wizard")

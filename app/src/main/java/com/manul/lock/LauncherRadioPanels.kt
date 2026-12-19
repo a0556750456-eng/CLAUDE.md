@@ -10,7 +10,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -21,7 +20,6 @@ import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -59,26 +57,6 @@ private val PanelColor = ManulPalette.surface
 
 private fun Context.hasPermission(permission: String) =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-
-private fun openNetworkPanel(context: Context, onError: (String) -> Unit) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-        onError("Android's floating network panel is unavailable on this version.")
-        return
-    }
-    try {
-        context.startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (failure: ActivityNotFoundException) {
-        try {
-            context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (fallback: ActivityNotFoundException) {
-            onError(fallback.localizedMessage ?: "The floating network panel is unavailable.")
-        } catch (fallback: SecurityException) {
-            onError(fallback.localizedMessage ?: "The network panel was denied.")
-        }
-    } catch (failure: SecurityException) {
-        onError(failure.localizedMessage ?: "The network panel was denied.")
-    }
-}
 
 @SuppressLint("MissingPermission")
 @Composable
@@ -143,9 +121,6 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
         title = { Text(if (hebrew) "רשתות Wi-Fi" else "Wi-Fi networks") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { openNetworkPanel(context) { message = it } }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (hebrew) "פתח חלונית רשת צפה" else "Open floating network panel")
-                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
                     Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
@@ -246,25 +221,48 @@ internal data class WifiFilter(val allowList: Boolean?, val ssids: Set<String>, 
 }
 
 private fun readWifiPolicy(context: Context, preferences: SharedPreferences): WifiFilter {
+    // Merge both sources instead of letting one hide the other: the
+    // DevicePolicyManager SSID policy and Manul's own allowlist are
+    // independent constraints, and a network must satisfy both.
+    val localAllowlist = if (preferences.getBoolean("wifi_allowlist", false)) {
+        preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty().toSet()
+    } else {
+        null
+    }
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         (dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName))
     ) {
-        return try {
-            val policy = dpm.wifiSsidPolicy ?: return WifiFilter(null, emptySet())
-            val allowList = when (policy.policyType) {
-                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST -> true
-                WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_DENYLIST -> false
-                else -> return WifiFilter(true, emptySet(), "Unknown Wi-Fi policy")
+        try {
+            val policy = dpm.wifiSsidPolicy
+            if (policy != null) {
+                val policySsids = policy.ssids.mapTo(mutableSetOf()) {
+                    it.bytes.toString(Charsets.UTF_8)
+                }
+                return when (policy.policyType) {
+                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST -> WifiFilter(
+                        true,
+                        // Intersection of the two allowlists.
+                        if (localAllowlist == null) policySsids
+                        else policySsids.intersect(localAllowlist),
+                    )
+                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_DENYLIST ->
+                        if (localAllowlist == null) {
+                            WifiFilter(false, policySsids)
+                        } else {
+                            // Local allowlist minus the policy denylist.
+                            WifiFilter(true, localAllowlist - policySsids)
+                        }
+                    else -> WifiFilter(true, emptySet(), "Unknown Wi-Fi policy")
+                }
             }
-            WifiFilter(allowList, policy.ssids.mapTo(mutableSetOf()) { it.bytes.toString(Charsets.UTF_8) })
         } catch (error: SecurityException) {
             android.util.Log.e("ManulWifi", "Cannot read Wi-Fi policy", error)
-            WifiFilter(true, emptySet(), error.message ?: "Wi-Fi policy unavailable")
+            return WifiFilter(true, emptySet(), error.message ?: "Wi-Fi policy unavailable")
         }
     }
-    return if (preferences.getBoolean("wifi_allowlist", false)) {
-        WifiFilter(true, preferences.getStringSet("allowed_wifi_ssids", emptySet()).orEmpty())
+    return if (localAllowlist != null) {
+        WifiFilter(true, localAllowlist)
     } else WifiFilter(null, emptySet())
 }
 
@@ -325,6 +323,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var nearby by remember { mutableStateOf<Map<String, Pair<BluetoothDevice, Int>>>(emptyMap()) }
     var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var profileProxies by remember { mutableStateOf<Map<Int, BluetoothProfile>>(emptyMap()) }
     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -370,6 +369,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
     }
     DisposableEffect(adapter, hasPermission, profileRevision) {
         val proxies = mutableMapOf<Int, BluetoothProfile>()
+        profileProxies = emptyMap()
         var disposed = false
         val listener = object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -378,11 +378,13 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     return
                 }
                 proxies[profile] = proxy
+                profileProxies = proxies.toMap()
                 try { connected = proxies.values.flatMap { it.connectedDevices }.map { it.address }.toSet() }
                 catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
             }
             override fun onServiceDisconnected(profile: Int) {
                 proxies.remove(profile)
+                profileProxies = proxies.toMap()
                 try { connected = proxies.values.flatMap { it.connectedDevices }.map { it.address }.toSet() }
                 catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
             }
@@ -395,6 +397,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
         }
         onDispose {
             disposed = true
+            profileProxies = emptyMap()
             proxies.forEach { (profile, proxy) -> adapter?.closeProfileProxy(profile, proxy) }
         }
 
@@ -414,9 +417,6 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
         title = { Text(if (hebrew) "מכשירי Bluetooth" else "Bluetooth devices") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { openNetworkPanel(context) { message = it } }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (hebrew) "פתח חלונית רשת צפה" else "Open floating network panel")
-                }
                 if (adapter == null) {
                     Text(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
                 } else {
@@ -442,21 +442,33 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                         val name = device.name ?: device.address
                         Column {
                             Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
-                            // Connect/disconnect/unpair need system privileges; route to
-                            // Android Bluetooth settings instead of dead buttons.
-                            TextButton(onClick = {
-                                try {
-                                    context.startActivity(
-                                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
-                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                } catch (error: Exception) {
-                                    message = error.localizedMessage ?: "Bluetooth settings unavailable"
-                                }
-                            }) { Text(if (hebrew) "חיבור, ניתוק וביטול צימוד בהגדרות Bluetooth" else "Connect, disconnect or unpair in Bluetooth settings") }
+                            // Stay inside the launcher popup: never route to Android Settings.
+                            // Profile connect/disconnect and unpair are attempted here;
+                            // Android may still deny them without system privileges.
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val isConnected = device.address in connected
+                                TextButton(onClick = {
+                                    val done = invokeBluetoothProfileAction(profileProxies, device, connect = !isConnected)
+                                    message = when {
+                                        done && !isConnected -> if (hebrew) "בקשת חיבור נשלחה." else "Connection requested."
+                                        done -> if (hebrew) "בקשת ניתוק נשלחה." else "Disconnection requested."
+                                        else -> if (hebrew) "Android לא אפשר את הפעולה מתוך מנעול במכשיר זה." else "Android did not allow this action from Manul on this device."
+                                    }
+                                    profileRevision++
+                                }) { Text(if (isConnected) (if (hebrew) "נתק" else "Disconnect") else (if (hebrew) "חבר" else "Connect")) }
+                                TextButton(onClick = {
+                                    val done = invokeBluetoothRemoveBond(device)
+                                    message = if (done) {
+                                        if (hebrew) "בקשת ביטול צימוד נשלחה." else "Unpair requested."
+                                    } else {
+                                        if (hebrew) "Android לא אפשר ביטול צימוד מתוך מנעול במכשיר זה." else "Android did not allow unpairing from Manul on this device."
+                                    }
+                                    revision++
+                                }) { Text(if (hebrew) "בטל צימוד" else "Unpair") }
+                            }
                         }
                     }
-                    Text(if (hebrew) "חיבור, ניתוק וביטול צימוד דורשים הרשאות מערכת במכשיר זה." else "Profile connection, disconnection and unpairing require system privileges.")
+                    Text(if (hebrew) "הכול נשאר בחלון זה; Android עלול לסרב לחיבור או לביטול צימוד בלי הרשאות מערכת." else "Everything stays in this popup; Android may refuse connection or unpairing without system privileges.")
                     Text(if (hebrew) "מכשירים בסביבה" else "Nearby devices", style = MaterialTheme.typography.titleSmall)
                     nearby.values.filter { (device, _) -> bonded.none { it.address == device.address } }.forEach { (device, rssi) ->
                         OutlinedButton(onClick = {
@@ -484,4 +496,29 @@ private fun bluetoothIcon(device: BluetoothDevice): String = when (device.blueto
     BluetoothClass.Device.Major.AUDIO_VIDEO -> "🎧"
     BluetoothClass.Device.Major.PHONE -> "📱"
     else -> "◆"
+}
+
+private fun invokeBluetoothProfileAction(
+    proxies: Map<Int, BluetoothProfile>,
+    device: BluetoothDevice,
+    connect: Boolean,
+): Boolean {
+    val methodName = if (connect) "connect" else "disconnect"
+    return proxies.values.any { proxy ->
+        try {
+            val method = proxy.javaClass.getMethod(methodName, BluetoothDevice::class.java)
+            method.invoke(proxy, device) as? Boolean == true
+        } catch (error: Exception) {
+            android.util.Log.w("ManulBluetooth", "Profile $methodName unavailable", error)
+            false
+        }
+    }
+}
+
+private fun invokeBluetoothRemoveBond(device: BluetoothDevice): Boolean = try {
+    val method = device.javaClass.getMethod("removeBond")
+    method.invoke(device) as? Boolean == true
+} catch (error: Exception) {
+    android.util.Log.w("ManulBluetooth", "removeBond unavailable", error)
+    false
 }

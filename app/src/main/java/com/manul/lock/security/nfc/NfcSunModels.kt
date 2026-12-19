@@ -87,6 +87,7 @@ internal object NfcSunParser {
     private const val PICC_DATA_HEX_LENGTH = 32
     private const val CMAC_HEX_LENGTH = 16
     private const val MAX_ENC_HEX_LENGTH = 512
+    private const val MAX_URI_LENGTH = 2_048
     private val HEX = Regex("^[0-9A-Fa-f]+$")
 
     /**
@@ -98,6 +99,9 @@ internal object NfcSunParser {
      * a fixed URL or code is cloneable and must never unlock anything.
      */
     fun parseMirroredUri(uri: String): NfcSunParseResult {
+        if (uri.length > MAX_URI_LENGTH) {
+            return NfcSunParseResult.Rejected(NfcRejection.MALFORMED_SUN)
+        }
         val query = uri.substringAfter('?', missingDelimiterValue = "")
         if (query.isBlank()) return NfcSunParseResult.Rejected(NfcRejection.STATIC_CONTENT)
 
@@ -107,10 +111,8 @@ internal object NfcSunParser {
             val name = pair.substringBefore('=').trim().lowercase()
             val value = pair.substringAfter('=', missingDelimiterValue = "").trim()
             if (name.isEmpty()) continue
-            // A duplicated SUN parameter is ambiguous: refuse rather than guess.
-            if (params.put(name, value) != null &&
-                name in setOf("picc_data", "cmac", "enc")
-            ) {
+            // Any duplicated parameter is ambiguous: refuse rather than guess.
+            if (params.put(name, value) != null) {
                 return NfcSunParseResult.Rejected(NfcRejection.MALFORMED_SUN)
             }
         }

@@ -53,11 +53,18 @@ object GitHubUpdateManager {
                 throw IllegalStateException("GitHub API returned HTTP $status")
             }
             val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            val versionTag = Regex("""[vV]?\d+(\.\d+)*(-[0-9A-Za-z.-]+)?""")
             val eligible = (0 until releases.length())
                 .map { releases.getJSONObject(it) }
                 .filter { !it.optBoolean("draft", true) }
+                // Skip non-version tags (e.g. installer releases) instead of
+                // failing the whole check while comparing versions.
+                .filter { versionTag.matches(it.optString("tag_name")) }
             val channelReleases = if (channel == UpdateChannel.PREBUILD) {
+                // No prerelease published is not a failure: the prebuild
+                // channel falls back to the latest stable release.
                 eligible.filter { it.optBoolean("prerelease", false) }
+                    .ifEmpty { eligible.filterNot { it.optBoolean("prerelease", false) } }
             } else {
                 eligible.filterNot { it.optBoolean("prerelease", false) }
             }
@@ -67,7 +74,7 @@ object GitHubUpdateManager {
                     right.getString("tag_name").removePrefix("v").removePrefix("V"),
                 )
             }
-                ?: throw IllegalStateException("No release is available for this channel")
+                ?: throw IllegalStateException("No Manul release is published yet")
             val tagName = release.getString("tag_name")
             val versionName = tagName.removePrefix("v").removePrefix("V")
             val assets = release.getJSONArray("assets")

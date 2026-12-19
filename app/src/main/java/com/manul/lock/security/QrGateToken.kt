@@ -23,8 +23,9 @@ import javax.crypto.SecretKey
  *   device, and nobody can forge one from a photographed QR.
  * - A token is accepted only if this device issued it (its nonce hash is
  *   in the issued set), it has not expired, and the signature matches.
- *   On first successful use the nonce is burned: the same QR — even a
- *   perfect photo of it — can never be used again.
+ *   The nonce is burned by consume() once the gate accepted the
+ *   credential: the same QR — even a perfect photo of it — can never be
+ *   used again, and a gate-side refusal does not waste the code.
  * - Until it is used or expires, a QR is a bearer token: anyone holding
  *   a photo of it can use it once. The UI says so, TTL is capped at
  *   [MAX_TTL_MINUTES], and all outstanding tokens can be revoked at once.
@@ -38,7 +39,14 @@ internal class QrGateTokenManager(
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     internal sealed interface Result {
-        data class Granted(val credential: PasswordCredential) : Result
+        /**
+         * Verified but NOT yet burned. The caller must call
+         * [QrGateTokenManager.consume] only after the gate actually
+         * accepted the credential; if the gate refuses it for another
+         * reason, the one-time code must survive for a correct retry.
+         * [record] is the issued-set entry consume() burns.
+         */
+        data class Granted(val credential: PasswordCredential, val record: String) : Result
         /** Valid token, but minted for the other gate; not consumed. */
         data class WrongScope(val credential: PasswordCredential) : Result
         data class Rejected(val reason: Reason) : Result
@@ -56,9 +64,12 @@ internal class QrGateTokenManager(
         val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
         val scope = scopeName(credential)
         val signature = sign(scope, expiresAt, nonce)
-        val issued = loadIssued().toMutableSet()
+        val issued = prune(loadIssued()).toMutableSet()
+        check(issued.size < MAX_OUTSTANDING) {
+            "Too many outstanding QR codes; revoke some before issuing more."
+        }
         issued += record(scope, expiresAt, nonce)
-        saveIssued(prune(issued))
+        saveIssued(issued)
         val payload = "manul://gate/v1?s=$scope&e=$expiresAt" +
             "&n=${b64(nonce)}&g=${b64(signature)}"
         return Issued(payload = payload, credential = credential, expiresAtEpochMs = expiresAt)
@@ -74,13 +85,15 @@ internal class QrGateTokenManager(
     }
 
     /**
-     * Verifies a scanned payload and, on success, burns its nonce so it
-     * can never be replayed. [allowed] restricts which scope this gate
-     * accepts; a valid token for the other scope is reported as
-     * [Result.WrongScope] and is NOT consumed.
+     * Verifies a scanned payload WITHOUT burning it. [allowed] restricts
+     * which scope this gate accepts; a valid token for the other scope is
+     * reported as [Result.WrongScope] and is NOT consumed. On
+     * [Result.Granted] the caller first lets the gate accept or refuse the
+     * credential, and only on acceptance calls [consume] — a gate-side
+     * refusal must not burn a still-valid one-time code.
      */
     @Synchronized
-    fun verifyAndConsume(payload: String, allowed: Set<PasswordCredential>): Result {
+    fun verify(payload: String, allowed: Set<PasswordCredential>): Result {
         if (lockRemainingMillis() > 0L) return Result.Rejected(Reason.LOCKED_OUT)
         val parsed = parse(payload) ?: return fail(Reason.MALFORMED)
         val now = nowMillis()
@@ -100,13 +113,36 @@ internal class QrGateTokenManager(
         val record = record(parsed.scope, parsed.expiresAt, parsed.nonce)
         if (record !in issued) return fail(Reason.UNKNOWN_OR_USED)
         if (credential !in allowed) return Result.WrongScope(credential)
-        // Burn the nonce before granting: one QR, one use, even if the
-        // caller crashes immediately after this returns.
-        issued -= record
-        saveIssued(prune(issued))
-        resetFailures()
-        return Result.Granted(credential)
+        return Result.Granted(credential, record)
     }
+
+    /**
+     * Burns a previously verified token after the gate accepted it.
+     * Returns false when the token is no longer outstanding (already
+     * consumed or revoked in between) or the burn could not be saved;
+     * the caller must then treat the unlock as not granted by QR.
+     */
+    @Synchronized
+    fun consume(granted: Result.Granted): Boolean {
+        val issued = loadIssued().toMutableSet()
+        if (!issued.remove(granted.record)) return false
+        return try {
+            saveIssued(prune(issued))
+            resetFailures()
+            true
+        } catch (error: IllegalStateException) {
+            false
+        }
+    }
+
+    /** Verify and immediately burn; only for gates with no refusal path. */
+    @Synchronized
+    fun verifyAndConsume(payload: String, allowed: Set<PasswordCredential>): Result =
+        when (val result = verify(payload, allowed)) {
+            is Result.Granted ->
+                if (consume(result)) result else Result.Rejected(Reason.UNKNOWN_OR_USED)
+            else -> result
+        }
 
     /** Outstanding (issued, unexpired, unused) tokens, optionally per scope. */
     @Synchronized
@@ -122,7 +158,11 @@ internal class QrGateTokenManager(
 
     @Synchronized
     fun revokeAll() {
-        preferences.edit().remove(KEY_ISSUED).commit()
+        // Checked commit: a silent save failure would leave supposedly
+        // revoked bearer codes usable after master-password deletion.
+        check(preferences.edit().remove(KEY_ISSUED).commit()) {
+            "Could not revoke QR gate tokens."
+        }
     }
 
     @Synchronized
@@ -132,8 +172,10 @@ internal class QrGateTokenManager(
     }
 
     fun lockRemainingMillis(): Long {
-        val until = preferences.getLong(KEY_LOCKED_UNTIL, 0L)
-        return (until - nowMillis()).coerceAtLeast(0L)
+        val until = runCatching { preferences.getLong(KEY_LOCKED_UNTIL, 0L) }.getOrDefault(0L)
+        // Cap at the maximum lock duration so a backwards wall clock or a
+        // corrupt stored value cannot stretch the lockout without bound.
+        return (until - nowMillis()).coerceIn(0L, MAX_LOCK_MILLIS)
     }
 
     // -- internals -------------------------------------------------------
@@ -147,13 +189,16 @@ internal class QrGateTokenManager(
 
     private fun parse(payload: String): Parsed? {
         val trimmed = payload.trim()
-        if (!trimmed.startsWith(PREFIX)) return null
+        if (trimmed.length > MAX_PAYLOAD_LENGTH || !trimmed.startsWith(PREFIX)) return null
         val params = mutableMapOf<String, String>()
         for (pair in trimmed.removePrefix(PREFIX).split('&')) {
             val name = pair.substringBefore('=', "")
             val value = pair.substringAfter('=', "")
             if (name.isEmpty() || value.isEmpty() || params.put(name, value) != null) return null
         }
+        // Exactly the four issued fields; extra parameters are not a
+        // token this device minted, however valid the signature looks.
+        if (params.keys != setOf("s", "e", "n", "g")) return null
         val scope = params["s"]?.takeIf { it == SCOPE_MASTER || it == SCOPE_KIOSK } ?: return null
         val expiresAt = params["e"]?.toLongOrNull() ?: return null
         val nonce = unb64(params["n"])?.takeIf { it.size == NONCE_BYTES } ?: return null
@@ -162,7 +207,8 @@ internal class QrGateTokenManager(
     }
 
     private fun fail(reason: Reason): Result {
-        val failures = preferences.getInt(KEY_FAILURES, 0) + 1
+        val failures = (runCatching { preferences.getInt(KEY_FAILURES, 0) }.getOrDefault(0)
+            .coerceIn(0, 1_000)) + 1
         val editor = preferences.edit().putInt(KEY_FAILURES, failures)
         if (failures >= MAX_FREE_ATTEMPTS) {
             val shift = (failures - MAX_FREE_ATTEMPTS).coerceAtMost(10)
@@ -181,7 +227,8 @@ internal class QrGateTokenManager(
         "$scope|$expiresAt|${sha256Hex(nonce)}"
 
     private fun loadIssued(): Set<String> =
-        preferences.getStringSet(KEY_ISSUED, emptySet())?.toSet() ?: emptySet()
+        runCatching { preferences.getStringSet(KEY_ISSUED, emptySet())?.toSet() }
+            .getOrNull() ?: emptySet()
 
     private fun saveIssued(issued: Set<String>) {
         check(preferences.edit().putStringSet(KEY_ISSUED, issued).commit()) {
@@ -242,6 +289,8 @@ internal class QrGateTokenManager(
         private const val KEY_ISSUED = "qr_gate_issued"
         private const val KEY_FAILURES = "qr_gate_failures"
         private const val KEY_LOCKED_UNTIL = "qr_gate_locked_until"
+        private const val MAX_OUTSTANDING = 50
+        private const val MAX_PAYLOAD_LENGTH = 512
         private const val MAX_FREE_ATTEMPTS = 5
         private const val BASE_LOCK_MILLIS = 30_000L
         private const val MAX_LOCK_MILLIS = 15 * 60_000L

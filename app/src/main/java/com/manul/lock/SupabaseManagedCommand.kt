@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
+import com.manul.lock.security.PasswordManager
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -42,15 +45,53 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
     "sms" to UserManager.DISALLOW_SMS,
     "airplane" to "no_airplane_mode",
-    "assist" to "no_assist",
+    "assist" to "no_assist_content",
     "vpn" to "no_config_vpn",
     "private_dns" to "no_config_private_dns",
-    "password_change" to "no_password_change",
+    // No "password_change": it is now the local password-settings entry
+    // block, not a UserManager restriction, so a remote command for it is
+    // rejected as unknown instead of recording a ledger entry.
     "remove_work_profile" to "no_remove_managed_profile",
     "lockscreen_notifications" to "no_lock_screen_notifications",
     "system_errors" to "no_system_error_dialogs",
 )
 
+// Strict field accessors: optBoolean/optString silently default a
+// missing or mistyped field (enabled -> false would turn a protection
+// OFF on a malformed command). Every field a command needs must be
+// present with the right JSON type, or the command is rejected whole.
+private fun JSONObject.reqBoolean(name: String): Boolean {
+    val value = opt(name)
+    require(value is Boolean) { "Remote command field '$name' must be a boolean." }
+    return value
+}
+
+private fun JSONObject.reqString(name: String): String {
+    val value = opt(name)
+    require(value is String && value.isNotBlank() && value.length <= 512) {
+        "Remote command field '$name' must be a non-blank string."
+    }
+    return value
+}
+
+private fun JSONObject.reqLong(name: String): Long {
+    val value = opt(name)
+    require(value is Number && value.toDouble() % 1.0 == 0.0) {
+        "Remote command field '$name' must be a whole number."
+    }
+    return value.toLong()
+}
+
+private const val PROCESSED_COMMANDS_KEY = "supabase_processed_command_hashes"
+
+/**
+ * Dedup + dispatch. The server queue can redeliver a command whose ACK
+ * was lost (claim timeout / reclaim); applying it twice is not always
+ * harmless (schedule pause would overwrite its restore set, maintenance
+ * would extend). A hash of the exact payload is recorded after a
+ * successful apply, and an identical redelivery is ACKed without
+ * re-applying. Failed commands are never recorded, so they can retry.
+ */
 internal suspend fun applyManagedCommand(
     context: Context,
     app: ManulApplication,
@@ -60,7 +101,40 @@ internal suspend fun applyManagedCommand(
     payload: JSONObject,
     onUnlinkApproved: () -> Unit,
 ) {
-    val issuedAt = payload.optLong("issuedAt", 0L)
+    val hash = MessageDigest.getInstance("SHA-256")
+        .digest(payload.toString().toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    val processed = runCatching {
+        preferences.getStringSet(PROCESSED_COMMANDS_KEY, emptySet())
+    }.getOrNull().orEmpty()
+    if (processed.any { it.substringBefore('|') == hash }) {
+        app.recordLog("INFO", "SUPABASE duplicate remote command ignored.")
+        return
+    }
+    applyManagedCommandInternal(context, app, preferences, dpm, admin, payload, onUnlinkApproved)
+    // Record only after success; prune to the 48-hour queue window and
+    // cap the set so it cannot grow without bound.
+    val cutoff = System.currentTimeMillis() - 48 * 60 * 60_000L
+    val kept = processed.filter { entry ->
+        (entry.substringAfter('|', "0").toLongOrNull() ?: 0L) > cutoff
+    }.takeLast(499) + "$hash|${System.currentTimeMillis()}"
+    if (!preferences.edit().putStringSet(PROCESSED_COMMANDS_KEY, kept.toSet()).commit()) {
+        // Applied but not recorded: log it; a redelivery would re-apply
+        // an absolute-value command, which the branches tolerate.
+        app.recordLog("WARN", "SUPABASE could not record processed command hash.")
+    }
+}
+
+private suspend fun applyManagedCommandInternal(
+    context: Context,
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    dpm: DevicePolicyManager,
+    admin: ComponentName,
+    payload: JSONObject,
+    onUnlinkApproved: () -> Unit,
+) {
+    val issuedAt = payload.reqLong("issuedAt")
     // Full settings mirroring queue: after the initial pairing approval,
     // commands apply automatically with no per-change approval, waiting up
     // to 48 hours while the device is offline (server expires_at governs).
@@ -71,10 +145,10 @@ internal suspend fun applyManagedCommand(
     ) {
         "Expired or invalid remote command."
     }
-    when (payload.optString("action")) {
+    when (payload.reqString("action")) {
         "protection_toggle" -> {
-            val key = payload.optString("key")
-            val enabled = payload.optBoolean("enabled")
+            val key = payload.reqString("key")
+            val enabled = payload.reqBoolean("enabled")
             if (key in setOf(
                     ParentalControlPreferences.WHATSAPP_CHANNELS,
                     ParentalControlPreferences.WHATSAPP_STATUS,
@@ -94,7 +168,7 @@ internal suspend fun applyManagedCommand(
                 } else {
                     MediaAndKeywordAccessibilityService::class.java
                 }
-                check(!enabled || isAccessibilityServiceEnabled(context, requiredService)) {
+                check(!enabled || isManulAccessibilityServiceEnabled(context, requiredService)) {
                     "The required Accessibility service must be enabled locally on the managed device."
                 }
                 check(preferences.edit().putBoolean(key, enabled).commit()) {
@@ -113,21 +187,42 @@ internal suspend fun applyManagedCommand(
             }
             when (key) {
                 "camera" -> {
-                    dpm.setCameraDisabled(admin, enabled)
-                    check(dpm.getCameraDisabled(admin) == enabled) {
-                        "Android did not apply the camera policy."
+                    val previous = dpm.getCameraDisabled(admin)
+                    try {
+                        dpm.setCameraDisabled(admin, enabled)
+                        check(dpm.getCameraDisabled(admin) == enabled) {
+                            "Android did not apply the camera policy."
+                        }
+                    } catch (error: Exception) {
+                        runCatching { dpm.setCameraDisabled(admin, previous) }
+                        throw error
                     }
                 }
                 "screen_capture" -> {
-                    dpm.setScreenCaptureDisabled(admin, enabled)
-                    check(dpm.getScreenCaptureDisabled(admin) == enabled) {
-                        "Android did not apply the screen-capture policy."
+                    val previous = dpm.getScreenCaptureDisabled(admin)
+                    try {
+                        dpm.setScreenCaptureDisabled(admin, enabled)
+                        check(dpm.getScreenCaptureDisabled(admin) == enabled) {
+                            "Android did not apply the screen-capture policy."
+                        }
+                    } catch (error: Exception) {
+                        runCatching { dpm.setScreenCaptureDisabled(admin, previous) }
+                        throw error
                     }
                 }
                 "backup_service" -> {
-                    dpm.setBackupServiceEnabled(admin, !enabled)
-                    check(preferences.edit().putBoolean("backup_service", enabled).commit()) {
-                        "Could not save the backup policy state."
+                    val previous = preferences.getBoolean("backup_service", false)
+                    try {
+                        dpm.setBackupServiceEnabled(admin, !enabled)
+                        check(preferences.edit().putBoolean("backup_service", enabled).commit()) {
+                            "Could not save the backup policy state."
+                        }
+                    } catch (error: Exception) {
+                        runCatching { dpm.setBackupServiceEnabled(admin, !previous) }
+                        runCatching {
+                            preferences.edit().putBoolean("backup_service", previous).commit()
+                        }
+                        throw error
                     }
                 }
                 else -> {
@@ -149,10 +244,33 @@ internal suspend fun applyManagedCommand(
             app.recordLog("INFO", "SUPABASE protection $key updated.")
         }
         "guard_toggle" -> {
-            val key = payload.optString("key")
+            val key = payload.reqString("key")
             val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
                 ?: error("Unsupported remote guard setting.")
-            val enabled = payload.optBoolean("enabled")
+            val enabled = payload.reqBoolean("enabled")
+            // Guard rules are enforced by the Settings/shade
+            // Accessibility service (keyword guard also by the media
+            // service). Enabling one remotely while its service is off
+            // would ACK a protection that enforces nothing.
+            if (enabled && rule.id !in setOf("status_bar", "settings_owner_hidden")) {
+                check(
+                    isManulAccessibilityServiceEnabled(
+                        context, SettingsAndShadeAccessibilityService::class.java,
+                    ),
+                ) {
+                    "The Settings Accessibility service must be enabled locally on the managed device."
+                }
+                if (rule.id == "on_screen_keyword") {
+                    check(
+                        isManulAccessibilityServiceEnabled(
+                            context, MediaAndKeywordAccessibilityService::class.java,
+                        ),
+                    ) {
+                        "The media/keyword Accessibility service must be enabled locally on the managed device."
+                    }
+                }
+            }
+            val previousGuardValue = preferences.getBoolean(key, rule.defaultEnabled)
             when (rule.id) {
                 "settings_owner_hidden" -> {
                     check(!enabled) {
@@ -185,17 +303,33 @@ internal suspend fun applyManagedCommand(
                     }
                 }
             }
-            check(preferences.edit().putBoolean(key, enabled).commit()) {
-                "Could not save the managed guard setting."
+            try {
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the managed guard setting."
+                }
+            } catch (error: Exception) {
+                // Roll the status-bar policy back to the previous guard
+                // value so policy and preference never disagree.
+                if (rule.id in setOf("status_bar", "settings_owner_hidden") &&
+                    dpm.isDeviceOwnerApp(context.packageName)
+                ) {
+                    runCatching {
+                        dpm.setStatusBarDisabled(
+                            admin,
+                            statusBarDisabled(preferences, key, previousGuardValue),
+                        )
+                    }
+                }
+                throw error
             }
             app.recordLog("INFO", "SUPABASE guard $key updated.")
         }
         "preference_toggle" -> {
-            val key = payload.optString("key")
+            val key = payload.reqString("key")
             require(key in setOf("dark_mode", "hebrew", "checkbox_mode", "controls_on_right")) {
                 "Unsupported remote appearance preference."
             }
-            check(preferences.edit().putBoolean(key, payload.optBoolean("enabled")).commit()) {
+            check(preferences.edit().putBoolean(key, payload.reqBoolean("enabled")).commit()) {
                 "Could not save the managed appearance preference."
             }
             app.recordLog("INFO", "SUPABASE appearance preference $key updated.")
@@ -204,21 +338,52 @@ internal suspend fun applyManagedCommand(
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "App commands require Device Owner."
             }
-            val packageName = payload.optString("package_name")
-            require(packageName.isNotBlank() && packageName != context.packageName) {
-                "Invalid app package."
+            val packageName = payload.reqString("package_name")
+            require(
+                packageName != context.packageName &&
+                    packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")),
+            ) { "Invalid app package." }
+            val operation = payload.reqString("operation")
+            require(operation in setOf("hide", "unhide", "suspend", "resume")) {
+                "Unsupported remote app operation."
             }
             requireUserAppForRestriction(context, packageName)
             requireNonessentialApp(context, packageName)
-            if (payload.optString("operation") in setOf("hide", "unhide")) {
-                val hide = payload.optString("operation") == "hide"
-                check(dpm.setApplicationHidden(admin, packageName, hide)) {
-                    "Android rejected changing app visibility."
+            if (operation in setOf("hide", "unhide")) {
+                // Snapshot/restore like the local UI: hide remembers the
+                // original visibility, unhide restores exactly that
+                // instead of blindly forcing visible (which would undo
+                // a hide the owner set by other means). No snapshot =
+                // refuse rather than guess the original state.
+                val currentlyHidden = dpm.isApplicationHidden(admin, packageName)
+                val targetHidden = if (operation == "hide") {
+                    if (AppStateMemory.originalValue(preferences, packageName, "hidden") == null) {
+                        AppStateMemory.rememberOriginalValue(
+                            preferences, packageName, "hidden", currentlyHidden.toString(),
+                        )
+                    }
+                    true
+                } else {
+                    (AppStateMemory.originalValue(preferences, packageName, "hidden")
+                        ?: error("No original visibility was saved for this app; not changing it."))
+                        .toBooleanStrict()
                 }
-                check(dpm.isApplicationHidden(admin, packageName) == hide) {
-                    "Android did not apply the app visibility change."
+                try {
+                    check(dpm.setApplicationHidden(admin, packageName, targetHidden)) {
+                        "Android rejected changing app visibility."
+                    }
+                    check(dpm.isApplicationHidden(admin, packageName) == targetHidden) {
+                        "Android did not apply the app visibility change."
+                    }
+                } catch (error: Exception) {
+                    runCatching { dpm.setApplicationHidden(admin, packageName, currentlyHidden) }
+                    throw error
                 }
-                app.recordLog("INFO", "SUPABASE app visibility updated for $packageName hidden=$hide.")
+                AppStateMemory.setHidden(preferences, packageName, targetHidden, currentlyHidden)
+                if (operation == "unhide") {
+                    AppStateMemory.clearOriginalValue(preferences, packageName, "hidden")
+                }
+                app.recordLog("INFO", "SUPABASE app visibility updated for $packageName hidden=$targetHidden.")
                 return
             }
             val remotePackages = PolicyEnforcementManager.sourcePackages(
@@ -226,11 +391,7 @@ internal suspend fun applyManagedCommand(
                 RestrictionSource.REMOTE,
             ).toMutableSet()
             val wasRemotelySuspended = packageName in remotePackages
-            val isRemotelySuspended = when (payload.optString("operation")) {
-                "suspend" -> true
-                "resume" -> false
-                else -> error("Unsupported remote app operation.")
-            }
+            val isRemotelySuspended = operation == "suspend"
             val targetRemoteState = if (isRemotelySuspended) {
                 if (!wasRemotelySuspended) {
                     AppStateMemory.rememberOriginalValue(
@@ -245,18 +406,30 @@ internal suspend fun applyManagedCommand(
                 AppStateMemory.originalValue(preferences, packageName, "remote_suspended")
                     ?.toBooleanStrict() ?: false
             }
+            val previousRemotePackages = remotePackages.toSet()
             if (targetRemoteState) remotePackages += packageName else remotePackages -= packageName
-            PolicyEnforcementManager.setSourcePackages(
-                context,
-                RestrictionSource.REMOTE,
-                remotePackages,
-            )
-            AppStateMemory.setRemoteSuspended(
-                preferences,
-                packageName,
-                targetRemoteState,
-                wasRemotelySuspended,
-            )
+            try {
+                PolicyEnforcementManager.setSourcePackages(
+                    context,
+                    RestrictionSource.REMOTE,
+                    remotePackages,
+                )
+                AppStateMemory.setRemoteSuspended(
+                    preferences,
+                    packageName,
+                    targetRemoteState,
+                    wasRemotelySuspended,
+                )
+            } catch (error: Exception) {
+                // Roll the remote source set back so a half-applied
+                // suspend/resume never disagrees with the ACK.
+                runCatching {
+                    PolicyEnforcementManager.setSourcePackages(
+                        context, RestrictionSource.REMOTE, previousRemotePackages,
+                    )
+                }
+                throw error
+            }
             if (!isRemotelySuspended) {
                 AppStateMemory.clearOriginalValue(preferences, packageName, "remote_suspended")
             }
@@ -264,7 +437,7 @@ internal suspend fun applyManagedCommand(
         }
         "restriction" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Restriction commands require Device Owner." }
-            val parts = payload.optString("value").split(':')
+            val parts = payload.reqString("value").split(':')
             require(parts.size == 2 && parts[0] in supabaseRemoteRestrictions && parts[1] in setOf("block", "allow")) {
                 "Unsupported remote restriction."
             }
@@ -279,23 +452,57 @@ internal suspend fun applyManagedCommand(
                 check(preferences.edit().putBoolean(key, previous).commit()) {
                     "Could not restore the previous remote restriction state."
                 }
+                // Re-apply the restored state; restoring only the
+                // preference would leave enforcement on the new value.
+                runCatching { applySupabaseRemoteRestrictions(context, preferences) }
                 throw error
             }
             app.recordLog("INFO", "SUPABASE restriction ${parts[0]}=${parts[1]}.")
         }
         "schedule" -> {
-            val pause = payload.optString("value") == "pause"
+            val scheduleValue = payload.reqString("value")
+            require(scheduleValue in setOf("pause", "resume")) {
+                "Unsupported remote schedule command."
+            }
+            val pause = scheduleValue == "pause"
             val dao = app.database.weeklyScheduleDao()
             val schedules = withContext(Dispatchers.IO) { dao.getAll() }
             if (pause) {
-                val enabledIds = schedules.filter { it.schedule.enabled }.map { it.schedule.id }.toSet()
-                check(preferences.edit().putStringSet("supabase_remote_schedule_restore_ids", enabledIds.map { it.toString() }.toSet()).commit()) {
-                    "Could not save schedule state."
-                }
-                withContext(Dispatchers.IO) {
-                    schedules.filter { it.schedule.enabled }.forEach { stored ->
-                        dao.save(stored.schedule.copy(enabled = false), stored.ranges, stored.apps)
+                // Merge with any existing restore set: a repeated pause
+                // must never overwrite the ids saved by the first pause
+                // with the (now smaller) still-enabled set.
+                val existingRestoreIds = preferences
+                    .getStringSet("supabase_remote_schedule_restore_ids", emptySet())
+                    .orEmpty()
+                val enabledIds = schedules.filter { it.schedule.enabled }
+                    .map { it.schedule.id.toString() }.toSet()
+                check(
+                    preferences.edit().putStringSet(
+                        "supabase_remote_schedule_restore_ids",
+                        existingRestoreIds + enabledIds,
+                    ).commit(),
+                ) { "Could not save schedule state." }
+                val changed = mutableListOf<Long>()
+                try {
+                    withContext(Dispatchers.IO) {
+                        schedules.filter { it.schedule.enabled }.forEach { stored ->
+                            dao.save(stored.schedule.copy(enabled = false), stored.ranges, stored.apps)
+                            changed += stored.schedule.id
+                        }
                     }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // Roll back the schedules already paused in this run;
+                    // the restore set stays for a clean retry.
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            schedules.filter { it.schedule.id in changed }.forEach { stored ->
+                                dao.save(stored.schedule.copy(enabled = true), stored.ranges, stored.apps)
+                            }
+                        }
+                    }
+                    throw error
                 }
             } else {
                 val restoreIds = preferences.getStringSet("supabase_remote_schedule_restore_ids", emptySet())
@@ -313,7 +520,7 @@ internal suspend fun applyManagedCommand(
         }
         "mode" -> {
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Kiosk commands require Device Owner." }
-            when (payload.optString("value")) {
+            when (payload.reqString("value")) {
                 "console" -> {
                     check(preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().isNotEmpty()) {
                         "Choose approved Console apps before enabling Console mode."
@@ -329,21 +536,36 @@ internal suspend fun applyManagedCommand(
                 "off" -> ManulHomeLauncher.exitAll(context, preferences)
                 else -> error("Unsupported remote Home mode.")
             }
-            app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.optString("value")}.")
+            app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")
         }
         "maintenance" -> {
-            check(payload.optString("value") == "15") { "Unsupported maintenance duration." }
+            check(payload.reqString("value") == "15") { "Unsupported maintenance duration." }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
+            val previousEnd = preferences.getLong("supabase_remote_maintenance_end", 0L)
             val end = System.currentTimeMillis() + 15 * 60_000L
             check(preferences.edit().putLong("supabase_remote_maintenance_end", end).commit()) {
                 "Could not save maintenance mode state."
             }
-            SettingPolicyEnforcementManager.setSourceRestrictions(context, SettingRestrictionSource.REMOTE, emptySet())
+            try {
+                SettingPolicyEnforcementManager.setSourceRestrictions(context, SettingRestrictionSource.REMOTE, emptySet())
+            } catch (error: Exception) {
+                // No maintenance window without the restrictions lifted,
+                // and no lifted restrictions without the window.
+                runCatching {
+                    if (previousEnd > 0L) {
+                        preferences.edit().putLong("supabase_remote_maintenance_end", previousEnd).commit()
+                    } else {
+                        preferences.edit().remove("supabase_remote_maintenance_end").commit()
+                    }
+                }
+                runCatching { applySupabaseRemoteRestrictions(context, preferences) }
+                throw error
+            }
             app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
         }
         "setting_value" -> {
             // Mirrored whole-app setting (see RemoteSettingsMirror catalog).
-            val settingId = payload.optString("setting_id")
+            val settingId = payload.reqString("setting_id")
             val rawValue = payload.opt("value")
             val value: Any? = when (rawValue) {
                 is Boolean, is Number, is String -> rawValue
@@ -353,9 +575,9 @@ internal suspend fun applyManagedCommand(
             app.recordLog("INFO", "SUPABASE mirrored setting $settingId updated.")
         }
         "schedule_toggle" -> {
-            val scheduleId = payload.optLong("schedule_id", -1L)
+            val scheduleId = payload.reqLong("schedule_id")
             require(scheduleId > 0L) { "Invalid schedule ID." }
-            val enabled = payload.optBoolean("enabled")
+            val enabled = payload.reqBoolean("enabled")
             val dao = app.database.weeklyScheduleDao()
             val stored = withContext(Dispatchers.IO) {
                 dao.getAll().firstOrNull { it.schedule.id == scheduleId }
@@ -364,6 +586,24 @@ internal suspend fun applyManagedCommand(
                 dao.save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
             }
             app.recordLog("INFO", "SUPABASE schedule $scheduleId enabled=$enabled.")
+        }
+        "app_lock_password_delete" -> {
+            // Remote admin deletes the separate app-lock password (e.g.
+            // forgotten on the managed device). No secret is transmitted;
+            // only an already paired/approved manager can queue this, and
+            // the lock turns off with the password so no app stays gated
+            // with no way in. Selection is kept for re-enabling later.
+            val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
+            // Atomic disable+delete in one commit (never lock-on with
+            // the separate password already gone).
+            deleteAppLockPasswordAndDisable(preferences)
+            check(!passwordManager.hasAppLockPassword) {
+                "App-lock password was not deleted on the device."
+            }
+            check(!AppLockStore.isEnabled(preferences)) {
+                "App lock did not turn off on the device."
+            }
+            app.recordLog("INFO", "SUPABASE app-lock password deleted remotely; app lock off.")
         }
         "unlink_approve" -> {
             onUnlinkApproved()

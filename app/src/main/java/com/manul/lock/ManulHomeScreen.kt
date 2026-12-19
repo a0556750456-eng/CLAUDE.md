@@ -107,8 +107,16 @@ internal fun ManulHomeScreen(
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
     val androidTv = preferences.getBoolean("stage9_android_tv_mode", false)
+    var flashlightError by remember { mutableStateOf<String?>(null) }
     val flashlightPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) flashlightOn = setFlashlight(context, true, strings)
+        if (granted) {
+            flashlightOn = setFlashlight(context, true, strings)
+            if (!flashlightOn) flashlightError = strings.flashlightUnavailable
+        } else {
+            // A refusal must be visible, not a silent no-op.
+            flashlightOn = false
+            flashlightError = strings.flashlightPermissionDenied
+        }
     }
     DisposableEffect(flashlightOn) {
         onDispose { if (flashlightOn) setFlashlight(context, false, strings) }
@@ -131,8 +139,8 @@ internal fun ManulHomeScreen(
         mutableStateOf(if (mode == "single" && singleTarget.isBlank() && validLockedUrl(singleUrl)) singleUrl else null)
     }
     // The two categories (All / Games) exist in the console launcher
-    // only. Single-app kiosk, multi-app kiosk, the drawer and a locked
-    // website have no categories and are never filtered by them.
+    // only, including its search drawer. Single-app kiosk, multi-app
+    // kiosk and a locked website show their own approved list.
     // In single-app mode the locked website follows the saved selection;
     // in the other launchers openUrl is only a tile the user opened there.
     LaunchedEffect(mode, singleTarget, singleUrl) {
@@ -161,13 +169,16 @@ internal fun ManulHomeScreen(
                     true
                 } else false
             }
-            .pointerInput(preferences) {
+            .pointerInput(preferences, homeSettingsRevision) {
+                // Gestures follow their settings here too: triple-tap
+                // only when enabled in kiosk settings.
+                if (!preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
                     val inTopCorner = point.y < size.height * 0.09f &&
                         (point.x < size.width * 0.12f || point.x > size.width * 0.88f)
-                    if (inTopCorner) {
+                    if (inTopCorner && preferences.getBoolean(TRIPLE_TAP_SHADE, false)) {
                         val now = System.currentTimeMillis()
                         taps = if (now - lastTap < 700L) taps + 1 else 1
                         lastTap = now
@@ -178,7 +189,8 @@ internal fun ManulHomeScreen(
                     }
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(preferences, homeSettingsRevision) {
+                if (!preferences.getBoolean(TOP_EDGE_SHADE, true)) return@pointerInput
                 var downwardDistance = 0f
                 detectVerticalDragGestures(
                     onDragStart = { downwardDistance = 0f },
@@ -207,7 +219,7 @@ internal fun ManulHomeScreen(
                 onBack = { if (mode != "single") openUrl = null },
             )
             mode == "single" -> SingleKioskBody(
-                singleTarget, androidTv, strings, hebrew,
+                preferences, singleTarget, androidTv, strings, hebrew,
                 onSettingsRequest = { settingsRequest++ },
                 websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
             )
@@ -234,10 +246,10 @@ internal fun ManulHomeScreen(
                 color = ManulPalette.text,
             )
         }
-        Box(
+        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .width(18.dp).fillMaxHeight()
-                    .pointerInput(Unit) {
+                    .pointerInput(homeSettingsRevision) {
                         var drag = 0f
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> drag += amount },
@@ -249,9 +261,9 @@ internal fun ManulHomeScreen(
                         )
                     },
         )
-        Box(
+        if (preferences.getBoolean(TOP_EDGE_SHADE, true)) Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
-                .pointerInput(Unit) {
+                .pointerInput(homeSettingsRevision) {
                     var drag = 0f
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, amount -> drag += amount },
@@ -281,7 +293,9 @@ internal fun ManulHomeScreen(
                 ) {
                     flashlightPermission.launch(android.Manifest.permission.CAMERA)
                 } else {
-                    flashlightOn = setFlashlight(context, !flashlightOn, strings)
+                    val target = !flashlightOn
+                    flashlightOn = setFlashlight(context, target, strings)
+                    if (flashlightOn != target) flashlightError = strings.flashlightUnavailable
                 }
             },
             onWifi = { radioPanel = "wifi" },
@@ -298,12 +312,23 @@ internal fun ManulHomeScreen(
             "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
             "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
         }
+        flashlightError?.let { message ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { flashlightError = null },
+                title = { Text(strings.errorTitle) },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = { flashlightError = null }) { Text(strings.close) }
+                },
+            )
+        }
         LauncherPairingPrompt(hebrew)
     }
 }
 
 @Composable
 private fun SingleKioskBody(
+    preferences: SharedPreferences,
     target: String,
     androidTv: Boolean,
     strings: StageNineStrings,
@@ -319,7 +344,28 @@ private fun SingleKioskBody(
     // menu assignment is.
     val matches = websiteMode || target.isNotBlank()
     LaunchedEffect(target, matches) {
-        if (matches && target.isNotBlank()) launchApp(context, target, androidTv, strings)
+        if (matches) {
+            // Actually pin the kiosk: start Lock Task and verify Android
+            // entered it. Without an allowlist this is screen pinning
+            // and Android asks the user first, so "not verified" there
+            // is reported instead of claiming a hermetic lock.
+            val activity = context as? android.app.Activity
+            if (activity != null && !ManulHomeLauncher.startLockTaskVerified(activity)) {
+                android.widget.Toast.makeText(
+                    context,
+                    if (hebrew) {
+                        "הצמדת המסך לא אומתה; ייתכן ש-Android ממתין לאישור הצמדה."
+                    } else {
+                        "Screen pinning was not verified; Android may be waiting for pin confirmation."
+                    },
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+            if (target.isNotBlank()) {
+                recordLastLaunched(preferences, target)
+                launchApp(context, target, androidTv, strings)
+            }
+        }
     }
     // Pressing Home from the kiosk app returns to this already-composed
     // screen, so LaunchedEffect does not run again and the user was left
@@ -435,7 +481,12 @@ private fun MultiHome(
         })
         .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
     val open: (HomeEntry) -> Unit = { entry ->
-        if (entry.url != null) onOpenUrl(entry.url) else launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
+        if (entry.url != null) {
+            onOpenUrl(entry.url)
+        } else {
+            recordLastLaunched(preferences, entry.packageName.orEmpty())
+            launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
+        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
         // Clean, small top row (physical sides, forced LTR): no
@@ -487,6 +538,17 @@ private fun MultiHome(
                 }
             }
         }
+        // Date/battery toggles are enforced here (the clock already
+        // lives in the top row above).
+        HomeHeader(
+            hebrew = hebrew,
+            preferences = preferences,
+            onRadio = onRadio,
+            onShade = onShade,
+            showClock = false,
+            showDate = showDate,
+            showBattery = showBattery,
+        )
         if (searchOpen) {
             OutlinedTextField(
                 value = query,
@@ -746,15 +808,16 @@ private fun ConsoleHome(
     }
     val apps = allApps.filter { app ->
         val assigned = categoryAssignments[app.packageName] ?: "all"
-        // Categories filter the console row only. The drawer is just
-        // the full searchable list, with no All/Games/None filtering
-        // and no pinned-only restriction.
-        (drawer ||
-            ((pinnedPackages.isEmpty() || app.packageName in pinnedPackages) &&
-                when (filter) {
-                    1 -> assigned == "games"
-                    else -> assigned == "all"
-                })) &&
+        // Console row and search drawer share the same approved set:
+        // assigned to the current All/Games menu (never "none") and
+        // pinned to the console Home selection. An empty pinned set
+        // shows nothing, not everything. Search must never surface
+        // unapproved apps.
+        app.packageName in pinnedPackages &&
+            when (filter) {
+                1 -> assigned == "games"
+                else -> assigned == "all"
+            } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
     LaunchedEffect(allApps, apps, selectedPackage) {
@@ -769,7 +832,7 @@ private fun ConsoleHome(
             selectConsoleApp(apps.first().packageName)
         }
     }
-    val large = preferences.getBoolean("stage9_tv_tiles", false)
+    val large = preferences.getBoolean(TV_TILES, false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
     Column(
         Modifier.fillMaxSize().focusGroup()
@@ -796,6 +859,7 @@ private fun ConsoleHome(
                     android.view.KeyEvent.KEYCODE_SPACE -> {
                         (apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull())?.let {
                             selectConsoleApp(it.packageName)
+                            recordLastLaunched(preferences, it.packageName)
                             launchApp(context, it.packageName, androidTv, strings)
                         }
                         true
@@ -862,7 +926,12 @@ private fun ConsoleHome(
                         Card(
                             Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 176.dp else 150.dp)
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
-                                .clickable { if (isSelected) launchApp(context, app.packageName, androidTv, strings) else selectConsoleApp(app.packageName) }
+                                .clickable {
+                                    if (isSelected) {
+                                        recordLastLaunched(preferences, app.packageName)
+                                        launchApp(context, app.packageName, androidTv, strings)
+                                    } else selectConsoleApp(app.packageName)
+                                }
                                 .stageNineFocusRing().focusable(),
                             shape = ManulShapes.medium,
                             border = BorderStroke(if (isSelected) 2.dp else 1.dp,
@@ -894,7 +963,10 @@ private fun ConsoleHome(
                                 )
                                 if (isSelected) {
                                     Button(
-                                        onClick = { launchApp(context, app.packageName, androidTv, strings) },
+                                        onClick = {
+                                            recordLastLaunched(preferences, app.packageName)
+                                            launchApp(context, app.packageName, androidTv, strings)
+                                        },
                                         modifier = Modifier.stageNineFocusRing(),
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                     ) { Text(if (hebrew) "כניסה" else "Enter") }

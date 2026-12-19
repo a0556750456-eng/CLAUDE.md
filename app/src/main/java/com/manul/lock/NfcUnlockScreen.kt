@@ -5,13 +5,12 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Nfc
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,16 +34,23 @@ import com.manul.lock.security.nfc.NfcChallenge
 import com.manul.lock.security.nfc.NfcRejection
 import com.manul.lock.security.nfc.NfcSessionManager
 import com.manul.lock.security.nfc.NfcSessionScope
+import com.manul.lock.security.nfc.PlainNfcCardStore
 import com.manul.lock.security.nfc.NfcSunVerifier
 import com.manul.lock.security.nfc.NfcVerifyRequest
 import com.manul.lock.security.nfc.NfcVerifyResult
 import com.manul.lock.security.nfc.Ntag424SunReader
 import com.manul.lock.security.nfc.UnconfiguredNfcSunVerifier
+import com.manul.lock.security.PasswordManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * NFC unlock with NTAG 424 DNA only.
+ * NFC password section, shown inside the password settings (next to the
+ * QR issue section) — NFC is a password alternative, so it lives with
+ * the passwords, not in a separate category.
+ *
+ * NFC unlock: NTAG 424 DNA SUN (secure), plus optionally registered
+ * ordinary cards by UID (cloneable — warning + master approval).
  *
  * A tap is accepted only as a dynamic SUN payload (AES-encrypted PICC data
  * + CMAC, fresh read counter every tap) verified by the server, which is
@@ -55,10 +61,10 @@ import kotlinx.coroutines.launch
  * session of at most 5 minutes; it is never stored on disk.
  */
 @Composable
-internal fun NfcUnlockScreen(
+internal fun NfcPasswordSection(
     preferences: SharedPreferences,
     hebrew: Boolean,
-    onBack: () -> Unit,
+    hasMaster: Boolean,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -67,23 +73,38 @@ internal fun NfcUnlockScreen(
     val activeSession by sessions.active.collectAsState()
 
     val verifier: NfcSunVerifier = remember {
-        val https = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL)
+        val https = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
         if (https.isConfigured) https else UnconfiguredNfcSunVerifier
     }
     val serverConfigured = verifier !== UnconfiguredNfcSunVerifier
     val reader = remember(activity) { activity?.let { Ntag424SunReader(it) } }
 
     var listening by remember { mutableStateOf(false) }
+    val plainCards = remember { PlainNfcCardStore(preferences) }
+    var plainCardList by remember { mutableStateOf(plainCards.cards()) }
+    var plainWarning by remember { mutableStateOf(false) }
+    var plainName by remember { mutableStateOf("") }
+    var enrollingPlain by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var remainingMs by remember { mutableLongStateOf(0L) }
+    var verifyMasterForEnroll by remember { mutableStateOf(false) }
+    // Generation guard shared by both flows: cancelling, disposing, or
+    // starting the other flow invalidates in-flight taps/verifications,
+    // so a late grant/registration can never land after cancellation.
+    var generation by remember { mutableLongStateOf(0L) }
 
     fun stopListening() {
+        generation++
         reader?.stop()
         listening = false
+        enrollingPlain = false
     }
 
     DisposableEffect(reader) {
-        onDispose { reader?.stop() }
+        onDispose {
+            generation++
+            reader?.stop()
+        }
     }
 
     // Live countdown; expiry is enforced by the session manager itself.
@@ -109,11 +130,23 @@ internal fun NfcUnlockScreen(
             "Hold the NTAG 424 DNA tag against the back of the device…"
         }
         listening = true
+        enrollingPlain = false
+        val myGeneration = ++generation
         val started = nfcReader.start { tap ->
             // One tap = one attempt: stop before doing anything else.
             scope.launch {
-                stopListening()
+                if (myGeneration != generation) return@launch
+                reader?.stop()
+                listening = false
                 when (tap) {
+                    is Ntag424SunReader.TapResult.PlainCard ->
+                        status = if (plainCards.isRegistered(tap.uid)) {
+                            if (hebrew) "זה כרטיס רגיל רשום — הוא פותח רק שערי קיוסק ונעילת אפליקציות, לא כאן ולא שער מנהל."
+                            else "This is a registered ordinary card — it opens only kiosk and app-lock gates, not here and not a master gate."
+                        } else {
+                            if (hebrew) "זה כרטיס רגיל לא רשום. לרישום: הכפתור למטה, אחרי אזהרת האבטחה."
+                            else "This is an unregistered ordinary card. To register it use the button below, after the security warning."
+                        }
                     is Ntag424SunReader.TapResult.Rejected ->
                         status = nfcRejectionText(tap.reason, hebrew)
                     is Ntag424SunReader.TapResult.Sun -> {
@@ -129,6 +162,7 @@ internal fun NfcUnlockScreen(
                                 appVersion = BuildConfig.VERSION_NAME,
                             ),
                         )
+                        if (myGeneration != generation) return@launch
                         status = when (result) {
                             is NfcVerifyResult.Rejected -> nfcRejectionText(result.reason, hebrew)
                             is NfcVerifyResult.Granted -> {
@@ -156,25 +190,105 @@ internal fun NfcUnlockScreen(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(18.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            TextButton(onClick = { stopListening(); onBack() }) {
-                Text(if (hebrew) "חזרה" else "Back")
+    fun startEnrollPlain() {
+        val nfcReader = reader
+        if (nfcReader == null || !nfcReader.isHardwarePresent || !nfcReader.isEnabled) {
+            status = nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew)
+            return
+        }
+        status = if (hebrew) "הצמידו את הכרטיס הרגיל (רב־קו/אשראי) לגב המכשיר…"
+        else "Hold the ordinary card (transit/payment) against the back of the device…"
+        enrollingPlain = true
+        listening = false
+        val myGeneration = ++generation
+        val started = nfcReader.start { tap ->
+            scope.launch {
+                if (myGeneration != generation) return@launch
+                nfcReader.stop()
+                enrollingPlain = false
+                status = when (tap) {
+                    is Ntag424SunReader.TapResult.PlainCard -> {
+                        val name = plainName.ifBlank {
+                            if (hebrew) "כרטיס ${plainCardList.size + 1}" else "Card ${plainCardList.size + 1}"
+                        }
+                        when (plainCards.register(tap.uid, name)) {
+                            PlainNfcCardStore.RegisterResult.REGISTERED -> {
+                                plainCardList = plainCards.cards()
+                                plainName = ""
+                                if (hebrew) {
+                                    "הכרטיס נרשם. הוא פותח רק שערי קיוסק ונעילת אפליקציות — לא שער מנהל ולא יציאה מקיוסק. זכרו: אפשר להעתיק את מזהה הכרטיס."
+                                } else {
+                                    "Card registered. It opens only kiosk and app-lock gates — not a master gate or kiosk exit. Remember: a card ID can be copied."
+                                }
+                            }
+                            PlainNfcCardStore.RegisterResult.ALREADY_REGISTERED ->
+                                if (hebrew) "הכרטיס הזה כבר רשום." else "This card is already registered."
+                            PlainNfcCardStore.RegisterResult.INVALID_UID ->
+                                if (hebrew) {
+                                    "לא נקרא מזהה כרטיס תקין. נסו להצמיד שוב."
+                                } else {
+                                    "No valid card ID was read. Try tapping again."
+                                }
+                            PlainNfcCardStore.RegisterResult.LIMIT_REACHED ->
+                                if (hebrew) {
+                                    "הגעתם למספר הכרטיסים המרבי. הסירו כרטיס לפני רישום נוסף."
+                                } else {
+                                    "Maximum number of cards reached. Remove a card before registering another."
+                                }
+                            PlainNfcCardStore.RegisterResult.SAVE_FAILED ->
+                                if (hebrew) {
+                                    "שמירת הכרטיס נכשלה; הוא לא נרשם."
+                                } else {
+                                    "Saving the card failed; it was not registered."
+                                }
+                        }
+                    }
+                    is Ntag424SunReader.TapResult.Sun ->
+                        if (hebrew) "זה תג מאובטח NTAG 424 DNA — הוא לא צריך רישום כרטיס רגיל."
+                        else "This is a secure NTAG 424 DNA tag — it does not need ordinary-card registration."
+                    is Ntag424SunReader.TapResult.Rejected -> nfcRejectionText(tap.reason, hebrew)
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Nfc, contentDescription = null)
-                Text(
-                    if (hebrew) " פתיחה ב־NFC" else " NFC unlock",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
+        }
+        if (!started) {
+            enrollingPlain = false
+            status = nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Nfc, contentDescription = null)
+            Text(
+                if (hebrew) " פתיחה בסיסמת NFC (תג)" else " NFC tag unlock",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        Text(
+            if (hebrew) {
+                "תג מאובטח פותח במקום סיסמת מנהל: בהגדרות הסיסמה, ביציאה מקיוסק ובנעילת אפליקציות. " +
+                    "בשערים ההצמדה נצרכת מיד; כאן בהגדרות היא פותחת מושב מנהל בזיכרון בלבד, עד 5 דקות. " +
+                    "כרטיס רגיל פותח רק שערי קיוסק ונעילת אפליקציות."
+            } else {
+                "A secure tag unlocks instead of the master password: in password settings, " +
+                    "kiosk exit, and app lock. At gates the tap is consumed immediately; here in " +
+                    "settings it opens an in-memory admin session of up to 5 minutes. An ordinary " +
+                    "card opens only kiosk and app-lock gates."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!hasMaster) {
+            Text(
+                if (hebrew) {
+                    "קודם הגדירו סיסמת מנהל למעלה — התג פותח במקומה, ובלעדיה אין מה לפתוח."
+                } else {
+                    "Set a master password above first — the tag unlocks in its place, " +
+                        "and without one there is nothing to unlock."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
 
         Card(Modifier.fillMaxWidth(), colors = manulCardColors()) {
@@ -259,7 +373,7 @@ internal fun NfcUnlockScreen(
         Button(
             onClick = { if (listening) stopListening() else startListening() },
             modifier = Modifier.fillMaxWidth(),
-            enabled = reader?.isHardwarePresent == true,
+            enabled = hasMaster && reader?.isHardwarePresent == true,
         ) {
             Text(
                 when {
@@ -267,6 +381,73 @@ internal fun NfcUnlockScreen(
                     else -> if (hebrew) "הצמדת תג NTAG 424 DNA" else "Tap NTAG 424 DNA tag"
                 },
             )
+        }
+
+        Card(Modifier.fillMaxWidth(), colors = manulCardColors()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (hebrew) "כרטיס רגיל — רב־קו / אשראי (פחות מאובטח)" else "Ordinary card — transit / payment (less secure)",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) {
+                        "אפשר לרשום כרטיס רגיל לפי המזהה שלו. הוא יפתח רק שערי קיוסק ונעילת אפליקציות — " +
+                            "לעולם לא שער מנהל ולא יציאה מקיוסק. " +
+                            "אזהרה: המזהה גלוי ואפשר להעתיק אותו — מי שיקרא את הכרטיס פעם אחת יוכל לפתוח כמוהו. " +
+                            "חלק מכרטיסי האשראי משנים מזהה בכל הצמדה, ואז זה לא יעבוד. " +
+                            "הרישום כאן נעשה רק אחרי אימות סיסמת מנהל ואישור האזהרה."
+                    } else {
+                        "An ordinary card can be registered by its ID. It opens only kiosk and app-lock " +
+                            "gates — never a master gate or kiosk exit. " +
+                            "Warning: the ID is public and copyable — anyone who reads the card once can unlock like it. " +
+                            "Some payment cards change ID on every tap, and then this will not work. " +
+                            "Registration here happens only after master-password verification and warning confirmation."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                plainCardList.forEach { card ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(card.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        OutlinedButton(onClick = {
+                            if (plainCards.remove(card.uidHash)) {
+                                plainCardList = plainCards.cards()
+                                status = if (hebrew) "הכרטיס הוסר." else "Card removed."
+                            } else {
+                                status = if (hebrew) {
+                                    "הסרת הכרטיס נכשלה; הוא עדיין רשום."
+                                } else {
+                                    "Removing the card failed; it is still registered."
+                                }
+                            }
+                        }) {
+                            Text(if (hebrew) "הסרה" else "Remove")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = plainName,
+                    onValueChange = { plainName = it },
+                    label = { Text(if (hebrew) "שם לכרטיס (לא חובה)" else "Card name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { if (enrollingPlain) stopListening() else plainWarning = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = hasMaster && reader?.isHardwarePresent == true,
+                ) {
+                    Text(
+                        if (enrollingPlain) {
+                            if (hebrew) "ביטול המתנה לכרטיס" else "Cancel waiting for card"
+                        } else if (hebrew) {
+                            "רישום כרטיס רגיל באישור מנהל"
+                        } else {
+                            "Register ordinary card (master approval)"
+                        },
+                    )
+                }
+            }
         }
 
         status?.let { message ->
@@ -279,6 +460,68 @@ internal fun NfcUnlockScreen(
             }
         }
     }
+    if (plainWarning) {
+        AlertDialog(
+            onDismissRequest = { plainWarning = false },
+            title = { Text(if (hebrew) "אזהרת אבטחה" else "Security warning") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "מזהה של כרטיס רגיל אפשר להעתיק. מי שיעתיק אותו יוכל לפתוח את מנעול בדיוק כמו הכרטיס. " +
+                            "זה פחות מאובטח בהרבה מתג NTAG 424 DNA. להמשיך לרישום?"
+                    } else {
+                        "An ordinary card ID can be copied. Whoever copies it can unlock Manul exactly like the card. " +
+                            "This is far less secure than an NTAG 424 DNA tag. Continue with registration?"
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = { plainWarning = false; verifyMasterForEnroll = true }) {
+                    Text(if (hebrew) "הבנתי, רשום כרטיס" else "I understand, register card")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { plainWarning = false }) {
+                    Text(if (hebrew) "ביטול" else "Cancel")
+                }
+            },
+        )
+    }
+    if (verifyMasterForEnroll) {
+        // Enrollment is re-verified at enrollment time, not inherited
+        // from however long ago password settings were unlocked.
+        PasswordModal(
+            title = if (hebrew) {
+                "אימות מנהל לרישום כרטיס רגיל"
+            } else {
+                "Verify master to register an ordinary card"
+            },
+            hebrew = hebrew,
+            onDismiss = { verifyMasterForEnroll = false },
+            onSubmit = { secret, _ ->
+                val manager = PasswordManager(EncryptedPasswordStore(preferences))
+                if (manager.verifyMasterPassword(secret)) {
+                    verifyMasterForEnroll = false
+                    startEnrollPlain()
+                    null
+                } else {
+                    val remaining = manager.masterLockRemainingMillis()
+                    if (remaining > 0L) {
+                        val seconds = (remaining + 999L) / 1000L
+                        if (hebrew) {
+                            "יותר מדי ניסיונות. נסו שוב בעוד $seconds שניות."
+                        } else {
+                            "Too many attempts. Try again in $seconds seconds."
+                        }
+                    } else if (hebrew) {
+                        "סיסמת מנהל שגויה."
+                    } else {
+                        "Incorrect master password."
+                    }
+                }
+            },
+        )
+    }
 }
 
 /** Shared Hebrew/English text for every NFC rejection, used by all gates. */
@@ -289,9 +532,9 @@ internal fun nfcRejectionText(reason: NfcRejection, hebrew: Boolean): String = w
         "NFC is unavailable or switched off on this device. Turn NFC on in Android settings and try again."
     }
     NfcRejection.UNSUPPORTED_TAG -> if (hebrew) {
-        "התג הזה אינו NTAG 424 DNA. תגים רגילים נדחים — רק תג NTAG 424 DNA עם SUN מתקבל."
+        "לא נקרא מזהה מהכרטיס/תג הזה. נסו להצמיד שוב."
     } else {
-        "This tag is not an NTAG 424 DNA. Ordinary tags are rejected — only an NTAG 424 DNA with SUN is accepted."
+        "No ID could be read from this card/tag. Try tapping again."
     }
     NfcRejection.NO_NDEF -> if (hebrew) {
         "לא נמצא תוכן NDEF קריא בתג. התג נדחה."
@@ -299,9 +542,9 @@ internal fun nfcRejectionText(reason: NfcRejection, hebrew: Boolean): String = w
         "No readable NDEF content on the tag. The tag was rejected."
     }
     NfcRejection.STATIC_CONTENT -> if (hebrew) {
-        "נדחה: התג מכיל קוד או קישור קבוע. קוד קבוע ו־UID אפשר להעתיק, ולכן הם לעולם לא פותחים את מנעול. נדרש NTAG 424 DNA עם SUN דינמי."
+        "נדחה: נתוני התג אינם תקינים."
     } else {
-        "Rejected: the tag holds a fixed code or link. A static code and a UID can be copied, so they never unlock Manul. An NTAG 424 DNA with dynamic SUN is required."
+        "Rejected: the tag data is not valid."
     }
     NfcRejection.MALFORMED_SUN -> if (hebrew) {
         "נדחה: נתוני ה־SUN בתג פגומים או אינם בפורמט NTAG 424 DNA."
