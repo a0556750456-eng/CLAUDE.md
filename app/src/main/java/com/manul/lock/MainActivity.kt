@@ -31,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
@@ -342,6 +344,14 @@ internal val appInstallProtections = listOf(
         UserManager.DISALLOW_UNINSTALL_APPS,
     ),
     Protection(
+        "block_app_stop_settings",
+        "Block stopping Manul from Settings",
+        "Block Force Stop, Disable and Clear Data for Manul in App Info / running-apps screens. Device Owner applies Android's app-control restriction in Settings; without it, the Settings Accessibility guard covers Manul's own App Info. Turn the switch off to cancel the block and restore the previous state.",
+        "חסימת כיבוי/עצירת מנעול דרך ההגדרות",
+        "חוסמת אילוץ עצירה, השבתה וניקוי נתונים של מנעול במידע אפליקציה ובמסכי אפליקציות פועלות/רקע. בעל מכשיר מפעיל את הגבלת ניהול האפליקציות של Android בהגדרות; בלעדיו שומר הנגישות של ההגדרות מכסה את מידע האפליקציה של מנעול. כיבוי המתג מבטל את החסימה ומשחזר את המצב הקודם.",
+        UserManager.DISALLOW_APPS_CONTROL,
+    ),
+    Protection(
         "disable_archive",
         "Block Disable and Archive in App Info",
         "Block Disable and Archive actions globally through App Info Accessibility enforcement.",
@@ -399,24 +409,74 @@ private fun stageFiveProtection(rule: StageFiveGuardRule) = Protection(
 )
 
 class MainActivity : ComponentActivity() {
+    /**
+     * Rights granted by the floating kiosk menu after password verification.
+     * KIOSK_RESTRICTED (kiosk PIN): kiosk settings only, no main settings and
+     * no safe exit. KIOSK_ADMIN / MAIN_ADMIN (master password): kiosk or main
+     * settings respectively, with full admin rights.
+     */
+    enum class SettingsAccess { KIOSK_RESTRICTED, KIOSK_ADMIN, MAIN_ADMIN }
+
     companion object {
         const val EXTRA_OPEN_STAGE_NINE = "com.manul.lock.extra.OPEN_STAGE_NINE"
+
+        // Same keys as the top-level gate extras in QrGateUi.kt.
+        // MainActivity is exported, so a QR/NFC pin arriving as an
+        // intent extra is never trusted here; gate credentials are
+        // presented inside the password gate, verified and consumed
+        // like a typed password (see PasswordGate / GateAlternatives).
+        const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+        const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+        const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
+
+        // Same call-screening answer key/limit as the top-level
+        // constants in ManulCallScreeningConstants.kt.
+        const val ANSWER_TEXT = "com.manul.lock.extra.ANSWER_TEXT"
+        const val TIMEOUT_MS = 4_000L
+        const val EXTRA_SETTINGS_ACCESS_TOKEN = "com.manul.lock.extra.SETTINGS_ACCESS_TOKEN"
         private val visibleActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<MainActivity>()
         internal val settingsVisible: Boolean get() = visibleActivities.isNotEmpty()
+
+        // One-time, short-lived, in-memory tokens. MainActivity is exported,
+        // so a plain boolean/string extra could be spoofed by another app
+        // into an admin session; only this process can issue a valid token,
+        // and each token is consumed on first use.
+        private val pendingSettingsAccess =
+            java.util.concurrent.ConcurrentHashMap<String, Pair<SettingsAccess, Long>>()
+
+        internal fun issueSettingsAccess(access: SettingsAccess): String {
+            val now = System.currentTimeMillis()
+            pendingSettingsAccess.entries.removeIf { it.value.second < now }
+            val token = java.util.UUID.randomUUID().toString()
+            pendingSettingsAccess[token] = access to (now + 60_000L)
+            return token
+        }
+
+        private fun consumeSettingsAccess(token: String?): SettingsAccess? {
+            if (token.isNullOrBlank()) return null
+            val pending = pendingSettingsAccess.remove(token) ?: return null
+            return pending.first.takeIf { pending.second >= System.currentTimeMillis() }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.removeExtra(EXTRA_QR_PIN)
+        intent?.removeExtra(EXTRA_NFC_PIN)
         visibleActivities.add(this)
         val app = application as ManulApplication
         val preferences = app.securePreferences
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val settingsAccess = consumeSettingsAccess(
+            intent?.getStringExtra(EXTRA_SETTINGS_ACCESS_TOKEN),
+        )
         setContent {
             ManulApp(
                 app = app,
                 preferences = preferences,
                 devicePolicyManager = dpm,
                 initialAdminComponent = manulAdminComponent(this),
+                settingsAccess = settingsAccess,
             )
         }
     }
@@ -467,11 +527,19 @@ private fun ManulApp(
     preferences: android.content.SharedPreferences,
     devicePolicyManager: DevicePolicyManager,
     initialAdminComponent: ComponentName,
+    settingsAccess: MainActivity.SettingsAccess? = null,
 ) {
     val context = LocalContext.current
     val passwordManager = remember(preferences) { PasswordManager(EncryptedPasswordStore(preferences)) }
     val openStageNine = (context as? ComponentActivity)
         ?.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, false) == true
+    // Floating-menu rights, verified there by password and carried by a
+    // one-time token. Restricted kiosk sessions must never reach the main
+    // settings or safe-exit; admin sessions were already master-verified.
+    val kioskSettingsOnly = settingsAccess == MainActivity.SettingsAccess.KIOSK_RESTRICTED
+    val openKioskSettings = settingsAccess == MainActivity.SettingsAccess.KIOSK_RESTRICTED ||
+        settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN
+    val openMainSettings = settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN
     var adminComponent by remember { mutableStateOf(initialAdminComponent) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -497,6 +565,8 @@ private fun ManulApp(
     var screen by remember {
         mutableStateOf(
             when {
+                openKioskSettings -> "stage_nine"
+                openMainSettings -> "preferences"
                 openStageNine && !passwordManager.settingsLocked -> "stage_nine"
                 openStageNine -> "home"
                 preferences.getBoolean("onboarding_done", false) -> "home"
@@ -513,7 +583,10 @@ private fun ManulApp(
     var showInfo by remember { mutableStateOf(false) }
     var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var isAdminSessionUnlocked by remember { mutableStateOf(false) }
+    var isAdminSessionUnlocked by remember {
+        mutableStateOf(settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN ||
+            settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN)
+    }
     var protectionListUnlocked by remember { mutableStateOf(false) }
     var appCenterAdmin by remember { mutableStateOf(false) }
     fun requireMaster(action: () -> Unit) {
@@ -536,7 +609,19 @@ private fun ManulApp(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+            if (kioskSettingsOnly) {
+                // Kiosk-PIN session: stay inside kiosk settings across
+                // stop/start; never fall back to home/main settings and
+                // never demand the master password for this screen.
+                if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) {
+                    screen = "stage_nine"
+                    showInfo = false
+                    showEmergency = false
+                    pendingPasswordAction = null
+                    isAdminSessionUnlocked = false
+                    protectionListUnlocked = false
+                }
+            } else if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
                 requireMaster { if (openStageNine) screen = "stage_nine" }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
@@ -569,7 +654,7 @@ private fun ManulApp(
             devicePolicyProtections.associate {
                 it.id to protectionIsActive(context, devicePolicyManager, it)
             } + stageFiveGuardRules.associate {
-                it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+                it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
             }
         }
         protectionStates = initialProtectionStates
@@ -592,7 +677,7 @@ private fun ManulApp(
         protectionStates = devicePolicyProtections.associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
         } + stageFiveGuardRules.associate {
-            it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+            it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
         }
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         if (protectionStates["wifi_lock"] == true && wifi.isWifiEnabled) {
@@ -605,7 +690,7 @@ private fun ManulApp(
 
     fun applyStageFiveGuard(rule: StageFiveGuardRule, enabled: Boolean): Boolean {
         if (enabled && rule.id != "status_bar" && rule.id != "settings_owner_hidden" &&
-            !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
         ) {
             categoryProtectionError = if (hebrew) {
                 "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה."
@@ -681,7 +766,7 @@ private fun ManulApp(
                 protection.id == ParentalControlPreferences.WHATSAPP_STATUS
             val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
                 else MediaAndKeywordAccessibilityService::class.java
-            if (enabled && !isAccessibilityServiceEnabled(context, requiredService)) {
+            if (enabled && !isManulAccessibilityServiceEnabled(context, requiredService)) {
                 categoryProtectionError = if (hebrew) {
                     "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
                 } else {
@@ -696,7 +781,7 @@ private fun ManulApp(
         }
         val preferenceOnly = protection.id in setOf(
             "watermark", "incoming_calls", "auto_rotate",
-            "disable_archive", "force_stop_clear", "open_app",
+            "disable_archive", "force_stop_clear", "open_app", "block_app_stop_settings",
         )
         if (!preferenceOnly && !devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
             categoryProtectionError = strings.deviceOwnerRequired
@@ -760,7 +845,7 @@ private fun ManulApp(
                     )
                 }
                 "mobile_data" -> {
-                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
                         throw IllegalStateException(
                             if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
                                 "Enable the Settings Accessibility service before using this guard.",
@@ -861,7 +946,7 @@ private fun ManulApp(
                 }
                 "nfc" -> {
                     if (enabled && Build.VERSION.SDK_INT < 35 &&
-                        !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                        !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
                     ) {
                         throw IllegalStateException(
                             if (hebrew) "בגרסה זו נדרש שירות הנגישות של מנעול; הוא אינו מבטיח כיבוי NFC." else
@@ -1024,8 +1109,11 @@ private fun ManulApp(
                     }
                     preferences.edit().putBoolean("incoming_calls", enabled).apply()
                 }
+                "block_app_stop_settings" -> {
+                    AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
+                }
                 "disable_archive", "force_stop_clear", "open_app" -> {
-                    if (enabled && !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
+                    if (enabled && !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)) {
                         throw IllegalStateException(
                             if (hebrew) "יש להפעיל את שירות הנגישות של ההגדרות לפני הפעלת החסימה." else
                                 "Enable the Settings Accessibility service before using this guard.",
@@ -1332,10 +1420,10 @@ private fun ManulApp(
                 selectedCategory = null
             }
             screen == "stage_nine" -> {
-                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
             }
             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-            screen == "remote_management" -> screen = categoryReturnScreen
+            screen == "remote_management" || screen == "nfc_unlock" || screen == "app_lock" -> screen = categoryReturnScreen
             screen == "stage_five" -> screen = "category"
             screen == "uninstall_picker" -> screen = "category"
             screen == "manul_browser" -> screen = "category"
@@ -1380,14 +1468,13 @@ private fun ManulApp(
                         native.repeatCount == 0 &&
                         (keyCode == AndroidKeyEvent.KEYCODE_ESCAPE ||
                             keyCode == AndroidKeyEvent.KEYCODE_BACK ||
-                            (keyCode == AndroidKeyEvent.KEYCODE_DEL && screen != "browser_sites") ||
                             keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B)
                     ) {
                         when {
                             showInfo -> showInfo = false
                             showEmergency -> showEmergency = false
                             screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
-                            screen == "remote_management" -> screen = categoryReturnScreen
+                            screen == "remote_management" || screen == "nfc_unlock" || screen == "app_lock" -> screen = categoryReturnScreen
                             screen == "stage_five" -> screen = "category"
                             screen == "uninstall_picker" -> screen = "category"
                             screen == "manul_browser" -> screen = "category"
@@ -1403,7 +1490,7 @@ private fun ManulApp(
                                 selectedCategory = null
                             }
                             screen == "stage_nine" -> {
-                                if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                                if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
                             }
                             screen != "home" && screen != "wizard" -> {
                                 screen = "home"
@@ -1763,6 +1850,30 @@ private fun ManulApp(
                                     }
                                 },
                             )
+                            ManulCard(
+                                title = if (hebrew) "נעילת אפליקציות"
+                                    else "App lock",
+                                subtitle = if (hebrew) "אפליקציות נבחרות נפתחות רק עם סיסמה נפרדת או תג NFC."
+                                    else "Selected apps open only with a separate password or an NFC tag.",
+                                icon = "🔒",
+                                vectorIcon = Icons.Default.Lock,
+                                onClick = {
+                                    categoryReturnScreen = "category"
+                                    screen = "app_lock"
+                                },
+                            )
+                            ManulCard(
+                                title = if (hebrew) "פתיחה ב־NFC (NTAG 424 DNA)"
+                                    else "NFC unlock (NTAG 424 DNA)",
+                                subtitle = if (hebrew) "רק תג NTAG 424 DNA עם SUN דינמי ואימות שרת; UID וקוד קבוע נדחים."
+                                    else "NTAG 424 DNA dynamic SUN with server verification only; UID and static codes are rejected.",
+                                icon = "N",
+                                vectorIcon = Icons.Default.Nfc,
+                                onClick = {
+                                    categoryReturnScreen = "category"
+                                    screen = "nfc_unlock"
+                                },
+                            )
                         }
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen })
@@ -1779,12 +1890,29 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     onBack = {
-                        if (openStageNine) (context as? Activity)?.finish() else screen = "home"
+                        if (openStageNine || openKioskSettings) (context as? Activity)?.finish() else screen = "home"
                     },
-                    onOpenSettings = { openSettings { screen = "preferences" } },
+                    // Restricted kiosk-PIN sessions stay in kiosk settings:
+                    // main settings and the Google/updates flow are closed.
+                    onOpenSettings = {
+                        if (kioskSettingsOnly) {
+                            android.widget.Toast.makeText(
+                                context,
+                                if (hebrew) "סיסמת קיוסק מאפשרת רק הגדרות קיוסק. להגדרות הראשיות נדרשת סיסמת מנהל."
+                                else "The kiosk PIN allows kiosk settings only. Main settings require the master password.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            openSettings { screen = "preferences" }
+                        }
+                    },
                     // Google account button in the PS5 launcher top bar:
                     // same connection flow as the Updates Center.
-                    onConnectGoogleAccount = { screen = "app_center" },
+                    onConnectGoogleAccount = {
+                        if (!kioskSettingsOnly) screen = "app_center"
+                    },
+                    initialPage = if (openKioskSettings) "settings" else "overview",
+                    kioskSettingsOnly = kioskSettingsOnly,
                 )
 
                 "stage_five" -> StageFiveSettingsScreen(
@@ -1904,6 +2032,18 @@ private fun ManulApp(
                     onBack = { screen = categoryReturnScreen },
                 )
 
+                "app_lock" -> AppLockScreen(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    onBack = { screen = categoryReturnScreen },
+                )
+
+                "nfc_unlock" -> NfcUnlockScreen(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    onBack = { screen = categoryReturnScreen },
+                )
+
                 "watermark" -> WatermarkDesignerScreen(
                     preferences = preferences,
                     hebrew = hebrew,
@@ -1965,6 +2105,24 @@ private fun ManulApp(
                 PasswordModal(
                     title = if (hebrew) "סיסמת מנהל" else "Master password",
                     hebrew = hebrew,
+                    gateAlternatives = {
+                        GateAlternatives(
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            allowed = setOf(
+                                com.manul.lock.security.PasswordCredential.MASTER,
+                            ),
+                            nfcScope = com.manul.lock.security.nfc.NfcSessionScope
+                                .ADMIN_SETTINGS,
+                            onCredential = {
+                                val action = pendingPasswordAction
+                                pendingPasswordAction = null
+                                isAdminSessionUnlocked = true
+                                action?.invoke()
+                                null
+                            },
+                        )
+                    },
                     onDismiss = { pendingPasswordAction = null },
                     onSubmit = { secret, _ ->
                         if (passwordManager.verifyMasterPassword(secret)) {
@@ -2063,8 +2221,11 @@ private inline fun <T> safeCheck(default: T, block: () -> T): T =
     try { block() } catch (_: Throwable) { default }
 
 private fun collectSetupChecks(context: Context, accountCount: Int?): List<SetupCheck> {
+    // The global accessibility flag alone proves nothing about Manul: it is
+    // on when ANY app's service is enabled. Check Manul's own three
+    // dedicated services (each approved separately in Android Settings).
     val accessibility = safeCheck(false) {
-        Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+        isAnyManulAccessibilityServiceEnabled(context)
     }
     val notifications = safeCheck(false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2100,6 +2261,27 @@ private fun collectSetupChecks(context: Context, accountCount: Int?): List<Setup
     )
 }
 
+/**
+ * A Stage Five guard is only truly active when its switch is on AND the
+ * Settings accessibility service it depends on is enabled. Reporting the
+ * preference alone made Home show guards as active while Android had the
+ * service off (and vice versa confused the inactive/active list).
+ * status_bar / settings_owner_hidden are Device Owner based and do not
+ * depend on Accessibility.
+ */
+internal fun stageFiveProtectionIsActive(
+    context: Context,
+    preferences: SharedPreferences,
+    rule: StageFiveGuardRule,
+): Boolean {
+    if (!preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)) return false
+    if (rule.id == "status_bar" || rule.id == "settings_owner_hidden") return true
+    return isManulAccessibilityServiceEnabled(
+        context,
+        SettingsAndShadeAccessibilityService::class.java,
+    )
+}
+
 internal fun protectionIsActive(
     context: Context,
     devicePolicyManager: DevicePolicyManager,
@@ -2112,12 +2294,16 @@ internal fun protectionIsActive(
             protection.id == ParentalControlPreferences.WHATSAPP_STATUS
         val requiredService = if (whatsappRule) WhatsAppGuardAccessibilityService::class.java
             else MediaAndKeywordAccessibilityService::class.java
-        return isAccessibilityServiceEnabled(context, requiredService)
+        return isManulAccessibilityServiceEnabled(context, requiredService)
+    }
+    if (protection.id == "block_app_stop_settings") {
+        val prefs = (context.applicationContext as ManulApplication).securePreferences
+        return AppStopBlock.isActive(context, prefs)
     }
     if (protection.id in setOf("disable_archive", "force_stop_clear", "open_app")) {
         val prefs = (context.applicationContext as ManulApplication).securePreferences
         return prefs.getBoolean(protection.id, false) &&
-            isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+            isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
     }
     return when (protection.id) {
         "mobile_data" -> (context.applicationContext as ManulApplication).securePreferences
@@ -2245,11 +2431,12 @@ private fun HomeScreen(
     var protectionListExpanded by remember { mutableStateOf(false) }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
     ) { insets ->
         Column(
             Modifier
                 .fillMaxSize()
+                .background(ManulGradient)
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = ManulSpacing.screen, vertical = ManulSpacing.section)
@@ -2264,8 +2451,8 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
+                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
                 // Single Settings entry is the Settings card below; the top-left
                 // menu (info) opens without a password.
@@ -2273,7 +2460,7 @@ private fun HomeScreen(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = strings.info)
+                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = ManulPalette.text)
                 }
             }
 
@@ -2379,21 +2566,6 @@ private fun HomeScreen(
                             }
                         }
                     }
-                }
-            }
-
-            if (protectionListExpanded && (!protectionListRequiresPassword || protectionListUnlocked)) {
-                // Protection/management categories live here, under the home
-                // protections list -- not at the top of Settings. Launcher &
-                // kiosk stays inside Settings; updates has its own center.
-                categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
-                    ManulCard(
-                        title = category.title,
-                        subtitle = category.subtitle,
-                        icon = category.icon,
-                        vectorIcon = categoryIcon(category.id),
-                        onClick = { onCategory(category) },
-                    )
                 }
             }
 
@@ -2568,7 +2740,7 @@ private fun DevicePolicyScreen(
             )
             if (protection.id == "nfc" && protectionStates[protection.id] == true &&
                 Build.VERSION.SDK_INT < 35 &&
-                !isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
+                !isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)
             ) {
                 Text(
                     if (hebrew) "שירות הנגישות אינו פעיל; ההגנה החלקית על הגדרות NFC אינה זמינה." else
@@ -2851,22 +3023,6 @@ private fun PreferencesScreen(
     var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
     var largeLauncherTiles by remember { mutableStateOf(preferences.getBoolean("stage9_tv_tiles", false)) }
-    var showLauncherAppCategories by remember { mutableStateOf(false) }
-    var launcherAppCategories by remember {
-        mutableStateOf(
-            preferences.getStringSet("stage9_launcher_app_categories", emptySet()).orEmpty()
-                .mapNotNull { entry ->
-                    val separator = entry.indexOf('|')
-                    if (separator <= 0) null else entry.substring(separator + 1) to entry.substring(0, separator).let { if (it == "games" || it == "none") it else "all" }
-                }.toMap()
-        )
-    }
-    val launcherAppsForCategories by androidx.compose.runtime.produceState(
-        initialValue = emptyList<LauncherApp>(),
-        context,
-    ) {
-        value = withContext(Dispatchers.IO) { launcherApps(context).sortedBy { it.label.lowercase(Locale.ROOT) } }
-    }
     val manulIsDeviceOwner = remember(adminStateRevision) {
         devicePolicyManager.isDeviceOwnerApp(context.packageName)
     }
@@ -2891,6 +3047,21 @@ private fun PreferencesScreen(
         // Protection/management category cards were removed from the top of
         // Settings (they are not settings); they now live under the home
         // protections list. Launcher & kiosk remains below, inside Settings.
+        // All active/inactive protection settings live inside Settings,
+        // in their own section -- not in the home menu above.
+        SettingsSectionHeader(
+            title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
+            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
+        )
+        categories.filterNot { it.id == "updates" || it.id == "kiosk" }.forEach { category ->
+            ManulCard(
+                title = category.title,
+                subtitle = category.subtitle,
+                icon = category.icon,
+                vectorIcon = categoryIcon(category.id),
+                onClick = { onCategory(category) },
+            )
+        }
         SettingsSectionHeader(
             title = if (hebrew) "הקמה, מועדפים וחירום" else "Setup, favorites and emergency",
             subtitle = if (hebrew) "אשף התקנה, קיצורי דרך ואפשרויות חירום." else "Setup wizard, shortcuts, and emergency options.",
@@ -2953,7 +3124,7 @@ private fun PreferencesScreen(
                 )
                 Text(
                     when {
-                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור תפקיד זה דורש תהליך ניהול מורשה של Android." else "Manul is the Device Owner. Releasing this role requires the authorized Android management process."
+                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור הבעלות נעשה רק אחרי שחזור מלא נקי, ורק כשאין פרופילי משתמש נוספים." else "Manul is the Device Owner. Ownership is released only after a clean full restore, and only with no extra user profiles."
                         manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
                         else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
                     },
@@ -3006,41 +3177,21 @@ private fun PreferencesScreen(
                     )
                     HorizontalDivider()
                 }
-                if (manulIsAdmin && !manulIsDeviceOwner) {
-                    ManulButton(
-                        if (hebrew) "ביטול ניהול של מנעול" else "Deactivate Manul administration",
-                        onClick = {
-                            val activeAdmin = activeManulAdminComponent(context)
-                            if (activeAdmin == null) {
-                                adminStateRevision++
-                                android.util.Log.i("ManulAdmin", "ביטול מנהל מכשיר: ההרשאה כבר אינה פעילה; לא נשלחה בקשת הסרה נוספת.")
-                            } else {
-                                try {
-                                    devicePolicyManager.removeActiveAdmin(activeAdmin)
-                                } catch (error: SecurityException) {
-                                    android.util.Log.e("ManulAdmin", "ביטול הרשאת מנהל מכשיר נכשל: ${error.message}", error)
-                                } finally {
-                                    adminStateRevision++
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        if (hebrew) "Android יציג בקשת אישור לביטול הרשאת מנעול בלבד. פעולה זו אינה מסירה את SecureGuard או את Switch." else "Android will ask you to confirm removal of Manul's permission only. This does not remove SecureGuard or Switch.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (manulIsDeviceOwner) {
-                    Text(
-                        if (hebrew) "מנעול מוגדרת כבעלת המכשיר. אין כאן אפשרות להסיר מנהל אחר או לשחרר בעלות מכשיר." else "Manul is the Device Owner. This screen cannot remove another administrator or release Device Owner status.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                // Full restore first, deactivation only after a clean
+                // critical report (see FullRestore.kt). Available also
+                // without an admin role, to switch off VPN/launcher/guards.
+                FullRestoreSection(
+                    hebrew = hebrew,
+                    onFinished = {
+                        adminStateRevision++
+                        onProtectionConsent(false)
+                    },
+                )
             }
         }
         SettingsSectionHeader(
-            title = if (hebrew) "לאונצ׳ר וקונסולה" else "Launcher and console",
-            subtitle = if (hebrew) "מראה מסך הבית ובחירת אפליקציות לתפריטים." else "Home appearance and app choices for launcher menus.",
+            title = if (hebrew) "לאונצ׳ר וקיוסק" else "Launcher and kiosk",
+            subtitle = if (hebrew) "כל הגדרות הלאונצ׳רים והקיוסק מרוכזות כאן בפנים." else "All launcher and kiosk settings are gathered here inside.",
         )
         categories.firstOrNull { it.id == "kiosk" }?.let { category ->
             ManulCard(
@@ -3073,54 +3224,6 @@ private fun PreferencesScreen(
                 }
             }
         }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (hebrew) "בחירת משחקים לתפריטים" else "Choose apps for launcher menus", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הרגיל. ברירת המחדל לכל אפליקציה היא תפריט הכל. ההגדרה הזו אינה משנה את בחירת האפליקציות בתזמונים." else "Choose where each app appears in the regular launcher. Every app defaults to All. These choices do not change scheduled-mode app selections.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ManulButton(
-                    if (showLauncherAppCategories) { if (hebrew) "סגור רשימת אפליקציות" else "Close app list" }
-                    else { if (hebrew) "פתח רשימת אפליקציות" else "Open app list" },
-                    onClick = { showLauncherAppCategories = !showLauncherAppCategories },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showLauncherAppCategories) {
-                    Text(if (hebrew) "כל האפליקציות (${launcherAppsForCategories.size})" else "All apps (${launcherAppsForCategories.size})", style = MaterialTheme.typography.titleSmall)
-                    launcherAppsForCategories.forEach { appEntry ->
-                        val category = launcherAppCategories[appEntry.packageName] ?: "all"
-                        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(appEntry.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                listOf(
-                                    "all" to if (hebrew) "הכול" else "All",
-                                    "games" to if (hebrew) "משחקים" else "Games",
-                                    "none" to if (hebrew) "כלום" else "None",
-                                ).forEach { (value, label) ->
-                                    Button(
-                                        onClick = {
-                                            val updated = launcherAppCategories.toMutableMap()
-                                            if (value == "all") updated.remove(appEntry.packageName) else updated[appEntry.packageName] = value
-                                            launcherAppCategories = updated
-                                            val encoded = updated.map { (pkg, assigned) -> "$assigned|$pkg" }.toSet()
-                                            preferences.edit().putStringSet("stage9_launcher_app_categories", encoded).apply()
-                                        },
-                                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                        colors = if (category == value) ButtonDefaults.buttonColors() else ButtonDefaults.outlinedButtonColors(),
-                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        }
         SettingsSectionHeader(
             title = if (hebrew) "תקינות, מראה ושפה" else "Health, appearance and language",
             subtitle = if (hebrew) "בדיקת תקינות, ערכת נושא, שפה ונגישות ממשק." else "Device health, theme, language, and interface accessibility.",
@@ -3131,7 +3234,7 @@ private fun PreferencesScreen(
         ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight, onHebrew)
         ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight, onControlsOnRight)
         ToggleRow(
-            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה — חיסכון מקסימלי בסוללה" else "Automatically close the Manul interface on exit — maximum battery savings",
+            if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
             if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
             autoCloseUi,
             checkboxMode,
@@ -3186,11 +3289,11 @@ private fun DeviceHealthScreen(
         listOf(
             (if (hebrew) "בעל מכשיר" else "Device Owner") to state(dpm.isDeviceOwnerApp(context.packageName)),
             (if (hebrew) "נגישות הגדרות ומסך" else "Settings and screen accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, SettingsAndShadeAccessibilityService::class.java)),
             (if (hebrew) "נגישות WhatsApp" else "WhatsApp accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, WhatsAppGuardAccessibilityService::class.java)),
             (if (hebrew) "נגישות מדיה ומילות מפתח" else "Media and keyword accessibility enabled") to
-                state(isAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
+                state(isManulAccessibilityServiceEnabled(context, MediaAndKeywordAccessibilityService::class.java)),
             (if (hebrew) "אישור VPN" else "VPN permission granted") to state(android.net.VpnService.prepare(context) == null),
             (if (hebrew) "VPN מקומי (Local VPN) מוגדר כפועל" else "Local VPN configured on") to
                 state(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)),

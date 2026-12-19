@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
 import android.os.Build
@@ -14,8 +15,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +53,12 @@ internal fun collectInstalledAppsSnapshot(
 class SupabaseRemoteManagementService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** The first start command belongs to creation, whose initial sync in
+     * onCreate already covers it; every later start (app open, role switch,
+     * push) must trigger a fresh sync even if the service was already
+     * running idle — otherwise reopening the app never reconnects. */
+    @Volatile private var initialStartConsumed = false
+
     override fun onCreate() {
         super.onCreate()
         val preferences = (application as ManulApplication).securePreferences
@@ -68,7 +73,15 @@ class SupabaseRemoteManagementService : Service() {
                 .setOngoing(true)
                 .build(),
         )
-        serviceScope.launch { syncLoop() }
+        // Event-driven only: one sync on start, then idle (no polling, no
+        // wakelock, no network) until a push wake-up or an explicit sync
+        // request arrives. FCM data messages are the normal trigger.
+        serviceScope.launch {
+            if (!syncOnce()) return@launch
+            for (ignored in RemotePushWakeup.triggers) {
+                if (!syncOnce()) break
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,32 +89,74 @@ class SupabaseRemoteManagementService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (!initialStartConsumed) {
+            initialStartConsumed = true
+        } else {
+            RemotePushWakeup.requestSync()
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        // Remote control never outlives the management service.
+        RemoteControlManager.requestEnd()
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private suspend fun syncLoop() {
+    /** One full sync pass. Returns false when the service should stop. */
+    private suspend fun syncOnce(): Boolean {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val repository = SupabaseRemoteRepository(preferences)
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = manulAdminComponent(this)
         var lastError = ""
-        while (serviceScope.isActive) {
+        run {
             runCatching { restoreExpiredSupabaseMaintenance(this, preferences) }
                 .onFailure { Log.e("SupabaseRemoteManagementService", "Could not restore expired Supabase maintenance state", it) }
             val role = preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()
             if (role !in setOf("managed", "admin") || !repository.isSignedIn) {
                 stopSelf()
-                return
+                return false
             }
             try {
+                val pushToken = preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                // The registered marker includes account/role/device: the same
+                // install token must re-register after signing in as another
+                // user or switching role, or pushes keep going to the old
+                // account's registration and this device never wakes.
+                val pushRegistration = listOf(
+                    pushToken,
+                    repository.userId,
+                    role,
+                    if (role == "managed") {
+                        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
+                    } else {
+                        ""
+                    },
+                ).joinToString("|")
+                if (pushToken.isNotBlank() &&
+                    pushRegistration != preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED, "")
+                ) {
+                    runCatching {
+                        repository.registerPushToken(
+                            pushToken,
+                            preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
+                                .takeIf { role == "managed" },
+                        )
+                    }.onSuccess {
+                        preferences.edit()
+                            .putString(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED, pushRegistration)
+                            .apply()
+                    }.onFailure {
+                        // Migration 014 / FCM not configured yet: sync still
+                        // works on start/app-open; retry on next wake-up.
+                        Log.w("ManulSupabaseRemote", "Push token registration failed", it)
+                    }
+                }
                 if (role == "admin") {
                     val approvedDevices = repository.approvedDevices()
                     for (index in 0 until approvedDevices.length()) {
@@ -110,28 +165,37 @@ class SupabaseRemoteManagementService : Service() {
                         if (managedDeviceId.isBlank()) continue
                         val displayName = device.optJSONObject("devices")?.optString("display_name")
                             ?.takeIf { it.isNotBlank() } ?: managedDeviceId
-                        val chat = repository.messages(managedDeviceId)
-                        notifyIncomingMessages(
-                            deviceId = managedDeviceId,
-                            messages = chat,
-                            allowedSenderRoles = setOf("MANAGED"),
-                            title = displayName,
-                            preferences = preferences,
-                            hebrew = preferences.getBoolean("hebrew", true),
-                        )
+                        // One device's chat failure must not skip the rest.
+                        runCatching {
+                            notifyIncomingMessages(
+                                deviceId = managedDeviceId,
+                                messages = repository.messages(managedDeviceId),
+                                allowedSenderRoles = setOf("MANAGED"),
+                                title = displayName,
+                                preferences = preferences,
+                                hebrew = preferences.getBoolean("hebrew", true),
+                            )
+                        }.onFailure {
+                            Log.w("ManulSupabaseRemote", "Chat sync failed for a device", it)
+                        }
                     }
                 } else {
                 val deviceId = preferences.getString(SUPABASE_REMOTE_DEVICE_ID, "").orEmpty()
                 check(deviceId.isNotBlank()) { "Managed device ID is missing." }
-                notifyIncomingMessages(
-                    deviceId = deviceId,
-                    messages = repository.messages(deviceId),
-                    allowedSenderRoles = setOf("ADMIN"),
-                    title = if (preferences.getBoolean("hebrew", true)) "הודעה מהמנהל" else "Administrator message",
-                    preferences = preferences,
-                    hebrew = preferences.getBoolean("hebrew", true),
-                )
-                check(deviceId.isNotBlank()) { "Managed device ID is missing." }
+                // Chat is best-effort here: its failure must never block
+                // registration, the settings mirror, or queued commands.
+                runCatching {
+                    notifyIncomingMessages(
+                        deviceId = deviceId,
+                        messages = repository.messages(deviceId),
+                        allowedSenderRoles = setOf("ADMIN"),
+                        title = if (preferences.getBoolean("hebrew", true)) "הודעה מהמנהל" else "Administrator message",
+                        preferences = preferences,
+                        hebrew = preferences.getBoolean("hebrew", true),
+                    )
+                }.onFailure {
+                    Log.w("ManulSupabaseRemote", "Chat sync failed", it)
+                }
                 val deviceName = preferences.getString("supabase_remote_device_name", Build.MODEL).orEmpty()
                 repository.registerDevice(deviceId, deviceName, BuildConfig.VERSION_NAME)
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
@@ -144,7 +208,7 @@ class SupabaseRemoteManagementService : Service() {
                     }
                 }
 
-                val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
+                val batteryManager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val guardRules = JSONObject()
                 stageFiveGuardRules.forEach { rule ->
@@ -159,7 +223,7 @@ class SupabaseRemoteManagementService : Service() {
                         runCatching { protectionIsActive(this, dpm, protection) }.getOrDefault(false),
                     )
                 }
-                val userManager = getSystemService(USER_SERVICE) as android.os.UserManager
+                val userManager = getSystemService(Context.USER_SERVICE) as android.os.UserManager
                 protections.put("wifi_lock", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_WIFI))
                 protections.put("safe_boot", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_SAFE_BOOT))
                 protections.put("usb_file_transfer", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_USB_FILE_TRANSFER))
@@ -168,13 +232,19 @@ class SupabaseRemoteManagementService : Service() {
                 protections.put("uninstall_apps", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_UNINSTALL_APPS))
                 protections.put("mobile_networks", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS))
                 val settingsSnapshot = JSONObject()
+                    // Full settings mirror: every catalog setting as stored
+                    // on this device, so the administrator sees the whole
+                    // app exactly as it is here (no screen sharing).
+                    .put("mirror", RemoteSettingsMirror.snapshot(preferences))
                     .put("guard_rules", guardRules)
                     .put("protections", protections)
                     .put("appearance", JSONObject()
-                        .put("dark_mode", preferences.getBoolean("dark_mode", false))
+                        // Defaults must match MainActivity, or a fresh
+                        // device is mirrored to the admin as Light/LTR-controls.
+                        .put("dark_mode", preferences.getBoolean("dark_mode", true))
                         .put("hebrew", preferences.getBoolean("hebrew", true))
                         .put("checkbox_mode", preferences.getBoolean("checkbox_mode", false))
-                        .put("controls_on_right", preferences.getBoolean("controls_on_right", false)))
+                        .put("controls_on_right", preferences.getBoolean("controls_on_right", true)))
                     .put("remote", JSONObject()
                         .put("wifi_blocked", preferences.getBoolean("remote_block_wifi", false))
                         .put("bluetooth_blocked", preferences.getBoolean("remote_block_bluetooth", false))
@@ -184,9 +254,9 @@ class SupabaseRemoteManagementService : Service() {
                     })
                     .put("parental_controls", JSONObject()
                         .put("whatsapp_filter", preferences.getBoolean(ParentalControlPreferences.WHATSAPP_FILTER, false))
-                        .put("settings_service_enabled", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
-                        .put("whatsapp_service_enabled", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
-                        .put("media_service_enabled", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                        .put("settings_service_enabled", isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                        .put("whatsapp_service_enabled", isManulAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                        .put("media_service_enabled", isManulAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
                         .put("media_packages", JSONArray().apply {
                             preferences.getStringSet(ParentalControlPreferences.MEDIA_PACKAGES, emptySet())
                                 .orEmpty().sorted().forEach(::put)
@@ -200,7 +270,15 @@ class SupabaseRemoteManagementService : Service() {
                             }
                         }))
                     .put("launcher", JSONObject()
-                        .put("selected_app", preferences.getString("stage9_selected_app", "").orEmpty())
+                        // Resolved mode and the actual single-app target.
+                        // The old shared "stage9_selected_app" key mixed
+                        // every launcher's selection into one value.
+                        .put("mode", ManulHomeLauncher.currentMode(preferences) ?: "off")
+                        .put(
+                            "selected_app",
+                            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "")
+                                .orEmpty(),
+                        )
                         .put("website_url", preferences.getString("stage9_website_url", "").orEmpty())
                         .put("multi_apps", JSONArray().apply {
                             preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty().sorted().forEach(::put)
@@ -256,9 +334,9 @@ class SupabaseRemoteManagementService : Service() {
                 val deviceOwner = dpm.isDeviceOwnerApp(packageName)
                 val capabilitiesSnapshot = JSONObject()
                     .put("device_owner", deviceOwner)
-                    .put("settings_accessibility", isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
-                    .put("whatsapp_accessibility", isAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
-                    .put("media_accessibility", isAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
+                    .put("settings_accessibility", isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                    .put("whatsapp_accessibility", isManulAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
+                    .put("media_accessibility", isManulAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
                     .put("write_settings", android.provider.Settings.System.canWrite(this))
                     .put("overlay_permission", android.provider.Settings.canDrawOverlays(this))
                     .put("call_screening_role", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -267,6 +345,11 @@ class SupabaseRemoteManagementService : Service() {
                     .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
+                    .put("remote_control_supported", true)
+                    .put(
+                        "remote_control_accessibility",
+                        isManulAccessibilityServiceEnabled(this, RemoteControlAccessibilityService::class.java),
+                    )
                 val stateFingerprint = JSONObject()
                     .put("device_model", Build.MODEL)
                     .put("android_api", Build.VERSION.SDK_INT)
@@ -310,26 +393,38 @@ class SupabaseRemoteManagementService : Service() {
                     "Could not save the acknowledged remote state version."
                 }
 
+                var appliedAnyChange = false
                 val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
                 val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
                 for (index in 0 until approvedUnlocks.length()) {
                     val unlock = approvedUnlocks.optJSONObject(index) ?: continue
                     val requestId = unlock.optString("id")
                     if (requestId.isBlank() || requestId in processedUnlocks) continue
-                    applyManagedCommand(
-                        context = this,
-                        app = app,
-                        preferences = preferences,
-                        dpm = dpm,
-                        admin = admin,
-                        payload = JSONObject()
-                            .put("action", "maintenance")
-                            .put("value", "15")
-                            .put("issuedAt", System.currentTimeMillis()),
-                        onUnlinkApproved = {
-                            preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                        },
-                    )
+                    // One failing unlock (e.g. not Device Owner) must not
+                    // block every queued command behind it on every sync.
+                    try {
+                        applyManagedCommand(
+                            context = this,
+                            app = app,
+                            preferences = preferences,
+                            dpm = dpm,
+                            admin = admin,
+                            payload = JSONObject()
+                                .put("action", "maintenance")
+                                .put("value", "15")
+                                .put("issuedAt", System.currentTimeMillis()),
+                            onUnlinkApproved = {
+                                preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                            },
+                        )
+                        appliedAnyChange = true
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        app.recordLog("WARN", "SUPABASE approved unlock could not be applied (${error.javaClass.simpleName}).")
+                    }
+                    // Mark processed even on failure: retrying a request that
+                    // cannot apply would re-block the queue until it expires.
                     processedUnlocks.add(requestId)
                     check(preferences.edit().putStringSet("supabase_processed_unlock_requests", processedUnlocks).commit()) {
                         "Could not mark the approved unlock request as processed."
@@ -341,11 +436,59 @@ class SupabaseRemoteManagementService : Service() {
                     val command = commands.optJSONObject(index) ?: continue
                     val commandId = command.optString("id")
                     if (commandId.isBlank()) continue
-                    if (!repository.claimRemoteCommand(commandId)) continue
+                    // A claim failure for one command must not strand the rest
+                    // of the 48-hour queue behind it.
+                    val claimed = try {
+                        repository.claimRemoteCommand(commandId)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        app.recordLog("WARN", "SUPABASE remote command claim failed (${error.javaClass.simpleName}).")
+                        false
+                    }
+                    if (!claimed) continue
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
                     val result = runCatching {
-                        if (command.optString("command_type") == "inventory_refresh") {
+                        if (command.optString("command_type") == RemoteControlLimits.COMMAND_TYPE) {
+                            // On-demand remote control: present an explicit consent
+                            // prompt and return immediately. Nothing is captured or
+                            // controlled here, settings mirroring is not blocked,
+                            // and ACK means only "request presented" — the session
+                            // itself starts solely after on-device approval plus
+                            // Android's MediaProjection dialog.
+                            val issuedAt = payload.optLong("issuedAt", 0L)
+                            require(
+                                issuedAt in (System.currentTimeMillis() - RemoteControlLimits.CONSENT_WINDOW_MS)..
+                                    (System.currentTimeMillis() + 30_000L),
+                            ) { "Expired or invalid remote control request." }
+                            val sessionId = payload.optString("session_id")
+                            require(sessionId.matches(Regex("[0-9a-fA-F-]{36}"))) {
+                                "Invalid remote control session ID."
+                            }
+                            val request = RemoteControlRequest(
+                                sessionId = sessionId,
+                                adminName = payload.optString("admin_name")
+                                    .ifBlank { if (preferences.getBoolean("hebrew", true)) "מנהל" else "Administrator" },
+                                durationSeconds = RemoteControlLimits.clampDurationSeconds(
+                                    payload.optInt("duration_seconds", RemoteControlLimits.MAX_SESSION_SECONDS),
+                                ),
+                                consentDeadlineMs = issuedAt + RemoteControlLimits.CONSENT_WINDOW_MS,
+                            )
+                            if (!RemoteControlManager.presentRequest(request)) {
+                                runCatching {
+                                    RemoteControlSignaling(preferences)
+                                        .updateSessionStatus(sessionId, "REJECTED")
+                                }
+                                error("A remote control session is already in progress.")
+                            }
+                            RemoteControlNotifications.showConsentRequest(
+                                this,
+                                request,
+                                preferences.getBoolean("hebrew", true),
+                            )
+                            app.recordLog("INFO", "SUPABASE remote control consent requested.")
+                        } else if (command.optString("command_type") == "inventory_refresh") {
                             val issuedAt = payload.optLong("issuedAt", 0L)
                             require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
                                 "Expired or invalid inventory refresh request."
@@ -400,10 +543,30 @@ class SupabaseRemoteManagementService : Service() {
                             }
                         }
                     }
-                    repository.acknowledgeCommand(commandId, if (result.isSuccess) "ACK" else "REJECTED")
+                    if (result.isSuccess) appliedAnyChange = true
+                    // An ACK failure leaves the command PROCESSING (reclaimable
+                    // after the server timeout, and commands carry absolute
+                    // values), but must not stop the remaining queue.
+                    try {
+                        repository.acknowledgeCommand(commandId, if (result.isSuccess) "ACK" else "REJECTED")
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        app.recordLog("WARN", "SUPABASE remote command acknowledgement failed (${error.javaClass.simpleName}).")
+                    }
                     result.exceptionOrNull()?.let {
                         app.recordLog("WARN", "SUPABASE remote command rejected (${it.javaClass.simpleName}).")
                     }
+                }
+                if (appliedAnyChange) {
+                    // The state snapshot above was saved BEFORE these commands
+                    // were applied, so without another pass the administrator's
+                    // mirror flips back to the pre-change values right after
+                    // ACK and stays stale until some unrelated wake-up. One
+                    // extra conflated pass republishes the real state (and
+                    // bumps state_version once); it finds no pending commands,
+                    // so it cannot loop.
+                    RemotePushWakeup.requestSync()
                 }
                 lastError = ""
                 }
@@ -415,8 +578,8 @@ class SupabaseRemoteManagementService : Service() {
                     lastError = message
                 }
             }
-            delay(SYNC_INTERVAL_MS)
         }
+        return true
     }
 
 
@@ -436,17 +599,30 @@ class SupabaseRemoteManagementService : Service() {
             if (latestId.isNotBlank()) preferences.edit().putString(markerKey, latestId).apply()
             return
         }
-        var markerFound = false
+        // If the marker message itself was pruned (48-hour deletion while
+        // this device was offline), everything still inside the 48-hour
+        // window arrived after it and must notify; previously such a
+        // reconnect silently swallowed every new message. Older pinned
+        // survivors are excluded by the same cutoff, so they do not
+        // re-notify.
+        val markerIndex = (0 until messages.length()).firstOrNull { index ->
+            messages.optJSONObject(index)?.optString("id") == previousId
+        } ?: -1
+        val recentCutoff = java.time.Instant.now().minusSeconds(48 * 60 * 60L)
         var newestId = previousId
         for (index in 0 until messages.length()) {
             val item = messages.optJSONObject(index) ?: continue
             val id = item.optString("id")
-            if (id == previousId) {
-                markerFound = true
-                continue
-            }
-            if (!markerFound || id.isBlank()) continue
+            if (id.isBlank() || (markerIndex >= 0 && index <= markerIndex)) continue
             newestId = id
+            if (markerIndex < 0) {
+                val createdAt = runCatching {
+                    java.time.OffsetDateTime.parse(item.optString("created_at")).toInstant()
+                }.getOrNull() ?: runCatching {
+                    java.time.Instant.parse(item.optString("created_at"))
+                }.getOrNull()
+                if (createdAt == null || !createdAt.isAfter(recentCutoff)) continue
+            }
             val role = item.optString("sender_role")
             if (role !in allowedSenderRoles) continue
             val body = item.optString("message")
@@ -461,14 +637,14 @@ class SupabaseRemoteManagementService : Service() {
                 )
             }
         }
-        if (!markerFound) newestId = latestId
+        if (markerIndex < 0 && latestId.isNotBlank()) newestId = latestId
         if (newestId.isNotBlank()) preferences.edit().putString(markerKey, newestId).apply()
     }
 
     companion object {
         const val ACTION_STOP = "com.manul.lock.action.STOP_SUPABASE_REMOTE"
+        const val ACTION_SYNC = "com.manul.lock.action.SYNC_SUPABASE_REMOTE"
         private const val NOTIFICATION_ID = 7632
-        private const val SYNC_INTERVAL_MS = 15_000L
         private const val APPS_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }

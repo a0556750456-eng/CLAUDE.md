@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -35,32 +39,32 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
 
 internal object ManulPalette {
-    val background = Color(0xFF000000)
-    val surface = Color(0xFF0D1117)
-    val surfaceSecondary = Color(0xFF161B22)
-    val border = Color(0xFF28303D)
-    val primary = Color(0xFF3B82F6)
-    val secondary = Color(0xFF94A3B8)
-    val secondaryBorder = Color(0xFF28303D)
+    val background = Color(0xFF050816)
+    val surface = Color(0xFF141B3D)
+    val surfaceSecondary = Color(0xFF1E2652)
+    val border = Color(0xFF4C5FD5)
+    val primary = Color(0xFF2563EB)
+    val secondary = Color(0xFF9B7BFF)
+    val secondaryBorder = Color(0xFF4C5FD5)
     val text = Color(0xFFF8FAFC)
     val secondaryText = Color(0xFFCBD5E1)
     val onPrimary = Color(0xFFFFFFFF)
-    val primaryContainer = Color(0xFF1E3A5F)
-    val navyDeep = Color(0xFF03081A)
-    val navy = Color(0xFF07152F)
-    val navyRaised = Color(0xFF12264F)
-    val steel = Color(0xFF334155)
-    val steelLight = Color(0xFF64748B)
+    val primaryContainer = Color(0xFF27337A)
+    val navyDeep = Color(0xFF03051A)
+    val navy = Color(0xFF0A1238)
+    val navyRaised = Color(0xFF1D2A6B)
+    val steel = Color(0xFF3B4A8F)
+    val steelLight = Color(0xFF8EA2FF)
     val scrim = Color(0xB8000000)
-    val lightBackground = Color(0xFFF8FAFC)
+    val lightBackground = Color(0xFFEEF2FF)
     val lightSurface = Color(0xFFFFFFFF)
-    val lightSurfaceVariant = Color(0xFFE2E8F0)
-    val lightContainer = Color(0xFFF1F5F9)
+    val lightSurfaceVariant = Color(0xFFDDE6FF)
+    val lightContainer = Color(0xFFE6EBFF)
     val lightContainerHigh = Color(0xFFCBD5E1)
     val lightText = Color(0xFF0F172A)
     val lightSecondaryText = Color(0xFF475569)
     val lightBorder = Color(0xFFCBD5E1)
-    val lightPrimary = Color(0xFF1D4ED8)
+    val lightPrimary = Color(0xFF2563EB)
     val success = Color(0xFF15803D)
     val warning = Color(0xFFD97706)
     val danger = Color(0xFFDC2626)
@@ -75,11 +79,11 @@ internal object ManulSpacing {
 }
 
 internal val ManulShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(14.dp),
+    small = RoundedCornerShape(20.dp),
+    medium = RoundedCornerShape(26.dp),
+    large = RoundedCornerShape(32.dp),
+    extraLarge = RoundedCornerShape(40.dp),
 )
 
 internal val ManulTypography = Typography(
@@ -92,7 +96,7 @@ internal val ManulTypography = Typography(
     bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
 )
 
 private val ManulSecondaryContainer = ManulPalette.surfaceSecondary
@@ -109,8 +113,8 @@ internal fun Button(
     colors: ButtonColors = ButtonDefaults.buttonColors(
         containerColor = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        disabledContainerColor = MaterialTheme.colorScheme.primary,
-        disabledContentColor = MaterialTheme.colorScheme.onPrimary,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
     elevation: ButtonElevation? = ButtonDefaults.buttonElevation(),
     border: BorderStroke? = null,
@@ -137,10 +141,10 @@ internal fun Button(
 
 @Composable
 private fun manulSecondaryButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
-    containerColor = ManulSecondaryContainer,
-    contentColor = ManulSecondaryText,
-    disabledContainerColor = ManulSecondaryContainer,
-    disabledContentColor = ManulDisabledText,
+    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )
 
 @Composable
@@ -232,11 +236,14 @@ internal fun FilledTonalButton(
 
 @Composable
 internal fun manulSwitchColors() = SwitchDefaults.colors(
-    checkedTrackColor = ManulPalette.primary,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
+    checkedBorderColor = Color(0xFF9B7BFF),
     checkedThumbColor = ManulPalette.onPrimary,
-    uncheckedTrackColor = ManulPalette.surfaceSecondary,
-    uncheckedBorderColor = ManulPalette.border,
-    uncheckedThumbColor = ManulPalette.secondaryText,
+    // Scheme colors (identical values in Dark) so an unchecked switch
+    // stays light in Light mode instead of a dark navy track.
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
     disabledCheckedTrackColor = ManulPalette.steel,
     disabledCheckedThumbColor = ManulPalette.secondaryText,
     disabledUncheckedTrackColor = ManulPalette.surface,
@@ -246,7 +253,7 @@ internal fun manulSwitchColors() = SwitchDefaults.colors(
 
 @Composable
 internal fun manulCardColors() = CardDefaults.cardColors(
-    containerColor = MaterialTheme.colorScheme.surface,
+    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
     contentColor = MaterialTheme.colorScheme.onSurface,
     disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -281,7 +288,13 @@ internal fun manulColorScheme(darkMode: Boolean): ColorScheme = if (darkMode) {
     } else {
         lightColorScheme(
             primary = ManulPalette.lightPrimary,
+            onPrimary = ManulPalette.onPrimary,
+            primaryContainer = ManulPalette.lightContainer,
+            onPrimaryContainer = ManulPalette.lightText,
             secondary = ManulPalette.secondary,
+            onSecondary = ManulPalette.onPrimary,
+            tertiary = ManulPalette.warning,
+            onTertiary = ManulPalette.onPrimary,
             background = ManulPalette.lightBackground,
             surface = ManulPalette.lightSurface,
             onBackground = ManulPalette.lightText,
@@ -311,3 +324,17 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
     }
 }
 
+
+
+// Approved design: deep navy -> blue -> violet ambient gradient, glass
+// surfaces, large radii, glowing switches. No Sony/PS5 branding, and
+// beauty is not sacrificed for battery saving (static gradient only).
+internal val ManulGradient = Brush.linearGradient(
+    listOf(Color(0xFF03051A), Color(0xFF0A1B5C), Color(0xFF1B2A7A), Color(0xFF3B2A7A))
+)
+internal val ManulGlassBorder = Color(0xFF7C9BFF).copy(alpha = 0.45f)
+
+@Composable
+internal fun ManulGradientBackground(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().background(ManulGradient)) { content() }
+}

@@ -254,14 +254,27 @@ internal fun InstallationManagementScreen(
 
         Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (hebrew) "הסרת מנעול ואיפוס מערכת" else "Remove Manul & reset", style = MaterialTheme.typography.titleMedium)
+                Text(if (hebrew) "שחזור מלא, ביטול ניהול והסרת מנעול" else "Full restore, deactivation & removal", style = MaterialTheme.typography.titleMedium)
+                // Same flow as the administration card in MainActivity:
+                // restore everything Manul enabled, show a per-step report,
+                // and deactivate only when no critical step failed. Device
+                // Owner release is attempted only after a clean restore
+                // with a single user profile; otherwise the report says so.
+                FullRestoreSection(
+                    hebrew = hebrew,
+                    onFinished = {
+                        revision++
+                        onSelfProtectionChange(false)
+                    },
+                )
                 Text(
                     if (hebrew) {
-                        "פעולות שחרור מלאות עדיין לא זמינות. צריך להשלים בדיקות בעלות ושחזור לכל מדיניות מערכת לפני הצגת כפתור להסרת Device Owner או להסרת האפליקציה. אין לשחרר מדיניות של Switch, SecureGuard או מנהל חיצוני."
+                        "אחרי שחזור וביטול ניהול אפשר להסיר את מנעול כמו כל אפליקציה. אין כאן איפוס מערכת, ואין שחרור מדיניות של Switch, SecureGuard או מנהל חיצוני."
                     } else {
-                        "Full release actions are not available yet. Ownership and restoration must be verified for every system policy before exposing Device Owner removal or app uninstall. Policies owned by Switch, SecureGuard, or another administrator must not be released."
+                        "After restore and deactivation, Manul can be uninstalled like any app. There is no factory reset here, and no release of Switch, SecureGuard or another administrator's policy."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }

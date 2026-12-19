@@ -1,7 +1,6 @@
 package com.manul.lock
 
 import android.app.PendingIntent
-import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -614,14 +613,7 @@ object UpdateCenterManager {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(packageName)
-        val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val deviceOwner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            params.setRequireUserAction(
-                if (deviceOwner) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
-                else PackageInstaller.SessionParams.USER_ACTION_REQUIRED,
-            )
-        }
+        configureSilentSessionParams(context, params)
         val sessionId = installer.createSession(params)
         try {
             installer.openSession(sessionId).use { session ->

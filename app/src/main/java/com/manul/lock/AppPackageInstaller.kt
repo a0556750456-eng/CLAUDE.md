@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import java.util.zip.ZipEntry
@@ -71,7 +72,12 @@ private fun installArchive(context: Context, archiveUri: Uri) {
                     var apkCount = 0
                     while (entry != null) {
                         if (!entry.isDirectory && entry.name.lowercase().endsWith(".apk")) {
-                            val fileName = entry.name.substringAfterLast('/').ifBlank { "split-$apkCount.apk" }
+                            // Index-prefix: archives can contain the same
+                            // basename in different folders (e.g. two
+                            // base.apk splits); openWrite with a duplicate
+                            // name would overwrite the earlier split.
+                            val fileName = "$apkCount-" +
+                                entry.name.substringAfterLast('/').ifBlank { "split.apk" }
                             session.openWrite(fileName, 0, -1).use { output ->
                                 zip.copyTo(output)
                                 session.fsync(output)
@@ -101,10 +107,23 @@ private fun installArchive(context: Context, archiveUri: Uri) {
     }
 }
 
-private fun configureSessionParams(context: Context, params: PackageInstaller.SessionParams) {
+internal fun isDeepSystemManager(context: Context): Boolean {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    return dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
+}
+
+internal fun configureSilentSessionParams(
+    context: Context,
+    params: PackageInstaller.SessionParams,
+    silentWhenOwner: Boolean = true,
+) {
+    val owner = silentWhenOwner && isDeepSystemManager(context)
+    if (owner) {
+        // Policy installs by a Device/Profile Owner commit silently, with no
+        // user confirmation dialog, on every Android version Manul supports.
+        params.setInstallReason(PackageManager.INSTALL_REASON_POLICY)
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val owner = dpm.isDeviceOwnerApp(context.packageName)
         params.setRequireUserAction(
             if (owner) {
                 PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
@@ -113,4 +132,36 @@ private fun configureSessionParams(context: Context, params: PackageInstaller.Se
             },
         )
     }
+}
+
+private fun configureSessionParams(context: Context, params: PackageInstaller.SessionParams) {
+    configureSilentSessionParams(context, params)
+}
+
+/**
+ * Uninstalls [packageName] silently when Manul is Device/Profile Owner.
+ * Without deep management Android requires the regular confirmation screen,
+ * so we fall back to it gracefully. Returns true when the silent path ran.
+ */
+fun uninstallAppSilentlyOrPrompt(context: Context, packageName: String): Boolean {
+    if (!isDeepSystemManager(context)) {
+        context.startActivity(
+            Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        return false
+    }
+    val statusIntent = Intent(context, UpdateInstallReceiver::class.java)
+        .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+        .putExtra(UpdateInstallReceiver.EXTRA_INSTALL_KIND, UpdateInstallReceiver.KIND_APP)
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+    val callback = PendingIntent.getBroadcast(
+        context,
+        packageName.hashCode(),
+        statusIntent,
+        flags,
+    )
+    context.packageManager.packageInstaller.uninstall(packageName, callback.intentSender)
+    return true
 }

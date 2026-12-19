@@ -95,8 +95,16 @@ interface LogDao {
     @Insert
     suspend fun insert(entry: LogEntity)
 
-    @Query("SELECT * FROM logs ORDER BY timestampMillis DESC, id DESC")
+    // Bounded: an unbounded observeAll re-emits (and the logs screen
+    // recomposes) the whole history on every new entry.
+    @Query("SELECT * FROM logs ORDER BY timestampMillis DESC, id DESC LIMIT 500")
     fun observeAll(): Flow<List<LogEntity>>
+
+    @Query(
+        "DELETE FROM logs WHERE id NOT IN " +
+            "(SELECT id FROM logs ORDER BY timestampMillis DESC, id DESC LIMIT 1000)",
+    )
+    suspend fun pruneToNewest()
 
     @Query("DELETE FROM logs")
     suspend fun clear()
@@ -127,7 +135,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -150,7 +158,7 @@ class ManulApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val processName = (getSystemService(ACTIVITY_SERVICE) as ActivityManager)
+        val processName = (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
             .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
         if (processName == "$packageName:crash") return
 
@@ -179,7 +187,7 @@ class ManulApplication : Application() {
             Process.killProcess(Process.myPid())
             kotlin.system.exitProcess(10)
         }
-        if (!(getSystemService(USER_SERVICE) as UserManager).isUserUnlocked) return
+        if (!(getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
 
         loggingScope.launch {
             try {
@@ -202,6 +210,11 @@ class ManulApplication : Application() {
             }
         }
         loggingScope.launch {
+            // Logs are appended forever (every protection toggle, error
+            // and update check); keep only the newest entries so the DB
+            // and the logs screen stay bounded on long-lived installs.
+            runCatching { database.logDao().pruneToNewest() }
+                .onFailure { Log.w("ManulLogs", "Could not prune old log entries", it) }
             val traceFile = getFileStreamPath(CRASH_FILE)
             val modifiedAt = traceFile.lastModified()
             val crashPreferences = getSharedPreferences("manul_crash", MODE_PRIVATE)
@@ -223,7 +236,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -319,6 +332,43 @@ class ManulApplication : Application() {
                 )
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS `geofence_zones` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `packageNames` TEXT NOT NULL, `homeMode` TEXT, `presetId` INTEGER, `enabled` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Optional geofence active hours; existing zones stay
+                // always-on (activeHoursEnabled defaults to 0).
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeHoursEnabled` INTEGER NOT NULL DEFAULT 0",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeStartMinute` INTEGER NOT NULL DEFAULT 1320",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeEndMinute` INTEGER NOT NULL DEFAULT 420",
+                )
+            }
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Location zones become schedule-like: several places
+                // share a groupId and several active-hour ranges are
+                // stored encoded. Existing zones become one-place
+                // groups keeping their current single window.
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `groupId` TEXT NOT NULL DEFAULT ''",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `activeRanges` TEXT NOT NULL DEFAULT ''",
+                )
+                database.execSQL(
+                    "UPDATE `geofence_zones` SET `groupId` = `id` WHERE `groupId` = ''",
+                )
+                database.execSQL(
+                    "UPDATE `geofence_zones` SET `activeRanges` = `activeStartMinute` || '-' || `activeEndMinute` WHERE `activeRanges` = ''",
                 )
             }
         }

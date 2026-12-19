@@ -10,6 +10,9 @@ fun manulQuotedBuildConfig(value: String): String =
 
 val supabaseUrl = manulConfigValue("MANUL_SUPABASE_URL", "https://gzhtftejgothblhahkqo.supabase.co")
 val supabasePublishableKey = manulConfigValue("MANUL_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_6hrpc2sccwvBUf7kNtBeqQ_Lm4T_xuq")
+// NTAG 424 DNA SUN verifier endpoint (HTTPS). Empty = not deployed yet;
+// NFC unlock then fails closed. Never put tag AES keys in the app.
+val nfcSunVerifyUrl = manulConfigValue("MANUL_NFC_SUN_VERIFY_URL", "")
 
 plugins {
     id("com.android.application")
@@ -51,10 +54,11 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "1.3.1"
+        versionCode = 46
+        versionName = "1.3.2"
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
+        buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
     }
 
     signingConfigs {
@@ -106,6 +110,13 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.10.0")
+    // Lint InvalidFragmentVersionForActivityResult: a transitive dependency
+    // resolves fragment 1.2.5, but registerForActivityResult /
+    // rememberLauncherForActivityResult (used across the app) require
+    // fragment >= 1.3.0. Pin a current fragment explicitly so the old
+    // transitive version is upgraded; aligned with activity 1.10 /
+    // lifecycle 2.8.7 above. The app itself uses ComponentActivity only.
+    implementation("androidx.fragment:fragment:1.8.5")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
@@ -119,6 +130,17 @@ dependencies {
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    // FCM wake-up for remote management (data-only push, no polling).
+    // Needs google-services.json + the google-services Gradle plugin from
+    // the Firebase project before tokens are issued at runtime; see
+    // REMOTE_PUSH_FCM.md. The dependency alone compiles without them.
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
+
+    // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the
+    // org.webrtc package; the old org.webrtc:google-webrtc artifact is gone
+    // from reachable repositories. Note the AAR is large (~47 MB) — revisit
+    // with the stripped/prefixed variant if APK size becomes a problem.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

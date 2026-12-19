@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -89,6 +90,7 @@ internal fun DnsFilteringScreen(
     }
     var activeTab by rememberSaveable { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
+    var fullTraffic by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
     var alwaysOn by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)) }
@@ -109,37 +111,20 @@ internal fun DnsFilteringScreen(
     var whitelistText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_WHITELIST, emptySet()).orEmpty().joinToString("\n")) }
     var keywordText by rememberSaveable { mutableStateOf(preferences.getStringSet(DnsFilterPolicy.PREF_KEYWORDS, emptySet()).orEmpty().joinToString("\n")) }
     val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
-    var domainCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
-    var totalActiveUniqueDomains by remember { mutableStateOf(0) }
-    var domainCountsLoading by remember { mutableStateOf(true) }
-    LaunchedEffect(preferencesRevision, masterEnabled, categoryStates) {
-        domainCountsLoading = true
-        try {
-            val counts = withContext(Dispatchers.IO) {
-                val allLists = DnsFilterPolicy.categories.associate { category ->
-                    category.id to DnsBlocklistStore.read(
-                        context,
-                        category.id,
-                        DnsFilterPolicy.domainsForCategory(preferences, category),
-                    )
-                }
-                val activeIds = DnsFilterPolicy.categories.asSequence()
-                    .filter { category -> masterEnabled && categoryStates[category.preferenceKey] == true }
-                    .map { it.id }.toSet()
-                allLists.mapValues { (_, domains) -> domains.size } to
-                    allLists.filterKeys { it in activeIds }.values.asSequence().flatten().toSet().size
-            }
-            domainCounts = counts.first
-            totalActiveUniqueDomains = counts.second
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            status = error.localizedMessage ?: if (hebrew) "חישוב רשימות DNS נכשל." else "Could not calculate DNS list counts."
-            app.recordLog("ERROR", "חישוב רשימות DNS נכשל: ${error.message}")
-        } finally {
-            domainCountsLoading = false
+    // Display numbers only: read the count stored when each list was
+    // loaded. Never scan/count list contents here (that read every list
+    // and built a unique set on each open/toggle). null = a downloaded
+    // list exists but its number was not stored yet; next refresh stores it.
+    val domainCounts = remember(preferencesRevision) {
+        DnsFilterPolicy.categories.associate { category ->
+            category.id to DnsBlocklistStore.storedCount(context, preferences, category)
         }
     }
+    val activeCounts = DnsFilterPolicy.categories
+        .filter { masterEnabled && categoryStates[it.preferenceKey] == true }
+        .map { domainCounts[it.id] }
+    val totalActiveDomains: Int? =
+        if (activeCounts.any { it == null }) null else activeCounts.filterNotNull().sum()
     var installedApps by remember { mutableStateOf(emptyList<DnsAppInfo>()) }
     var appsLoading by remember { mutableStateOf(false) }
     var appsLoaded by remember { mutableStateOf(false) }
@@ -327,9 +312,21 @@ internal fun DnsFilteringScreen(
             Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
-                    "VPN מקומי (Local VPN) מסנן שאילתות DNS בלבד; תעבורת TCP, כתובות IP ישירות ו-DNS מוצפן מחוץ למנהרה אינם נחסמים."
+                    if (fullTraffic && strictNetFree) {
+                        "מנוע מלא Strict + Strict NetFree פעילים: כל האפליקציות עוברות דרך החסימה וכל חיבור נבדק לפי אפליקציה ודומיין. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
+                    } else if (fullTraffic) {
+                        "מנוע מלא Strict פעיל (opt-in): רק דפדפנים, אפליקציות סיכון מוכרות ואפליקציות שסימנתם כחסומות/עם כללי דומיין עוברות דרך החסימה המלאה; שאר האפליקציות עוקפות את המנהרה לגמרי, כולל DNS. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853 לאפליקציות שבמיקוד. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
+                    } else {
+                        "ברירת מחדל — split-tunnel: רק שאילתות DNS מנותבות דרך ה-VPN המקומי ומסוננות; כל שאר התעבורה עוקפת את המנהרה ואינה נחסמת, כולל QUIC ו-DNS מוצפן. הפעילו מנוע מלא Strict כדי לבדוק כל חיבור של דפדפנים ואפליקציות סיכון."
+                    }
                 } else {
-                    "DNS-only filtering: raw TCP, direct-IP traffic, direct UDP DNS to other resolvers, and encrypted DNS outside this DNS tunnel are not blocked."
+                    if (fullTraffic && strictNetFree) {
+                        "Strict full-traffic + Strict NetFree on: every app passes through filtering and every connection is checked by app and domain. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode. Encrypted content itself is not opened; blocking is by connection domain."
+                    } else if (fullTraffic) {
+                        "Strict full-traffic engine on (opt-in): only browsers, known risk apps and apps you marked blocked or gave domain rules pass through full filtering; all other apps bypass the tunnel entirely, DNS included. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode, for the focused apps. Encrypted content itself is not opened; blocking is by connection domain."
+                    } else {
+                        "Default split-tunnel: only DNS queries are routed through the local VPN and filtered; all other traffic bypasses the tunnel and is not blocked, including QUIC and encrypted DNS. Enable the strict full-traffic engine to check every connection of browsers and risk apps."
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -338,6 +335,28 @@ internal fun DnsFilteringScreen(
                 masterEnabled,
                 onCheckedChange = ::toggleMaster,
             )
+            DnsSwitchRow(
+                if (hebrew) "מנוע מלא Strict (opt-in) — דפדפנים ואפליקציות סיכון בלבד" else "Strict full-traffic engine (opt-in) — browsers and risk apps only",
+                fullTraffic,
+            ) { enabled ->
+                fullTraffic = enabled
+                preferences.edit().putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled).apply()
+                if (enabled && !masterEnabled) {
+                    toggleMaster(true)
+                } else if (masterEnabled || strictNetFree || alwaysOn || blockHotspot) {
+                    // Routes/app focus change (split DNS <-> strict
+                    // 0.0.0.0/0 for focused apps), so the tunnel must be
+                    // re-established, not just re-read preferences.
+                    startVpn(reconfigure = true)
+                }
+                status = if (enabled) {
+                    if (hebrew) "מנוע מלא Strict הופעל לדפדפנים ואפליקציות סיכון. רק במצב זה נחסמים QUIC, DoH ופורט 853; שאר האפליקציות עוקפות את המנהרה."
+                    else "Strict full-traffic engine enabled for browsers and risk apps. QUIC, DoH and port 853 are blocked only in this mode; other apps bypass the tunnel."
+                } else {
+                    if (hebrew) "מנוע מלא Strict כובה; חזרה ל-split-tunnel — סינון DNS בלבד לכל האפליקציות."
+                    else "Strict full-traffic engine off; back to split-tunnel DNS-only filtering for all apps."
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text(if (hebrew) "תוכן" else "Content") })
@@ -362,6 +381,14 @@ internal fun DnsFilteringScreen(
                             .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
                             .apply()
                         val request = OneTimeWorkRequestBuilder<DnsFilterListWorker>()
+                            // Same retry spacing as the nightly job: a
+                            // failed manual refresh must not re-download
+                            // all lists every ~30s in the background.
+                            .setBackoffCriteria(
+                                BackoffPolicy.EXPONENTIAL,
+                                1,
+                                java.util.concurrent.TimeUnit.HOURS,
+                            )
                             .setConstraints(
                                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
                             )
@@ -406,20 +433,18 @@ internal fun DnsFilteringScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(if (hebrew) "סה״כ דומיינים חסומים" else "Total blocked domains", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (domainCountsLoading) "…" else totalActiveUniqueDomains.toString(),
+                            totalActiveDomains?.toString() ?: "—",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            if (hebrew) "דומיינים ייחודיים בקטגוריות הפעילות" else "Unique domains across enabled categories",
+                            if (hebrew) "דומיינים בקטגוריות הפעילות" else "Domains in enabled categories",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (!domainCountsLoading && masterEnabled &&
-                    categoryStates.values.any { it } && totalActiveUniqueDomains == 0
-                ) {
+                if (masterEnabled && categoryStates.values.any { it } && totalActiveDomains == 0) {
                     Card(Modifier.fillMaxWidth()) {
                         Text(
                             if (hebrew) "⚠ אזהרה: הסינון פעיל אבל 0 דומיינים חסומים בפועל. רעננו את הרשימות או בדקו חיבור לאינטרנט."
@@ -432,7 +457,7 @@ internal fun DnsFilteringScreen(
                 }
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
-                    val activeCount = domainCounts[category.id] ?: 0
+                    val activeCount = domainCounts[category.id]
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DnsSwitchRow(
@@ -444,8 +469,9 @@ internal fun DnsFilteringScreen(
                                 preferences.edit().putBoolean(category.preferenceKey, enabled).apply()
                             }
                             Text(
-                                if (domainCountsLoading) {
-                                    if (hebrew) "סופר דומיינים…" else "Counting domains…"
+                                if (activeCount == null) {
+                                    if (hebrew) "דומיינים ברשימה: — (יוצג אחרי רענון רשימות)"
+                                    else "Domains in list: — (shown after a list refresh)"
                                 } else if (hebrew) {
                                     "דומיינים ברשימה: $activeCount" +
                                         if (categoryEnabled && masterEnabled) " (פעיל)" else ""
@@ -456,7 +482,7 @@ internal fun DnsFilteringScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (!domainCountsLoading && categoryEnabled && activeCount == 0) {
+                            if (categoryEnabled && activeCount == 0) {
                                 Text(
                                     if (hebrew) "⚠ הקטגוריה פעילה אבל הרשימה ריקה — אין חסימה בפועל. רעננו רשימות."
                                     else "Warning: category is on but its list is empty — nothing is blocked. Refresh lists.",
@@ -549,8 +575,14 @@ internal fun DnsFilteringScreen(
                         Text(if (hebrew) "מחק יעדים אחרונים" else "Clear recent destinations")
                     }
                 }
+                Text(
+                    if (hebrew) "מוצגות חסימות ושגיאות בלבד; תעבורה מותרת אינה נרשמת."
+                    else "Blocks and errors only; allowed traffic is not logged.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (logs.isEmpty()) {
-                    Text(if (hebrew) "עדיין אין פעילות DNS." else "No DNS activity yet.")
+                    Text(if (hebrew) "עדיין אין חסימות או שגיאות." else "No blocks or errors yet.")
                 }
                 logs.forEach { entry ->
                     Card(Modifier.fillMaxWidth()) {
@@ -615,8 +647,8 @@ internal fun DnsFilteringScreen(
                     }
                 }
                 Text(
-                    if (hebrew) "במצב זה רק netfree.link ו-api.internal.netfree.link מוחרגים מחסימה כשלא אומתה רשת NetFree." else
-                        "When NetFree is not detected, only netfree.link and api.internal.netfree.link bypass strict DNS blocking.",
+                    if (hebrew) "במצב זה רק netfree.link ו-api.internal.netfree.link מוחרגים מחסימה כשלא אומתה רשת NetFree. עם מנוע מלא Strict כל האפליקציות נכנסות למנהרה (בלי מיקוד דפדפנים/סיכון בלבד), ו-QUIC/DoH/853 נחסמים." else
+                        "When NetFree is not detected, only netfree.link and api.internal.netfree.link bypass strict DNS blocking. With the strict full-traffic engine every app enters the tunnel (no browsers/risk-only focus), and QUIC/DoH/853 are blocked.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
@@ -726,13 +758,19 @@ internal fun DnsFilteringScreen(
                             hebrew = hebrew,
                             strictNetFree = strictNetFree,
                             onModeChanged = { nextMode ->
-                                if (nextMode == DnsAppMode.BLOCKED) {
-                                    status = if (hebrew) {
-                                        "חסימת אינטרנט בלבד עדיין לא מוכנה. לא שיניתי את מצב האפליקציה."
-                                    } else {
-                                        "Internet-only blocking is not ready yet. The app state was not changed."
-                                    }
-                                    false
+                                if (nextMode == DnsAppMode.BLOCKED && !fullTraffic) {
+                                    // Internet-only blocking needs the app
+                                    // in the strict tunnel (blocked apps are
+                                    // always part of the focus), not DNS only.
+                                    fullTraffic = true
+                                    preferences.edit()
+                                        .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
+                                        .putString(DnsFilterPolicy.appModeKey(info.packageName), nextMode.name)
+                                        .apply()
+                                    if (!masterEnabled) toggleMaster(true) else restartVpnIfActive(reconfigure = true)
+                                    status = if (hebrew) "הופעל מנוע מלא Strict כדי לחסום את האינטרנט של האפליקציה; אפליקציות חסומות תמיד במיקוד."
+                                    else "Strict full-traffic engine enabled to block this app's internet; blocked apps are always in focus."
+                                    true
                                 } else if (nextMode == DnsAppMode.EXCLUDED && strictNetFree) {
                                     status = if (hebrew) "במצב Strict NetFree אי אפשר לעקוף את סינון ה־VPN." else
                                         "App bypass is disabled while Strict NetFree is active."
@@ -820,14 +858,14 @@ private fun DnsAppPolicyCard(
                 Text(app.label, style = MaterialTheme.typography.titleMedium)
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall)
                 listOf(
-                    DnsAppMode.BLOCKED to if (hebrew) "חסום אינטרנט בלבד (עדיין בפיתוח)" else "Block internet only (not implemented yet)",
+                    DnsAppMode.BLOCKED to if (hebrew) "חסום — בלי אינטרנט" else "Blocked — no internet",
                     DnsAppMode.EXCLUDED to if (hebrew) "פתוח – ללא סינון VPN" else "Open – bypass VPN filtering",
                     DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
                 ).forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
                             selected = mode == value,
-                            enabled = value != DnsAppMode.BLOCKED && !(strictNetFree && value == DnsAppMode.EXCLUDED),
+                            enabled = !(strictNetFree && value == DnsAppMode.EXCLUDED),
                             onClick = {
                                 if (mode != value && onModeChanged(value)) mode = value
                             },
@@ -845,8 +883,8 @@ private fun DnsAppPolicyCard(
                 }
                 if (mode == DnsAppMode.BLOCKED) {
                     Text(
-                        if (hebrew) "המצב הזה עדיין לא פעיל. צריך מנוע חסימת תעבורת רשת מלא כדי לחסום רק את האינטרנט בלי להשבית את האפליקציה." else
-                            "This mode is not active yet. A full traffic-filtering engine is required to block internet without suspending the app.",
+                        if (hebrew) "כל חיבורי האפליקציה נחסמים במנוע מלא Strict (אפליקציות חסומות תמיד במיקוד); האפליקציה עצמה ממשיכה לעבוד בלי אינטרנט." else
+                            "All of this app's connections are blocked by the strict full-traffic engine (blocked apps are always in focus); the app itself keeps working offline.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

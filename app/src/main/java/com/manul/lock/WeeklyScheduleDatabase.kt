@@ -1,5 +1,6 @@
 package com.manul.lock
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Entity
@@ -13,7 +14,9 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 
 @Entity(tableName = "weekly_schedules")
 data class WeeklyScheduleEntity(
@@ -91,7 +94,67 @@ data class GeofenceZoneEntity(
     val homeMode: String? = null,
     val presetId: Long? = null,
     val enabled: Boolean = false,
+    // Optional daily active-hours window. Off (the default) means the
+    // zone applies whenever the device is inside it, at any hour.
+    @ColumnInfo(defaultValue = "0") val activeHoursEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "1320") val activeStartMinute: Int = 22 * 60,
+    @ColumnInfo(defaultValue = "420") val activeEndMinute: Int = 7 * 60,
+    // One location "schedule" can contain several places (rows sharing
+    // a groupId) and several active-hour ranges, exactly like a weekly
+    // schedule contains several time ranges. activeRanges encodes
+    // "start-end,start-end" in minutes; the legacy single-window fields
+    // above mirror the first range for older readers.
+    @ColumnInfo(defaultValue = "''") val groupId: String = "",
+    @ColumnInfo(defaultValue = "''") val activeRanges: String = "",
 )
+
+/** Group identity of a zone row; legacy rows are their own group. */
+internal val GeofenceZoneEntity.effectiveGroupId: String
+    get() = groupId.ifBlank { id }
+
+/** All active-hour ranges of the zone (legacy single window fallback). */
+internal fun GeofenceZoneEntity.parsedActiveRanges(): List<Pair<Int, Int>> {
+    val parsed = activeRanges.split(',')
+        .mapNotNull { part ->
+            val bits = part.trim().split('-')
+            if (bits.size != 2) return@mapNotNull null
+            val start = bits[0].toIntOrNull() ?: return@mapNotNull null
+            val end = bits[1].toIntOrNull() ?: return@mapNotNull null
+            if (start in 0..1439 && end in 0..1439 && start != end) start to end else null
+        }
+        .distinct()
+    return parsed.ifEmpty { listOf(activeStartMinute to activeEndMinute) }
+}
+
+internal fun encodeActiveRanges(ranges: List<Pair<Int, Int>>): String =
+    ranges.joinToString(",") { "${it.first}-${it.second}" }
+
+/** True when [time] is inside the zone's optional active-hours window. */
+internal fun GeofenceZoneEntity.isWithinActiveHours(time: LocalTime): Boolean {
+    if (!activeHoursEnabled) return true
+    val minute = time.hour * 60 + time.minute
+    return parsedActiveRanges().any { (start, end) ->
+        if (start < end) {
+            minute in start until end
+        } else {
+            // Overnight window, e.g. 22:00-07:00.
+            minute >= start || minute < end
+        }
+    }
+}
+
+/** Next start/end of the active-hours window after [now], or null. */
+internal fun GeofenceZoneEntity.nextActiveHoursBoundary(now: Instant, zoneId: ZoneId): Instant? {
+    if (!enabled || !activeHoursEnabled) return null
+    val today = now.atZone(zoneId).toLocalDate()
+    val boundaries = parsedActiveRanges().flatMap { listOf(it.first, it.second) }.distinct()
+    return listOf(today, today.plusDays(1))
+        .flatMap { date -> boundaries.map { minute ->
+            date.atTime(minute / 60, minute % 60).atZone(zoneId).toInstant()
+        } }
+        .filter { it.isAfter(now) }
+        .minOrNull()
+}
 
 data class StoredWeeklySchedule(
     @Embedded val schedule: WeeklyScheduleEntity,
@@ -200,21 +263,39 @@ interface DailyQuotaDao {
 }
 
 @Dao
-interface GeofenceZoneDao {
+abstract class GeofenceZoneDao {
     @Query("SELECT * FROM geofence_zones ORDER BY name")
-    fun observeAll(): Flow<List<GeofenceZoneEntity>>
+    abstract fun observeAll(): Flow<List<GeofenceZoneEntity>>
 
     @Query("SELECT * FROM geofence_zones ORDER BY name")
-    suspend fun getAll(): List<GeofenceZoneEntity>
+    abstract suspend fun getAll(): List<GeofenceZoneEntity>
 
     @Insert
-    suspend fun insert(zone: GeofenceZoneEntity)
+    abstract suspend fun insert(zone: GeofenceZoneEntity)
+
+    @Insert
+    protected abstract suspend fun insertAll(zones: List<GeofenceZoneEntity>)
 
     @Update
-    suspend fun update(zone: GeofenceZoneEntity)
+    abstract suspend fun update(zone: GeofenceZoneEntity)
 
     @Query("DELETE FROM geofence_zones WHERE id = :id")
-    suspend fun delete(id: String)
+    abstract suspend fun delete(id: String)
+
+    @Query("DELETE FROM geofence_zones WHERE groupId = :groupId OR (groupId = '' AND id = :groupId)")
+    protected abstract suspend fun deleteGroupRows(groupId: String)
+
+    /** Replace a whole location group (all its places) atomically. */
+    @Transaction
+    open suspend fun saveGroup(groupId: String, zones: List<GeofenceZoneEntity>) {
+        require(zones.isNotEmpty()) { "A location zone needs at least one place." }
+        require(zones.all { it.effectiveGroupId == groupId }) { "Zone rows must share one group." }
+        deleteGroupRows(groupId)
+        insertAll(zones)
+    }
+
+    @Transaction
+    open suspend fun deleteGroup(groupId: String) = deleteGroupRows(groupId)
 }
 
 internal fun StoredWeeklySchedule.toWeeklyScheduleRule(): WeeklyScheduleRule =

@@ -2,6 +2,7 @@ package com.manul.lock.security
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.InvalidKeySpecException
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -14,6 +15,9 @@ interface PasswordStore {
 }
 
 enum class AppCenterAccess { OPEN, UPDATES_ONLY, LOCKED }
+
+/** Which credential matched, for gates where master and kiosk have different rights. */
+enum class PasswordCredential { MASTER, KIOSK }
 
 class PasswordManager(
     private val store: PasswordStore,
@@ -32,6 +36,7 @@ class PasswordManager(
 
     val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
     val hasKioskPin: Boolean get() = store.getString("kiosk_salt") != null && store.getString("kiosk_hash") != null
+    val hasAppLockPassword: Boolean get() = store.getString("applock_salt") != null && store.getString("applock_hash") != null
     val settingsLocked: Boolean get() = store.getBoolean("settings_locked")
     val appCenterAccess: AppCenterAccess
         get() = when (store.getString("app_center_access")) {
@@ -52,8 +57,46 @@ class PasswordManager(
         save("kiosk", pin)
     }
 
+    /** Separate credential for app lock; independent of master/kiosk. */
+    fun setAppLockPassword(password: String, confirmation: String) {
+        require(password.isNotBlank()) { "Password must not be empty." }
+        require(password == confirmation) { "Passwords do not match." }
+        save("applock", password)
+    }
+
+    fun verifyAppLockPassword(password: String): Boolean = verify("applock", password)
+
+    fun appLockLockRemainingMillis(): Long = lockRemainingMillis("applock")
+
+    fun clearAppLockPassword() {
+        store.removeStrings(credentialKeys("applock"))
+    }
+
     fun verifyMasterPassword(password: String): Boolean = verify("master", password)
     fun verifyKioskPin(pin: String): Boolean = verify("kiosk", pin)
+
+    /**
+     * Verifies a secret against both credentials and reports which one matched.
+     * Master wins when the same secret is set for both, so an admin is never
+     * downgraded to kiosk rights. A correct kiosk PIN does not count as a
+     * failed master attempt (and vice versa): failures are recorded only
+     * when the secret matches neither credential, for each unlocked one.
+     * Locked credentials are skipped, so one lockout cannot block the other.
+     */
+    fun verifyMasterOrKiosk(secret: String): PasswordCredential? {
+        if (secret.isEmpty()) return null
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L && matches("master", secret)) {
+            accept("master", secret)
+            return PasswordCredential.MASTER
+        }
+        if (hasKioskPin && kioskLockRemainingMillis() == 0L && matches("kiosk", secret)) {
+            accept("kiosk", secret)
+            return PasswordCredential.KIOSK
+        }
+        if (hasMasterPassword && masterLockRemainingMillis() == 0L) recordFailedAttempt("master")
+        if (hasKioskPin && kioskLockRemainingMillis() == 0L) recordFailedAttempt("kiosk")
+        return null
+    }
 
     /** Milliseconds until master-password attempts are accepted again (0 = not locked). */
     fun masterLockRemainingMillis(): Long = lockRemainingMillis("master")
@@ -120,24 +163,43 @@ class PasswordManager(
     }
 
     private fun verify(prefix: String, secret: String): Boolean {
+        // An empty secret can never be valid (setMasterPassword/setKioskPin reject
+        // it) and PBKDF2 throws InvalidKeySpecException("password empty") for it,
+        // which crashed the app when Confirm was tapped with an empty field
+        // (issue #73). Fail closed without counting it as a failed attempt, so an
+        // accidental empty tap cannot lock the user out.
+        if (secret.isEmpty()) return false
         if (lockRemainingMillis(prefix) > 0L) return false
-        val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
-        val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
-        if (salt.size != 32 || expected.size != HASH_BYTES) return false
-        val version = store.getString("${prefix}_kdf_version")
-        val verified = when (version) {
-            KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
-            null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
-            else -> false
-        }
+        val verified = matches(prefix, secret)
         if (verified) {
-            resetAttempts(prefix)
-            // Migrate a valid legacy SHA-256 credential immediately after successful verification.
-            if (version == null) save(prefix, secret)
+            accept(prefix, secret)
         } else {
             recordFailedAttempt(prefix)
         }
         return verified
+    }
+
+    /** Hash comparison only: no attempt recording, no lockout handling. */
+    private fun matches(prefix: String, secret: String): Boolean {
+        val salt = store.getString("${prefix}_salt")?.fromHex() ?: return false
+        val expected = store.getString("${prefix}_hash")?.fromHex() ?: return false
+        if (salt.size != 32 || expected.size != HASH_BYTES) return false
+        return try {
+            when (store.getString("${prefix}_kdf_version")) {
+                KDF_VERSION -> MessageDigest.isEqual(expected, deriveKey(salt, secret))
+                null -> MessageDigest.isEqual(expected, legacyDigest(salt, secret))
+                else -> false
+            }
+        } catch (error: InvalidKeySpecException) {
+            // Any other PBKDF2 rejection must fail closed, never crash the caller.
+            false
+        }
+    }
+
+    private fun accept(prefix: String, secret: String) {
+        resetAttempts(prefix)
+        // Migrate a valid legacy SHA-256 credential immediately after successful verification.
+        if (store.getString("${prefix}_kdf_version") == null) save(prefix, secret)
     }
 
     private fun deriveKey(salt: ByteArray, secret: String): ByteArray {

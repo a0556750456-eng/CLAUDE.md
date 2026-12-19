@@ -1,5 +1,7 @@
 package com.manul.lock
 
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.security.KeyChain
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -11,6 +13,10 @@ import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -37,11 +43,27 @@ data class NetFreeCertificate(
     val sha256: String,
 )
 
+data class NetFreeCertificateRemovalResult(
+    val removed: Int,
+    val remainingUserCertificates: Int,
+    val remainingSystemCertificates: Int,
+    val failedFingerprints: List<String>,
+)
+
+data class NetFreeCertificateInstallResult(
+    val installed: Boolean,
+    val removedOldCertificates: Int,
+    val remainingOldUserCertificates: Int,
+    val remainingSystemCertificates: Int,
+)
+
 object NetFreeCertificateManager {
     private const val CERTIFICATE_URL = "https://netfree.link/netfree-ca.crt"
     private const val STATUS_URL = "https://api.internal.netfree.link/user/0"
     private const val MAX_CERTIFICATE_BYTES = 1024L * 1024L
     private const val MAX_STATUS_BYTES = 32 * 1024
+    private const val MAX_REMOVAL_ATTEMPTS = 5
+    private const val REMOVAL_SETTLE_DELAY_MS = 250L
 
     fun checkNetworkStatus(): NetFreeNetworkStatus {
         return try {
@@ -143,6 +165,175 @@ object NetFreeCertificateManager {
             compareByDescending<InstalledNetFreeCertificate> { it.currentlyValid }
                 .thenByDescending { it.userInstalled }
                 .thenBy { it.expiresAt },
+        )
+    }
+
+    /**
+     * Removes every removable (user-store) NetFree CA automatically, one
+     * after another, in a single call. The caller must be Device Owner or
+     * Profile Owner; without that, Android allows no automatic removal at
+     * all and [DevicePolicyManager.uninstallCaCert] rejects every attempt.
+     *
+     * The store is re-scanned before and after each removal instead of
+     * trusting one snapshot: duplicate copies hidden by the fingerprint
+     * dedupe in [installedCertificates], a stale UI list, or a store that
+     * settles late are all picked up on the next pass. The Boolean result
+     * of each removal is checked and verified against a fresh scan. One
+     * failing certificate never stops the rest: it is retried up to
+     * [MAX_REMOVAL_ATTEMPTS] times, then reported in
+     * [NetFreeCertificateRemovalResult.failedFingerprints] while the
+     * remaining certificates are still processed. System-store copies
+     * cannot be removed by any app and are only counted.
+     * [keepFingerprint] exempts one certificate (the freshly installed
+     * one during an update). [onProgress] reports (current, total) on the
+     * caller's dispatcher before each removal.
+     */
+    suspend fun removeInstalledCertificatesSequentially(
+        devicePolicyManager: DevicePolicyManager,
+        adminComponent: ComponentName,
+        keepFingerprint: String? = null,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
+    ): NetFreeCertificateRemovalResult {
+        val initial = withContext(Dispatchers.IO) { installedCertificates() }
+        val total = initial.count { it.userInstalled && it.sha256 != keepFingerprint }
+        var removed = 0
+        val attempts = mutableMapOf<String, Int>()
+        val failed = linkedSetOf<String>()
+        // Hard cap so a store that never settles cannot loop forever: each
+        // pass either removes one copy or burns one attempt of one cert.
+        var passes = 0
+        val maxPasses = (total + 1) * (MAX_REMOVAL_ATTEMPTS + 1)
+        while (passes < maxPasses) {
+            passes++
+            val current = withContext(Dispatchers.IO) { installedCertificates() }
+            // Fewest attempts first, so one stubborn certificate is retried
+            // only after the others have had their turn.
+            val target = current.filter {
+                it.userInstalled && it.encoded.isNotEmpty() &&
+                    it.sha256 != keepFingerprint &&
+                    (attempts[it.sha256] ?: 0) < MAX_REMOVAL_ATTEMPTS
+            }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
+            attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
+            onProgress(removed + 1, maxOf(total, removed + 1))
+            // Do not rely on the call's return type: success is decided by
+            // the fresh-scan verification below, not by this Boolean.
+            val accepted: Boolean = try {
+                withContext<Boolean>(Dispatchers.IO) {
+                    devicePolicyManager.uninstallCaCert(adminComponent, target.encoded)
+                    true
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                false
+            }
+            // Verify against a fresh scan. If another copy with the same
+            // fingerprint is still installed, the next pass removes it too.
+            val stillThere: Boolean = if (!accepted) {
+                false
+            } else {
+                withContext<Boolean>(Dispatchers.IO) {
+                    installedCertificates().any {
+                        it.userInstalled && it.sha256 == target.sha256
+                    }
+                }
+            }
+            when {
+                accepted && !stillThere -> {
+                    removed++
+                    failed.remove(target.sha256)
+                }
+                (attempts[target.sha256] ?: 0) >= MAX_REMOVAL_ATTEMPTS ->
+                    failed += target.sha256
+                else -> delay(REMOVAL_SETTLE_DELAY_MS)
+            }
+        }
+        val remaining = withContext(Dispatchers.IO) { installedCertificates() }
+        return NetFreeCertificateRemovalResult(
+            removed = removed,
+            remainingUserCertificates = remaining.count {
+                it.userInstalled && it.sha256 != keepFingerprint
+            },
+            remainingSystemCertificates = remaining.count {
+                !it.userInstalled && it.sha256 != keepFingerprint
+            },
+            failedFingerprints = failed.toList(),
+        )
+    }
+
+    /**
+     * Installs [certificate] and verifies it first, and only then removes
+     * the old NetFree CAs automatically, one after another (see
+     * [removeInstalledCertificatesSequentially]). If the installation is
+     * not verified, the old certificates are left untouched, so the device
+     * never ends up with no NetFree CA at all. [onProgress] reports
+     * (step, totalSteps): step 1 is the installation, the following steps
+     * are the old-certificate removals.
+     */
+    suspend fun installCertificateSequentially(
+        devicePolicyManager: DevicePolicyManager,
+        adminComponent: ComponentName,
+        certificate: NetFreeCertificate,
+        onProgress: (step: Int, totalSteps: Int) -> Unit = { _, _ -> },
+    ): NetFreeCertificateInstallResult {
+        val oldCount = withContext(Dispatchers.IO) {
+            installedCertificates().count {
+                it.userInstalled && it.sha256 != certificate.sha256
+            }
+        }
+        val totalSteps = oldCount + 1
+        onProgress(1, totalSteps)
+        // Same as removal: the verified re-scan below decides success.
+        val accepted: Boolean = try {
+            withContext<Boolean>(Dispatchers.IO) {
+                devicePolicyManager.installCaCert(adminComponent, certificate.bytes)
+                true
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            false
+        }
+        var verified = false
+        if (accepted) {
+            // The store can settle late; re-scan a few times before
+            // deciding the installation did not take.
+            repeat(MAX_REMOVAL_ATTEMPTS) {
+                if (!verified) {
+                    verified = withContext<Boolean>(Dispatchers.IO) {
+                        installedCertificates().any {
+                            it.userInstalled && it.sha256 == certificate.sha256
+                        }
+                    }
+                    if (!verified) delay(REMOVAL_SETTLE_DELAY_MS)
+                }
+            }
+        }
+        if (!verified) {
+            val remaining = withContext(Dispatchers.IO) { installedCertificates() }
+            return NetFreeCertificateInstallResult(
+                installed = false,
+                removedOldCertificates = 0,
+                remainingOldUserCertificates = remaining.count {
+                    it.userInstalled && it.sha256 != certificate.sha256
+                },
+                remainingSystemCertificates = remaining.count {
+                    !it.userInstalled && it.sha256 != certificate.sha256
+                },
+            )
+        }
+        val cleanup = removeInstalledCertificatesSequentially(
+            devicePolicyManager = devicePolicyManager,
+            adminComponent = adminComponent,
+            keepFingerprint = certificate.sha256,
+        ) { current, _ ->
+            onProgress(current + 1, maxOf(totalSteps, current + 1))
+        }
+        return NetFreeCertificateInstallResult(
+            installed = true,
+            removedOldCertificates = cleanup.removed,
+            remainingOldUserCertificates = cleanup.remainingUserCertificates,
+            remainingSystemCertificates = cleanup.remainingSystemCertificates,
         )
     }
 

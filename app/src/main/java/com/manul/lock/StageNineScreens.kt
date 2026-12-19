@@ -5,10 +5,6 @@ package com.manul.lock
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.Context
-import android.media.session.PlaybackState
-import android.media.MediaMetadata
-import android.media.session.MediaSessionManager
-import android.media.session.MediaController
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
@@ -26,7 +22,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,7 +58,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -96,8 +91,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -110,6 +103,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,11 +119,18 @@ private const val AUTO_CONSOLE_ENABLED = "stage9_auto_console_enabled"
 private const val GLOBAL_LANDSCAPE = "stage9_global_landscape"
 private const val TV_TILES = "stage9_tv_tiles"
 private const val NOTCH_SPACER = "stage9_notch_spacer"
-private const val ALLOW_POWER_OFF = "stage9_allow_power_off"
 private const val STATUS_BAR_DISABLED = "stage9_status_bar_disabled"
 private const val LEFT_EDGE_SHADE = "stage9_left_edge_shade"
 private const val TRIPLE_TAP_SHADE = "stage9_triple_tap_shade"
-private const val SELECTED_APP = "stage9_selected_app"
+// Each launcher keeps its own app selection. They used to share one
+// "stage9_selected_app" key: launching an app in the console/minimal
+// launcher overwrote the single-app kiosk selection and choosing the
+// kiosk app overwrote the console's featured app, so every launcher
+// ended up pointing at the same app. The legacy key is only read once
+// as a fallback for the single-app draft and is never written again.
+private const val LEGACY_SELECTED_APP = "stage9_selected_app"
+private const val CONSOLE_SELECTED_APP = "stage9_console_selected_package"
+private const val SINGLE_SELECTED_APP = "stage9_single_selected_package"
 private const val WEBSITE_URL = "stage9_website_url"
 private const val MULTI_APPS = "stage9_multi_apps"
 private const val WEB_TILES = "stage9_web_tiles"
@@ -168,21 +169,60 @@ internal fun saveLauncherAppAssignment(
         ).apply()
 }
 
+// The two launcher categories exist in the console launcher only:
+// filter 0 = All shows only apps assigned "all", filter 1 = Games shows
+// only apps assigned "games", and apps assigned "none" are hidden from
+// both console menus. The drawer, multi-app kiosk, single-app kiosk and
+// locked website never use these categories; they show their own list.
+internal fun launcherCategoryMatches(assignment: String, filter: Int): Boolean =
+    if (filter == 1) assignment == "games" else assignment == "all"
+
+@Composable
+internal fun LauncherCategoryTabs(
+    hebrew: Boolean,
+    filter: Int,
+    onFilter: (Int) -> Unit,
+) {
+    // Small clean pills on the physical left, forced LTR so the two
+    // categories stay put in Hebrew too.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            listOf(0 to if (hebrew) "הכול" else "All", 1 to if (hebrew) "משחקים" else "Games")
+                .forEach { (value, label) ->
+                    Text(
+                        label,
+                        color = if (filter == value) ManulPalette.text
+                        else ManulPalette.text.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (filter == value) FontWeight.SemiBold else FontWeight.Light,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (filter == value) ManulPalette.text.copy(alpha = 0.16f)
+                                else Color.Transparent,
+                            )
+                            .controllerActivation { onFilter(value) }
+                            .stageNineFocusRing()
+                            .clickable { onFilter(value) }
+                            .focusable()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+        }
+    }
+}
+
 internal data class LauncherApp(
     val label: String,
     val packageName: String,
     val category: Int,
     val system: Boolean = false,
 )
+internal const val MANUL_WALLPAPER_COUNT = 8
 private val wallpaperBaseColors = listOf(
-    ManulPalette.steel,
-    ManulPalette.navy,
-    ManulPalette.steelLight,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
-    ManulPalette.steel,
+    Color(0xFF14104A), Color(0xFF061A3A), Color(0xFF06382B), Color(0xFF5A2410),
+    Color(0xFF0A1E4A), Color(0xFF4A1608), Color(0xFF1A1206), Color(0xFF33102E),
 )
 
 @Composable
@@ -200,33 +240,59 @@ internal fun StageNineScreen(
     onConnectGoogleAccount: () -> Unit = onOpenSettings,
     initialPage: String = "overview",
     homeLauncher: Boolean = false,
+    // Restricted kiosk-PIN session from the floating menu: kiosk settings
+    // only. Safe exit and main settings are hidden here as well as blocked
+    // by the callbacks, so there is no path outside.
+    kioskSettingsOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    var page by remember(initialPage) { mutableStateOf(initialPage) }
+    // A restricted kiosk-PIN session lives in kiosk settings only: it
+    // starts there and is clamped there, so overview/drawer/console are
+    // unreachable even if a caller passes another initial page.
+    var page by remember(initialPage, kioskSettingsOnly) {
+        mutableStateOf(if (kioskSettingsOnly) "settings" else initialPage)
+    }
+    LaunchedEffect(kioskSettingsOnly, page) {
+        if (kioskSettingsOnly && page !in setOf("settings", "app_assignments", "console_editor")) {
+            page = "settings"
+        }
+    }
     var consoleEnabled by remember { mutableStateOf(preferences.getBoolean(CONSOLE_ENABLED, false)) }
-    var singleEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)) }
-    var multiEnabled by remember { mutableStateOf(preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)) }
+    // The mode that actually opens (scheduled overlay included), so the
+    // overview switches below never claim a launcher is on while another
+    // one is the one that comes up.
+    var resolvedMode by remember { mutableStateOf(ManulHomeLauncher.currentMode(preferences)) }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             consoleEnabled = preferences.getBoolean(CONSOLE_ENABLED, false)
-            singleEnabled = preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-            multiEnabled = preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)
+            resolvedMode = ManulHomeLauncher.currentMode(preferences)
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    var selectedPackage by remember { mutableStateOf(preferences.getString(SELECTED_APP, null).orEmpty()) }
-    var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
-    var openWebsite by remember(initialPage, homeLauncher) {
+    var consoleSelectedPackage by remember {
+        mutableStateOf(preferences.getString(CONSOLE_SELECTED_APP, null).orEmpty())
+    }
+    var singleSelectedPackage by remember {
         mutableStateOf(
-            homeLauncher && initialPage == "single" &&
+            preferences.getString(SINGLE_SELECTED_APP, null)
+                ?: preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                ?: preferences.getString(LEGACY_SELECTED_APP, null).orEmpty(),
+        )
+    }
+    // Minimal-launcher launches are not a persistent selection at all.
+    var multiSelectedPackage by remember { mutableStateOf("") }
+    var websiteUrl by remember { mutableStateOf(preferences.getString(WEBSITE_URL, "").orEmpty()) }
+    var openWebsite by remember(initialPage, homeLauncher, kioskSettingsOnly) {
+        mutableStateOf(
+            !kioskSettingsOnly && homeLauncher && initialPage == "single" &&
                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                 validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()),
         )
     }
-    var openControlShade by remember { mutableStateOf(false) }
+    var floatingExpandRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -250,7 +316,7 @@ internal fun StageNineScreen(
     }
     var webTiles by remember { mutableStateOf(savedWebTiles) }
     var newSite by remember { mutableStateOf("") }
-    var selectedWallpaper by remember { mutableIntStateOf(preferences.getInt("stage9_wallpaper", 0)) }
+    var selectedWallpaper by remember { mutableIntStateOf(Math.floorMod(preferences.getInt("stage9_wallpaper", 0), MANUL_WALLPAPER_COUNT)) }
     var settingsRevision by remember { mutableIntStateOf(0) }
     val torahPortion = remember(settingsRevision, hebrew) {
         weeklyTorahPortion(
@@ -267,7 +333,10 @@ internal fun StageNineScreen(
     var flashlightOn by remember { mutableStateOf(false) }
     val strings = StageNineStrings(hebrew)
     if (homeLauncher && initialPage == "single") {
-        LaunchedEffect(initialPage, selectedPackage) {
+        // Single-app kiosk has no All/Games categories (console only):
+        // the locked app or locked website always opens as selected,
+        // regardless of any console menu assignment.
+        LaunchedEffect(initialPage) {
             val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
             if (target.isNotBlank()) {
                 launchApp(context, target, preferences.getBoolean("stage9_android_tv_mode", false), strings)
@@ -295,14 +364,16 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, page, selectedPackage, multiApps, preferences) {
+    DisposableEffect(lifecycleOwner, page, multiSelectedPackage, multiApps, preferences) {
         val lifecycle = lifecycleOwner.lifecycle
         var externalAppWasOpened = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     if (page == "multi_home" ||
-                        (page == "single" && selectedPackage.isNotBlank())
+                        (page == "single" &&
+                            !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                                .isNullOrBlank())
                     ) {
                         externalAppWasOpened = true
                     }
@@ -310,11 +381,22 @@ internal fun StageNineScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     if (homeLauncher && externalAppWasOpened && preferences.getBoolean(AUTO_RELAUNCH_KIOSK, false)) {
                         externalAppWasOpened = false
-                        val isApprovedKioskTarget = page != "multi_home" || selectedPackage in multiApps
-                        if (selectedPackage.isNotBlank() && isApprovedKioskTarget) {
+                        // Auto-relaunch returns to the app of the mode
+                        // that is actually running: the saved single-app
+                        // target, or the last approved minimal-launcher
+                        // app -- never another launcher's selection.
+                        val relaunchPackage = when (page) {
+                            "multi_home" -> multiSelectedPackage
+                                .takeIf { it in multiApps }.orEmpty()
+                            "single" -> preferences
+                                .getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
+                                .orEmpty()
+                            else -> ""
+                        }
+                        if (relaunchPackage.isNotBlank()) {
                             launchApp(
                                 context,
-                                selectedPackage,
+                                relaunchPackage,
                                 preferences.getBoolean("stage9_android_tv_mode", false),
                                 strings,
                             )
@@ -328,9 +410,14 @@ internal fun StageNineScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = openControlShade || openWebsite || page != "overview") {
+    BackHandler(enabled = kioskSettingsOnly || openWebsite || page != "overview") {
         when {
-            openControlShade -> openControlShade = false
+            // Restricted session: Back closes it (a settings subpage
+            // returns to settings first); it never escapes to overview.
+            kioskSettingsOnly -> {
+                if (page == "app_assignments" || page == "console_editor") page = "settings"
+                else onBack()
+            }
             openWebsite -> {
                 openWebsite = false
                 page = if (homeLauncher) initialPage else "overview"
@@ -375,7 +462,7 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(preferences, page, consoleEnabled, settingsRevision) {
+    DisposableEffect(preferences, page, consoleEnabled, settingsRevision, kioskSettingsOnly) {
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         val listener = object : android.hardware.display.DisplayManager.DisplayListener {
             private fun update() {
@@ -383,7 +470,7 @@ internal fun StageNineScreen(
                     it.displayId != android.view.Display.DEFAULT_DISPLAY &&
                         it.state != android.view.Display.STATE_OFF
                 }
-                if (preferences.getBoolean(AUTO_CONSOLE_ENABLED, false)) {
+                if (!kioskSettingsOnly && preferences.getBoolean(AUTO_CONSOLE_ENABLED, false)) {
                     if (externalDisplayConnected && page == "overview" &&
                         preferences.getBoolean(CONSOLE_ENABLED, false)
                     ) {
@@ -410,12 +497,13 @@ internal fun StageNineScreen(
     }
 
     if (openWebsite) {
+        // Locked website: no All/Games categories here (console only).
         LockedWebTile(
             url = websiteUrl,
             hebrew = hebrew,
             onBack = {
                 openWebsite = false
-                page = "overview"
+                page = if (kioskSettingsOnly) "settings" else "overview"
                 stopKioskLock(activity, strings) { error = it }
             },
         )
@@ -426,10 +514,12 @@ internal fun StageNineScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(preferences, page) {
+            .pointerInput(preferences, page, kioskSettingsOnly) {
                 // Only install the tap detector when the triple-tap shade is on;
                 // an always-on detector on the root Box can swallow tile clicks.
-                if (!preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
+                // It opens the floating menu only, and never in a restricted
+                // kiosk-PIN session.
+                if (kioskSettingsOnly || !preferences.getBoolean(TRIPLE_TAP_SHADE, false)) return@pointerInput
                 var taps = 0
                 var lastTap = 0L
                 detectTapGestures { point ->
@@ -440,7 +530,7 @@ internal fun StageNineScreen(
                         taps = if (now - lastTap < 700L) taps + 1 else 1
                         lastTap = now
                         if (taps >= 3) {
-                            openControlShade = true
+                            floatingExpandRequest++
                             taps = 0
                         }
                     }
@@ -453,26 +543,50 @@ internal fun StageNineScreen(
                     return@onPreviewKeyEvent false
                 }
                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                // Restricted kiosk-PIN session: SELECT/MODE/L1/R1 are
+                // consumed and do nothing -- no drawer, no floating shade,
+                // no category switching out of kiosk settings.
+                if (kioskSettingsOnly && event.nativeKeyEvent.keyCode in setOf(
+                        KeyEvent.KEYCODE_BUTTON_SELECT,
+                        KeyEvent.KEYCODE_BUTTON_MODE,
+                        KeyEvent.KEYCODE_BUTTON_L1,
+                        KeyEvent.KEYCODE_BUTTON_R1,
+                    )
+                ) return@onPreviewKeyEvent true
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_BUTTON_MODE -> {
-                        openControlShade = true
+                        // Only the floating menu (password-gated settings/
+                        // exit); the legacy control shade is gone.
+                        floatingExpandRequest++
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_B -> {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        if (page != "overview") {
-                            page = "overview"
+                        if (kioskSettingsOnly) {
+                            if (page == "app_assignments" || page == "console_editor") {
+                                page = "settings"
+                            } else {
+                                onBack()
+                            }
                             true
                         } else {
-                            false
+                            if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                            if (page != "overview") {
+                                page = "overview"
+                                true
+                            } else {
+                                false
+                            }
                         }
                     }
+                    // All/Games categories exist only in the console
+                    // launcher; L1/R1 switch them there and nowhere else
+                    // (multi-app kiosk is just a list of approved apps).
                     KeyEvent.KEYCODE_BUTTON_L1 -> {
-                        filter = (filter - 1).coerceAtLeast(0)
+                        if (page == "console") filter = (filter - 1).coerceAtLeast(0)
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_R1 -> {
-                        filter = (filter + 1).coerceAtMost(1)
+                        if (page == "console") filter = (filter + 1).coerceAtMost(1)
                         true
                     }
                     KeyEvent.KEYCODE_BUTTON_START -> {
@@ -496,6 +610,21 @@ internal fun StageNineScreen(
                 }
             },
     ) {
+        // Real built-in wallpaper image behind every launcher mode,
+        // including the multi-app kiosk home; settings pages stay plain.
+        if (page == "console" || page == "drawer" || page == "multi_home") {
+            ScenicWallpaper(selectedWallpaper, Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            ManulPalette.navyDeep.copy(alpha = 0.18f),
+                            ManulPalette.navyDeep.copy(alpha = 0.38f),
+                        ),
+                    ),
+                ),
+            )
+        }
         Column(
             Modifier.fillMaxSize().focusGroup()
                 .padding(top = if (page != "console" && preferences.getBoolean(NOTCH_SPACER, false)) 14.dp else 0.dp)
@@ -506,36 +635,38 @@ internal fun StageNineScreen(
             verticalArrangement = Arrangement.spacedBy(if (page == "console") 0.dp else 12.dp),
         ) {
             if (page == "console") {
-                // PS5 home: nothing on top except the small clock inside
-                // ConsoleLauncherLayout. No branding, filters, search,
-                // Wi-Fi/Bluetooth/settings buttons or disclaimer text.
+                // Console home top row lives in ConsoleLauncherLayout:
+                // only All/Games, search, settings and Google account.
             } else if (homeLauncher) {
-                ConsoleHud(
-                    strings = strings,
-                    page = page,
-                    filter = filter,
-                    onFilter = { filter = it },
-                    onBack = {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
-                    },
-                    onQuickSettings = { openControlShade = true },
-                    onSearch = { page = "drawer" },
-                    onWifi = { radioPanel = "wifi" },
-                    onBluetooth = { radioPanel = "bluetooth" },
-                )
+                // No category top row outside the console: the All/Games
+                // categories belong to the console launcher only. The
+                // multi-app kiosk shows just its approved apps list (and
+                // the single-app kiosk its one app); settings are reached
+                // through the floating gear / floating menu.
             } else {
                 OutlinedButton(onClick = {
-                    if (page == "overview") {
-                        onBack()
-                    } else {
-                        if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
-                        page = "overview"
+                    when {
+                        // Restricted session: Back closes it (subpage ->
+                        // settings first), never overview.
+                        kioskSettingsOnly -> {
+                            if (page == "app_assignments" || page == "console_editor") {
+                                page = "settings"
+                            } else {
+                                onBack()
+                            }
+                        }
+                        page == "overview" -> onBack()
+                        else -> {
+                            if (page == "multi_home") stopKioskLock(activity, strings) { error = it }
+                            page = "overview"
+                        }
                     }
                 }) { Text(strings.back) }
             }
             when (page) {
                 "console", "drawer" -> {
+                    // No category tabs in the drawer: it is just the
+                    // searchable app list. All/Games live in the console.
                     if (page == "drawer") {
                         OutlinedTextField(
                             value = tileQuery,
@@ -547,20 +678,17 @@ internal fun StageNineScreen(
                     }
                     val visibleApps = apps.filter { app ->
                             val assignment = appAssignments[app.packageName] ?: "all"
-                            (page != "console" || assignment != "none") &&
-                                (page != "console" || pinnedApps.isEmpty() || app.packageName in pinnedApps) &&
-                                (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true)) &&
-                                when (filter) {
-                                    // Games menu: only apps assigned to Games.
-                                    1 -> assignment == "games"
-                                    // All menu: everything not hidden and not
-                                    // moved to Games.
-                                    else -> assignment == "all"
-                                }
+                            // Categories filter the console only. The
+                            // drawer is just the full searchable list,
+                            // with no All/Games/None filtering.
+                            (page != "console" ||
+                                (launcherCategoryMatches(assignment, filter) &&
+                                    (pinnedApps.isEmpty() || app.packageName in pinnedApps))) &&
+                                (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
                         }
                     val launchSelectedApp: (LauncherApp) -> Unit = { app ->
-                            selectedPackage = app.packageName
-                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                            consoleSelectedPackage = app.packageName
+                            preferences.edit().putString(CONSOLE_SELECTED_APP, app.packageName).apply()
                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                         }
                     val togglePinnedApp: (LauncherApp) -> Unit = { app ->
@@ -590,14 +718,14 @@ internal fun StageNineScreen(
                                 .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
                                 .orEmpty(),
                             onConnectGoogleAccount = onConnectGoogleAccount,
-                            selectedPackage = selectedPackage,
+                            selectedPackage = consoleSelectedPackage,
                             selectedWallpaper = selectedWallpaper,
                             launchButtonCode = preferences.getInt(
                                 CONSOLE_LAUNCH_BUTTON,
                                 KeyEvent.KEYCODE_BUTTON_A,
                             ),
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            usePlayStationGlyphs = false,
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
                             strings = strings,
@@ -605,7 +733,7 @@ internal fun StageNineScreen(
                     } else {
                         BoxWithConstraintsForTiles(
                             apps = visibleApps,
-                            selectedPackage = selectedPackage,
+                            selectedPackage = consoleSelectedPackage,
                             selectedWallpaper = selectedWallpaper,
                             launchButtonCode = preferences.getInt(
                                 CONSOLE_LAUNCH_BUTTON,
@@ -613,7 +741,7 @@ internal fun StageNineScreen(
                             ),
                             pinnedApps = pinnedApps,
                             largeTiles = preferences.getBoolean(TV_TILES, false),
-                            usePlayStationGlyphs = preferences.getBoolean(SYMBOL_STYLE, false),
+                            usePlayStationGlyphs = false,
                             onLaunch = launchSelectedApp,
                             onPin = togglePinnedApp,
                             hebrew = hebrew,
@@ -624,10 +752,10 @@ internal fun StageNineScreen(
                 "single" -> {
                     SingleKioskPanel(
                         apps = apps,
-                        selectedPackage = selectedPackage,
+                        selectedPackage = singleSelectedPackage,
                         onSelectApp = {
-                            selectedPackage = it
-                            preferences.edit().putString(SELECTED_APP, it).apply()
+                            singleSelectedPackage = it
+                            preferences.edit().putString(SINGLE_SELECTED_APP, it).apply()
                         },
                         websiteUrl = websiteUrl,
                         onWebsiteUrl = {
@@ -639,8 +767,10 @@ internal fun StageNineScreen(
                                 try {
                                     check(preferences.edit()
                                         .remove(ManulHomeLauncher.SINGLE_KIOSK_TARGET)
+                                        .remove(SINGLE_SELECTED_APP)
                                         .putString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, websiteUrl)
                                         .commit()) { "Could not save the selected kiosk website." }
+                                    singleSelectedPackage = ""
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
                                 } catch (security: SecurityException) {
                                     error = strings.policyFailed(security.localizedMessage.orEmpty())
@@ -651,9 +781,9 @@ internal fun StageNineScreen(
                         },
                         onStartApp = {
                             try {
-                                if (selectedPackage.isNotBlank()) {
+                                if (singleSelectedPackage.isNotBlank()) {
                                     check(preferences.edit()
-                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, selectedPackage)
+                                        .putString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, singleSelectedPackage)
                                         .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
                                         .commit()) { "Could not save the selected kiosk app." }
                                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, true)
@@ -679,6 +809,7 @@ internal fun StageNineScreen(
                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                             }
                         },
+                        hebrew = hebrew,
                         strings = strings,
                     )
                 }
@@ -744,53 +875,33 @@ internal fun StageNineScreen(
                     )
                 }
                 "multi_home" -> {
-                    val exitKiosk = {
-                        try {
-                            ManulHomeLauncher.setMode(
-                                context,
-                                preferences,
-                                ManulHomeLauncher.MULTI_KIOSK_ACTIVE,
-                                false,
-                            )
-                        } catch (failure: SecurityException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        } catch (failure: IllegalStateException) {
-                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
-                        }
-                        Unit
-                    }
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = exitKiosk,
-                            modifier = Modifier.controllerActivation(exitKiosk).stageNineFocusRing().focusable(),
-                        ) {
-                            Text(if (hebrew) "יציאה מהלאונצ'ר המינימלי" else "Exit minimal launcher")
+                        // Multi-app kiosk: just the approved-apps list.
+                        // No All/Games categories here (console only),
+                        // and console assignments never hide an approved
+                        // app from this list.
+                        val approvedAppRows = apps.filter {
+                            it.packageName in multiApps
                         }
-                        Text(strings.multiKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            DateFormat.getDateInstance(DateFormat.FULL, if (hebrew) Locale.forLanguageTag("he-IL") else Locale.getDefault()).format(Date()),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(strings.approvedApps)
-                        val approvedAppRows = apps.filter { it.packageName in multiApps }
                             .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
                         approvedAppRows.forEach { rowApps ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowApps.forEach { app ->
                                     OutlinedButton(
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                            contentColor = ManulPalette.text,
+                                        ),
                                         onClick = {
-                                            selectedPackage = app.packageName
-                                            preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                            multiSelectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         },
                                         modifier = Modifier.weight(1f)
                                             .controllerActivation {
-                                                selectedPackage = app.packageName
-                                                preferences.edit().putString(SELECTED_APP, app.packageName).apply()
+                                                multiSelectedPackage = app.packageName
                                                 launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                             }.stageNineFocusRing().focusable(),
                                     ) {
@@ -806,16 +917,21 @@ internal fun StageNineScreen(
                             val folderApps = apps.filter {
                                 it.packageName in members && it.packageName in multiApps
                             }
-                            Text(folderName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (folderApps.isEmpty()) return@forEach
+                            Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             folderApps.forEach { app ->
                                 OutlinedButton(
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                        contentColor = ManulPalette.text,
+                                    ),
                                     onClick = {
-                                        selectedPackage = app.packageName
+                                        multiSelectedPackage = app.packageName
                                         launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                         .controllerActivation {
-                                            selectedPackage = app.packageName
+                                            multiSelectedPackage = app.packageName
                                             launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings)
                                         }.stageNineFocusRing().focusable(),
                                 ) {
@@ -827,6 +943,10 @@ internal fun StageNineScreen(
                         }
                         webTiles.sorted().forEach { url ->
                             OutlinedButton(
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ManulPalette.surface.copy(alpha = 0.72f),
+                                    contentColor = ManulPalette.text,
+                                ),
                                 onClick = {
                                     websiteUrl = url
                                     openWebsite = true
@@ -838,7 +958,9 @@ internal fun StageNineScreen(
                                     }.stageNineFocusRing().focusable(),
                             ) { Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        if (multiApps.isEmpty() && webTiles.isEmpty()) Text(strings.noKioskTiles)
+                        if (approvedAppRows.isEmpty() && webTiles.isEmpty()) {
+                            Text(strings.noKioskTiles, color = ManulPalette.text)
+                        }
                     }
                 }
                 "settings" -> {
@@ -870,6 +992,7 @@ internal fun StageNineScreen(
                         strings = strings,
                         onFeatureChanged = { settingsRevision += 1 },
                         onError = { error = it },
+                        showExit = !kioskSettingsOnly,
                     )
                 }
                 "app_assignments" -> {
@@ -894,7 +1017,7 @@ internal fun StageNineScreen(
                     ) {
                         OutlinedButton(onClick = { page = "settings" }) { Text(strings.back) }
                         Text(
-                            if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps",
+                            if (hebrew) "אפליקציות במסך הבית של הקונסולה" else "Apps on the console Home screen",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -935,25 +1058,74 @@ internal fun StageNineScreen(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ExitKioskButton(context, preferences, hebrew)
+                        if (!kioskSettingsOnly) ExitKioskButton(context, preferences, hebrew)
+                        // Exactly one switch can be on: the resolved mode.
+                        // A scheduled mode therefore shows as the active
+                        // launcher instead of hiding behind the manual
+                        // flags, and turning it off here returns to the
+                        // manual launcher underneath (or stock Home).
                         val modes = listOf(
-                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", consoleEnabled),
-                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", singleEnabled),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "לאונצ'ר מינימלי (אנכי)" else "Minimal launcher (portrait)", multiEnabled),
+                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE),
+                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE),
+                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI),
                         )
-                        modes.forEach { (key, title, enabled) ->
-                            Card(Modifier.fillMaxWidth()) {
+                        modes.forEach { (key, title, modeName) ->
+                            val enabled = resolvedMode == modeName
+                            // Tapping the mode card itself (not just the
+                            // button below) opens that mode's options
+                            // menu: floating-menu icons, wallpapers and
+                            // apps. The switch still only turns the mode
+                            // on/off and consumes its own taps.
+                            val openModeOptions = {
+                                page = when (key) {
+                                    ManulHomeLauncher.CONSOLE_ENABLED -> "settings"
+                                    ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> "single"
+                                    else -> "multi"
+                                }
+                            }
+                            Card(
+                                Modifier.fillMaxWidth()
+                                    .clickable { openModeOptions() }
+                                    .controllerActivation { openModeOptions() }
+                                    .stageNineFocusRing().focusable(),
+                                shape = ManulShapes.extraLarge,
+                                colors = manulCardColors(),
+                            ) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(title, style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                if (hebrew) "לחץ לפתיחת אפשרויות המצב" else "Tap to open this mode's options",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                         Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { checked ->
                                             if (checked && key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
+                                                singleSelectedPackage.isBlank() &&
                                                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
                                                 !validLockedUrl(preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty())
                                             ) {
                                                 page = "single"
                                             } else {
                                                 try {
+                                                    if (checked &&
+                                                        key == ManulHomeLauncher.SINGLE_KIOSK_ACTIVE &&
+                                                        singleSelectedPackage.isNotBlank()
+                                                    ) {
+                                                        // Apply the app chosen in
+                                                        // the single-app panel.
+                                                        check(preferences.edit()
+                                                            .putString(
+                                                                ManulHomeLauncher.SINGLE_KIOSK_TARGET,
+                                                                singleSelectedPackage,
+                                                            )
+                                                            .remove(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE)
+                                                            .commit()) {
+                                                            "Could not save the selected kiosk app."
+                                                        }
+                                                    }
                                                     ManulHomeLauncher.setMode(context, preferences, key, checked)
                                                 } catch (failure: SecurityException) {
                                                     error = strings.policyFailed(failure.localizedMessage.orEmpty())
@@ -968,13 +1140,12 @@ internal fun StageNineScreen(
                                         ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> if (hebrew) "בחירת אפליקציה או כתובת אתר" else "Choose app or website"
                                         else -> if (hebrew) "בחירת אפליקציות, אתרים ורקע" else "Choose apps, websites and wallpaper"
                                     }
-                                    OutlinedButton(onClick = {
-                                        page = when (key) {
-                                            ManulHomeLauncher.CONSOLE_ENABLED -> "settings"
-                                            ManulHomeLauncher.SINGLE_KIOSK_ACTIVE -> "single"
-                                            else -> "multi"
-                                        }
-                                    }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                                    OutlinedButton(
+                                        onClick = { openModeOptions() },
+                                        modifier = Modifier.fillMaxWidth()
+                                            .controllerActivation { openModeOptions() }
+                                            .stageNineFocusRing().focusable(),
+                                    ) { Text(label) }
                                 }
                             }
                         }
@@ -983,15 +1154,18 @@ internal fun StageNineScreen(
             }
         }
 
-        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
+        // Edge/top gestures open only the floating menu (below), never a
+        // legacy shade with direct settings/exit. In a restricted
+        // kiosk-PIN session there are no shade gestures at all.
+        if (!kioskSettingsOnly && preferences.getBoolean(LEFT_EDGE_SHADE, false)) {
             Box(
                 Modifier.align(Alignment.CenterStart).width(18.dp).fillMaxHeight()
-                    .pointerInput(openControlShade) {
+                    .pointerInput(Unit) {
                         var dragAmount = 0f
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> dragAmount += amount },
                             onDragEnd = {
-                                if (dragAmount > 44f) openControlShade = true
+                                if (dragAmount > 44f) floatingExpandRequest++
                                 dragAmount = 0f
                             },
                             onDragCancel = { dragAmount = 0f },
@@ -999,25 +1173,28 @@ internal fun StageNineScreen(
                     },
             )
         }
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
-                .pointerInput(openControlShade) {
-                    var dragAmount = 0f
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, amount -> dragAmount += amount },
-                        onDragEnd = {
-                            if (dragAmount > 44f) openControlShade = true
-                            dragAmount = 0f
-                        },
-                        onDragCancel = { dragAmount = 0f },
-                    )
-                },
-        )
-        if (openControlShade) {
-            ControlShade(
-                strings = strings,
-                context = context,
+        if (!kioskSettingsOnly) {
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+                    .pointerInput(Unit) {
+                        var dragAmount = 0f
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, amount -> dragAmount += amount },
+                            onDragEnd = {
+                                if (dragAmount > 44f) floatingExpandRequest++
+                                dragAmount = 0f
+                            },
+                            onDragCancel = { dragAmount = 0f },
+                        )
+                    },
+            )
+            // The only shade here: settings/exit inside it are
+            // password-gated (master chooses kiosk/main and may exit;
+            // kiosk PIN reaches kiosk settings only). No pill/gear over
+            // these settings pages -- gestures/MODE open it.
+            KioskFloatingMenu(
                 preferences = preferences,
+                hebrew = hebrew,
                 flashlightOn = flashlightOn,
                 onToggleFlashlight = {
                     if (!flashlightOn &&
@@ -1031,11 +1208,13 @@ internal fun StageNineScreen(
                         if (flashlightOn != enabled) error = strings.flashlightUnavailable
                     }
                 },
-                onOpenSettings = onOpenSettings,
-                onKioskSettings = { page = "settings"; openControlShade = false },
-                onClose = { openControlShade = false },
-                onWifi = { openControlShade = false; radioPanel = "wifi" },
-                onBluetooth = { openControlShade = false; radioPanel = "bluetooth" },
+                onWifi = { radioPanel = "wifi" },
+                onBluetooth = { radioPanel = "bluetooth" },
+                onOpenKioskSettings = { page = "settings" },
+                onOpenMainSettings = onOpenSettings,
+                showTopSettingsGear = false,
+                showFloatingPill = false,
+                expandRequest = floatingExpandRequest,
             )
         }
         when (radioPanel) {
@@ -1064,256 +1243,63 @@ internal fun StageNineScreen(
 @Composable
 internal fun ConsoleHud(
     strings: StageNineStrings,
-    page: String,
     filter: Int,
     onFilter: (Int) -> Unit,
-    onBack: () -> Unit,
-    onQuickSettings: () -> Unit,
     onSearch: () -> Unit,
-    onWifi: () -> Unit,
-    onBluetooth: () -> Unit,
-    consoleMode: Boolean = false,
-    onSettings: (() -> Unit)? = null,
-    onExit: (() -> Unit)? = null,
+    onSettings: () -> Unit,
+    googleAccountEmail: String = "",
+    onConnectGoogleAccount: () -> Unit = {},
+    showCategories: Boolean = true,
 ) {
-    val context = LocalContext.current
-    var statusLabel by remember {
-        val status = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val charging = status?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
-            listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
-        mutableStateOf(if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}")
-    }
-    var clock by remember { mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())) }
-    DisposableEffect(context) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
-                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                    val charging = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) in
-                        listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)
-                    statusLabel = if (level < 0 || scale <= 0) "—" else "${level * 100 / scale}%${if (charging) " ⚡" else ""}"
-                } else {
-                    clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-                }
-            }
-        }
-        val filter = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        onDispose { context.unregisterReceiver(receiver) }
-    }
-    var wifiConnected by remember { mutableStateOf(false) }
-    DisposableEffect(context) {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val wifiRequest = android.net.NetworkRequest.Builder()
-            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        fun hasWifiNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
-            connectivityManager.getNetworkCapabilities(network)
-                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
-        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                wifiConnected = true
-            }
-
-            override fun onLost(network: android.net.Network) {
-                wifiConnected = hasWifiNetwork()
-            }
-        }
-        connectivityManager.registerNetworkCallback(
-            wifiRequest,
-            callback,
-            android.os.Handler(context.mainLooper),
-        )
-        wifiConnected = hasWifiNetwork()
-        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
-    }
-    var gamepadConnected by remember {
-        mutableStateOf(android.view.InputDevice.getDeviceIds().any { id ->
-            android.view.InputDevice.getDevice(id)?.let { device ->
-                device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-                    device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
-            } ?: false
-        })
-    }
-    var cellularConnected by remember { mutableStateOf(false) }
-    DisposableEffect(context) {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val cellularRequest = android.net.NetworkRequest.Builder()
-            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
-            .build()
-        fun hasCellularNetwork(): Boolean = connectivityManager.allNetworks.any { network ->
-            connectivityManager.getNetworkCapabilities(network)
-                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        }
-        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                cellularConnected = true
-            }
-
-            override fun onLost(network: android.net.Network) {
-                cellularConnected = hasCellularNetwork()
-            }
-        }
-        connectivityManager.registerNetworkCallback(
-            cellularRequest,
-            callback,
-            android.os.Handler(context.mainLooper),
-        )
-        cellularConnected = hasCellularNetwork()
-        onDispose { connectivityManager.unregisterNetworkCallback(callback) }
-    }
-    var hasPhoneStatePermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_PHONE_STATE) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
-    }
-    var cellularSignalLevel by remember { mutableIntStateOf(-1) }
-    val phoneStatePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasPhoneStatePermission = granted
-        if (!granted) {
-            android.widget.Toast.makeText(context, strings.signalPermissionDenied, android.widget.Toast.LENGTH_LONG).show()
-        }
-    }
-    LaunchedEffect(Unit) {
-        if (!hasPhoneStatePermission) {
-            phoneStatePermissionLauncher.launch(android.Manifest.permission.READ_PHONE_STATE)
-        }
-    }
-    DisposableEffect(context, hasPhoneStatePermission) {
-        if (hasPhoneStatePermission) {
-            val telephonyManager =
-                context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
-            val listener = object : android.telephony.PhoneStateListener() {
-                override fun onSignalStrengthsChanged(signalStrength: android.telephony.SignalStrength) {
-                    cellularSignalLevel = signalStrength.level
-                }
-            }
-            try {
-                telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
-                onDispose { telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_NONE) }
-            } catch (security: SecurityException) {
-                hasPhoneStatePermission = false
-                onDispose { }
-            }
-        } else {
-            cellularSignalLevel = -1
-            onDispose { }
-        }
-    }
-    DisposableEffect(context) {
-        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
-        fun refreshGamepadState() {
-            gamepadConnected = android.view.InputDevice.getDeviceIds().any { id ->
-                android.view.InputDevice.getDevice(id)?.let { device ->
-                    device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-                        device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK)
-                } ?: false
-            }
-        }
-        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(deviceId: Int) = refreshGamepadState()
-            override fun onInputDeviceRemoved(deviceId: Int) = refreshGamepadState()
-            override fun onInputDeviceChanged(deviceId: Int) = refreshGamepadState()
-        }
-        inputManager.registerInputDeviceListener(listener, android.os.Handler(context.mainLooper))
-        onDispose {
-            inputManager.unregisterInputDeviceListener(listener)
-        }
-    }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(strings.branding, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        if (consoleMode) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    // Clean, small console top row (physical sides, forced LTR so it stays
+    // put in Hebrew too): left = only the two categories All / Games;
+    // right, from the edge inward = Google account, settings, search.
+    // Nothing else lives up here: Wi-Fi, Bluetooth and every other control
+    // belong in Settings and in the floating menu only. The drawer hides
+    // the categories (showCategories = false): just the app list there.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp).focusGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showCategories) LauncherCategoryTabs(strings.hebrew, filter, onFilter)
+            Spacer(Modifier.weight(1f))
+            Icon(
+                Icons.Default.Search,
+                contentDescription = strings.searchApps,
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSearch).stageNineFocusRing()
+                    .clickable { onSearch() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
+            Icon(
+                Icons.Default.Settings,
+                contentDescription = if (strings.hebrew) "הגדרות" else "Settings",
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSettings).stageNineFocusRing()
+                    .clickable { onSettings() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
+            // Google account at the right edge: avatar initial when
+            // connected, "G" to connect otherwise.
+            Box(
+                Modifier.size(30.dp).clip(CircleShape)
+                    .background(
+                        if (googleAccountEmail.isNotBlank()) ManulPalette.steelLight
+                        else ManulPalette.text.copy(alpha = 0.16f),
+                    )
+                    .controllerActivation(onConnectGoogleAccount).stageNineFocusRing()
+                    .clickable { onConnectGoogleAccount() }.focusable(),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(clock, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(statusLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (wifiConnected) "Wi-Fi ●" else "Wi-Fi ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    if (cellularConnected) {
-                        if (cellularSignalLevel >= 0) "Cellular ${"▮".repeat((cellularSignalLevel + 1).coerceIn(1, 4))}" else "Cellular ●"
-                    } else "Cellular ○",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    googleAccountEmail.firstOrNull()?.uppercase() ?: "G",
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                val bluetoothOn = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
-                Text(if (bluetoothOn) "Bluetooth ●" else "Bluetooth ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(if (gamepadConnected) "Controller ●" else "Controller ○", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            onSettings?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.deviceSettings)
-                }
-            }
-            onExit?.let { action ->
-                TextButton(onClick = action, modifier = Modifier.controllerActivation(action).stageNineFocusRing().focusable()) {
-                    Text(strings.exitKiosk)
-                }
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
-            }
-        } else {
-            listOf(strings.all, strings.games, if (strings.hebrew) "כלים" else "Tools").forEachIndexed { index, label ->
-                TextButton(
-                    onClick = { onFilter(index) },
-                    modifier = Modifier.controllerActivation { onFilter(index) }.stageNineFocusRing().focusable(),
-                ) {
-                    Text(if (filter == index) "• $label" else label)
-                }
-            }
-            TextButton(onClick = onSearch, modifier = Modifier.controllerActivation(onSearch).stageNineFocusRing().focusable()) {
-                Text(strings.searchApps)
-            }
-            TextButton(
-                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings) },
-                modifier = Modifier.controllerActivation {
-                    openSystemSettings(context, Intent(Settings.ACTION_SETTINGS), strings)
-                }.stageNineFocusRing().focusable(),
-            ) { Text(strings.deviceSettings) }
-            TextButton(
-                onClick = { openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings) },
-                modifier = Modifier.controllerActivation {
-                    openSystemSettings(context, Intent(Settings.ACTION_SYNC_SETTINGS), strings)
-                }.stageNineFocusRing().focusable(),
-            ) { Text(strings.linkedAccount) }
-            TextButton(onClick = onBluetooth, modifier = Modifier.controllerActivation(onBluetooth).stageNineFocusRing().focusable()) {
-                Text(strings.bluetooth)
-            }
-            TextButton(onClick = onWifi, modifier = Modifier.controllerActivation(onWifi).stageNineFocusRing().focusable()) {
-                Text(if (wifiConnected) "Wi-Fi ✓" else "Wi-Fi")
-            }
-            TextButton(onClick = onQuickSettings, modifier = Modifier.controllerActivation(onQuickSettings).stageNineFocusRing().focusable()) {
-                Text("⚙")
-            }
-            if (page != "overview") {
-                TextButton(onClick = onBack, modifier = Modifier.controllerActivation(onBack).stageNineFocusRing().focusable()) {
-                    Text(strings.back)
-                }
             }
         }
     }
@@ -1399,7 +1385,7 @@ private fun BoxWithConstraintsForTiles(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "△" else "Y"}",
+                        "${if (app.packageName in pinnedApps) "★" else "☆"} ${if (usePlayStationGlyphs) "Y" else "Y"}",
                         color = if (app.packageName == selectedPackage) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1430,8 +1416,8 @@ private fun LauncherAppAssignmentsPanel(
             fontWeight = FontWeight.Bold,
         )
         Text(
-            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול."
-            else "Choose where each app appears in the launcher: the All menu, the Games menu, or None (hidden from both). Default is All.",
+            if (hebrew) "בחר לכל אפליקציה היכן היא תופיע בלאונצ׳ר הקונסולה בלבד: בתפריט הכול, בתפריט משחקים, או בכלום (מוסתרת משני התפריטים). ברירת המחדל היא הכול. מצבי הקיוסק והמגירה אינם מושפעים."
+            else "Choose where each app appears in the console launcher only: the All menu, the Games menu, or None (hidden from both). Default is All. Kiosk modes and the drawer are not affected.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
@@ -1514,47 +1500,23 @@ private fun ConsoleLauncherLayout(
     onPin: (LauncherApp) -> Unit,
     strings: StageNineStrings,
 ) {
-    // PS5 home: clean dark backdrop, one horizontal row of large rounded
-    // tiles with the apps' real icons. Top bar (physical sides, like PS5):
-    // left = the two menus "All" / "Games"; right, from the edge inward =
-    // Google account, launcher settings, app search, then the small clock.
+    // Console home: real wallpaper image behind (drawn by the caller),
+    // one horizontal row of large rounded
+    // tiles with the apps' real icons. Top bar (physical sides): left =
+    // only the two menus "All" / "Games"; right, from the edge inward =
+    // Google account, settings, search. Nothing else up top: Wi-Fi,
+    // Bluetooth and the rest live in Settings and the floating menu.
     var focusedPackage by remember(selectedPackage) { mutableStateOf(selectedPackage) }
     val featured = apps.firstOrNull { it.packageName == focusedPackage }
         ?: apps.firstOrNull { it.packageName == selectedPackage }
         ?: apps.firstOrNull()
-    var clock by remember {
-        mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
-    }
-    val clockContext = LocalContext.current
-    DisposableEffect(clockContext) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-            }
-        }
-        val clockFilter = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
-        ContextCompat.registerReceiver(
-            clockContext, receiver, clockFilter, ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        onDispose { clockContext.unregisterReceiver(receiver) }
-    }
-    Box(
-        modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                listOf(ManulPalette.primaryContainer, ManulPalette.navy, ManulPalette.navyDeep),
-            ),
-        ),
-    ) {
+    Box(modifier.fillMaxSize()) {
         // Top bar. Forced LTR so the physical sides stay as specified in
         // Hebrew too: menus on the left, Google/settings/search on the right.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Left: the two menus.
@@ -1566,7 +1528,7 @@ private fun ConsoleLauncherLayout(
                         label,
                         color = if (menu == value) ManulPalette.text
                         else ManulPalette.text.copy(alpha = 0.45f),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (menu == value) FontWeight.SemiBold
                         else FontWeight.Light,
                         modifier = Modifier
@@ -1577,39 +1539,32 @@ private fun ConsoleLauncherLayout(
                             )
                             .clickable { onMenu(value) }
                             .focusable()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 // Right, from the edge inward: Google, settings, search.
-                Text(
-                    clock,
-                    color = ManulPalette.text.copy(alpha = 0.75f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Light,
-                )
-                Spacer(Modifier.width(18.dp))
                 Icon(
                     Icons.Default.Search,
                     contentDescription = if (hebrew) "חיפוש אפליקציות" else "Search apps",
                     tint = if (searchOpen) ManulPalette.text else ManulPalette.text.copy(alpha = 0.75f),
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(22.dp)
                         .clip(CircleShape).clickable { onToggleSearch() }.focusable(),
                 )
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(16.dp))
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = if (hebrew) "הגדרות הלאונצ׳ר" else "Launcher settings",
                     tint = ManulPalette.text.copy(alpha = 0.75f),
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(22.dp)
                         .clip(CircleShape).clickable { onOpenLauncherSettings() }.focusable(),
                 )
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(16.dp))
                 // Google account, same connection as the Updates Center:
                 // avatar initial when connected, "G" to connect otherwise.
                 Box(
-                    Modifier.size(34.dp).clip(CircleShape)
+                    Modifier.size(30.dp).clip(CircleShape)
                         .background(
                             if (googleAccountEmail.isNotBlank()) ManulPalette.steelLight
                             else ManulPalette.text.copy(alpha = 0.16f),
@@ -1640,15 +1595,7 @@ private fun ConsoleLauncherLayout(
             Modifier.fillMaxSize().padding(horizontal = 40.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                featured?.label ?: strings.noApps,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Light,
-                color = ManulPalette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(30.dp))
+
             if (apps.isEmpty()) {
                 Text(strings.noApps, color = ManulPalette.secondary)
             } else {
@@ -1716,6 +1663,16 @@ private fun ConsoleLauncherLayout(
                                 modifier = Modifier.width(tile + 28.dp).height(20.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
+                            Spacer(Modifier.height(6.dp))
+                            if (focused) {
+                                Button(
+                                    onClick = { onLaunch(app) },
+                                    modifier = Modifier.height(36.dp).focusable(),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+                                ) { Text(if (hebrew) "כניסה" else "Enter") }
+                            } else {
+                                Spacer(Modifier.height(36.dp))
+                            }
                         }
                     }
                 }
@@ -1817,6 +1774,7 @@ private fun SingleKioskPanel(
     onStartWebsite: () -> Unit,
     onStartApp: () -> Unit,
     onEndLockTask: () -> Unit,
+    hebrew: Boolean,
     strings: StageNineStrings,
 ) {
     var appSearch by remember { mutableStateOf("") }
@@ -1825,7 +1783,14 @@ private fun SingleKioskPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(strings.singleKiosk, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // No All/Games categories in single-app kiosk (console only):
+        // the picker below is just the full searchable app list.
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (hebrew) "בחירת האפליקציה לקיוסק" else "Choose the kiosk app",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         Text(strings.selectedApp(apps.firstOrNull { it.packageName == selectedPackage }?.label ?: strings.none))
         OutlinedTextField(
             value = appSearch,
@@ -1901,10 +1866,11 @@ private fun MultiKioskPanel(
 ) {
     val context = LocalContext.current
     var appSearch by remember { mutableStateOf("") }
+    var showApprovedApps by remember { mutableStateOf(false) }
     var selectedWallpaper by remember(preferences) {
         mutableIntStateOf(
             if (preferences.getString("stage9_custom_wallpaper_uri", null).isNullOrBlank()) {
-                preferences.getInt("stage9_wallpaper", 0).coerceIn(0, 7)
+                Math.floorMod(preferences.getInt("stage9_wallpaper", 0), MANUL_WALLPAPER_COUNT)
             } else {
                 -1
             },
@@ -1932,6 +1898,74 @@ private fun MultiKioskPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(torahPortion?.let { strings.parsha(it) } ?: strings.noParsha, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Approved apps are chosen here, at the top of this mode's panel:
+        // only apps switched on in this list appear in the multi-app
+        // kiosk. (Console assignment and single-app choice live in their
+        // own panels and do not affect this list.)
+        Text(
+            if (hebrew) "אפליקציות מאושרות לקיוסק" else "Approved apps for this kiosk",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        OutlinedButton(
+            onClick = { showApprovedApps = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showApprovedApps = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אפליקציות מאושרות (${selectedApps.size} נבחרו)"
+                else "Add approved apps (${selectedApps.size} selected)",
+            )
+        }
+        if (showApprovedApps) {
+            AlertDialog(
+                onDismissRequest = { showApprovedApps = false },
+                title = { Text(if (hebrew) "אפליקציות מאושרות" else "Approved apps") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "רק אפליקציה שהופעלה כאן תופיע בקיוסק לכמה אפליקציות."
+                            else "Only apps switched on here appear in the multi-app kiosk.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = appSearch,
+                            onValueChange = { appSearch = it },
+                            label = { Text(strings.searchApps) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        apps.filter {
+                            it.label.contains(appSearch, true) ||
+                                it.packageName.contains(appSearch, true)
+                        }.forEach { app ->
+                            MultiAppChoice(
+                                app = app,
+                                checked = app.packageName in selectedApps,
+                                checkboxMode = checkboxMode,
+                                modifier = Modifier.fillMaxWidth(),
+                                onCheckedChange = { checked ->
+                                    onSelectedApps(
+                                        if (checked) selectedApps + app.packageName
+                                        else selectedApps - app.packageName,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showApprovedApps = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
+            )
+        }
         KioskToggle(
             preferences, checkboxMode, true,
             "stage9_minimal_hide_app_names",
@@ -1974,9 +2008,74 @@ private fun MultiKioskPanel(
             if (hebrew) "מכהה תמונות רקע לשיפור הקריאות." else "Dims scenic wallpapers for readability.",
             default = true,
         )
+        // Floating-menu icons for this mode: chosen here, before entering
+        // the multi-app kiosk. Only icons switched ON appear in the
+        // floating menu inside the mode.
+        var showFloatingIcons by remember { mutableStateOf(false) }
+        var floatingIconsRevision by remember { mutableIntStateOf(0) }
+        val enabledFloatingCount = remember(floatingIconsRevision) {
+            enabledKioskFloatingIcons(preferences).size
+        }
+        Text(
+            if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (hebrew) "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב הקיוסק. מה שלא הופעל לא יופיע."
+            else "Only icons switched on here are added automatically to the floating menu inside the kiosk. Anything left off never appears.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(
+            onClick = { showFloatingIcons = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showFloatingIcons = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אייקונים לתפריט הצף ($enabledFloatingCount פעילים)"
+                else "Add icons to the floating menu ($enabledFloatingCount on)",
+            )
+        }
+        if (showFloatingIcons) {
+            AlertDialog(
+                onDismissRequest = { showFloatingIcons = false },
+                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
+                            else "Switch on only what should appear in the floating menu inside the mode.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        kioskFloatingIcons.forEach { item ->
+                            KioskToggle(
+                                preferences,
+                                checkboxMode,
+                                true,
+                                "stage9_qs_tile_${item.key}",
+                                if (hebrew) item.titleHe else item.titleEn,
+                                strings.quickTileVisibilityDetail,
+                                default = false,
+                                onChanged = { floatingIconsRevision++ },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showFloatingIcons = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
+            )
+        }
         Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..7).toList()) { index ->
+            items((0 until MANUL_WALLPAPER_COUNT).toList()) { index ->
                 Column(
                     Modifier.width(116.dp).clickable {
                         selectedWallpaper = index
@@ -2018,37 +2117,6 @@ private fun MultiKioskPanel(
                     onClick = { onColumns(columns + 1) },
                     modifier = Modifier.controllerActivation { onColumns(columns + 1) }.stageNineFocusRing().focusable(),
                 ) { Text("+") }
-            }
-        }
-        Text(strings.approvedApps)
-        OutlinedTextField(
-            value = appSearch,
-            onValueChange = { appSearch = it },
-            label = { Text(strings.searchApps) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-        )
-        val matchingApps = apps.filter {
-            it.label.contains(appSearch, true) || it.packageName.contains(appSearch, true)
-        }
-        val appRows = if (grid) matchingApps.chunked(columns) else matchingApps.map { listOf(it) }
-        appRows.forEach { rowApps ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowApps.forEach { app ->
-                    MultiAppChoice(
-                        app = app,
-                        checked = app.packageName in selectedApps,
-                        checkboxMode = checkboxMode,
-                        modifier = Modifier.weight(1f),
-                        onCheckedChange = { checked ->
-                            onSelectedApps(
-                                if (checked) selectedApps + app.packageName
-                                else selectedApps - app.packageName,
-                            )
-                        },
-                    )
-                }
-                repeat((if (grid) columns else 1) - rowApps.size) { Spacer(Modifier.weight(1f)) }
             }
         }
         Text(strings.folders, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -2193,6 +2261,7 @@ private fun KioskSettingsPanel(
     strings: StageNineStrings,
     onFeatureChanged: () -> Unit,
     onError: (String) -> Unit,
+    showExit: Boolean = true,
 ) {
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -2207,7 +2276,6 @@ private fun KioskSettingsPanel(
             }
         }
     }
-    var allowPower by remember { mutableStateOf(preferences.getBoolean(ALLOW_POWER_OFF, false)) }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -2218,22 +2286,34 @@ private fun KioskSettingsPanel(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
-            Text(if (hebrew) "עריכת מסך הבית ואפליקציות מאושרות" else "Edit Home screen & approved apps")
-        }
-        // "Apps" entry: opens the full app list where each app is assigned
-        // to All / Games / None. The list itself is not shown here.
+        Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // Console apps live here, inside the console/kiosk settings panel
+        // (not duplicated in general Settings): assignment to the console
+        // menus, and which apps are pinned to the console Home row.
+        Text(
+            if (hebrew) "אפליקציות במצב קונסולה" else "Apps in console mode",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         OutlinedButton(onClick = onOpenAppAssignments, modifier = Modifier.fillMaxWidth()) {
-            Text(if (hebrew) "אפליקציות" else "Apps")
+            Text(
+                if (hebrew) "הוספת אפליקציות ושיוך להכול / משחקים / כלום"
+                else "Add apps and assign to All / Games / None",
+            )
         }
         Text(
-            if (hebrew) "סידור האפליקציות בתפריטי הלאונצ׳ר: הכול, משחקים או כלום."
-            else "Arrange apps in the launcher menus: All, Games, or None.",
+            if (hebrew) "סידור האפליקציות בתפריטי הקונסולה בלבד: הכול, משחקים או כלום."
+            else "Arrange apps in the console menus only: All, Games, or None.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
-        Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        ExitKioskButton(context, preferences, hebrew)
+        OutlinedButton(onClick = onEditHomeApps, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                if (hebrew) "בחירת אפליקציות למסך הבית של הקונסולה"
+                else "Choose apps for the console Home screen",
+            )
+        }
+        if (showExit) ExitKioskButton(context, preferences, hebrew)
         KioskToggle(
             preferences,
             checkboxMode,
@@ -2264,27 +2344,69 @@ private fun KioskSettingsPanel(
             default = Locale.getDefault().country.equals("IL", ignoreCase = true),
             onChanged = onFeatureChanged,
         )
+        // Floating-menu icons: chosen here, before entering console/kiosk
+        // mode. Only icons switched ON are added automatically to the
+        // floating menu inside the mode; anything left off never appears.
+        var showFloatingIcons by remember { mutableStateOf(false) }
+        var floatingIconsRevision by remember { mutableIntStateOf(0) }
+        val enabledFloatingCount = remember(floatingIconsRevision) {
+            enabledKioskFloatingIcons(preferences).size
+        }
         Text(strings.quickTileVisibility, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        listOf(
-            "wifi" to strings.wifi,
-            "cellular" to strings.cellular,
-            "bluetooth" to strings.bluetooth,
-            "location" to strings.location,
-            "dnd" to strings.doNotDisturb,
-            "flashlight" to strings.flashlightLabel,
-            "brightness" to strings.brightness,
-            "volume" to strings.volume,
-            "media" to if (hebrew) "מדיה" else "Media",
-        ).forEach { (tile, label) ->
-            KioskToggle(
-                preferences,
-                checkboxMode,
-                controlsOnRight,
-                "stage9_qs_tile_$tile",
-                label,
-                strings.quickTileVisibilityDetail,
-                default = true,
-                onChanged = onFeatureChanged,
+        Text(
+            if (hebrew) {
+                "רק אייקון שהופעל כאן ייכנס אוטומטית לתפריט הצף בתוך מצב קונסולה/קיוסק. מה שלא הופעל לא יופיע."
+            } else {
+                "Only icons switched on here are added automatically to the floating menu inside console/kiosk mode. Anything left off never appears."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(
+            onClick = { showFloatingIcons = true },
+            modifier = Modifier.fillMaxWidth().controllerActivation { showFloatingIcons = true }
+                .stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "הוספת אייקונים לתפריט הצף ($enabledFloatingCount פעילים)"
+                else "Add icons to the floating menu ($enabledFloatingCount on)",
+            )
+        }
+        if (showFloatingIcons) {
+            AlertDialog(
+                onDismissRequest = { showFloatingIcons = false },
+                title = { Text(if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (hebrew) "הפעילו רק את מה שיופיע בתפריט הצף בתוך המצב."
+                            else "Switch on only what should appear in the floating menu inside the mode.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        kioskFloatingIcons.forEach { item ->
+                            KioskToggle(
+                                preferences,
+                                checkboxMode,
+                                controlsOnRight,
+                                "stage9_qs_tile_${item.key}",
+                                if (hebrew) item.titleHe else item.titleEn,
+                                strings.quickTileVisibilityDetail,
+                                default = false,
+                                onChanged = { floatingIconsRevision++; onFeatureChanged() },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showFloatingIcons = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
             )
         }
         var globalLandscape by remember {
@@ -2449,7 +2571,7 @@ private fun KioskSettingsPanel(
         )
         Text(strings.wallpaperLabel)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items((0..4).toList()) { index ->
+            items((0 until MANUL_WALLPAPER_COUNT).toList()) { index ->
                 Box(
                     Modifier.size(112.dp, 72.dp).clip(ManulShapes.small)
                         .border(if (index == selectedWallpaper) 3.dp else 1.dp,
@@ -2565,288 +2687,6 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
         modifier = Modifier.fillMaxWidth().controllerActivation(exit).stageNineFocusRing().focusable(),
     ) {
         Text(if (hebrew) "צא מקיוסק וחזור למסך הבית הרגיל" else "Exit kiosk and return to normal Home")
-    }
-}
-
-@Composable
-internal fun ControlShade(
-    strings: StageNineStrings,
-    context: Context,
-    preferences: SharedPreferences,
-    flashlightOn: Boolean,
-    onToggleFlashlight: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onKioskSettings: () -> Unit,
-    onClose: () -> Unit,
-    onWifi: () -> Unit,
-    onBluetooth: () -> Unit,
-) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val mediaComponent = remember(context) {
-        ComponentName(context, ManulMediaNotificationListener::class.java)
-    }
-    var mediaAccess by remember(mediaComponent) {
-        mutableStateOf(hasMediaListenerAccess(context, mediaComponent))
-    }
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var mediaRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(lifecycleOwner, mediaComponent) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                mediaAccess = hasMediaListenerAccess(context, mediaComponent)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    DisposableEffect(context, mediaAccess, mediaComponent) {
-        if (!mediaAccess) {
-            mediaController = null
-            onDispose { }
-        } else {
-            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            var registered = false
-            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
-                mediaController = sessions
-                    ?.firstOrNull {
-                        val state = it.playbackState?.state
-                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
-                    }
-                    ?: sessions?.firstOrNull()
-            }
-            try {
-                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
-                registered = true
-                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
-            } catch (security: SecurityException) {
-                mediaAccess = false
-                mediaController = null
-            }
-            onDispose {
-                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
-            }
-        }
-    }
-    DisposableEffect(mediaController) {
-        val controller = mediaController
-        val callback = object : MediaController.Callback() {
-            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
-            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
-        }
-        controller?.registerCallback(callback)
-        onDispose { controller?.unregisterCallback(callback) }
-    }
-    val activeMediaTitle = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-    }
-    val activeMediaArtist = remember(mediaController, mediaRevision) {
-        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-    }
-
-    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-    val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    var volume by remember {
-        mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100f / maxVolume)
-    }
-    var brightness by remember {
-        mutableFloatStateOf(
-            runCatching {
-                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100f / 255f
-            }.getOrDefault(50f),
-        )
-    }
-    Box(
-        Modifier.fillMaxSize().background(ManulPalette.background.copy(alpha = 0.80f)).clickable(onClick = onClose),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Card(
-            Modifier.fillMaxWidth().heightIn(max = 680.dp).clickable(onClick = {}).padding(10.dp),
-            shape = ManulShapes.medium,
-            colors = manulCardColors(),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(strings.controlShade, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                ExitKioskButton(context, preferences, strings.hebrew)
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onOpenSettings).stageNineFocusRing().focusable(),
-                ) {
-                    Text(strings.manulSettings)
-                }
-                OutlinedButton(
-                    onClick = onKioskSettings,
-                    modifier = Modifier.fillMaxWidth().controllerActivation(onKioskSettings).stageNineFocusRing().focusable(),
-                ) { Text(strings.kioskManagement) }
-
-                if (preferences.getBoolean("stage9_qs_tile_media", true)) {
-                    Card(
-                        Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(if (strings.hebrew) "נגן מדיה" else "Media player", fontWeight = FontWeight.SemiBold)
-                            if (!mediaAccess) {
-                                Text(
-                                    if (strings.hebrew) "כדי להציג שם שיר ולשלוט בנגן, יש לאשר גישה למדיה."
-                                    else "Allow media access to show track details and control playback.",
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        openSystemSettings(
-                                            context,
-                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                                            strings,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                                ) { Text(if (strings.hebrew) "אישור גישה למדיה" else "Allow media access") }
-                            } else {
-                                val controller = mediaController
-                                if (controller == null) {
-                                    Text(if (strings.hebrew) "אין כרגע נגן פעיל." else "No active media session.")
-                                } else {
-                                    Text(
-                                        activeMediaTitle.ifBlank { if (strings.hebrew) "ניגון פעיל" else "Now playing" },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (activeMediaArtist.isNotBlank()) {
-                                        Text(
-                                            activeMediaArtist,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedButton(onClick = {
-                                            runCatching { controller.transportControls.skipToPrevious() }
-                                        }) { Text("⏮") }
-                                        OutlinedButton(onClick = {
-                                            runCatching {
-                                                if (playing) controller.transportControls.pause()
-                                                else controller.transportControls.play()
-                                            }
-                                        }) { Text(if (playing) "⏸" else "▶") }
-                                        OutlinedButton(onClick = {
-                                            runCatching { controller.transportControls.skipToNext() }
-                                        }) { Text("⏭") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (preferences.getBoolean("stage9_qs_tile_flashlight", true)) {
-                    OutlinedButton(
-                        onClick = onToggleFlashlight,
-                        modifier = Modifier.fillMaxWidth().controllerActivation(onToggleFlashlight).stageNineFocusRing().focusable(),
-                    ) { Text(if (flashlightOn) strings.flashlightOff else strings.flashlightOn) }
-                }
-                listOf(
-                    Triple("wifi", strings.wifi, Settings.Panel.ACTION_WIFI),
-                    Triple("bluetooth", strings.bluetooth, Settings.ACTION_BLUETOOTH_SETTINGS),
-                    Triple("cellular", strings.cellular, Settings.ACTION_DATA_ROAMING_SETTINGS),
-                    Triple("location", strings.location, Settings.ACTION_LOCATION_SOURCE_SETTINGS),
-                    Triple("dnd", strings.doNotDisturb, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                ).filter { (tile, _, _) -> preferences.getBoolean("stage9_qs_tile_$tile", true) }
-                    .forEach { (tile, label, action) ->
-                    val open = {
-                        when {
-                            tile == "wifi" -> onWifi()
-                            tile == "bluetooth" -> onBluetooth()
-                            else -> openSystemSettings(context, Intent(action), strings)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = open,
-                        modifier = Modifier.fillMaxWidth()
-                            .controllerActivation(open).stageNineFocusRing().focusable(),
-                    ) { Text(label) }
-                }
-                if (preferences.getBoolean("stage9_qs_tile_volume", true)) {
-                    Text(strings.volume)
-                    Slider(
-                        value = volume,
-                        onValueChange = {
-                            volume = it
-                            audio.setStreamVolume(
-                                android.media.AudioManager.STREAM_MUSIC,
-                                (it * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
-                                0,
-                            )
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.stageNineFocusRing().focusable(),
-                    )
-                }
-                if (preferences.getBoolean("stage9_qs_tile_brightness", true)) {
-                    Text(strings.brightness)
-                    if (!Settings.System.canWrite(context)) {
-                        OutlinedButton(
-                            onClick = {
-                                openSystemSettings(
-                                    context,
-                                    Intent(
-                                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                                        Uri.parse("package:${context.packageName}"),
-                                    ),
-                                    strings,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                        ) { Text(strings.grantBrightnessAccess) }
-                    }
-                    Slider(
-                        value = brightness,
-                        onValueChange = { value ->
-                            if (Settings.System.canWrite(context)) {
-                                try {
-                                    val written = Settings.System.putInt(
-                                        context.contentResolver,
-                                        Settings.System.SCREEN_BRIGHTNESS,
-                                        (value * 255f / 100f).toInt().coerceIn(0, 255),
-                                    )
-                                    check(written) { strings.policyNotApplied }
-                                    brightness = value
-                                } catch (security: SecurityException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        security.localizedMessage ?: strings.policyNotApplied,
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                } catch (failure: IllegalStateException) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        failure.localizedMessage ?: strings.policyNotApplied,
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            }
-                        },
-                        enabled = Settings.System.canWrite(context),
-                        valueRange = 0f..100f,
-                        modifier = Modifier.stageNineFocusRing().focusable(),
-                    )
-                }
-                Text(strings.flashlightDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(strings.ramDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(strings.brightnessDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
@@ -2969,14 +2809,6 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
         )
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
-}
-
-private fun hasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
-    val enabled = Settings.Secure.getString(
-        context.contentResolver,
-        "enabled_notification_listeners",
-    ).orEmpty()
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
 }
 
 private fun stopKioskLock(
@@ -3107,24 +2939,12 @@ private fun restoreGlobalLandscape(
 }
 
 private val wallpaperNames = listOf(
-    "Jerusalem Hills Sunrise",
-    "Starry Lake Night",
-    "Misty Pine Forest",
-    "Mountain Peaks Sunset",
-    "Calm Desert Dunes",
-    "Green Valley",
-    "Ocean Coast",
-    "Golden Meadow",
+    "Aurora Lake", "Silk Waves", "Forest Waterfall", "Sunset Beach",
+    "Snowy Mountain Night", "Autumn Lake", "Night Gold", "Rose Mist",
 )
 private val hebrewWallpaperNames = listOf(
-    "זריחה בהרי ירושלים",
-    "ליל אגם זרוע כוכבים",
-    "יער אורנים בערפל",
-    "שקיעה בפסגות ההרים",
-    "דיונות מדבר שקטות",
-    "עמק ירוק",
-    "חוף ים",
-    "אחו זהוב",
+    "אגם הזוהר", "גלי משי", "מפל ביער", "שקיעה בחוף",
+    "הר מושלג בלילה", "אגם סתיו", "זהב לילה", "ורוד ערפל",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -3135,112 +2955,64 @@ internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
 private fun wallpaperColor(index: Int): Color =
     wallpaperBaseColors[Math.floorMod(index, wallpaperBaseColors.size)]
 
+// Eight built-in wallpapers, each a different colour family: six real
+// images (aurora, silk, waterfall, sunset, snowy mountain, autumn) and
+// two code gradients (night gold, rose mist). Legacy indices wrap by count.
+// The photos ship as Base64 text assets (assets/wallpapers/*.b64.txt,
+// JPEG 1024px) instead of binary drawable resources, so they can be
+// pushed through text-only tooling; they are decoded once and cached.
+private val wallpaperAssetNames = listOf(
+    "manul_wallpaper_aurora_lake",
+    "manul_wallpaper_silk_waves",
+    "manul_wallpaper_waterfall",
+    "manul_wallpaper_sunset_beach",
+    "manul_wallpaper_snowy_mountain",
+    "manul_wallpaper_autumn_lake",
+)
+
+private val wallpaperBitmapCache = HashMap<String, android.graphics.Bitmap?>()
+
+private fun loadWallpaperBitmap(context: Context, assetName: String): android.graphics.Bitmap? =
+    synchronized(wallpaperBitmapCache) {
+        if (wallpaperBitmapCache.containsKey(assetName)) {
+            wallpaperBitmapCache[assetName]
+        } else {
+            val bitmap = runCatching {
+                val encoded = context.assets.open("wallpapers/$assetName.b64.txt")
+                    .bufferedReader().use { it.readText() }
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            wallpaperBitmapCache[assetName] = bitmap
+            bitmap
+        }
+    }
+
 @Composable
 internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
-    val scene = Math.floorMod(index, wallpaperNames.size)
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val palettes = listOf(
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.navy, ManulPalette.steel, ManulPalette.primaryContainer, ManulPalette.primaryContainer),
-            listOf(ManulPalette.steelLight, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.primaryContainer),
-            listOf(ManulPalette.steel, ManulPalette.secondary, ManulPalette.steelLight, ManulPalette.steel),
-        )[scene]
-        drawRect(Brush.verticalGradient(listOf(palettes[0], palettes[1]), 0f, h * 0.78f))
-
-        if (scene == 1) {
-            val stars = listOf(
-                .08f to .12f, .18f to .22f, .31f to .10f, .43f to .18f, .57f to .09f,
-                .68f to .25f, .81f to .13f, .91f to .19f, .26f to .34f, .74f to .39f,
-            )
-            stars.forEach { (x, y) -> drawCircle(ManulPalette.secondaryText, size.minDimension * .006f, Offset(w * x, h * y)) }
-            drawCircle(ManulPalette.secondaryText, size.minDimension * .055f, Offset(w * .77f, h * .22f))
-            drawCircle(palettes[0], size.minDimension * .05f, Offset(w * .79f, h * .20f))
-        } else {
-            drawCircle(
-                if (scene == 4) ManulPalette.secondary else ManulPalette.secondaryText,
-                size.minDimension * if (scene == 2) .07f else .09f,
-                Offset(w * if (scene == 3) .72f else .24f, h * if (scene == 0) .43f else .30f),
-            )
+    val normalized = Math.floorMod(index, MANUL_WALLPAPER_COUNT)
+    val context = LocalContext.current
+    val bitmap = if (normalized < wallpaperAssetNames.size) {
+        remember(normalized) { loadWallpaperBitmap(context, wallpaperAssetNames[normalized]) }
+    } else {
+        null
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        // Code gradients for indices 6/7, and a graceful fallback if a
+        // photo asset ever fails to decode.
+        val colors = when (normalized) {
+            6 -> listOf(Color(0xFF050505), Color(0xFF2A1D05), Color(0xFF8A6414), Color(0xFF120C02))
+            7 -> listOf(Color(0xFF1D0A24), Color(0xFF5B1E4E), Color(0xFFC25E7E), Color(0xFFF2C4CE))
+            else -> listOf(wallpaperColor(normalized), Color(0xFF050510))
         }
-
-        fun ridge(points: List<Pair<Float, Float>>, color: Color) {
-            val path = Path().apply {
-                moveTo(0f, h * points.first().second)
-                points.forEach { (x, y) -> lineTo(w * x, h * y) }
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(path, color)
-        }
-
-        when (scene) {
-            0 -> {
-                ridge(listOf(0f to .65f, .17f to .58f, .34f to .66f, .53f to .55f, .73f to .63f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .76f, .22f to .68f, .48f to .75f, .72f to .66f, 1f to .73f), palettes[2])
-                for (i in 0..8) {
-                    val x = w * (.12f + i * .095f)
-                    val top = h * (.70f + ((i * 13) % 7) * .006f)
-                    drawRect(ManulPalette.secondary, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .13f))
-                    drawRect(ManulPalette.steelLight, Offset(x, top), androidx.compose.ui.geometry.Size(w * .035f, h * .012f))
-                }
-            }
-            1 -> {
-                ridge(listOf(0f to .60f, .18f to .39f, .32f to .59f, .52f to .34f, .71f to .58f, .86f to .43f, 1f to .61f), ManulPalette.primaryContainer)
-                ridge(listOf(0f to .68f, 1f to .67f), ManulPalette.steel)
-                for (i in 0..9) {
-                    val y = h * (.72f + i * .025f)
-                    drawLine(ManulPalette.background.copy(alpha = 0.33f), Offset(w * .38f, y), Offset(w * (.62f - i * .018f), y), size.minDimension * .003f)
-                }
-            }
-            2 -> {
-                ridge(listOf(0f to .60f, .25f to .34f, .49f to .61f, .70f to .39f, 1f to .62f), ManulPalette.steelLight)
-                ridge(listOf(0f to .72f, .24f to .55f, .54f to .76f, .78f to .53f, 1f to .71f), ManulPalette.steelLight)
-                for (i in 0..8) {
-                    val x = w * (i / 8f)
-                    val base = h * (.89f - (i % 3) * .035f)
-                    val top = base - h * (.23f + (i % 4) * .025f)
-                    val tree = Path().apply {
-                        moveTo(x, top)
-                        lineTo(x - w * .045f, base)
-                        lineTo(x + w * .045f, base)
-                        close()
-                    }
-                    drawPath(tree, if (i % 2 == 0) ManulPalette.steel else ManulPalette.steel)
-                }
-            }
-            3 -> {
-                ridge(listOf(0f to .70f, .18f to .49f, .37f to .65f, .57f to .34f, .79f to .62f, 1f to .42f), ManulPalette.steel)
-                ridge(listOf(0f to .82f, .22f to .64f, .43f to .81f, .68f to .60f, 1f to .78f), ManulPalette.steel)
-                ridge(listOf(0f to .91f, .30f to .78f, .63f to .89f, 1f to .75f), ManulPalette.primaryContainer)
-            }
-            4 -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
-            }
-            5 -> {
-                ridge(listOf(0f to .65f, .16f to .43f, .34f to .62f, .52f to .37f, .73f to .61f, 1f to .42f), ManulPalette.steelLight)
-                ridge(listOf(0f to .79f, .24f to .62f, .48f to .82f, .72f to .61f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .94f, .25f to .80f, .55f to .92f, .79f to .78f, 1f to .90f), ManulPalette.steel)
-            }
-            6 -> {
-                ridge(listOf(0f to .67f, .20f to .54f, .40f to .66f, .64f to .53f, .82f to .65f, 1f to .55f), ManulPalette.steelLight)
-                ridge(listOf(0f to .77f, .25f to .72f, .50f to .78f, .75f to .71f, 1f to .77f), ManulPalette.steel)
-                ridge(listOf(0f to .90f, .25f to .84f, .50f to .90f, .75f to .83f, 1f to .90f), ManulPalette.steel)
-            }
-            else -> {
-                ridge(listOf(0f to .69f, .18f to .60f, .38f to .70f, .61f to .57f, .81f to .68f, 1f to .56f), ManulPalette.steelLight)
-                ridge(listOf(0f to .82f, .24f to .68f, .48f to .81f, .75f to .65f, 1f to .78f), ManulPalette.steelLight)
-                ridge(listOf(0f to .92f, .27f to .80f, .60f to .91f, 1f to .79f), ManulPalette.steel)
-            }
-        }
+        Box(modifier.background(Brush.linearGradient(colors)))
     }
 }
 
@@ -3278,7 +3050,7 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val console get() = if (hebrew) "מצב קונסולה" else "Console"
     val branding get() = if (hebrew) "מנעול · MANUL" else "MANUL"
     val singleKiosk get() = if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single app or website kiosk"
-    val multiKiosk get() = if (hebrew) "לאונצ'ר מינימלי" else "Minimal launcher"
+    val multiKiosk get() = if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk"
     val openMultiKiosk get() = if (hebrew) "פתח לאונצ'ר מינימלי" else "Open minimal launcher"
     val noKioskTiles get() = if (hebrew) "לא נבחרו אפליקציות או אתרים." else "No apps or websites have been approved."
     val kioskSettings get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
@@ -3330,13 +3102,11 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val androidTvModeDetail get() = if (hebrew) "משתמש בכוונת Leanback כשהאפליקציה מספקת אחת." else "Uses a Leanback launch intent when the app provides one."
     val notchSpacer get() = if (hebrew) "ריווח למצלמה קדמית" else "Notch spacer"
     val notchSpacerDetail get() = if (hebrew) "שומר ריווח עליון במסך הקונסולה." else "Adds spacing above the console content."
-    val leftEdge get() = if (hebrew) "פתיחה מקצה שמאל" else "Open shade from left edge"
+    val leftEdge get() = if (hebrew) "פתיחת התפריט הצף מקצה שמאל" else "Open floating menu from left edge"
     val leftEdgeDetail get() = if (hebrew) "המחווה מופעלת רק כאשר ההגדרה פעילה." else "Enable the left-edge gesture."
     val tripleTap get() = if (hebrew) "הקשה משולשת בפינה העליונה" else "Triple-tap top corner"
-    val tripleTapDetail get() = if (hebrew) "פותחת את תריס השליטה המותאם." else "Opens the custom control shade."
+    val tripleTapDetail get() = if (hebrew) "פותחת את התפריט הצף." else "Opens the floating menu."
     val consoleEnabled get() = if (hebrew) "הפעלת מצב קונסולה" else "Enable console mode"
-    val allowPowerOff get() = if (hebrew) "אפשר כיבוי המכשיר" else "Allow device power-off"
-    val powerMenuDisclosure get() = if (hebrew) "Android ויצרן המכשיר שולטים בתפריט הכיבוי; מתג זה הוא העדפה בלבד." else "Android and the device maker control the power menu; this switch is a preference only."
     val buttonGlyphs get() = if (hebrew) "סמלי כפתורים" else "Button glyphs"
     val launchButton get() = if (hebrew) "כפתור הפעלה" else "Launch button"
     val disableSystemShade get() = if (hebrew) "השבתת תריס המערכת" else "Disable system status shade"
@@ -3348,18 +3118,13 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val customWallpaperSelected get() = if (hebrew) "תמונת רקע מותאמת נשמרה." else "Custom wallpaper image saved."
     val imagePermissionFailure get() = if (hebrew) "לא ניתן לשמור גישה לתמונה שנבחרה." else "Could not retain access to the selected image."
     val startLockTask get() = if (hebrew) "התחל הצמדה" else "Start screen pinning"
-    val controlShade get() = if (hebrew) "תריס שליטה מותאם אישית" else "Custom control shade"
-    val manulSettings get() = if (hebrew) "הגדרות מנעול" else "Manul settings"
-    val kioskManagement get() = if (hebrew) "הגדרות קיוסק" else "Kiosk settings"
     val wifi get() = if (hebrew) "Wi-Fi" else "Wi-Fi"
     val cellular get() = if (hebrew) "רשת סלולרית" else "Cellular"
     val location get() = if (hebrew) "מיקום" else "Location"
     val brightness get() = if (hebrew) "בהירות" else "Brightness"
     val killApp get() = if (hebrew) "סגירת אפליקציה" else "Kill app"
     val powerMenu get() = if (hebrew) "כיבוי / אתחול" else "Power / reboot"
-    val grantBrightnessAccess get() = if (hebrew) "אפשר גישה לשינוי בהירות" else "Allow brightness access"
     val doNotDisturb get() = if (hebrew) "נא לא להפריע" else "Do Not Disturb"
-    val flashlightDisclosure get() = if (hebrew) "פנס דורש הרשאת מצלמה; לא הופעלה הרשאה אוטומטית." else "Flashlight requires camera permission; none is granted automatically."
     val flashlightOn get() = if (hebrew) "הפעלת הפנס" else "Turn flashlight on"
     val flashlightOff get() = if (hebrew) "כיבוי הפנס" else "Turn flashlight off"
     val flashlightLabel get() = if (hebrew) "פנס" else "Flashlight"
@@ -3367,10 +3132,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val flashlightPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצלמה כדי להפעיל את הפנס." else "Camera permission is required to use the flashlight."
     val signalPermissionDenied get() = if (hebrew) "נדרשת הרשאת מצב הטלפון להצגת עוצמת האות הסלולרי." else "Phone permission is required to show cellular signal strength."
     val cellularLabel get() = if (hebrew) "סלולר" else "Cell"
-    val ramDisclosure get() = if (hebrew) "ניקוי RAM/עצירת אפליקציות אחרות אינו זמין לאפליקציה רגילה." else "RAM cleaning and force-stopping other apps are unavailable to regular apps."
     val ramCleaner get() = if (hebrew) "ניקוי RAM ואפליקציות רקע" else "RAM cleaner and background apps"
     val ramCleanerUnavailable get() = if (hebrew) "ניקוי RAM אינו זמין ללא הרשאות מערכת." else "RAM cleaning unavailable without system privileges."
-    val brightnessDisclosure get() = if (hebrew) "בהירות דורשת הרשאה לשינוי הגדרות מערכת." else "Brightness control requires Modify System Settings access."
     val exitKiosk get() = if (hebrew) "יציאה" else "Exit"
     val noParsha get() = if (hebrew) "לא נקבעה פרשה לקריאה בתאריך זה." else "No weekly portion is scheduled for this date."
     val parsha: (String) -> String = { if (hebrew) "פרשת השבוע: $it" else "Weekly Torah portion: $it" }
@@ -3385,8 +3148,8 @@ internal data class StageNineStrings(val hebrew: Boolean) {
     val folders get() = if (hebrew) "תיקיות מותאמות אישית" else "Custom folders"
     val folderName get() = if (hebrew) "שם התיקייה" else "Folder name"
     val createFolder get() = if (hebrew) "יצירת תיקייה" else "Create folder"
-    val quickTileVisibility get() = if (hebrew) "אריחים ומחוונים בתריס" else "Quick-shade tiles and sliders"
-    val quickTileVisibilityDetail get() = if (hebrew) "קובע אילו בקרות יוצגו בתריס המותאם." else "Choose which controls appear in the custom shade."
+    val quickTileVisibility get() = if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons"
+    val quickTileVisibilityDetail get() = if (hebrew) "יופיע בתפריט הצף בתוך המצב." else "Appears in the floating menu inside the mode."
     val noApps get() = if (hebrew) "אין אפליקציות זמינות." else "No apps available."
     val pinned get() = if (hebrew) "נוסף למועדפים." else "Pinned."
     val unpinned get() = if (hebrew) "הוסר מהמועדפים." else "Unpinned."

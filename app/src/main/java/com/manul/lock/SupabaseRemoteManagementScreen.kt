@@ -58,6 +58,42 @@ internal fun remoteDraftKey(commandType: String, value: String, previewKey: Stri
     }
 }
 
+/** Parses a server expires_at value; null when absent or unparseable. */
+internal fun parseManagerExpiry(raw: String?): java.time.Instant? {
+    val value = raw?.trim().orEmpty()
+    if (value.isBlank() || value.equals("null", ignoreCase = true)) return null
+    return runCatching { java.time.Instant.parse(value) }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(value).toInstant() }.getOrNull()
+}
+
+/**
+ * True only when the row carries an expires_at that is already in the past.
+ * No expires_at (column not migrated yet, or no expiry set) is never expired,
+ * and an unparseable value does not block use here; the server stays the
+ * authority and must enforce expiry itself.
+ */
+internal fun isManagerAccessExpired(row: JSONObject): Boolean {
+    val expiresAt = parseManagerExpiry(row.optString("expires_at")) ?: return false
+    return !expiresAt.isAfter(java.time.Instant.now())
+}
+
+/** "Valid until …" / "Expired on …" label, or null when there is no expiry. */
+internal fun managerExpiryLabel(row: JSONObject, hebrew: Boolean): String? {
+    val raw = row.optString("expires_at").trim()
+    if (raw.isBlank() || raw.equals("null", ignoreCase = true)) return null
+    val expiresAt = parseManagerExpiry(raw)
+    val shown = expiresAt?.let {
+        java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+            .withZone(java.time.ZoneId.systemDefault()).format(it)
+    } ?: raw
+    return when {
+        isManagerAccessExpired(row) ->
+            if (hebrew) "ההרשאה פגה ב-$shown" else "Access expired on $shown"
+        hebrew -> "בתוקף עד $shown"
+        else -> "Valid until $shown"
+    }
+}
+
 /**
  * Supabase-backed remote management. This screen deliberately uses the authenticated
  * user's JWT for every database operation; the publishable key is never treated as a user.
@@ -109,6 +145,17 @@ internal fun SupabaseRemoteManagementScreen(
     var isRootAdmin by remember { mutableStateOf(false) }
     var pendingManagerRequests by remember { mutableStateOf(JSONArray()) }
     var managerAccessStatus by remember { mutableStateOf("") }
+    // Manager request that was created but whose Root Admin email still needs a
+    // retry; restored from preferences so it survives leaving this screen.
+    var pendingNotificationRequestId by remember {
+        mutableStateOf(repository.pendingManagerNotificationRequestId)
+    }
+    var pendingNotificationDeviceId by remember {
+        mutableStateOf(repository.pendingManagerNotificationDeviceId)
+    }
+    // Device whose own manager approval is known expired (from a status check),
+    // so pairing for it is blocked instead of silently failing on the server.
+    var expiredManagerDeviceId by remember { mutableStateOf("") }
     var unlockRequests by remember { mutableStateOf(JSONArray()) }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
@@ -206,6 +253,18 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
+    /** True when my approved-admin row for the selected device has expired. */
+    fun selectedDeviceAccessExpired(): Boolean {
+        if (selectedDeviceId.isBlank()) return false
+        for (index in 0 until devices.length()) {
+            val device = devices.optJSONObject(index) ?: continue
+            if (device.optString("device_id") == selectedDeviceId) {
+                return isManagerAccessExpired(device)
+            }
+        }
+        return false
+    }
+
     suspend fun refreshAdmin() {
         isRootAdmin = runCatching { repository.isRootAdmin() }.getOrDefault(false)
         if (isRootAdmin) {
@@ -213,12 +272,27 @@ internal fun SupabaseRemoteManagementScreen(
                 .getOrDefault(JSONArray())
         }
         devices = repository.approvedDevices()
-        if (selectedDeviceId.isBlank() && devices.length() > 0) {
-            selectedDeviceId = devices.getJSONObject(0).optString("device_id")
+        // Never auto-select, and never keep using, a device whose manager
+        // access has expired; its card below explains why it is disabled.
+        if (selectedDeviceAccessExpired()) {
+            selectedDeviceId = ""
+            pendingChanges = JSONObject()
+            awaitingAcknowledgementIds = emptySet()
+        }
+        if (selectedDeviceId.isBlank()) {
+            for (index in 0 until devices.length()) {
+                val device = devices.optJSONObject(index) ?: continue
+                if (!isManagerAccessExpired(device)) {
+                    selectedDeviceId = device.optString("device_id")
+                    break
+                }
+            }
         }
         if (selectedDeviceId.isNotBlank()) {
             messages = repository.messages(selectedDeviceId)
-            repository.markMessagesRead(selectedDeviceId)
+            // Only mark read while the chat is actually open; the periodic
+            // refresh must not silently mark unseen messages as read.
+            if (adminPanel == "chat") repository.markMessagesRead(selectedDeviceId)
             val stateRows = repository.state(selectedDeviceId)
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             if (pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
@@ -230,14 +304,26 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Boolean? = null) {
-        if (pendingChanges.length() == 0) pendingBatchId = java.util.UUID.randomUUID().toString()
+    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Any? = null) {
+        if (selectedDeviceAccessExpired()) {
+            status = if (hebrew) "הרשאת המנהל למכשיר הזה פגה. אי אפשר לשלוח שינויים."
+                else "Your manager access for this device has expired. Changes cannot be sent."
+            return
+        }
+        // Rotate the batch ID on every draft mutation, not only when the
+        // draft was empty: after a save that timed out (but may have reached
+        // the server), editing the draft and saving again must not reuse the
+        // old batch ID with different contents, or the server's idempotency
+        // would return/reject the old batch and the new change never sends.
+        // Retrying Save without editing keeps the same ID, as intended.
+        pendingBatchId = java.util.UUID.randomUUID().toString()
         val previewPath = when {
             key.startsWith("protection:") -> "settings.protections.${key.removePrefix("protection:")}"
             key.startsWith("guard:") -> "settings.guard_rules.${key.removePrefix("guard:")}"
             key.startsWith("preference:") -> "settings.appearance.${key.removePrefix("preference:")}"
             key == "remote:bluetooth" -> "settings.remote.bluetooth_blocked"
             key == "remote:wifi" -> "settings.remote.wifi_blocked"
+            key.startsWith("mirror:") -> "settings.mirror.${key.removePrefix("mirror:")}"
             else -> null
         }
         mirrorSession.stage(
@@ -270,8 +356,28 @@ internal fun SupabaseRemoteManagementScreen(
             JSONObject().put("key", key).put("enabled", enabled).put("issuedAt", System.currentTimeMillis()), enabled)
     }
 
+    fun stageMirrorSetting(entry: RemoteSettingsMirror.Entry, value: Any) {
+        stageChange(
+            "mirror:${entry.id}", "setting_value",
+            JSONObject().put("setting_id", entry.id).put("value", value)
+                .put("issuedAt", System.currentTimeMillis()),
+            value,
+        )
+    }
+
+    fun stageScheduleToggle(scheduleId: Long, enabled: Boolean) {
+        stageChange(
+            "schedule:$scheduleId", "schedule_toggle",
+            JSONObject().put("schedule_id", scheduleId).put("enabled", enabled)
+                .put("issuedAt", System.currentTimeMillis()),
+        )
+    }
+
     fun stageAppCommand(packageName: String, operation: String) {
-        stageChange("app:$packageName", "app_control",
+        // Visibility and suspension are separate intents: keying both by
+        // package alone made staging suspend silently drop a staged hide.
+        val group = if (operation in setOf("hide", "unhide")) "visibility" else "suspension"
+        stageChange("app:$packageName:$group", "app_control",
             JSONObject().put("package_name", packageName).put("operation", operation).put("issuedAt", System.currentTimeMillis()))
     }
 
@@ -291,6 +397,11 @@ internal fun SupabaseRemoteManagementScreen(
 
     fun saveChanges() {
         if (pendingChanges.length() == 0) return
+        if (selectedDeviceAccessExpired()) {
+            status = if (hebrew) "הרשאת המנהל למכשיר הזה פגה. השינויים לא נשלחו."
+                else "Your manager access for this device has expired. Changes were not sent."
+            return
+        }
         scope.launch {
             busy = true
             try {
@@ -334,6 +445,11 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun enqueueCommand(action: String, value: String) {
+        if (selectedDeviceAccessExpired()) {
+            status = if (hebrew) "הרשאת המנהל למכשיר הזה פגה. הפקודה לא נשלחה."
+                else "Your manager access for this device has expired. The command was not sent."
+            return
+        }
         scope.launch {
             busy = true
             try {
@@ -454,7 +570,7 @@ internal fun SupabaseRemoteManagementScreen(
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     managedMessages = repository.messages(deviceId)
-                    repository.markMessagesRead(deviceId)
+                    if (managedPanel == "chat") repository.markMessagesRead(deviceId)
                 } else if (role == "admin") {
                     refreshAdmin()
                 }
@@ -577,6 +693,7 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
+            RemoteControlManagedCard(hebrew = hebrew)
             Text(if (hebrew) "מנהלים שאושרו" else "Approved administrators", style = MaterialTheme.typography.titleMedium)
             if (approvedAdmins.length() == 0) Text(if (hebrew) "אין מנהלים מאושרים." else "No approved administrators.")
             for (index in 0 until approvedAdmins.length()) {
@@ -585,6 +702,18 @@ internal fun SupabaseRemoteManagementScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(admin.optString("admin_name"))
                         Text(admin.optString("admin_uid"), style = MaterialTheme.typography.bodySmall)
+                        managerExpiryLabel(admin, hebrew)?.let { expiryLabel ->
+                            Text(
+                                expiryLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isManagerAccessExpired(admin)) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        // Revoking stays available even after expiry, to clean up.
                         TextButton(onClick = {
                             scope.launch {
                                 try {
@@ -712,7 +841,13 @@ internal fun SupabaseRemoteManagementScreen(
                     try {
                         repository.sendMessage(deviceId, "MANAGED", managedMessageDraft)
                         managedMessageDraft = ""
-                        managedMessages = repository.messages(deviceId)
+                        // A refresh failure after a successful send must not
+                        // look like a send failure (duplicate resend).
+                        try {
+                            managedMessages = repository.messages(deviceId)
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                        }
                     } catch (error: Exception) { reportError(error) }
                     finally { busy = false }
                 }
@@ -731,14 +866,87 @@ internal fun SupabaseRemoteManagementScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (managerAccessStatus.isNotBlank()) Text(managerAccessStatus)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                    if (pendingNotificationRequestId.isNotBlank()) {
+                        Text(
+                            if (hebrew) {
+                                "הבקשה כבר נוצרה ונשמרה" +
+                                    (pendingNotificationDeviceId.takeIf { it.isNotBlank() }
+                                        ?.let { " למכשיר $it" } ?: "") +
+                                    ", אבל המייל למנהל הראשי לא נשלח. שליחה חוזרת שולחת רק את המייל ולא יוצרת בקשה כפולה, לכן יצירת בקשה חדשה חסומה עד שהמייל יישלח או שהניסיון החוזר ייסגר."
+                            } else {
+                                "The request was already created and saved" +
+                                    (pendingNotificationDeviceId.takeIf { it.isNotBlank() }
+                                        ?.let { " for device $it" } ?: "") +
+                                    ", but the email to the Root Admin was not sent. Retrying resends only the email and does not create a duplicate request, so creating a new request is blocked until the email is sent or the retry is dismissed."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Button(enabled = !busy, onClick = {
                             scope.launch {
                                 busy = true
                                 try {
-                                    repository.createManagerAccessRequest(adminDeviceId, displayName)
-                                    managerAccessStatus = if (hebrew) "הבקשה נשלחה למנהל הראשי וממתינה לאישור."
-                                        else "Request sent to the Root Admin and awaiting approval."
+                                    repository.retryManagerNotification(pendingNotificationRequestId)
+                                    pendingNotificationRequestId = ""
+                                    pendingNotificationDeviceId = ""
+                                    managerAccessStatus = if (hebrew) {
+                                        "המייל למנהל הראשי נשלח. הבקשה ממתינה לאישור."
+                                    } else {
+                                        "Email sent to the Root Admin. The request is awaiting approval."
+                                    }
+                                } catch (error: ManagerNotificationException) {
+                                    pendingNotificationRequestId = error.requestId
+                                    managerAccessStatus = if (hebrew) {
+                                        "הבקשה עדיין שמורה, אבל שליחת המייל נכשלה שוב: ${error.cause?.message.orEmpty()} אפשר לנסות שוב; לא תיווצר בקשה כפולה."
+                                    } else {
+                                        "The request is still saved, but sending the email failed again: ${error.cause?.message.orEmpty()} You can retry; no duplicate request will be created."
+                                    }
+                                    app.recordLog("ERROR", "SUPABASE manager notification retry failed (${error.cause?.javaClass?.simpleName}).")
+                                } catch (error: Exception) { reportError(error) }
+                                finally { busy = false }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (hebrew) "שליחה חוזרת של המייל" else "Resend the email")
+                        }
+                        TextButton(enabled = !busy, onClick = {
+                            repository.clearPendingManagerNotification()
+                            pendingNotificationRequestId = ""
+                            pendingNotificationDeviceId = ""
+                            managerAccessStatus = if (hebrew) {
+                                "הניסיון החוזר נסגר. הבקשה עצמה לא בוטלה; יצירת בקשה חדשה עלולה ליצור כפילות אם הקודמת עדיין ממתינה."
+                            } else {
+                                "Retry dismissed. The request itself was not cancelled; creating a new request may duplicate it if the previous one is still pending."
+                            }
+                        }) {
+                            Text(if (hebrew) "סגירת הניסיון החוזר" else "Dismiss retry")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            enabled = !busy && adminDeviceId.isNotBlank() &&
+                                pendingNotificationRequestId.isBlank(),
+                            onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val row = repository.createManagerAccessRequest(adminDeviceId, displayName)
+                                    expiredManagerDeviceId =
+                                        if (isManagerAccessExpired(row)) adminDeviceId else ""
+                                    managerAccessStatus = (if (hebrew) "הבקשה נשלחה למנהל הראשי וממתינה לאישור."
+                                        else "Request sent to the Root Admin and awaiting approval.") +
+                                        (managerExpiryLabel(row, hebrew)?.let { " · $it" } ?: "")
+                                } catch (error: ManagerNotificationException) {
+                                    // The request exists; only the email failed. Keep
+                                    // its ID and offer a resend, never a new request.
+                                    pendingNotificationRequestId = error.requestId
+                                    pendingNotificationDeviceId =
+                                        repository.pendingManagerNotificationDeviceId
+                                    managerAccessStatus = if (hebrew) {
+                                        "הבקשה נוצרה ונשמרה, אבל שליחת המייל למנהל הראשי נכשלה: ${error.cause?.message.orEmpty()} אל תיצור בקשה חדשה; השתמש בשליחה החוזרת של המייל."
+                                    } else {
+                                        "The request was created and saved, but emailing the Root Admin failed: ${error.cause?.message.orEmpty()} Do not create a new request; use the email resend."
+                                    }
+                                    app.recordLog("ERROR", "SUPABASE manager notification failed (${error.cause?.javaClass?.simpleName}).")
                                 } catch (error: Exception) { reportError(error) }
                                 finally { busy = false }
                             }
@@ -751,12 +959,44 @@ internal fun SupabaseRemoteManagementScreen(
                                 try {
                                     val rows = repository.myManagerAccessRequest(adminDeviceId)
                                     val row = rows.optJSONObject(0)
-                                    managerAccessStatus = if (row == null) {
-                                        if (hebrew) "אין בקשת מנהל למכשיר הזה." else "No manager request for this device."
+                                    if (row == null) {
+                                        expiredManagerDeviceId = ""
+                                        managerAccessStatus =
+                                            if (hebrew) "אין בקשת מנהל למכשיר הזה." else "No manager request for this device."
                                     } else {
-                                        (if (hebrew) "סטטוס הבקשה: " else "Request status: ") +
-                                            row.optString("status") +
-                                            " · " + row.optString("notification_status")
+                                        expiredManagerDeviceId =
+                                            if (isManagerAccessExpired(row)) adminDeviceId else ""
+                                        val notificationStatus = row.optString("notification_status")
+                                        val rowId = row.optString("id")
+                                        // Recover a retry from the server record when
+                                        // the email is known to have failed, even if
+                                        // the locally saved ID was lost.
+                                        if (rowId.matches(Regex("[0-9a-fA-F-]{36}")) &&
+                                            notificationStatus.uppercase().let {
+                                                "FAIL" in it || "ERROR" in it
+                                            }
+                                        ) {
+                                            repository.rememberPendingManagerNotification(rowId, adminDeviceId)
+                                            pendingNotificationRequestId = rowId
+                                            pendingNotificationDeviceId = adminDeviceId
+                                        } else if (pendingNotificationRequestId == rowId &&
+                                            notificationStatus.uppercase().let {
+                                                "SENT" in it || "DELIVERED" in it
+                                            }
+                                        ) {
+                                            repository.clearPendingManagerNotification(rowId)
+                                            pendingNotificationRequestId = ""
+                                            pendingNotificationDeviceId = ""
+                                        }
+                                        managerAccessStatus =
+                                            (if (hebrew) "סטטוס הבקשה: " else "Request status: ") +
+                                                row.optString("status") +
+                                                " · " + notificationStatus +
+                                                (managerExpiryLabel(row, hebrew)?.let { " · $it" } ?: "") +
+                                                if (isManagerAccessExpired(row)) {
+                                                    if (hebrew) " אי אפשר להשתמש בהרשאה שפגה; יש לבקש אישור חדש."
+                                                    else " An expired approval cannot be used; request a new approval."
+                                                } else ""
                                     }
                                 } catch (error: Exception) { reportError(error) }
                                 finally { busy = false }
@@ -777,8 +1017,21 @@ internal fun SupabaseRemoteManagementScreen(
                                 "${item.optString("requester_name")} · ${item.optString("device_id")}",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
+                            managerExpiryLabel(item, hebrew)?.let { expiryLabel ->
+                                Text(
+                                    expiryLabel + if (isManagerAccessExpired(item)) {
+                                        if (hebrew) " אי אפשר לאשר בקשה שפגה." else " An expired request cannot be approved."
+                                    } else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isManagerAccessExpired(item)) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(enabled = !busy, onClick = {
+                                Button(enabled = !busy && !isManagerAccessExpired(item), onClick = {
                                     scope.launch {
                                         busy = true
                                         try {
@@ -811,7 +1064,18 @@ internal fun SupabaseRemoteManagementScreen(
                     Text(if (hebrew) "צימוד מכשיר" else "Pair a device", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "מזהה המכשיר" else "Device ID") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המנהל" else "Administrator name") }, modifier = Modifier.fillMaxWidth())
-                    Button(enabled = !busy && adminDeviceId.isNotBlank(), onClick = {
+                    if (expiredManagerDeviceId.isNotBlank() && expiredManagerDeviceId == adminDeviceId) {
+                        Text(
+                            if (hebrew) "הרשאת המנהל למכשיר הזה פגה, ולכן הצימוד חסום. יש לבקש אישור מנהל חדש."
+                            else "Manager approval for this device has expired, so pairing is blocked. Request a new manager approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Button(
+                        enabled = !busy && adminDeviceId.isNotBlank() &&
+                            expiredManagerDeviceId != adminDeviceId,
+                        onClick = {
                         scope.launch {
                             busy = true
                             try {
@@ -841,8 +1105,23 @@ internal fun SupabaseRemoteManagementScreen(
                             Text("${if (hebrew) "גרסת אפליקציה" else "App version"}: ${nested.optString("app_version", "—")}")
                         }
                         Text("${if (hebrew) "דיווח אחרון" else "Last seen"}: ${nested.optString("last_seen", "—")}", style = MaterialTheme.typography.bodySmall)
-                        Text(if (selectedDeviceId == id) (if (hebrew) "נבחר" else "Selected") else "")
-                        Button(onClick = {
+                        val accessExpired = isManagerAccessExpired(device)
+                        managerExpiryLabel(device, hebrew)?.let { expiryLabel ->
+                            Text(
+                                expiryLabel + if (accessExpired) {
+                                    if (hebrew) " אי אפשר לנהל את המכשיר עד לאישור חדש."
+                                    else " This device cannot be managed until access is approved again."
+                                } else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (accessExpired) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        Text(if (selectedDeviceId == id && !accessExpired) (if (hebrew) "נבחר" else "Selected") else "")
+                        Button(enabled = !accessExpired, onClick = {
                             selectedDeviceId = id
                             adminPanel = "settings"
                             selectedState = JSONObject()
@@ -862,20 +1141,46 @@ internal fun SupabaseRemoteManagementScreen(
                                 } catch (error: Exception) { reportError(error) }
                             }
                         }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (hebrew) "ניהול המכשיר" else "Manage device")
+                            Text(
+                                if (accessExpired) {
+                                    if (hebrew) "הרשאת המנהל פגה" else "Manager access expired"
+                                } else if (hebrew) "ניהול המכשיר" else "Manage device",
+                            )
                         }
                     }
                 }
             }
-            if (selectedDeviceId.isNotBlank()) {
+            if (selectedDeviceId.isNotBlank() && selectedDeviceAccessExpired()) {
+                Text(
+                    if (hebrew) "הרשאת המנהל למכשיר הנבחר פגה, ולכן מסכי הניהול חסומים עד לאישור חדש."
+                    else "Manager access for the selected device has expired, so the management panels are blocked until access is approved again.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (selectedDeviceId.isNotBlank() && !selectedDeviceAccessExpired()) {
                 val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = { adminPanel = "settings" }, modifier = Modifier.weight(1f)) {
-                        Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות המכשיר" else "Device settings")
+                        Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות" else "Settings")
                     }
                     Button(onClick = { adminPanel = "chat" }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "chat") "✓ " else "") + if (hebrew) "צ׳אט (${messages.length()})" else "Chat (${messages.length()})")
                     }
+                    Button(onClick = { adminPanel = "remote" }, modifier = Modifier.weight(1f)) {
+                        Text((if (adminPanel == "remote") "✓ " else "") + if (hebrew) "שליטה" else "Control")
+                    }
+                }
+                if (adminPanel == "remote") {
+                    // On-demand only: capture/control start after explicit
+                    // approval on the managed device, never from this tap.
+                    RemoteControlAdminPanel(
+                        preferences = preferences,
+                        repository = repository,
+                        selectedDeviceId = selectedDeviceId,
+                        adminDisplayName = displayName,
+                        hebrew = hebrew,
+                        onStatus = { status = it },
+                    )
                 }
                 if (adminPanel == "settings") {
                 Card(Modifier.fillMaxWidth()) {
@@ -888,6 +1193,12 @@ internal fun SupabaseRemoteManagementScreen(
                             if (hebrew) "השינויים נשארים בטיוטה עד ללחיצה על שמירה. ביטול מוחק את כל השינויים שטרם נשלחו."
                             else "Changes stay in a draft until Save. Cancel discards all changes not yet sent.",
                             style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            if (hebrew) "אחרי הצימוד הראשוני לא צריך אישור במכשיר על כל שינוי: שמירה שולחת את הטיוטה, והשינויים מוחלים אוטומטית. אם המכשיר לא מחובר, הם מחכים בתור עד 48 שעות ומוחלים בחיבור הבא. כאן רואים לכל שינוי אם בוצע ואושר, ממתין, נכשל או פג תוקף."
+                            else "After the initial pairing, no on-device approval is needed per change: Save sends the draft and changes apply automatically. If the device is offline they wait in a queue for up to 48 hours and apply on reconnect. Each change shows applied/acknowledged, waiting, failed, or expired here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text("${if (hebrew) "שינויים ממתינים" else "Pending changes"}: ${pendingChanges.length()}")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -923,7 +1234,14 @@ internal fun SupabaseRemoteManagementScreen(
                                     "EXPIRED" -> if (hebrew) "פג תוקף" else "Expired"
                                     else -> commandStatus
                                 }
-                                Text("${command.optString("command_type")} · $statusLabel", style = MaterialTheme.typography.bodySmall)
+                                val expiresAt = command.optString("expires_at")
+                                Text(
+                                    "${command.optString("command_type")} · $statusLabel" +
+                                        if (commandStatus == "PENDING" && expiresAt.isNotBlank()) {
+                                            " · ${if (hebrew) "בתור עד" else "Queued until"} $expiresAt"
+                                        } else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
@@ -1060,6 +1378,100 @@ internal fun SupabaseRemoteManagementScreen(
                             enabled = !busy && canApplyDevicePolicy,
                             onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
                         )
+                    }
+                }
+                // Full settings mirror: the whole app inside the app. Every
+                // catalog section renders the managed device's reported
+                // values; edits go to the draft above and apply on Save.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (hebrew) "כל הגדרות המכשיר — כמו אפליקציה שלמה" else "All device settings — whole app",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (hebrew) "הערכים הם כפי שהם במכשיר הנשלט. שינוי נכנס לטיוטה ומוחל בשמירה, בלי אישור נוסף במכשיר."
+                            else "Values are as stored on the managed device. Edits enter the draft and apply on Save, with no extra on-device approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val mirrorState = previewState.optJSONObject("settings")
+                            ?.optJSONObject("mirror") ?: JSONObject()
+                        if (mirrorState.length() == 0) {
+                            Text(
+                                if (hebrew) "המכשיר עדיין לא דיווח את כל ההגדרות. המתן לסנכרון הבא שלו."
+                                else "The device has not reported all settings yet. Wait for its next sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        var lastSection = ""
+                        for (entry in RemoteSettingsMirror.catalog) {
+                            val section = if (hebrew) entry.sectionHe else entry.sectionEn
+                            if (section != lastSection) {
+                                lastSection = section
+                                Text(section, style = MaterialTheme.typography.titleSmall)
+                            }
+                            when (entry.kind) {
+                                RemoteSettingsMirror.Kind.BOOLEAN -> Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (hebrew) entry.titleHe else entry.titleEn,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Switch(
+                                        colors = manulSwitchColors(),
+                                        checked = mirrorState.optBoolean(entry.id, entry.defaultBoolean),
+                                        enabled = !busy,
+                                        onCheckedChange = { stageMirrorSetting(entry, it) },
+                                    )
+                                }
+                                RemoteSettingsMirror.Kind.INT -> Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val current = mirrorState.optInt(entry.id, entry.defaultInt)
+                                    Text(
+                                        "${if (hebrew) entry.titleHe else entry.titleEn}: $current",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    TextButton(
+                                        enabled = !busy && (entry.intRange?.contains(current - 1) == true),
+                                        onClick = { stageMirrorSetting(entry, current - 1) },
+                                    ) { Text("−") }
+                                    TextButton(
+                                        enabled = !busy && (entry.intRange?.contains(current + 1) == true),
+                                        onClick = { stageMirrorSetting(entry, current + 1) },
+                                    ) { Text("+") }
+                                }
+                                RemoteSettingsMirror.Kind.STRING -> {
+                                    var draftText by remember(entry.id, mirrorState.optString(entry.id)) {
+                                        mutableStateOf(mirrorState.optString(entry.id))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedTextField(
+                                            draftText, { draftText = it },
+                                            label = { Text(if (hebrew) entry.titleHe else entry.titleEn) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                        )
+                                        TextButton(
+                                            enabled = !busy && draftText.trim() != mirrorState.optString(entry.id),
+                                            onClick = { stageMirrorSetting(entry, draftText.trim()) },
+                                        ) { Text(if (hebrew) "לטיוטה" else "Stage") }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (unlockRequests.length() > 0) {
@@ -1241,7 +1653,27 @@ internal fun SupabaseRemoteManagementScreen(
                         Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
                         for (index in 0 until schedules.length()) {
                             val schedule = schedules.optJSONObject(index) ?: continue
-                            Text("${schedule.optString("name")} · ${if (schedule.optBoolean("enabled")) (if (hebrew) "פעיל" else "Enabled") else (if (hebrew) "מושהה" else "Paused")}")
+                            // Show the staged draft value, not only the last
+                            // device report, or the switch flips straight back
+                            // and the same value gets staged again.
+                            val stagedEnabled = pendingChanges
+                                .optJSONObject("schedule:${schedule.optLong("id")}")
+                                ?.optJSONObject("payload")
+                                ?.takeIf { it.has("enabled") }
+                                ?.optBoolean("enabled")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(schedule.optString("name"), modifier = Modifier.weight(1f))
+                                Switch(
+                                    colors = manulSwitchColors(),
+                                    checked = stagedEnabled ?: schedule.optBoolean("enabled"),
+                                    enabled = !busy && schedule.optLong("id", -1L) > 0L,
+                                    onCheckedChange = { stageScheduleToggle(schedule.optLong("id"), it) },
+                                )
+                            }
                         }
                         Text("${if (hebrew) "דיווח אחרון" else "Last report"}: ${selectedState.optString("reported_at", "—")}", style = MaterialTheme.typography.bodySmall)
                     }
@@ -1268,16 +1700,42 @@ internal fun SupabaseRemoteManagementScreen(
                         for (index in 0 until selectedApps.length()) {
                             val item = selectedApps.optJSONObject(index) ?: continue
                             val packageName = item.optString("package_name")
+                            // Reflect a staged operation in the buttons, so a
+                            // staged hide/suspend can be undone in the draft
+                            // instead of staging the same operation again.
+                            val stagedVisibility = pendingChanges
+                                .optJSONObject("app:$packageName:visibility")
+                                ?.optJSONObject("payload")
+                                ?.optString("operation")
+                            val stagedSuspension = pendingChanges
+                                .optJSONObject("app:$packageName:suspension")
+                                ?.optJSONObject("payload")
+                                ?.optString("operation")
+                            val effectiveHidden = when (stagedVisibility) {
+                                "hide" -> true
+                                "unhide" -> false
+                                else -> item.optBoolean("is_hidden")
+                            }
+                            val effectiveDisabled = when (stagedSuspension) {
+                                "suspend" -> true
+                                "resume" -> false
+                                else -> item.optBoolean("is_disabled")
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(item.optString("app_name", packageName), style = MaterialTheme.typography.bodyMedium)
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(enabled = false, onClick = { }) {
-                                        Text(if (item.optBoolean("is_hidden")) (if (hebrew) "הצגה מרחוק לא זמינה" else "Remote unhide unavailable") else (if (hebrew) "הסתרה מרחוק לא זמינה" else "Remote hide unavailable"))
+                                    TextButton(
+                                        enabled = !busy && selectedState.optBoolean("device_owner"),
+                                        onClick = {
+                                            stageAppCommand(packageName, if (effectiveHidden) "unhide" else "hide")
+                                        },
+                                    ) {
+                                        Text(if (effectiveHidden) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide"))
                                     }
                                     TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
-                                        stageAppCommand(packageName, if (item.optBoolean("is_disabled")) "resume" else "suspend")
-                                    }) { Text(if (item.optBoolean("is_disabled")) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
+                                        stageAppCommand(packageName, if (effectiveDisabled) "resume" else "suspend")
+                                    }) { Text(if (effectiveDisabled) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
                                 }
                             }
                         }
@@ -1335,7 +1793,15 @@ internal fun SupabaseRemoteManagementScreen(
                 Button(enabled = !busy && messageDraft.isNotBlank(), onClick = {
                     scope.launch {
                         busy = true
-                        try { repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft); messageDraft = ""; messages = repository.messages(selectedDeviceId) }
+                        try {
+                            repository.sendMessage(selectedDeviceId, "ADMIN", messageDraft)
+                            messageDraft = ""
+                            try {
+                                messages = repository.messages(selectedDeviceId)
+                            } catch (error: Exception) {
+                                if (error is kotlinx.coroutines.CancellationException) throw error
+                            }
+                        }
                         catch (error: Exception) { reportError(error) }
                         finally { busy = false }
                     }
@@ -1350,6 +1816,7 @@ internal fun SupabaseRemoteManagementScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
+                RemoteControlManager.requestEnd()
                 scope.launch {
                     repository.signOut()
                     signedIn = false

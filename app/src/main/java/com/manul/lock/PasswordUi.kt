@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -23,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +32,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -38,7 +43,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.manul.lock.security.AppCenterAccess
 import com.manul.lock.security.PasswordManager
+import com.manul.lock.security.PasswordCredential
 import com.manul.lock.security.PasswordStore
+import com.manul.lock.security.QrGateTokenManager
+import com.manul.lock.security.nfc.NfcSessionScope
 
 internal class EncryptedPasswordStore(private val preferences: SharedPreferences) : PasswordStore {
     override fun getString(key: String): String? = preferences.getString("password_$key", null)
@@ -65,7 +73,10 @@ internal fun PasswordModal(
     title: String,
     hebrew: Boolean,
     setup: Boolean = false,
-    initialNumeric: Boolean = false,
+    initialNumeric: Boolean = true,
+    // Optional QR/NFC alternatives rendered inside the dialog; the caller
+    // wires them to the same success path as a correct password.
+    gateAlternatives: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
     onSubmit: (String, String) -> String?,
 ) {
@@ -74,6 +85,17 @@ internal fun PasswordModal(
     var visible by remember { mutableStateOf(false) }
     var numeric by remember { mutableStateOf(initialNumeric) }
     var error by remember { mutableStateOf<String?>(null) }
+    val secretFocus = remember { FocusRequester() }
+    val confirmationFocus = remember { FocusRequester() }
+    fun submit() {
+        error = if (secret.isEmpty()) {
+            if (hebrew) "יש להזין סיסמה או קוד." else "Enter a password or PIN."
+        } else {
+            onSubmit(secret, confirmation)
+        }
+    }
+    // Open straight on the numeric keyboard, ready to type.
+    LaunchedEffect(Unit) { runCatching { secretFocus.requestFocus() } }
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -87,7 +109,15 @@ internal fun PasswordModal(
                         label = { Text(if (hebrew) "סיסמה או קוד" else "Password or PIN") },
                         singleLine = true,
                         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password),
+                        modifier = Modifier.focusRequester(secretFocus),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
+                            imeAction = if (setup) ImeAction.Next else ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { runCatching { confirmationFocus.requestFocus() } },
+                            onDone = { submit() },
+                        ),
                         trailingIcon = {
                             IconButton(onClick = { visible = !visible }) {
                                 Icon(
@@ -106,17 +136,23 @@ internal fun PasswordModal(
                             label = { Text(if (hebrew) "הקלדה חוזרת" else "Enter again") },
                             singleLine = true,
                             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password),
+                            modifier = Modifier.focusRequester(confirmationFocus),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
                         )
                     }
                     OutlinedButton(onClick = { numeric = !numeric }) {
-                        Text(if (numeric) "ABC" else "123")
+                        Text(if (numeric) (if (hebrew) "הסיסמה כוללת אותיות? ABC" else "Password has letters? ABC") else "123")
                     }
+                    if (!setup) gateAlternatives?.invoke()
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { error = onSubmit(secret, confirmation) }) {
+                TextButton(onClick = { submit() }) {
                     Text(if (hebrew) "אישור" else "Confirm")
                 }
             },
@@ -233,6 +269,9 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             }
         }
     }
+    if (authorized) {
+        QrGateIssueSection(preferences, hebrew, hasMaster, hasKiosk)
+    }
     failure?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp)) }
     dialog?.let { current ->
         PasswordModal(
@@ -245,7 +284,23 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             },
             hebrew = hebrew,
             setup = current == "master" || current == "kiosk",
-            initialNumeric = current == "kiosk",
+            gateAlternatives = if (current == "verify") {
+                {
+                    GateAlternatives(
+                        preferences = preferences,
+                        hebrew = hebrew,
+                        allowed = setOf(PasswordCredential.MASTER),
+                        nfcScope = NfcSessionScope.ADMIN_SETTINGS,
+                        onCredential = {
+                            authorized = true
+                            dialog = null
+                            null
+                        },
+                    )
+                }
+            } else {
+                null
+            },
             onDismiss = { dialog = null },
             onSubmit = { secret, confirmation ->
                 when {
@@ -290,8 +345,8 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
             text = {
                 Text(
                     if (credential == "master") {
-                        if (hebrew) "סיסמת המנהל תימחק. נעילת ההגדרות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח. קוד הקיוסק יישאר נפרד." else
-                            "The master password will be removed. Settings and protection-list password gates will turn off, and App Center access will return to Open. The separate kiosk PIN will remain."
+                        if (hebrew) "סיסמת המנהל וקוד הקיוסק יימחקו. נעילת ההגדרות ודרישת הסיסמה לרשימת ההגנות יכובו, ומרכז האפליקציות יחזור למצב פתוח." else
+                            "The master password and the kiosk PIN will be removed. Settings and protection-list password gates will turn off, and App Center access will return to Open."
                     } else {
                         if (hebrew) "קוד הקיוסק יימחק ולא יהיה צורך להזין אותו בכניסה לקיוסק." else
                             "The kiosk PIN will be removed."
@@ -303,9 +358,12 @@ internal fun PasswordSettings(manager: PasswordManager, preferences: SharedPrefe
                     try {
                         if (credential == "master") {
                             manager.clearMasterPassword()
+                            QrGateTokenManager(preferences).revokeAll()
                             check(preferences.edit().putBoolean("protection_list_requires_password", false).commit())
                         } else {
                             manager.clearKioskPin()
+                            QrGateTokenManager(preferences)
+                                .revokeScope(PasswordCredential.KIOSK)
                         }
                         authorized = true
                         revision++

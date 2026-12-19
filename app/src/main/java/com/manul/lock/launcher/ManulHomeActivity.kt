@@ -17,18 +17,36 @@ import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
 import com.manul.lock.SettingsAndShadeAccessibilityService
-import com.manul.lock.isAccessibilityServiceEnabled
+import com.manul.lock.isManulAccessibilityServiceEnabled
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
     companion object {
         const val ACTION_STOP_LOCK_TASK = "com.manul.lock.action.STOP_HOME_LOCK_TASK"
+
+        // Same keys as the top-level gate extras in QrGateUi.kt. This
+        // activity is exported (launcher), so a QR/NFC pin arriving as
+        // an intent extra is never trusted or granted here; gate
+        // credentials are presented inside the password gate, where
+        // they are verified and consumed like a typed password.
+        const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
+        const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
+        const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
+
+        // Same call-screening answer key/limit as the top-level
+        // constants in ManulCallScreeningConstants.kt.
+        const val ANSWER_TEXT = "com.manul.lock.extra.ANSWER_TEXT"
+        const val TIMEOUT_MS = 4_000L
     }
 
     private val stopLockTaskReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == ACTION_STOP_LOCK_TASK) {
-                if (ManulHomeLauncher.isActive((application as ManulApplication).securePreferences)) return
+                val preferences = (application as ManulApplication).securePreferences
+                // Lock Task belongs to single-app mode only. Switching to
+                // the console/minimal launcher releases it and stays in
+                // Manul Home; only a full exit finishes to the stock Home.
+                if (ManulHomeLauncher.isSingleMode(preferences)) return
                 try {
                     stopLockTask()
                 } catch (error: IllegalStateException) {
@@ -36,8 +54,12 @@ class ManulHomeActivity : ComponentActivity() {
                 } catch (error: SecurityException) {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
-                if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
-                finish()
+                if (!ManulHomeLauncher.isActive(preferences)) {
+                    if (!MainActivity.settingsVisible) {
+                        startActivity(ManulHomeLauncher.stockHomeIntent())
+                    }
+                    finish()
+                }
             }
         }
     }
@@ -47,15 +69,46 @@ class ManulHomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        stripGatePinExtras(intent)
         setIntent(intent)
+        refreshModeIfChanged()
+    }
+
+    private fun stripGatePinExtras(intent: Intent?) {
+        intent?.removeExtra(EXTRA_QR_PIN)
+        intent?.removeExtra(EXTRA_NFC_PIN)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The mode can change while Settings (or a scheduled/remote change)
+        // is in front of this activity, and returning with Back delivers no
+        // new intent. Without this recheck the previous launcher stayed on
+        // screen: after enabling single-app mode and then the kiosk/console
+        // (or the reverse) the old screen -- usually the single kiosk app --
+        // kept coming back and switching appeared impossible.
+        refreshModeIfChanged()
+    }
+
+    private fun refreshModeIfChanged() {
+        if (activeMode == null) return
         val preferences = (application as ManulApplication).securePreferences
-        val mode = currentMode(preferences)
-        val launchConfig = launchConfig(mode, preferences)
-        if (mode != activeMode || launchConfig != activeLaunchConfig) recreate()
+        val mode = ManulHomeLauncher.currentMode(preferences)
+        if (mode == null) {
+            if (!MainActivity.settingsVisible) {
+                startActivity(ManulHomeLauncher.stockHomeIntent())
+            }
+            finish()
+            return
+        }
+        if (mode != activeMode || launchConfig(mode, preferences) != activeLaunchConfig) {
+            recreate()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        stripGatePinExtras(intent)
         val app = application as ManulApplication
         val preferences = app.securePreferences
         if (!ManulHomeLauncher.reconcile(this, preferences)) {
@@ -63,12 +116,16 @@ class ManulHomeActivity : ComponentActivity() {
             finish()
             return
         }
-        val mode = currentMode(preferences)
+        val mode = ManulHomeLauncher.currentMode(preferences) ?: run {
+            if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
+            finish()
+            return
+        }
         activeMode = mode
         activeLaunchConfig = launchConfig(mode, preferences)
         if (mode == "single" &&
             !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
-            !isAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
+            !isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
         ) {
             android.widget.Toast.makeText(
                 this,
@@ -80,9 +137,10 @@ class ManulHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
-        when (mode) {
-            "console" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            "multi_home" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        requestedOrientation = when (mode) {
+            ManulHomeLauncher.MODE_CONSOLE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            ManulHomeLauncher.MODE_MULTI -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -105,10 +163,35 @@ class ManulHomeActivity : ComponentActivity() {
                         preferences = preferences,
                         hebrew = hebrew,
                         mode = mode,
-                        onOpenSettings = {
+                        // Floating-menu settings, already password-verified
+                        // there. A one-time in-memory token carries the
+                        // destination and rights, so the exported
+                        // MainActivity cannot be spoofed into an admin or
+                        // restricted-kiosk session by another app.
+                        onOpenKioskSettings = { restricted ->
                             startActivity(
                                 Intent(this, MainActivity::class.java)
-                                    .putExtra(MainActivity.EXTRA_OPEN_STAGE_NINE, true),
+                                    .putExtra(
+                                        MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                                        MainActivity.issueSettingsAccess(
+                                            if (restricted) {
+                                                MainActivity.SettingsAccess.KIOSK_RESTRICTED
+                                            } else {
+                                                MainActivity.SettingsAccess.KIOSK_ADMIN
+                                            },
+                                        ),
+                                    ),
+                            )
+                        },
+                        onOpenMainSettings = {
+                            startActivity(
+                                Intent(this, MainActivity::class.java)
+                                    .putExtra(
+                                        MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
+                                        MainActivity.issueSettingsAccess(
+                                            MainActivity.SettingsAccess.MAIN_ADMIN,
+                                        ),
+                                    ),
                             )
                         },
                     )
@@ -122,16 +205,15 @@ class ManulHomeActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun currentMode(preferences: android.content.SharedPreferences): String = when {
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "SINGLE_KIOSK" -> "single"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "MULTI_KIOSK" -> "multi_home"
-        preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null) == "CONSOLE" -> "console"
-        preferences.getBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false) -> "single"
-        preferences.getBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false) -> "multi_home"
-        else -> "console"
-    }
-
+    // Only single-app mode depends on the kiosk target/website. Including
+    // them for every mode recreated the console/minimal launcher whenever
+    // the single-app selection changed in Settings, even though those
+    // launchers do not use it.
     private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
-        "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
-            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
+        if (mode == ManulHomeLauncher.MODE_SINGLE) {
+            "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
+                preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
+        } else {
+            mode
+        }
 }

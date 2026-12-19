@@ -1,0 +1,1431 @@
+package com.manul.lock
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.NotificationManager
+import android.app.admin.DevicePolicyManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoNotDisturb
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.FlashlightOff
+import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.HighlightOff
+import androidx.compose.material.icons.filled.LocationOff
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.manul.lock.security.PasswordCredential
+import com.manul.lock.security.PasswordManager
+import com.manul.lock.security.nfc.NfcSessionScope
+
+/**
+ * Floating Quick Settings shade shown over every Manul launcher (console,
+ * single-app and multi-app), in the approved blue-violet glass style.
+ *
+ * This is Manul's own independent shade, not a mode switcher: there is no
+ * mode switching here. Mode changes live in kiosk settings only. The shade
+ * holds only the quick controls switched on in kiosk settings before
+ * entering the mode (`stage9_qs_tile_*`, off by default; anything left
+ * off never appears): Wi-Fi and Bluetooth on/off (with the existing radio
+ * panels for network/device selection), cellular, location, Do Not
+ * Disturb, flashlight, media, volume and brightness sliders, close-app,
+ * and power/reboot (only when `stage9_qs_tile_power` is on; there is no
+ * legacy power preference).
+ *
+ * Tiles that Android can only change from its own Settings (cellular,
+ * location, Do Not Disturb without policy access, brightness without
+ * write access, media without listener access) never open Android
+ * Settings from the kiosk shade: they report "unavailable in kiosk"
+ * instead, so an admin must grant access outside the kiosk first.
+ *
+ * Security rules: opening settings or exiting from this shade ALWAYS
+ * requires a password. There is no direct path: tapping an option only
+ * opens the password gate, and the action runs solely after a successful
+ * verification. Quick controls themselves need no password, exactly like
+ * the system Quick Settings.
+ *
+ * Rights differ by credential:
+ * - Master (admin) password: safe-exit, and a choice of kiosk settings or
+ *   the main settings outside the kiosk.
+ * - Kiosk PIN: kiosk settings ONLY. It can never safe-exit or reach the
+ *   main settings.
+ *
+ * When neither credential is set, the gated actions are refused.
+ */
+private enum class KioskGatedAction { SETTINGS, EXIT }
+
+/**
+ * Quick controls that can be added to the floating shade from kiosk
+ * settings ("Add icons to the floating menu"). Shared with the settings
+ * dialog in StageNineScreens so both sides use the same keys and titles.
+ * Opt-in: a control appears in the shade only when switched on there.
+ */
+internal data class KioskFloatingIcon(
+    val key: String,
+    val titleHe: String,
+    val titleEn: String,
+)
+
+internal val kioskFloatingIcons = listOf(
+    KioskFloatingIcon("wifi", "Wi-Fi", "Wi-Fi"),
+    KioskFloatingIcon("bluetooth", "Bluetooth", "Bluetooth"),
+    KioskFloatingIcon("cellular", "רשת סלולרית", "Cellular"),
+    KioskFloatingIcon("location", "מיקום", "Location"),
+    KioskFloatingIcon("dnd", "נא לא להפריע", "Do Not Disturb"),
+    KioskFloatingIcon("flashlight", "פנס", "Flashlight"),
+    KioskFloatingIcon("brightness", "בהירות", "Brightness"),
+    KioskFloatingIcon("volume", "עוצמת שמע", "Volume"),
+    KioskFloatingIcon("media", "מדיה", "Media"),
+    KioskFloatingIcon("close_app", "סגירת אפליקציה", "Close app"),
+    KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
+)
+
+internal fun enabledKioskFloatingIcons(preferences: SharedPreferences): List<KioskFloatingIcon> =
+    kioskFloatingIcons.filter { preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
+
+@Composable
+internal fun KioskFloatingMenu(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    flashlightOn: Boolean,
+    onToggleFlashlight: () -> Unit,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
+    onOpenKioskSettings: (restricted: Boolean) -> Unit,
+    onOpenMainSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    showTopSettingsGear: Boolean = true,
+    settingsRequest: Int = 0,
+    // External shade gestures/keys (edge drag, triple-tap, MODE, START)
+    // route here instead of the removed legacy control shade.
+    expandRequest: Int = 0,
+    // Hosts that already have their own chrome (StageNine settings) can
+    // hide the pill and open the shade only via expandRequest.
+    showFloatingPill: Boolean = true,
+) {
+    val context = LocalContext.current
+    val passwordManager = remember(preferences) {
+        PasswordManager(EncryptedPasswordStore(preferences))
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<KioskGatedAction?>(null) }
+    var noPasswordNotice by remember { mutableStateOf(false) }
+    var masterSettingsChoice by remember { mutableStateOf(false) }
+    var powerChoice by remember { mutableStateOf(false) }
+    // Tile visibility follows kiosk settings live, without reopening.
+    var prefsRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            prefsRevision++
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val tileEnabled = remember(prefsRevision) {
+        kioskFloatingIcons.associate { it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
+    }
+    // Settings/exit go through the password gate. Nothing runs on tap.
+    // Safe exit is admin-only, so without a master password there is
+    // nothing to verify against and the shade refuses outright.
+    fun requestAction(action: KioskGatedAction) {
+        expanded = false
+        if (!passwordManager.hasKioskPin && !passwordManager.hasMasterPassword) {
+            noPasswordNotice = true
+        } else if (action == KioskGatedAction.EXIT && !passwordManager.hasMasterPassword) {
+            Toast.makeText(
+                context,
+                if (hebrew) "יציאה החוצה אפשרית רק עם סיסמת מנהל, ועדיין לא הוגדרה סיסמת מנהל."
+                else "Exiting is only possible with the master password, and none is set yet.",
+                Toast.LENGTH_LONG,
+            ).show()
+        } else {
+            pendingAction = action
+        }
+    }
+
+    // External top-row settings icon (console) uses this same gate.
+    LaunchedEffect(settingsRequest) {
+        if (settingsRequest > 0) requestAction(KioskGatedAction.SETTINGS)
+    }
+
+    LaunchedEffect(expandRequest) {
+        if (expandRequest > 0) expanded = true
+    }
+
+    fun exitKiosk() {
+        try {
+            ManulHomeLauncher.exitAll(context, preferences)
+        } catch (failure: SecurityException) {
+            Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
+        } catch (failure: IllegalStateException) {
+            Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
+        } catch (failure: ActivityNotFoundException) {
+            Toast.makeText(context, failure.localizedMessage ?: "No Home app is available.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // One success path for every credential kind: typed password, one-time
+    // QR token, or verified NFC tag. Master chooses kiosk/main settings and
+    // may exit; kiosk reaches only restricted kiosk settings, never exit.
+    fun onGateCredential(credential: PasswordCredential, action: KioskGatedAction): String? =
+        when (credential) {
+            PasswordCredential.MASTER -> {
+                pendingAction = null
+                when (action) {
+                    KioskGatedAction.SETTINGS -> masterSettingsChoice = true
+                    KioskGatedAction.EXIT -> exitKiosk()
+                }
+                null
+            }
+            PasswordCredential.KIOSK -> when (action) {
+                KioskGatedAction.SETTINGS -> {
+                    pendingAction = null
+                    onOpenKioskSettings(true)
+                    null
+                }
+                KioskGatedAction.EXIT ->
+                    if (hebrew) "סיסמת קיוסק לא יכולה לצאת החוצה. יציאה אפשרית רק עם סיסמת מנהל."
+                    else "The kiosk PIN cannot exit. Exiting requires the master password."
+            }
+        }
+
+    BackHandler(enabled = expanded) { expanded = false }
+
+    Box(modifier.fillMaxSize()) {
+        if (expanded) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(ManulPalette.scrim.copy(alpha = 0.55f))
+                    .clickable { expanded = false },
+            )
+        }
+
+        // The shade itself: slides down from the top like Quick Settings.
+        // This is the only quick-settings shade; the legacy control shade
+        // that bypassed the password gate was removed.
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + slideInVertically { -it / 3 },
+            exit = fadeOut() + slideOutVertically { -it / 3 },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            QuickSettingsShade(
+                preferences = preferences,
+                hebrew = hebrew,
+                tileEnabled = tileEnabled,
+                flashlightOn = flashlightOn,
+                onToggleFlashlight = onToggleFlashlight,
+                onWifi = { expanded = false; onWifi() },
+                onBluetooth = { expanded = false; onBluetooth() },
+                onPower = { powerChoice = true },
+                onSettings = { requestAction(KioskGatedAction.SETTINGS) },
+                onExit = { requestAction(KioskGatedAction.EXIT) },
+                onClose = { expanded = false },
+            )
+        }
+
+        // Settings gear at the top of every kiosk/console mode (console,
+        // single-app, multi-app), per spec. It never opens settings
+        // directly: it goes through the same password gate as the shade —
+        // master chooses kiosk or main settings, kiosk PIN reaches only
+        // restricted kiosk settings, and with no password set it refuses.
+        if (!expanded && showTopSettingsGear) {
+            IconButton(
+                onClick = { requestAction(KioskGatedAction.SETTINGS) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(14.dp).size(40.dp)
+                    .shadow(18.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                ManulPalette.primaryContainer.copy(alpha = 0.92f),
+                                ManulPalette.surface.copy(alpha = 0.88f),
+                                ManulPalette.secondary.copy(alpha = 0.55f),
+                            ),
+                        ),
+                    )
+                    .border(1.dp, ManulGlassBorder, CircleShape)
+                    .controllerActivation { requestAction(KioskGatedAction.SETTINGS) }
+                    .stageNineFocusRing()
+                    .focusable(),
+            ) {
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = if (hebrew) "הגדרות" else "Settings",
+                    tint = ManulPalette.text,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        // Floating glass pill that opens/closes the shade.
+        if (showFloatingPill) Row(
+            Modifier.align(Alignment.BottomEnd).padding(18.dp)
+                .shadow(18.dp, ManulShapes.large, clip = false)
+                .clip(ManulShapes.large)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            ManulPalette.primaryContainer.copy(alpha = 0.92f),
+                            ManulPalette.surface.copy(alpha = 0.88f),
+                            ManulPalette.secondary.copy(alpha = 0.55f),
+                        ),
+                    ),
+                )
+                .border(1.dp, ManulGlassBorder, ManulShapes.large)
+                .controllerActivation { expanded = !expanded }
+                .stageNineFocusRing()
+                .focusable()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (expanded) Icons.Default.Close else Icons.Default.Tune,
+                contentDescription = if (hebrew) "הגדרות מהירות" else "Quick settings",
+                tint = ManulPalette.text,
+                modifier = Modifier.size(24.dp),
+            )
+            Text(
+                if (hebrew) "הגדרות מהירות" else "Quick settings",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+
+    pendingAction?.let { action ->
+        PasswordModal(
+            title = when (action) {
+                KioskGatedAction.EXIT ->
+                    if (hebrew) "יציאה מקיוסק — סיסמת מנהל בלבד" else "Exit kiosk — master password only"
+                KioskGatedAction.SETTINGS ->
+                    if (hebrew) "הגדרות — סיסמת קיוסק או מנהל" else "Settings — kiosk or master password"
+            },
+            hebrew = hebrew,
+            gateAlternatives = {
+                GateAlternatives(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    allowed = if (action == KioskGatedAction.EXIT) {
+                        setOf(PasswordCredential.MASTER)
+                    } else {
+                        setOf(PasswordCredential.MASTER, PasswordCredential.KIOSK)
+                    },
+                    nfcScope = if (action == KioskGatedAction.EXIT) {
+                        NfcSessionScope.KIOSK_EXIT
+                    } else {
+                        NfcSessionScope.ADMIN_SETTINGS
+                    },
+                    onCredential = { credential -> onGateCredential(credential, action) },
+                )
+            },
+            onDismiss = { pendingAction = null },
+            onSubmit = { secret, _ ->
+                // Locked out only when every set credential is locked; one
+                // lockout must not block the other credential.
+                val lockMillis = listOfNotNull(
+                    if (passwordManager.hasKioskPin) passwordManager.kioskLockRemainingMillis() else null,
+                    if (passwordManager.hasMasterPassword) passwordManager.masterLockRemainingMillis() else null,
+                ).filter { it > 0L }
+                val allLocked = lockMillis.isNotEmpty() &&
+                    (!passwordManager.hasKioskPin || passwordManager.kioskLockRemainingMillis() > 0L) &&
+                    (!passwordManager.hasMasterPassword || passwordManager.masterLockRemainingMillis() > 0L)
+                if (allLocked) {
+                    val seconds = (lockMillis.min() + 999L) / 1000L
+                    if (hebrew) "יותר מדי ניסיונות. נסו שוב בעוד $seconds שניות."
+                    else "Too many attempts. Try again in $seconds seconds."
+                } else when (val credential = passwordManager.verifyMasterOrKiosk(secret)) {
+                    null -> if (hebrew) "סיסמה שגויה." else "Wrong password."
+                    else -> onGateCredential(credential, action)
+                }
+            },
+        )
+    }
+
+    if (noPasswordNotice) {
+        AlertDialog(
+            onDismissRequest = { noPasswordNotice = false },
+            icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+            title = { Text(if (hebrew) "נדרשת סיסמה" else "Password required") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "מהתריס אי אפשר לפתוח הגדרות או לצאת בלי סיסמת קיוסק או מנהל, ועדיין לא הוגדרה סיסמה. הגדירו סיסמה בהגדרות הראשיות ואז נסו שוב."
+                    } else {
+                        "Opening settings or exiting from the shade requires a kiosk or master password, and none is set yet. Set one in the main settings, then try again."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { noPasswordNotice = false }) {
+                    Text(if (hebrew) "הבנתי" else "Got it")
+                }
+            },
+        )
+    }
+
+    if (masterSettingsChoice) {
+        AlertDialog(
+            onDismissRequest = { masterSettingsChoice = false },
+            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+            title = { Text(if (hebrew) "לאן לעבור?" else "Where to?") },
+            text = {
+                Text(
+                    if (hebrew) "סיסמת מנהל מאפשרת לעבור להגדרות הקיוסק או להגדרות הראשיות בחוץ."
+                    else "The master password can open kiosk settings or the main settings outside.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { masterSettingsChoice = false; onOpenMainSettings() }) {
+                    Text(if (hebrew) "הגדרות ראשיות" else "Main settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { masterSettingsChoice = false; onOpenKioskSettings(false) }) {
+                    Text(if (hebrew) "הגדרות קיוסק" else "Kiosk settings")
+                }
+            },
+        )
+    }
+
+    if (powerChoice) {
+        AlertDialog(
+            onDismissRequest = { powerChoice = false },
+            icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
+            title = { Text(if (hebrew) "כיבוי / אתחול" else "Power / reboot") },
+            text = {
+                Text(
+                    if (hebrew) {
+                        "אתחול אפשרי רק כשמנעול הוא מנהל המכשיר (Device Owner). כיבוי מלא נשלט על ידי Android ויצרן המכשיר — לחיצה ארוכה על כפתור ההפעלה."
+                    } else {
+                        "Reboot is only possible when Manul is Device Owner. Full power-off is controlled by Android and the device maker — long-press the power button."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    powerChoice = false
+                    expanded = false
+                    rebootDevice(context, hebrew)
+                }) {
+                    Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(if (hebrew) " אתחול" else " Reboot")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { powerChoice = false }) {
+                    Text(if (hebrew) "ביטול" else "Cancel")
+                }
+            },
+        )
+    }
+}
+
+internal fun kioskUnavailableMessage(hebrew: Boolean): String =
+    if (hebrew) "לא זמין בקיוסק. נדרש מנהל כדי לפתוח הגדרות Android."
+    else "Unavailable in kiosk. An admin is required to open Android Settings."
+
+private fun rebootDevice(context: Context, hebrew: Boolean) {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    if (!dpm.isDeviceOwnerApp(context.packageName)) {
+        Toast.makeText(
+            context,
+            if (hebrew) "אתחול דורש שמנעול יהיה מנהל המכשיר (Device Owner)."
+            else "Reboot requires Manul to be Device Owner.",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    try {
+        dpm.reboot(manulAdminComponent(context))
+    } catch (failure: SecurityException) {
+        Toast.makeText(context, failure.localizedMessage ?: "Reboot denied", Toast.LENGTH_LONG).show()
+    } catch (failure: IllegalStateException) {
+        Toast.makeText(context, failure.localizedMessage ?: "Reboot unavailable", Toast.LENGTH_LONG).show()
+    }
+}
+
+private data class QsTile(
+    val icon: ImageVector,
+    val title: String,
+    val detail: String,
+    val active: Boolean,
+    val onClick: () -> Unit,
+    val secondaryLabel: String? = null,
+    val onSecondary: (() -> Unit)? = null,
+)
+
+@SuppressLint("MissingPermission")
+@Composable
+private fun QuickSettingsShade(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    tileEnabled: Map<String, Boolean>,
+    flashlightOn: Boolean,
+    onToggleFlashlight: () -> Unit,
+    onWifi: () -> Unit,
+    onBluetooth: () -> Unit,
+    onPower: () -> Unit,
+    onSettings: () -> Unit,
+    onExit: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    // Cellular/location/DND can only be changed in Android Settings, and
+    // opening Android Settings from the kiosk without an admin is an
+    // escape hatch. Report unavailable instead of leaving the kiosk.
+    fun unavailableInKiosk() = toast(kioskUnavailableMessage(hebrew))
+    fun onOff(active: Boolean) = if (hebrew) {
+        if (active) "מופעל" else "כבוי"
+    } else {
+        if (active) "On" else "Off"
+    }
+
+    // Live state: refresh on the same system broadcasts the radio panels use.
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { revision++ }
+        }
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    val wifi = remember(context) {
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    }
+    val wifiOn = remember(revision) { wifi.isWifiEnabled }
+
+    val bluetoothAdapter = remember(context) {
+        context.getSystemService(BluetoothManager::class.java)?.adapter
+    }
+    val bluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Manifest.permission.BLUETOOTH_CONNECT
+    } else {
+        Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    var pendingBluetooth by remember { mutableStateOf<Boolean?>(null) }
+    fun setBluetooth(desired: Boolean) {
+        val adapter = bluetoothAdapter ?: return
+        try {
+            @Suppress("DEPRECATION")
+            val changed = if (desired) adapter.enable() else adapter.disable()
+            if (!changed) toast(if (hebrew) "Android לא אפשר לשנות Bluetooth." else "Android denied the Bluetooth change.")
+        } catch (security: SecurityException) {
+            toast(security.localizedMessage ?: "Bluetooth change denied")
+        }
+        revision++
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val desired = pendingBluetooth
+        pendingBluetooth = null
+        if (granted && desired != null) setBluetooth(desired)
+        else if (!granted) toast(if (hebrew) "נדרשת הרשאת Bluetooth." else "Bluetooth permission is required.")
+        revision++
+    }
+    val bluetoothGranted = ContextCompat.checkSelfPermission(
+        context, bluetoothPermission,
+    ) == PackageManager.PERMISSION_GRANTED
+    val bluetoothOn = remember(revision, bluetoothGranted) {
+        bluetoothAdapter != null && bluetoothGranted && bluetoothAdapter.isEnabled
+    }
+
+    val notificationManager = remember(context) {
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+    val dndAccess = remember(revision) { notificationManager.isNotificationPolicyAccessGranted }
+    val dndOn = remember(revision) {
+        val filter = notificationManager.currentInterruptionFilter
+        filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+    }
+
+    val locationOn = remember(revision) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (context.getSystemService(Context.LOCATION_SERVICE) as LocationManager).isLocationEnabled
+            } else {
+                @Suppress("DEPRECATION")
+                Settings.Secure.getInt(
+                    context.contentResolver, Settings.Secure.LOCATION_MODE,
+                ) != Settings.Secure.LOCATION_MODE_OFF
+            }
+        }.getOrDefault(false)
+    }
+    val cellularOn = remember(revision) {
+        runCatching {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            connectivity.allNetworks.any { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    val tiles = buildList {
+        if (tileEnabled["wifi"] == true) add(
+            QsTile(
+                icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                title = "Wi-Fi",
+                detail = onOff(wifiOn),
+                active = wifiOn,
+                onClick = {
+                    try {
+                        if (!wifi.setWifiEnabled(!wifiOn)) {
+                            toast(if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change.")
+                        }
+                    } catch (security: SecurityException) {
+                        toast(security.localizedMessage ?: "Wi-Fi change denied")
+                    }
+                    revision++
+                },
+                secondaryLabel = if (hebrew) "רשתות" else "Networks",
+                onSecondary = onWifi,
+            ),
+        )
+        if (tileEnabled["bluetooth"] == true) add(
+            QsTile(
+                icon = if (bluetoothOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                title = "Bluetooth",
+                detail = when {
+                    bluetoothAdapter == null -> if (hebrew) "לא זמין" else "Unavailable"
+                    !bluetoothGranted -> if (hebrew) "נדרשת הרשאה" else "Permission required"
+                    else -> onOff(bluetoothOn)
+                },
+                active = bluetoothOn,
+                onClick = {
+                    when {
+                        bluetoothAdapter == null ->
+                            toast(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
+                        !bluetoothGranted -> {
+                            pendingBluetooth = !bluetoothOn
+                            bluetoothPermissionLauncher.launch(bluetoothPermission)
+                        }
+                        else -> setBluetooth(!bluetoothOn)
+                    }
+                },
+                secondaryLabel = if (hebrew) "מכשירים" else "Devices",
+                onSecondary = onBluetooth,
+            ),
+        )
+        if (tileEnabled["cellular"] == true) add(
+            QsTile(
+                icon = Icons.Default.SignalCellularAlt,
+                title = if (hebrew) "רשת סלולרית" else "Cellular",
+                detail = if (cellularOn) {
+                    if (hebrew) "מחובר" else "Connected"
+                } else {
+                    if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk"
+                },
+                active = cellularOn,
+                // Android gives no direct mobile-data toggle, and its
+                // Settings must not open from the kiosk without an admin.
+                onClick = { unavailableInKiosk() },
+            ),
+        )
+        if (tileEnabled["location"] == true) add(
+            QsTile(
+                icon = if (locationOn) Icons.Default.LocationOn else Icons.Default.LocationOff,
+                title = if (hebrew) "מיקום" else "Location",
+                detail = onOff(locationOn),
+                active = locationOn,
+                // Location can only be toggled in Android Settings, which
+                // must not open from the kiosk without an admin.
+                onClick = { unavailableInKiosk() },
+            ),
+        )
+        if (tileEnabled["dnd"] == true) add(
+            QsTile(
+                icon = Icons.Default.DoNotDisturb,
+                title = if (hebrew) "נא לא להפריע" else "Do Not Disturb",
+                detail = if (dndAccess) onOff(dndOn)
+                else if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk",
+                active = dndOn,
+                onClick = {
+                    if (!dndAccess) {
+                        // Granting policy access lives in Android Settings;
+                        // never open it from the kiosk without an admin.
+                        unavailableInKiosk()
+                    } else try {
+                        notificationManager.setInterruptionFilter(
+                            if (dndOn) NotificationManager.INTERRUPTION_FILTER_ALL
+                            else NotificationManager.INTERRUPTION_FILTER_PRIORITY,
+                        )
+                    } catch (security: SecurityException) {
+                        toast(security.localizedMessage ?: "Do Not Disturb change denied")
+                    }
+                    revision++
+                },
+            ),
+        )
+        if (tileEnabled["flashlight"] == true) add(
+            QsTile(
+                icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
+                title = if (hebrew) "פנס" else "Flashlight",
+                detail = onOff(flashlightOn),
+                active = flashlightOn,
+                onClick = onToggleFlashlight,
+            ),
+        )
+    }
+
+    Column(
+        Modifier.padding(12.dp)
+            .widthIn(min = 320.dp, max = 560.dp)
+            .fillMaxWidth()
+            .heightIn(max = 720.dp)
+            .shadow(24.dp, ManulShapes.extraLarge, clip = false)
+            .clip(ManulShapes.extraLarge)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        ManulPalette.surface.copy(alpha = 0.96f),
+                        ManulPalette.primaryContainer.copy(alpha = 0.92f),
+                        ManulPalette.navyRaised.copy(alpha = 0.96f),
+                    ),
+                ),
+            )
+            .border(1.dp, ManulGlassBorder, ManulShapes.extraLarge)
+            .clickable(onClick = {})
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(ManulPalette.primary, ManulPalette.secondary))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (hebrew) "הגדרות מהירות" else "Quick settings",
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    if (hebrew) "הבקרות שהופעלו בהגדרות הקיוסק" else "Controls enabled in kiosk settings",
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.stageNineFocusRing().focusable()) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = if (hebrew) "סגירה" else "Close",
+                    tint = ManulPalette.text,
+                )
+            }
+        }
+
+        if (tileEnabled["media"] == true) {
+            QsMediaCard(hebrew)
+        }
+
+        if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
+            tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
+            tileEnabled["power"] != true
+        ) {
+            Text(
+                if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
+                else "All controls are turned off in kiosk settings.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        tiles.chunked(2).forEach { rowTiles ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowTiles.forEach { tile ->
+                    Box(Modifier.weight(1f)) { QsTileView(tile) }
+                }
+                if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+
+        if (tileEnabled["volume"] == true) {
+            QsVolumeSlider(hebrew)
+        }
+        if (tileEnabled["brightness"] == true) {
+            QsBrightnessSlider(hebrew)
+        }
+
+        if (tileEnabled["close_app"] == true || tileEnabled["power"] == true) {
+            HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+        }
+
+        if (tileEnabled["close_app"] == true) {
+            QsActionRow(
+                icon = Icons.Default.HighlightOff,
+                title = if (hebrew) "סגירת אפליקציה" else "Close app",
+                detail = closeAppDetail(context, preferences, hebrew),
+                danger = false,
+                locked = false,
+            ) { closeKioskApp(context, preferences, hebrew) }
+        }
+
+        if (tileEnabled["power"] == true) {
+            QsActionRow(
+                icon = Icons.Default.PowerSettingsNew,
+                title = if (hebrew) "כיבוי / אתחול" else "Power / reboot",
+                detail = if (hebrew) "אתחול במנהל מכשיר · כיבוי בכפתור ההפעלה"
+                else "Reboot as Device Owner · Power-off via power button",
+                danger = false,
+                locked = false,
+                onClick = onPower,
+            )
+        }
+
+        HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+
+        QsActionRow(
+            icon = Icons.Default.Settings,
+            title = if (hebrew) "הגדרות" else "Settings",
+            detail = if (hebrew) "מנהל בוחר קיוסק או ראשי · קיוסק רק קיוסק"
+            else "Admin chooses kiosk or main · Kiosk only kiosk",
+            danger = false,
+            locked = true,
+            onClick = onSettings,
+        )
+        QsActionRow(
+            icon = Icons.Default.ExitToApp,
+            title = if (hebrew) "יציאה בטוחה" else "Safe exit",
+            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל"
+            else "Master password only · Return to normal Home",
+            danger = true,
+            locked = true,
+            onClick = onExit,
+        )
+    }
+}
+
+private fun closeAppTarget(preferences: SharedPreferences): String =
+    preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+
+private fun closeAppDetail(context: Context, preferences: SharedPreferences, hebrew: Boolean): String {
+    val target = closeAppTarget(preferences)
+    if (target.isBlank()) {
+        return if (hebrew) "אין אפליקציית קיוסק פעילה לסגירה" else "No active kiosk app to close"
+    }
+    val label = runCatching {
+        val info = context.packageManager.getApplicationInfo(target, 0)
+        context.packageManager.getApplicationLabel(info).toString()
+    }.getOrDefault(target)
+    return if (hebrew) "סגירת $label" else "Close $label"
+}
+
+private fun closeKioskApp(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
+    val target = closeAppTarget(preferences)
+    if (target.isBlank()) {
+        Toast.makeText(
+            context,
+            if (hebrew) "אין אפליקציית קיוסק פעילה לסגירה." else "No active kiosk app to close.",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    try {
+        // The shade sits over the launcher, so the kiosk app is in the
+        // background; this is the strongest close a regular app may do.
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
+            .killBackgroundProcesses(target)
+        Toast.makeText(
+            context,
+            if (hebrew) "בקשת סגירה נשלחה לאפליקציה." else "Close requested for the app.",
+            Toast.LENGTH_SHORT,
+        ).show()
+    } catch (security: SecurityException) {
+        Toast.makeText(
+            context,
+            security.localizedMessage
+                ?: if (hebrew) "Android לא אפשר לסגור את האפליקציה." else "Android denied closing the app.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+@Composable
+private fun QsTileView(tile: QsTile) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(ManulShapes.large)
+            .background(
+                if (tile.active) {
+                    Brush.linearGradient(
+                        listOf(
+                            ManulPalette.primary.copy(alpha = 0.55f),
+                            ManulPalette.secondary.copy(alpha = 0.45f),
+                        ),
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            ManulPalette.surfaceSecondary.copy(alpha = 0.55f),
+                            ManulPalette.surface.copy(alpha = 0.45f),
+                        ),
+                    )
+                },
+            )
+            .border(
+                1.dp,
+                if (tile.active) ManulPalette.primary.copy(alpha = 0.9f)
+                else ManulGlassBorder.copy(alpha = 0.55f),
+                ManulShapes.large,
+            )
+            .controllerActivation(tile.onClick)
+            .stageNineFocusRing()
+            .focusable()
+            .clickable(onClick = tile.onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(
+                        if (tile.active) {
+                            Brush.linearGradient(listOf(ManulPalette.primary, ManulPalette.secondary))
+                        } else {
+                            Brush.linearGradient(listOf(ManulPalette.steel, ManulPalette.surfaceSecondary))
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tile.title,
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    tile.detail,
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (tile.secondaryLabel != null && tile.onSecondary != null) {
+            Text(
+                tile.secondaryLabel,
+                color = ManulPalette.steelLight,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(ManulShapes.small)
+                    .controllerActivation(tile.onSecondary)
+                    .stageNineFocusRing()
+                    .focusable()
+                    .clickable(onClick = tile.onSecondary)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QsActionRow(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    danger: Boolean,
+    locked: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (danger) ManulPalette.danger else ManulPalette.primary
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(ManulShapes.medium)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        ManulPalette.surfaceSecondary.copy(alpha = 0.55f),
+                        ManulPalette.surface.copy(alpha = 0.45f),
+                    ),
+                ),
+            )
+            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.medium)
+            .controllerActivation(onClick)
+            .stageNineFocusRing()
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(accent, ManulPalette.secondary))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(23.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(detail, color = ManulPalette.secondaryText, style = MaterialTheme.typography.bodySmall)
+        }
+        if (locked) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                tint = ManulPalette.steelLight,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QsSliderRow(
+    icon: ImageVector,
+    label: String,
+    value: Float,
+    enabled: Boolean,
+    onValueChange: (Float) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = ManulPalette.steelLight, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                valueRange = 0f..100f,
+                modifier = Modifier.stageNineFocusRing().focusable(),
+            )
+        }
+        Text(
+            "${value.toInt()}%",
+            color = ManulPalette.secondaryText,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+private fun QsVolumeSlider(hebrew: Boolean) {
+    val context = LocalContext.current
+    val audio = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxVolume = remember(audio) {
+        audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    var volume by remember {
+        mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / maxVolume)
+    }
+    QsSliderRow(
+        icon = Icons.Default.VolumeUp,
+        label = if (hebrew) "עוצמת שמע" else "Volume",
+        value = volume,
+        enabled = true,
+    ) { value ->
+        volume = value
+        audio.setStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            (value * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
+            0,
+        )
+    }
+}
+
+@Composable
+private fun QsBrightnessSlider(hebrew: Boolean) {
+    val context = LocalContext.current
+    var brightness by remember {
+        mutableFloatStateOf(
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100f / 255f
+            }.getOrDefault(50f),
+        )
+    }
+    val canWrite = Settings.System.canWrite(context)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        QsSliderRow(
+            icon = Icons.Default.BrightnessMedium,
+            label = if (hebrew) "בהירות" else "Brightness",
+            value = brightness,
+            enabled = canWrite,
+        ) { value ->
+            if (Settings.System.canWrite(context)) {
+                try {
+                    // Manual mode, or auto-brightness would immediately
+                    // override the slider — same as system Quick Settings.
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    )
+                    val written = Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS,
+                        (value * 255f / 100f).toInt().coerceIn(0, 255),
+                    )
+                    check(written) { "Brightness not applied" }
+                    brightness = value
+                } catch (security: SecurityException) {
+                    Toast.makeText(
+                        context,
+                        security.localizedMessage ?: "Brightness change denied",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (failure: IllegalStateException) {
+                    Toast.makeText(
+                        context,
+                        failure.localizedMessage ?: "Brightness not applied",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+        if (!canWrite) {
+            // Granting write access lives in Android Settings; never open
+            // it from the kiosk without an admin.
+            Text(
+                if (hebrew) "שינוי בהירות לא זמין בקיוסק בלי אישור מנהל."
+                else "Brightness changes are unavailable in kiosk without admin approval.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = {
+                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
+            }) {
+                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
+            }
+        }
+    }
+}
+
+private fun qsHasMediaListenerAccess(context: Context, component: ComponentName): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        "enabled_notification_listeners",
+    ).orEmpty()
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
+}
+
+/** Compact media card for the floating shade. */
+@Composable
+private fun QsMediaCard(hebrew: Boolean) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaComponent = remember(context) {
+        ComponentName(context, ManulMediaNotificationListener::class.java)
+    }
+    var mediaAccess by remember(mediaComponent) {
+        mutableStateOf(qsHasMediaListenerAccess(context, mediaComponent))
+    }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, mediaComponent) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mediaAccess = qsHasMediaListenerAccess(context, mediaComponent)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context, mediaAccess, mediaComponent) {
+        if (!mediaAccess) {
+            mediaController = null
+            onDispose { }
+        } else {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            var registered = false
+            val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
+                mediaController = sessions
+                    ?.firstOrNull {
+                        val state = it.playbackState?.state
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    }
+                    ?: sessions?.firstOrNull()
+            }
+            try {
+                manager.addOnActiveSessionsChangedListener(listener, mediaComponent)
+                registered = true
+                mediaController = manager.getActiveSessions(mediaComponent).firstOrNull()
+            } catch (security: SecurityException) {
+                mediaAccess = false
+                mediaController = null
+            }
+            onDispose {
+                if (registered) manager.removeOnActiveSessionsChangedListener(listener)
+            }
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val callback = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
+            override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
+        }
+        controller?.registerCallback(callback)
+        onDispose { controller?.unregisterCallback(callback) }
+    }
+    val title = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    }
+    val artist = remember(mediaController, mediaRevision) {
+        mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    }
+
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(ManulShapes.large)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        ManulPalette.surfaceSecondary.copy(alpha = 0.65f),
+                        ManulPalette.surface.copy(alpha = 0.55f),
+                    ),
+                ),
+            )
+            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.large)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Default.MusicNote, contentDescription = null, tint = ManulPalette.steelLight, modifier = Modifier.size(22.dp))
+            Text(
+                if (hebrew) "נגן מדיה" else "Media player",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        if (!mediaAccess) {
+            Text(
+                if (hebrew) "גישה למדיה לא זמינה בקיוסק בלי אישור מנהל."
+                else "Media access is unavailable in kiosk without admin approval.",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = {
+                // Granting listener access lives in Android Settings; never
+                // open it from the kiosk without an admin.
+                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
+            }) {
+                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
+            }
+        } else {
+            val controller = mediaController
+            if (controller == null) {
+                Text(
+                    if (hebrew) "אין כרגע נגן פעיל." else "No active media session.",
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    title.ifBlank { if (hebrew) "ניגון פעיל" else "Now playing" },
+                    color = ManulPalette.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (artist.isNotBlank()) {
+                    Text(
+                        artist,
+                        color = ManulPalette.secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { runCatching { controller.transportControls.skipToPrevious() } },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = if (hebrew) "הקודם" else "Previous",
+                            tint = ManulPalette.text,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                if (playing) controller.transportControls.pause()
+                                else controller.transportControls.play()
+                            }
+                        },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) {
+                                if (hebrew) "השהיה" else "Pause"
+                            } else {
+                                if (hebrew) "ניגון" else "Play"
+                            },
+                            tint = ManulPalette.text,
+                        )
+                    }
+                    IconButton(
+                        onClick = { runCatching { controller.transportControls.skipToNext() } },
+                        modifier = Modifier.stageNineFocusRing().focusable(),
+                    ) {
+                        Icon(
+                            Icons.Default.SkipNext,
+                            contentDescription = if (hebrew) "הבא" else "Next",
+                            tint = ManulPalette.text,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

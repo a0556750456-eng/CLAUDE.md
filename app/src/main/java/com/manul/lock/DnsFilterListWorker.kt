@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.content.Context
 import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -20,7 +21,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
     override suspend fun doWork(): Result {
         val app = applicationContext as ManulApplication
         val preferences = app.securePreferences
-        val refreshedDomains = mutableMapOf<String, Set<String>>()
+        val refreshedCounts = mutableMapOf<String, Int>()
         val failures = mutableListOf<String>()
         preferences.edit()
             .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
@@ -31,12 +32,17 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
             try {
                 val domains = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId }?.domains.orEmpty() +
                     fetchWithFallback(source.primary, source.fallback)
-                DnsBlocklistStore.save(applicationContext, categoryId, domains)
-                refreshedDomains[categoryId] = domains
+                // The saved count is the display number; the UI only
+                // reads it and never scans/counts the list itself.
+                refreshedCounts[categoryId] = DnsBlocklistStore.save(applicationContext, categoryId, domains)
             } catch (error: IOException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
                 app.recordLog("WARN", "עדכון רשימת DNS ($categoryId) נכשל: ${error.message}")
+            } catch (error: OutOfMemoryError) {
+                failures += categoryId
+                Log.e(TAG, "Out of memory refreshing $categoryId DNS list; previous list remains.", error)
+                app.recordLog("WARN", "אין מספיק זיכרון לעדכון רשימת DNS ($categoryId), הרשימה הקודמת נשארת")
             } catch (error: IllegalStateException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
@@ -44,7 +50,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
             }
         }
 
-        if (refreshedDomains.isEmpty()) {
+        if (refreshedCounts.isEmpty()) {
             preferences.edit()
                 .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "failed")
                 .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, failures.joinToString(", "))
@@ -56,9 +62,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         // Blocklists live only as offline files in DnsBlocklistStore. Storing
         // hundreds of thousands of domains in SharedPreferences StringSets
         // made refresh slow/fragile and counters unreliable.
-        for ((categoryId, _) in refreshedDomains) {
+        for ((categoryId, count) in refreshedCounts) {
             val category = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId } ?: continue
             editor.remove(category.listKey)
+            editor.putInt(DnsFilterPolicy.listCountKey(categoryId), count)
         }
         if (failures.isEmpty()) {
             editor.putLong(DnsFilterPolicy.PREF_LIST_UPDATED, System.currentTimeMillis())
@@ -201,9 +208,14 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
             val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS)
                 .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+                // Result.retry() with the default 30s backoff would
+                // re-download all six lists again and again on a server
+                // outage; space retries out and skip a nearly-empty battery.
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .setRequiresBatteryNotLow(true)
                         .build(),
                 )
                 .build()

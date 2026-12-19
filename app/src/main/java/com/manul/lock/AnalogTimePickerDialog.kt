@@ -81,12 +81,21 @@ internal fun AnalogTimePickerDialog(
                                 } else {
                                     minute = selectedMinute(position, size.width.toFloat(), size.height.toFloat())
                                     minuteSelected = true
+                                    // Automatic flow: hour -> minutes -> confirm,
+                                    // no extra Confirm tap needed.
+                                    onConfirm("%02d:%02d".format(hour, minute))
                                 }
                             }
                         }
                         .pointerInput(step) {
                             detectDragGestures(
-                                onDragEnd = { if (step == AnalogTimeStep.HOUR) step = AnalogTimeStep.MINUTE },
+                                onDragEnd = {
+                                    if (step == AnalogTimeStep.HOUR) {
+                                        step = AnalogTimeStep.MINUTE
+                                    } else if (minuteSelected) {
+                                        onConfirm("%02d:%02d".format(hour, minute))
+                                    }
+                                },
                             ) { change, _ ->
                                 change.consume()
                                 if (step == AnalogTimeStep.HOUR) {
@@ -171,7 +180,6 @@ internal fun AnalogTimePickerDialog(
                         Text(if (hebrew) "חזרה לשעה" else "Back to hour")
                     }
                     TextButton(
-                        enabled = minuteSelected,
                         onClick = { onConfirm("%02d:%02d".format(hour, minute)) },
                     ) {
                         Text(if (hebrew) "אישור" else "Confirm")

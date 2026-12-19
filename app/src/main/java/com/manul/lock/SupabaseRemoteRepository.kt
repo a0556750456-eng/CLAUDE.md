@@ -1,11 +1,29 @@
 package com.manul.lock
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+/**
+ * The manager access request row was created, but the email notification to the
+ * Root Admin failed. Carries the created [requestId] so the UI can offer a
+ * notification retry for that same request instead of creating a duplicate.
+ */
+internal class ManagerNotificationException(
+    val requestId: String,
+    cause: Throwable,
+) : Exception(
+    "הבקשה נוצרה ונשמרה, אבל שליחת המייל למנהל הראשי נכשלה" +
+        (cause.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ".") +
+        " / The request was created and saved, but emailing the Root Admin failed" +
+        (cause.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "."),
+    cause,
+)
 
 /**
  * Small first-party Supabase Auth + PostgREST client.
@@ -21,6 +39,13 @@ internal class SupabaseRemoteRepository(
     val userId get() = preferences.getString(KEY_USER_ID, "").orEmpty()
     val accessToken get() = preferences.getString(KEY_ACCESS_TOKEN, "").orEmpty()
     val isSignedIn get() = userId.isNotBlank() && accessToken.isNotBlank()
+
+    /** Request whose Root Admin email still needs a retry, if any. Persisted so
+     * the retry survives leaving the screen or restarting the app. */
+    val pendingManagerNotificationRequestId
+        get() = preferences.getString(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID, "").orEmpty()
+    val pendingManagerNotificationDeviceId
+        get() = preferences.getString(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID, "").orEmpty()
 
     suspend fun signIn(email: String, password: String): JSONObject =
         (request("POST", "/auth/v1/token?grant_type=password",
@@ -39,24 +64,58 @@ internal class SupabaseRemoteRepository(
 
     suspend fun signOut() {
         runCatching { request("POST", "/auth/v1/logout", JSONObject(), authenticated = true) }
-        preferences.edit().remove(KEY_ACCESS_TOKEN).remove(KEY_REFRESH_TOKEN).remove(KEY_USER_ID).apply()
+        // A pending notification retry belongs to the signed-out account; never
+        // offer to resend it under a different account.
+        preferences.edit().remove(KEY_ACCESS_TOKEN).remove(KEY_REFRESH_TOKEN).remove(KEY_USER_ID)
+            .remove(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID)
+            .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).apply()
     }
 
-    suspend fun refreshSession(): Boolean {
-        val refresh = preferences.getString(KEY_REFRESH_TOKEN, "").orEmpty()
-        if (refresh.isBlank()) return false
-        return runCatching {
-            val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
-                JSONObject().put("refresh_token", refresh), authenticated = false)
-            saveSession(result as JSONObject)
-            true
-        }.getOrDefault(false)
-    }
+    /**
+     * Refreshes the session, serialized across every repository instance
+     * (screen polls + background service share the same preferences).
+     * Supabase rotates the refresh token, so two concurrent refreshes with
+     * the same token would make one fail and could strand the device
+     * signed-out. When [staleAccessToken] no longer matches the stored
+     * token, another caller already refreshed and this is a no-op success.
+     */
+    suspend fun refreshSession(staleAccessToken: String? = null): Boolean =
+        refreshMutex.withLock {
+            if (staleAccessToken != null && accessToken.isNotBlank() &&
+                accessToken != staleAccessToken
+            ) {
+                return@withLock true
+            }
+            val refresh = preferences.getString(KEY_REFRESH_TOKEN, "").orEmpty()
+            if (refresh.isBlank()) return@withLock false
+            try {
+                val result = request("POST", "/auth/v1/token?grant_type=refresh_token",
+                    JSONObject().put("refresh_token", refresh), authenticated = false)
+                saveSession(result as JSONObject)
+                true
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                false
+            }
+        }
 
     suspend fun registerDevice(deviceId: String, displayName: String, appVersion: String) {
         val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
             .put("display_name", displayName).put("app_version", appVersion)
         request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+    }
+
+    /** Registers this install's FCM token so Supabase can wake it by push
+     * instead of the app polling. Token is per-install, never a secret of
+     * the user; the server only uses it to send a data-only wake-up. */
+    suspend fun registerPushToken(token: String, deviceId: String?) {
+        require(token.isNotBlank()) { "Missing FCM token." }
+        rpc(
+            "register_push_token",
+            JSONObject().put("_token", token)
+                .put("_device_id", deviceId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL),
+        )
     }
 
     suspend fun updateDeviceHeartbeat(deviceId: String, appVersion: String) {
@@ -77,17 +136,67 @@ internal class SupabaseRemoteRepository(
             ?: error("Supabase did not return the manager access request.")
         val requestId = row.optString("id").takeIf { it.isNotBlank() }
             ?: error("Supabase created a manager access request without returning its ID.")
-        // Email notification is best-effort but never silent: failures surface to the UI.
-        request(
-            "POST", "/functions/v1/notify-manager-request",
-            JSONObject().put("requestId", requestId),
-        )
+        // Email notification is best-effort but never silent, and never a reason
+        // to create a second request: on failure the created requestId is saved
+        // and carried to the UI, which offers retryManagerNotification instead.
+        try {
+            request(
+                "POST", "/functions/v1/notify-manager-request",
+                JSONObject().put("requestId", requestId),
+            )
+        } catch (error: Exception) {
+            rememberPendingManagerNotification(requestId, deviceId)
+            throw ManagerNotificationException(requestId, error)
+        }
+        clearPendingManagerNotification(requestId)
         return row
     }
 
+    /**
+     * Resends only the Root Admin email for an already-created manager access
+     * request. This never inserts a new request, so retrying cannot duplicate it.
+     */
+    suspend fun retryManagerNotification(requestId: String) {
+        require(requestId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid manager access request ID." }
+        try {
+            request(
+                "POST", "/functions/v1/notify-manager-request",
+                JSONObject().put("requestId", requestId),
+            )
+        } catch (error: Exception) {
+            // Keep the retry available (and persisted) until the email succeeds
+            // or the user explicitly dismisses it.
+            if (pendingManagerNotificationRequestId != requestId) {
+                rememberPendingManagerNotification(requestId, pendingManagerNotificationDeviceId)
+            }
+            throw ManagerNotificationException(requestId, error)
+        }
+        clearPendingManagerNotification(requestId)
+    }
+
+    fun rememberPendingManagerNotification(requestId: String, deviceId: String) {
+        preferences.edit()
+            .putString(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID, requestId)
+            .putString(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID, deviceId)
+            .apply()
+    }
+
+    /** Clears the saved retry. With [requestId], only if it is still the saved one. */
+    fun clearPendingManagerNotification(requestId: String? = null) {
+        if (requestId != null && pendingManagerNotificationRequestId != requestId) return
+        preferences.edit()
+            .remove(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID)
+            .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID)
+            .apply()
+    }
+
     suspend fun myManagerAccessRequest(deviceId: String): JSONArray =
-        getArray(
-            "/rest/v1/manager_access_requests?device_id=eq.${enc(deviceId)}" +
+        getArrayWithOptionalExpiresAt(
+            table = "manager_access_requests",
+            withExpiresAt = "/rest/v1/manager_access_requests?device_id=eq.${enc(deviceId)}" +
+                "&requester_uid=eq.${enc(userId)}&select=id,status,notification_status,created_at,expires_at" +
+                "&order=created_at.desc&limit=1",
+            withoutExpiresAt = "/rest/v1/manager_access_requests?device_id=eq.${enc(deviceId)}" +
                 "&requester_uid=eq.${enc(userId)}&select=id,status,notification_status,created_at" +
                 "&order=created_at.desc&limit=1",
         )
@@ -102,8 +211,12 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun pendingManagerRequests(): JSONArray =
-        getArray(
-            "/rest/v1/manager_access_requests?status=eq.PENDING" +
+        getArrayWithOptionalExpiresAt(
+            table = "manager_access_requests",
+            withExpiresAt = "/rest/v1/manager_access_requests?status=eq.PENDING" +
+                "&select=id,device_id,requester_uid,requester_name,created_at,notification_status,expires_at" +
+                "&order=created_at.asc",
+            withoutExpiresAt = "/rest/v1/manager_access_requests?status=eq.PENDING" +
                 "&select=id,device_id,requester_uid,requester_name,created_at,notification_status" +
                 "&order=created_at.asc",
         )
@@ -130,10 +243,18 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun approvedDevices(): JSONArray =
-        getArray("/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen,device_state(state,state_version,updated_at))")
+        getArrayWithOptionalExpiresAt(
+            table = "approved_admins",
+            withExpiresAt = "/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,expires_at,devices(device_id,display_name,app_version,last_seen,device_state(state,state_version,updated_at))",
+            withoutExpiresAt = "/rest/v1/approved_admins?admin_uid=eq.${enc(userId)}&select=device_id,admin_name,devices(device_id,display_name,app_version,last_seen,device_state(state,state_version,updated_at))",
+        )
 
     suspend fun approvedAdmins(deviceId: String): JSONArray =
-        getArray("/rest/v1/approved_admins?device_id=eq.${enc(deviceId)}&select=device_id,admin_uid,admin_name&order=created_at.asc")
+        getArrayWithOptionalExpiresAt(
+            table = "approved_admins",
+            withExpiresAt = "/rest/v1/approved_admins?device_id=eq.${enc(deviceId)}&select=device_id,admin_uid,admin_name,expires_at&order=created_at.asc",
+            withoutExpiresAt = "/rest/v1/approved_admins?device_id=eq.${enc(deviceId)}&select=device_id,admin_uid,admin_name&order=created_at.asc",
+        )
 
     suspend fun removeApprovedAdmin(deviceId: String, adminUid: String) {
         rpc("revoke_approved_admin", JSONObject()
@@ -222,9 +343,10 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun recentCommands(deviceId: String): JSONArray {
-        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        // Expiry sweep is cleanup only; never let it hide the history.
+        bestEffortRpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
         return getArray(
-            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at&order=created_at.desc&limit=20",
+            "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&select=id,command_type,status,created_at,completed_at,expires_at&order=created_at.desc&limit=20",
         )
     }
 
@@ -237,7 +359,9 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun pendingCommands(deviceId: String): JSONArray {
-        rpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
+        // The expires_at filter below (and claim) enforce the 48-hour queue
+        // even if this cleanup sweep fails.
+        bestEffortRpc("expire_remote_commands", JSONObject().put("_device_id", deviceId))
         return getArray(
             "/rest/v1/remote_commands?device_id=eq.${enc(deviceId)}&status=in.(PENDING,PROCESSING)" +
                 "&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=created_at.asc",
@@ -271,12 +395,40 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun messages(deviceId: String): JSONArray {
-        rpc("prune_chat_messages", JSONObject().put("_device_id", deviceId))
+        // 48-hour deletion is enforced by the query filter below even if the
+        // prune RPC fails; a prune failure must not break chat or sync.
+        bestEffortRpc("prune_chat_messages", JSONObject().put("_device_id", deviceId))
         val cutoff = enc(java.time.Instant.now().minusSeconds(48 * 60 * 60L).toString())
-        return getArray(
+        // Newest first with a limit, then reversed back to chronological:
+        // ascending+limit returned the OLDEST 200, so once a chat passed 200
+        // messages in 48 hours the newest ones never appeared at all.
+        val recent = getArray(
             "/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&or=(created_at.gte.$cutoff,is_pinned.eq.true)" +
-                "&select=*&order=created_at.asc&limit=200",
+                "&select=*&order=created_at.desc&limit=200",
         )
+        // Pinned messages older than 48 hours survive deletion and must stay
+        // visible even when 200 newer messages fill the window above.
+        val pinned = try {
+            getArray(
+                "/rest/v1/chat_messages?device_id=eq.${enc(deviceId)}&is_pinned=eq.true" +
+                    "&select=*&order=created_at.desc&limit=50",
+            )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            JSONArray()
+        }
+        val byId = LinkedHashMap<String, JSONObject>()
+        for (index in 0 until recent.length()) {
+            val item = recent.optJSONObject(index) ?: continue
+            byId[item.optString("id").ifBlank { "recent-$index" }] = item
+        }
+        for (index in 0 until pinned.length()) {
+            val item = pinned.optJSONObject(index) ?: continue
+            byId.putIfAbsent(item.optString("id").ifBlank { "pinned-$index" }, item)
+        }
+        val chronological = byId.values.sortedBy { it.optString("created_at") }
+        return JSONArray().also { result -> chronological.forEach(result::put) }
     }
 
     suspend fun setMessagePinned(deviceId: String, messageId: String, pinned: Boolean) {
@@ -312,6 +464,48 @@ internal class SupabaseRemoteRepository(
         request("POST", "/rest/v1/rpc/$name", body, prefer = "return=minimal")
     }
 
+    /** Cleanup RPCs (prune/expire) whose failure must not block the read. */
+    private suspend fun bestEffortRpc(name: String, body: JSONObject) {
+        try {
+            rpc(name, body)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // The caller's own filters still enforce the 48-hour windows.
+        }
+    }
+
+    /**
+     * Reads [withExpiresAt], falling back to [withoutExpiresAt] only when the
+     * server clearly says the expires_at column does not exist yet (migration
+     * not applied). PostgREST rejects a select of a missing column, so without
+     * this fallback every such list would break until the migration lands.
+     * Any other failure (auth, network, RLS) is rethrown, never masked.
+     * A table known to lack the column is remembered for this process so the
+     * polling loops do not repeat a doomed request every few seconds; an app
+     * restart retries with expires_at, picking the column up after migration.
+     */
+    private suspend fun getArrayWithOptionalExpiresAt(
+        table: String,
+        withExpiresAt: String,
+        withoutExpiresAt: String,
+    ): JSONArray {
+        if (table in tablesWithoutExpiresAt) return getArray(withoutExpiresAt)
+        return try {
+            getArray(withExpiresAt)
+        } catch (error: Exception) {
+            if (!isMissingExpiresAtColumn(error)) throw error
+            synchronized(tablesWithoutExpiresAt) { tablesWithoutExpiresAt.add(table) }
+            getArray(withoutExpiresAt)
+        }
+    }
+
+    private fun isMissingExpiresAtColumn(error: Throwable): Boolean {
+        val message = error.message.orEmpty().lowercase()
+        return "expires_at" in message &&
+            ("does not exist" in message || "could not find" in message)
+    }
+
     private suspend fun getArray(path: String): JSONArray {
         val response = request("GET", path, null)
         return when (response) {
@@ -330,7 +524,11 @@ internal class SupabaseRemoteRepository(
         retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(isConfigured) { "יש להדביק מפתח Supabase Publishable שמתחיל ב-sb_publishable_ לפני ההתחברות." }
-        if (authenticated && accessToken.isBlank()) {
+        // Capture the token this attempt uses, so a 401 can tell whether
+        // another caller already refreshed it (then just retry) instead of
+        // refreshing again with a rotated refresh token.
+        val tokenUsed = accessToken
+        if (authenticated && tokenUsed.isBlank()) {
             throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
         }
         val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
@@ -340,7 +538,7 @@ internal class SupabaseRemoteRepository(
             setRequestProperty("apikey", publishableKey)
             setRequestProperty("Accept", "application/json")
             if (authenticated) {
-                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Authorization", "Bearer $tokenUsed")
             }
             if (body != null) {
                 doOutput = true
@@ -357,7 +555,9 @@ internal class SupabaseRemoteRepository(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && authenticated && retryAfterRefresh && refreshSession()) {
+                if (code == 401 && authenticated && retryAfterRefresh &&
+                    refreshSession(staleAccessToken = tokenUsed)
+                ) {
                     connection.disconnect()
                     return@withContext request(
                         method = method,
@@ -401,5 +601,16 @@ internal class SupabaseRemoteRepository(
         private const val KEY_REFRESH_TOKEN = "supabase_refresh_token"
         private const val KEY_USER_ID = "supabase_user_id"
         private const val KEY_PUBLISHABLE_KEY = "supabase_publishable_key"
+        private const val KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID =
+            "supabase_pending_manager_notification_request_id"
+        private const val KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID =
+            "supabase_pending_manager_notification_device_id"
+
+        /** Serializes token refresh across all repository instances. */
+        private val refreshMutex = Mutex()
+
+        /** Tables already proven (this process) to have no expires_at column yet. */
+        private val tablesWithoutExpiresAt: MutableSet<String> =
+            java.util.Collections.synchronizedSet(mutableSetOf())
     }
 }
