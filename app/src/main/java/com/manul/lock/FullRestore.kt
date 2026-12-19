@@ -530,6 +530,7 @@ internal object FullRestore {
             }
             check(editor.commit()) { t("לא ניתן לשמור את כיבוי השומרים.", "Could not save guard shutdown.") }
             runCatching { appContext.stopService(Intent(appContext, WatermarkOverlayService::class.java)) }
+            runCatching { appContext.stopService(Intent(appContext, SingleKioskOverlayService::class.java)) }
             runCatching { appContext.stopService(Intent(appContext, AccessibilityWatchdogService::class.java)) }
             check(!AppLockStore.isEnabled(preferences)) {
                 t("נעילת האפליקציות עדיין פעילה.", "App lock is still enabled.")
@@ -726,6 +727,7 @@ internal object FullRestore {
             // check below honestly asks the user to pick another Home
             // app in Android Settings and retry.
             ManulHomeLauncher.reconcile(appContext, preferences)
+            LauncherSettingsProfile.clear(preferences)
             if (owner) {
                 check(dpm.setStatusBarDisabled(admin, false)) {
                     t("Android לא שחרר את שורת המצב.", "Android did not release the status bar.")
@@ -2307,7 +2309,7 @@ internal fun FullRestoreSection(
                     }
                     deactivation != null -> {
                         TextButton(onClick = {
-                            runCatching { context.startActivity(ManulHomeLauncher.stockHomeIntent()) }
+                            runCatching { context.startActivity(ManulHomeLauncher.stockHomeIntent(context)) }
                             report = null
                         }) {
                             Text(if (hebrew) "מעבר למסך הבית" else "Go to Home")

@@ -297,23 +297,12 @@ internal object RemoteSettingsMirror {
                 check(dpm.isDeviceOwnerApp(context.packageName)) {
                     "Changing the status bar requires Device Owner."
                 }
-                val previous = readBoolean(preferences, entry)
-                val applied = dpm.setStatusBarDisabled(
-                    manulAdminComponent(context),
-                    statusBarDisabled(preferences, entry.preferenceKey, enabled),
+                // Launcher-only switch: applies only inside a
+                // launcher mode; regular use follows the regular guard.
+                writeBoolean(preferences, entry, enabled)
+                LauncherSettingsProfile.applyStatusBar(
+                    context, preferences, ManulHomeLauncher.isActive(preferences),
                 )
-                check(applied) { "Android rejected the status bar change." }
-                try {
-                    writeBoolean(preferences, entry, enabled)
-                } catch (error: Exception) {
-                    runCatching {
-                        dpm.setStatusBarDisabled(
-                            manulAdminComponent(context),
-                            statusBarDisabled(preferences, entry.preferenceKey, previous),
-                        )
-                    }
-                    throw error
-                }
                 return
             }
             "general_protection_password" -> {

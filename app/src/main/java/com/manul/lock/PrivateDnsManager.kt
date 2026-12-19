@@ -39,6 +39,28 @@ internal object PrivateDnsManager {
     const val PREF_RESTORE_MODE = "private_dns_restore_mode"
     private const val PREF_RESTORE_HOST = "private_dns_restore_host"
 
+    /**
+     * Epoch millis until which an activation attempt is in flight.
+     * Android's connectivity check for the new host runs in this app's
+     * process, so its DNS lookup and DoT connection pass through
+     * Manul's own VPN — where the anti-bypass category, the strict
+     * DoH-endpoint list, Strict NetFree and the strict port-853 block
+     * all refuse exactly this hostname. The VPN policy therefore
+     * exempts the selected host while this marker is fresh (and while
+     * Private DNS is enabled, when the system resolver needs it);
+     * without the exemption activation always failed with
+     * HOST_NOT_SERVING whenever filtering was on.
+     */
+    const val PREF_ACTIVATING_UNTIL = "private_dns_activating_until"
+    private const val ACTIVATION_WINDOW_MILLIS = 3 * 60_000L
+    private const val MANUAL_ACTIVATION_WINDOW_MILLIS = 10 * 60_000L
+
+    // The VPN policy refresh is debounced (300ms) and rebuilt in the
+    // background; give it time to see the activation marker before
+    // Android's connectivity check runs through the tunnel.
+    private const val ACTIVATION_POLICY_WAIT_MILLIS = 1_200L
+    private const val ACTIVATION_RETRY_WAIT_MILLIS = 1_000L
+
     enum class RestoreOutcome {
         /** The snapshotted mode/host is in effect again exactly. */
         RESTORED_EXACT,
@@ -74,11 +96,20 @@ internal object PrivateDnsManager {
         val manualHostPreserved: Boolean = false,
     )
 
+    /**
+     * Manul's default Private DNS host, offered and pre-filled in the
+     * DNS settings. Cloudflare Family filters adult/malware domains,
+     * which matters because system Private DNS bypasses the local VPN
+     * filter. It is only pre-filled/selected here; the user still
+     * turns the activation switch on explicitly.
+     */
+    const val DEFAULT_HOST = "family.cloudflare-dns.com"
+
     val presets = listOf(
+        DEFAULT_HOST,
         "one.one.one.one",
         "dns.google",
         "dns.quad9.net",
-        "family.cloudflare-dns.com",
     )
 
     fun isOwner(context: Context): Boolean {
@@ -164,6 +195,11 @@ internal object PrivateDnsManager {
      * Applies [rawHost] as the system Private DNS. Returns null on
      * success, or a Hebrew/English error message. Nothing is changed
      * unless the snapshot was saved first.
+     *
+     * Must be called off the UI thread: Android's setter is
+     * `@WorkerThread` and blocking — it performs a live connectivity
+     * check to the resolver before applying anything. Calling it from
+     * the switch's UI callback froze/failing the activation.
      */
     fun enable(
         context: Context,
@@ -227,6 +263,10 @@ internal object PrivateDnsManager {
         // stale snapshot would later be "restored" over whatever the
         // user set manually in the meantime.
         fun discardSnapshotIfUnapplied() {
+            // The activation marker never outlives the attempt: a
+            // leftover marker would keep exempting this host from VPN
+            // filtering after a failed activation.
+            preferences.edit().remove(PREF_ACTIVATING_UNTIL).commit()
             if (!snapshotWritten || wasEnabled) return
             val now = current(context, admin)
             val applied = now != null &&
@@ -234,9 +274,35 @@ internal object PrivateDnsManager {
                 now.second == host
             if (!applied) clearSnapshot(preferences)
         }
-        val result = runCatching {
+        // Mark the activation and record the selected host BEFORE the
+        // setter: Android's blocking connectivity check for the host
+        // runs in this process, through Manul's own VPN, and the VPN
+        // policy exempts exactly this host while the marker is fresh
+        // (see PREF_ACTIVATING_UNTIL). The short wait lets the VPN's
+        // debounced policy-snapshot refresh pick the marker up before
+        // the check resolves/connects; enable() is called off the UI
+        // thread, so sleeping here is safe.
+        preferences.edit()
+            .putString(PREF_HOST, host)
+            .putLong(
+                PREF_ACTIVATING_UNTIL,
+                System.currentTimeMillis() + ACTIVATION_WINDOW_MILLIS,
+            )
+            .commit()
+        Thread.sleep(ACTIVATION_POLICY_WAIT_MILLIS)
+        fun attemptSet(): Result<Int> = runCatching {
             dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host)
-        }.getOrElse { error ->
+        }
+        var attempt = attemptSet()
+        if (attempt.getOrNull() ==
+            DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING
+        ) {
+            // One retry: the first check can still race the VPN policy
+            // refresh or a transient network hiccup.
+            Thread.sleep(ACTIVATION_RETRY_WAIT_MILLIS)
+            attempt = attemptSet()
+        }
+        val result = attempt.getOrElse { error ->
             discardSnapshotIfUnapplied()
             return error.localizedMessage
                 ?: if (hebrew) "קביעת DNS פרטי נכשלה." else "Could not set Private DNS."
@@ -246,9 +312,17 @@ internal object PrivateDnsManager {
             DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING -> {
                 discardSnapshotIfUnapplied()
                 return if (hebrew) {
-                    "המארח $host אינו מגיש DNS פרטי (DoT) כרגע; לא בוצע שינוי."
+                    "לא ניתן להגיע למארח $host ב-DNS פרטי (DoT) מהרשת הנוכחית; לא בוצע שינוי. בדקו חיבור לאינטרנט ונסו שוב, או בחרו מארח אחר מהרשימה."
                 } else {
-                    "Host $host is not serving Private DNS (DoT) right now; nothing was changed."
+                    "Host $host cannot be reached over Private DNS (DoT) from the current network; nothing was changed. Check the internet connection and retry, or pick another host from the list."
+                }
+            }
+            DevicePolicyManager.PRIVATE_DNS_SET_ERROR_FAILURE_SETTING -> {
+                discardSnapshotIfUnapplied()
+                return if (hebrew) {
+                    "Android לא הצליח לקבוע DNS פרטי. זה קורה למשל כשיש משתמשים או פרופילים נוספים לא־משויכים במכשיר; הסירו אותם ונסו שוב."
+                } else {
+                    "Android could not set Private DNS. This happens for example when the device has unaffiliated secondary users or profiles; remove them and retry."
                 }
             }
             else -> {
@@ -268,6 +342,7 @@ internal object PrivateDnsManager {
         val saved = preferences.edit()
             .putBoolean(PREF_ENABLED, true)
             .putString(PREF_HOST, host)
+            .remove(PREF_ACTIVATING_UNTIL)
             .commit()
         if (!saved) {
             val restored = restoreDetailed(context, admin, preferences)
@@ -280,6 +355,7 @@ internal object PrivateDnsManager {
                 preferences.edit()
                     .putBoolean(PREF_ENABLED, true)
                     .putString(PREF_HOST, host)
+                    .remove(PREF_ACTIVATING_UNTIL)
                     .commit()
                 if (hebrew) {
                     "שמירת ההגדרה נכשלה והמצב הקודם לא שוחזר; המארח $host עדיין פעיל. כבו את המתג כדי לנסות לשחזר שוב."
@@ -293,6 +369,102 @@ internal object PrivateDnsManager {
             }
         }
         return null
+    }
+
+    /**
+     * Prepares a manual activation for devices without Device Owner,
+     * where Android only lets the user set Private DNS in system
+     * Settings: snapshots the current state, records the selected
+     * host, and marks the activation window so the VPN policy exempts
+     * the host while the system resolver bootstraps it. The caller
+     * then opens the Private DNS settings page; on return,
+     * [confirmManualActivation] records success or
+     * [cancelManualActivation] discards the snapshot. Returns null on
+     * success, or a Hebrew/English error message.
+     */
+    fun prepareManualActivation(
+        context: Context,
+        admin: ComponentName,
+        preferences: SharedPreferences,
+        rawHost: String,
+        hebrew: Boolean,
+    ): String? {
+        val host = normalizeHost(rawHost) ?: return if (hebrew) {
+            "כתובת DNS פרטי לא תקינה. הזן שם מארח, למשל one.one.one.one."
+        } else {
+            "Invalid Private DNS host. Enter a hostname, e.g. one.one.one.one."
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return if (hebrew) "DNS פרטי זמין מ-Android 10." else "Private DNS requires Android 10."
+        }
+        val (mode, previousHost) = current(context, admin)
+            ?: return if (hebrew) "לא ניתן לקרוא את מצב ה-DNS הפרטי הנוכחי."
+            else "Could not read the current Private DNS state."
+        val wasEnabled = preferences.getBoolean(PREF_ENABLED, false)
+        val editor = preferences.edit()
+            .putString(PREF_HOST, host)
+            .putLong(
+                PREF_ACTIVATING_UNTIL,
+                System.currentTimeMillis() + MANUAL_ACTIVATION_WINDOW_MILLIS,
+            )
+        if (!wasEnabled) {
+            // Snapshot only a state that is not already this host, so
+            // turning off later returns to what was there before.
+            if (mode != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ||
+                previousHost != host
+            ) {
+                editor.putInt(PREF_RESTORE_MODE, mode)
+                    .putString(PREF_RESTORE_HOST, previousHost ?: "")
+            } else {
+                editor.remove(PREF_RESTORE_MODE).remove(PREF_RESTORE_HOST)
+            }
+        }
+        return if (editor.commit()) {
+            null
+        } else if (hebrew) {
+            "שמירת המצב הקודם נכשלה; לא בוצע שינוי."
+        } else {
+            "Could not snapshot the previous state; nothing was changed."
+        }
+    }
+
+    /**
+     * After returning from system Settings: true (and the switch is
+     * recorded on) only when [rawHost] really is the active Private
+     * DNS host now.
+     */
+    fun confirmManualActivation(
+        context: Context,
+        admin: ComponentName,
+        preferences: SharedPreferences,
+        rawHost: String,
+    ): Boolean {
+        val host = normalizeHost(rawHost) ?: return false
+        val now = current(context, admin) ?: return false
+        if (now.first != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ||
+            now.second != host
+        ) {
+            return false
+        }
+        return preferences.edit()
+            .putBoolean(PREF_ENABLED, true)
+            .putString(PREF_HOST, host)
+            .remove(PREF_ACTIVATING_UNTIL)
+            .commit()
+    }
+
+    /**
+     * The user came back without setting the host: drop the manual
+     * snapshot/marker so a stale snapshot cannot later override a
+     * manual change. The host selection itself is kept.
+     */
+    fun cancelManualActivation(preferences: SharedPreferences) {
+        if (preferences.getBoolean(PREF_ENABLED, false)) return
+        preferences.edit()
+            .remove(PREF_RESTORE_MODE)
+            .remove(PREF_RESTORE_HOST)
+            .remove(PREF_ACTIVATING_UNTIL)
+            .commit()
     }
 
     /**
@@ -319,6 +491,7 @@ internal object PrivateDnsManager {
                 .putBoolean(PREF_ENABLED, false)
                 .remove(PREF_RESTORE_MODE)
                 .remove(PREF_RESTORE_HOST)
+                .remove(PREF_ACTIVATING_UNTIL)
                 .commit()
             return if (saved) {
                 RestoreResult(outcome, snapshotDiscarded, manualHostPreserved)

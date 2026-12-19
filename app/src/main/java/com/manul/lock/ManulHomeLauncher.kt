@@ -7,9 +7,11 @@ import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -51,8 +53,13 @@ internal object ManulHomeLauncher {
     // While present the mode is "pending": it is only confirmed once
     // Manul really is the default Home app, otherwise it rolls back.
     private const val PENDING_HOME_SNAPSHOT = "stage9_pending_home_snapshot"
+    // True only once the system dialog/settings was actually launched for
+    // the pending request, so a later resume can safely confirm/roll back
+    // instead of cancelling a background-enabled mode before its prompt.
+    private const val PENDING_HOME_LAUNCHED = "stage9_pending_home_launched"
     private const val BOOT_PREFS = "home_boot_state"
     private const val BOOT_ACTIVE = "active"
+    private const val ORIGINAL_HOME_COMPONENT = "original_home_component"
     private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
 
     @Synchronized
@@ -74,6 +81,10 @@ internal object ManulHomeLauncher {
                 "יש להגדיר סיסמת מנהל לפני הפעלת לאונצ'ר או קיוסק, כדי שתמיד אפשר יהיה לצאת. / " +
                     "Set a master password before enabling a launcher or kiosk, so exit is always possible."
             }
+            // Remember the normal Home app before Manul can replace it,
+            // so leaving any kiosk/console mode returns there directly
+            // instead of asking the user to choose a Home app again.
+            rememberNormalHome(context)
         }
         val modeBefore = currentMode(preferences)
         // A manual choice replaces a scheduled overlay that is active right
@@ -102,8 +113,10 @@ internal object ManulHomeLauncher {
         val needsHomeRole = enabled && !isDeviceOwner(context) && !isDefaultHome(context)
         if (needsHomeRole) {
             editor.putString(PENDING_HOME_SNAPSHOT, snapshotBefore)
+            editor.remove(PENDING_HOME_LAUNCHED)
         } else {
             editor.remove(PENDING_HOME_SNAPSHOT)
+            editor.remove(PENDING_HOME_LAUNCHED)
         }
         if (enabled) {
             // Exactly one manual mode at a time: enabling one launcher turns
@@ -159,6 +172,7 @@ internal object ManulHomeLauncher {
             .putBoolean(HOME_EXIT_OVERRIDE, scheduledWasActive)
             .remove(SCHEDULED_HOME_MODE)
             .remove(PENDING_HOME_SNAPSHOT)
+            .remove(PENDING_HOME_LAUNCHED)
         if (scheduledWasActive) {
             editor.putString(HOME_EXIT_OVERRIDE_MODE, scheduledBefore)
         } else {
@@ -171,21 +185,17 @@ internal object ManulHomeLauncher {
     }
 
     /**
-     * After turning every launcher off: go to the stock Home app. When
-     * Manul itself is still the default Home app (no Device Owner to
-     * hand the role back), the stock-Home intent would resolve to
-     * ManulHomeActivity; from Settings that ejected the user out of
-     * the screen they were using, so stay put there -- the mode-off
-     * Home screen (with a choose-another-Home button) appears on the
-     * next Home press. From anywhere else (floating-menu exit, remote
-     * command) bring that mode-off screen forward explicitly.
+     * After turning every launcher off, go straight to the normal Home
+     * app with no question in between. [stockHomeIntent] names that
+     * launcher explicitly, so this also works while Manul is still the
+     * default Home app (without Device Owner Android does not let an
+     * app hand the role back silently, and a generic HOME intent would
+     * resolve to Manul and ask the user to choose). Pressing Home
+     * afterwards reaches ManulHomeActivity with no mode on, which
+     * forwards to the same normal Home automatically.
      */
     fun goHomeAfterExit(context: Context) {
-        when {
-            !isDefaultHome(context) -> context.startActivity(stockHomeIntent())
-            MainActivity.settingsVisible -> Unit
-            else -> context.startActivity(launcherIntent(context))
-        }
+        context.startActivity(stockHomeIntent(context))
     }
 
     /**
@@ -220,6 +230,7 @@ internal object ManulHomeLauncher {
      * shown and the user still has to approve there.
      */
     fun requestHomeRole(context: Context): Boolean {
+        rememberNormalHome(context)
         ensureHomeComponentEnabled(context)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
@@ -238,9 +249,18 @@ internal object ManulHomeLauncher {
         } else null
         val intent = prompt ?: Intent(Settings.ACTION_HOME_SETTINGS)
         try {
-            if (context is Activity) {
+            // Compose LocalContext can be a ContextWrapper around the
+            // foreground Activity. Checking only `context is Activity`
+            // then fell back to a plain NEW_TASK start, which is not a
+            // valid RoleManager request: the dialog could silently do
+            // nothing and the mode stayed on without Manul ever becoming
+            // the default Home app (Home/Back returned to stock Home).
+            val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+            if (activity != null) {
                 @Suppress("DEPRECATION")
-                context.startActivityForResult(intent, REQUEST_HOME_ROLE)
+                activity.startActivityForResult(intent, REQUEST_HOME_ROLE)
             } else {
                 context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
@@ -256,6 +276,13 @@ internal object ManulHomeLauncher {
                 )
             }
         }
+        // The system screen really was shown for a pending mode change:
+        // the next resume may confirm it or roll it back on refusal.
+        (context.applicationContext as? ManulApplication)?.securePreferences?.let { preferences ->
+            if (preferences.contains(PENDING_HOME_SNAPSHOT)) {
+                preferences.edit().putBoolean(PENDING_HOME_LAUNCHED, true).commit()
+            }
+        }
         return false
     }
 
@@ -267,6 +294,13 @@ internal object ManulHomeLauncher {
     }
 
     fun isDefaultHome(context: Context): Boolean {
+        // ROLE_HOME is authoritative on Android 10+; the resolved HOME
+        // activity covers Device Owner persistent-preferred setups and
+        // older versions. Either one means Home really returns to Manul.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
+            if (roles?.isRoleHeld(RoleManager.ROLE_HOME) == true) return true
+        }
         val resolved = context.packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.MATCH_DEFAULT_ONLY,
@@ -324,6 +358,7 @@ internal object ManulHomeLauncher {
             .putBoolean(CONSOLE_ENABLED, flags.getOrNull(2) == "1")
             .putBoolean(HOME_EXIT_OVERRIDE, parts.getOrNull(2) == "1")
             .remove(PENDING_HOME_SNAPSHOT)
+            .remove(PENDING_HOME_LAUNCHED)
         val scheduled = parts.getOrNull(1).orEmpty()
         if (scheduled.isBlank()) editor.remove(SCHEDULED_HOME_MODE)
         else editor.putString(SCHEDULED_HOME_MODE, scheduled)
@@ -336,6 +371,9 @@ internal object ManulHomeLauncher {
     fun hasPendingHome(preferences: SharedPreferences): Boolean =
         preferences.contains(PENDING_HOME_SNAPSHOT)
 
+    fun hasLaunchedPendingHome(preferences: SharedPreferences): Boolean =
+        hasPendingHome(preferences) && preferences.getBoolean(PENDING_HOME_LAUNCHED, false)
+
     /**
      * Settles a pending Home-role request after the user returns from
      * the system dialog. Returns true when a refusal was rolled back.
@@ -347,7 +385,7 @@ internal object ManulHomeLauncher {
     fun resolvePendingHome(context: Context, preferences: SharedPreferences): Boolean {
         val snapshot = preferences.getString(PENDING_HOME_SNAPSHOT, null) ?: return false
         if (isDefaultHome(context)) {
-            check(preferences.edit().remove(PENDING_HOME_SNAPSHOT).commit()) {
+            check(preferences.edit().remove(PENDING_HOME_SNAPSHOT).remove(PENDING_HOME_LAUNCHED).commit()) {
                 "Could not confirm the Manul Home role."
             }
             reconcile(context, preferences)
@@ -402,6 +440,10 @@ internal object ManulHomeLauncher {
         check(context.createDeviceProtectedStorageContext().getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(BOOT_ACTIVE, active).commit()) { "Could not save boot Home state." }
         applyHomeState(context, active)
+        // Launcher settings are a separate profile: entering a mode
+        // applies its overrides, leaving every mode restores the
+        // regular settings (see LauncherSettingsProfile).
+        LauncherSettingsProfile.applyForMode(context, preferences, active)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (dpm.isDeviceOwnerApp(context.packageName)) {
             try {
@@ -417,6 +459,7 @@ internal object ManulHomeLauncher {
             }
         }
         if (currentMode(preferences) != MODE_SINGLE) {
+            SingleKioskOverlayService.stop(context)
             // Leaving single-app mode for the console/minimal launcher must
             // release any Lock Task pinning too, not only a full exit;
             // otherwise the other launchers stay trapped on the kiosk app.
@@ -496,7 +539,7 @@ internal object ManulHomeLauncher {
             // Restore the Home app that was default before Manul took over, if remembered.
             val prefs = context.createDeviceProtectedStorageContext()
                 .getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
-            val original = prefs.getString("original_home_component", null)
+            val original = prefs.getString(ORIGINAL_HOME_COMPONENT, null)
             if (!original.isNullOrBlank()) {
                 val component = ComponentName.unflattenFromString(original)
                 var restored = false
@@ -513,7 +556,7 @@ internal object ManulHomeLauncher {
                     }.getOrDefault(false)
                 }
                 if (restored || component == null) {
-                    prefs.edit().remove("original_home_component").commit()
+                    prefs.edit().remove(ORIGINAL_HOME_COMPONENT).commit()
                 } else {
                     android.util.Log.e(
                         "ManulHome",
@@ -526,20 +569,13 @@ internal object ManulHomeLauncher {
         // ensureHomeComponentEnabled): disabled, Manul cannot be
         // granted the Home role or found in Home settings at all.
         ensureHomeComponentEnabled(context)
-        if (active && owner) {
-            val prefs = context.createDeviceProtectedStorageContext()
-                .getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
-            if (!prefs.contains("original_home_component")) {
-                val current = context.packageManager.resolveActivity(
-                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-                    PackageManager.MATCH_DEFAULT_ONLY,
-                )?.activityInfo
-                val original = current?.let { ComponentName(it.packageName, it.name).flattenToString() }
-                if (!original.isNullOrBlank() && current.packageName != context.packageName) {
-                    prefs.edit().putString("original_home_component", original).commit()
-                }
+        if (active) {
+            // For every ownership level, not only Device Owner: exit
+            // needs to know which normal Home to return to.
+            rememberNormalHome(context)
+            if (owner) {
+                dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), home)
             }
-            dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), home)
         }
     }
 
@@ -603,9 +639,78 @@ internal object ManulHomeLauncher {
         Intent(context, ManulHomeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
 
-    fun stockHomeIntent(): Intent =
+    private fun bootPrefs(context: Context): SharedPreferences =
+        context.createDeviceProtectedStorageContext()
+            .getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE)
+
+    private fun isUsableNormalHome(context: Context, component: ComponentName?): Boolean {
+        if (component == null || component.packageName == context.packageName) return false
+        if (component.packageName == "com.android.settings") return false
+        if (component.className.contains("FallbackHome", ignoreCase = true)) return false
+        return runCatching {
+            val info = context.packageManager.getActivityInfo(component, 0)
+            info.enabled && info.applicationInfo.enabled
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Records the Home app that is default while Manul is not, so exit
+     * can return to exactly that normal launcher. Called before a mode
+     * is enabled / the Home role is requested; a later change of the
+     * normal launcher is picked up the next time Manul is not default.
+     */
+    fun rememberNormalHome(context: Context) {
+        val current = context.packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo ?: return
+        val component = ComponentName(current.packageName, current.name)
+        if (!isUsableNormalHome(context, component)) return
+        bootPrefs(context).edit()
+            .putString(ORIGINAL_HOME_COMPONENT, component.flattenToString())
+            .commit()
+    }
+
+    /**
+     * The normal (non-Manul) Home component to return to: the launcher
+     * remembered from before Manul took over, otherwise the best other
+     * HOME activity (system launcher preferred). Null only when the
+     * device has no other Home app at all.
+     */
+    fun normalHomeComponent(context: Context): ComponentName? {
+        val remembered = bootPrefs(context)
+            .getString(ORIGINAL_HOME_COMPONENT, null)
+            ?.let { ComponentName.unflattenFromString(it) }
+        if (isUsableNormalHome(context, remembered)) return remembered
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return context.packageManager
+            .queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)
+            .mapNotNull { resolved ->
+                val info = resolved.activityInfo ?: return@mapNotNull null
+                val component = ComponentName(info.packageName, info.name)
+                if (!isUsableNormalHome(context, component)) return@mapNotNull null
+                val system = info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0
+                val launcherNamed = info.packageName.contains("launcher", ignoreCase = true) ||
+                    info.name.contains("launcher", ignoreCase = true)
+                Triple(component, system, launcherNamed) to resolved.priority
+            }
+            .sortedWith(
+                compareByDescending<Pair<Triple<ComponentName, Boolean, Boolean>, Int>> { it.first.second }
+                    .thenByDescending { it.first.third }
+                    .thenByDescending { it.second },
+            )
+            .firstOrNull()?.first?.first
+    }
+
+    /**
+     * Intent for the normal Home app, naming its component explicitly
+     * so Android opens it directly instead of resolving HOME back to
+     * Manul or showing a chooser question on kiosk exit.
+     */
+    fun stockHomeIntent(context: Context): Intent =
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .apply { normalHomeComponent(context)?.let { component = it } }
 
     internal fun homeModeActive(single: Boolean, multi: Boolean, console: Boolean, scheduled: String?): Boolean =
         single || multi || console || scheduled in setOf("SINGLE_KIOSK", "MULTI_KIOSK", "CONSOLE")

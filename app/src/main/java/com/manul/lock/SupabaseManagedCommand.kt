@@ -15,6 +15,69 @@ import org.json.JSONObject
 
 internal fun remoteProtectionRestriction(key: String): String? = supabaseRemoteProtectionRestrictions[key]
 
+/**
+ * Factory-reset block is one switch with two layers (Device Owner
+ * restriction + Accessibility reset guard). A remote toggle from
+ * either row applies both: enabling uses whichever layer is available
+ * on the managed device, disabling clears every Manul source and both
+ * preference keys together.
+ */
+private fun applyFactoryResetBlockRemote(
+    context: Context,
+    preferences: SharedPreferences,
+    dpm: DevicePolicyManager,
+    enabled: Boolean,
+) {
+    val isOwner = dpm.isDeviceOwnerApp(context.packageName)
+    val accessibility = FactoryResetBlockSync.accessibilityActive(context)
+    check(!enabled || isOwner || accessibility) {
+        "Blocking factory reset requires Device Owner or the Settings Accessibility service on the managed device."
+    }
+    val previousDesired = FactoryResetBlockSync.desired(context, preferences)
+    val previousRemote = preferences.getStringSet(
+        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey, emptySet(),
+    ).orEmpty().toSet()
+    val previousManual = preferences.getStringSet(
+        SettingRestrictionSource.MANUAL.preferenceKey, emptySet(),
+    ).orEmpty().toSet()
+    try {
+        if (enabled) {
+            // Record the remote source even without Device Owner, so
+            // gaining ownership later reconciles the restriction.
+            val desired = previousRemote.toMutableSet()
+            desired += FactoryResetBlockSync.RESTRICTION
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context, SettingRestrictionSource.REMOTE_PROTECTION, desired,
+            )
+            if (isOwner) {
+                check(
+                    SettingPolicyEnforcementManager.isRestrictionEnabled(
+                        context, FactoryResetBlockSync.RESTRICTION,
+                    ),
+                ) { "Android did not apply the factory-reset restriction." }
+            }
+        } else {
+            SettingPolicyEnforcementManager.clearRestrictionFromAllManulSources(
+                context, FactoryResetBlockSync.RESTRICTION,
+            )
+        }
+        FactoryResetBlockSync.saveDesired(preferences, enabled)
+    } catch (error: Exception) {
+        runCatching {
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context, SettingRestrictionSource.REMOTE_PROTECTION, previousRemote,
+            )
+        }
+        runCatching {
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context, SettingRestrictionSource.MANUAL, previousManual,
+            )
+        }
+        runCatching { FactoryResetBlockSync.saveDesired(preferences, previousDesired) }
+        throw error
+    }
+}
+
 private val supabaseRemoteRestrictions = mapOf(
     "wifi" to UserManager.DISALLOW_CONFIG_WIFI,
     "bluetooth" to UserManager.DISALLOW_CONFIG_BLUETOOTH,
@@ -44,20 +107,23 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "modify_accounts" to UserManager.DISALLOW_MODIFY_ACCOUNTS,
     "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
     "sms" to UserManager.DISALLOW_SMS,
-    "airplane" to "no_airplane_mode",
-    "assist" to "no_assist_content",
-    "vpn" to "no_config_vpn",
-    "private_dns" to "no_config_private_dns",
+    "airplane" to UserManager.DISALLOW_AIRPLANE_MODE,
+    "assist" to "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */,
+    "vpn" to UserManager.DISALLOW_CONFIG_VPN,
+    "private_dns" to "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */,
     // No "password_change": it is now the local password-settings entry
     // block, not a UserManager restriction, so a remote command for it is
     // rejected as unknown instead of recording a ledger entry.
-    "remove_work_profile" to "no_remove_managed_profile",
-    "lockscreen_notifications" to "no_lock_screen_notifications",
-    "system_errors" to "no_system_error_dialogs",
+    "remove_work_profile" to UserManager.DISALLOW_REMOVE_MANAGED_PROFILE,
+    "system_errors" to UserManager.DISALLOW_SYSTEM_ERROR_DIALOGS,
+    // No "auto_rotate" / "lockscreen_notifications": Android has no
+    // UserManager restriction for them (the old no_rotate /
+    // no_lock_screen_notifications keys are not real restrictions and
+    // addUserRestriction rejects them). They are applied remotely by
+    // their dedicated branches below, exactly like the local toggles.
     "credentials" to UserManager.DISALLOW_CONFIG_CREDENTIALS,
     "factory_reset" to UserManager.DISALLOW_FACTORY_RESET,
     "network_reset" to UserManager.DISALLOW_NETWORK_RESET,
-    "auto_rotate" to "no_rotate",
 )
 
 /**
@@ -203,8 +269,8 @@ private suspend fun applyManagedCommandInternal(
                 }
                 val restriction = when (key) {
                     "wifi_lock" -> UserManager.DISALLOW_CONFIG_WIFI
-                    "vpn" -> "no_config_vpn"
-                    "private_dns" -> "no_config_private_dns"
+                    "vpn" -> UserManager.DISALLOW_CONFIG_VPN
+                    "private_dns" -> "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */
                     else -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
                 }
                 SettingPolicyEnforcementManager.setManualRestriction(context, restriction, false)
@@ -295,6 +361,11 @@ private suspend fun applyManagedCommandInternal(
                 app.recordLog("INFO", "SUPABASE incoming-call block updated.")
                 return
             }
+            if (key == FactoryResetBlockSync.PROTECTION_KEY) {
+                applyFactoryResetBlockRemote(context, preferences, dpm, enabled)
+                app.recordLog("INFO", "SUPABASE factory-reset block updated (both layers).")
+                return
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "Protection commands require Device Owner."
             }
@@ -304,6 +375,82 @@ private suspend fun applyManagedCommandInternal(
                 }
             }
             when (key) {
+                "auto_rotate" -> {
+                    // Same continuing block as the local toggle, including
+                    // the observer that turns rotation back off if another
+                    // surface re-enables it.
+                    if (enabled) {
+                        check(android.provider.Settings.System.canWrite(context)) {
+                            "Write-settings permission must be approved locally before blocking auto-rotate remotely."
+                        }
+                        check(AutoRotateBlock.enable(context, preferences)) {
+                            "Android did not apply the auto-rotate block."
+                        }
+                        AutoRotateBlock.startObserving(context, preferences)
+                    } else {
+                        val result = AutoRotateBlock.disable(context, preferences)
+                        check(result.desiredCleared) {
+                            "Could not save the auto-rotate state."
+                        }
+                    }
+                }
+                "lockscreen_notifications" -> {
+                    // Same enforcement as the local toggle: keyguard
+                    // disabled-features flag, snapshot restored on
+                    // turn-off.
+                    val currentFlags = dpm.getKeyguardDisabledFeatures(admin)
+                    if (enabled) {
+                        if (!preferences.contains(
+                                "lockscreen_notifications_restore_flags",
+                            )
+                        ) {
+                            check(
+                                preferences.edit().putInt(
+                                    "lockscreen_notifications_restore_flags",
+                                    currentFlags,
+                                ).commit(),
+                            ) { "Could not snapshot keyguard flags." }
+                        }
+                        val targetFlags = resolveKeyguardDisabledFeatures(
+                            currentFlags = currentFlags,
+                            secureNotificationsFlag =
+                                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                            blocked = true,
+                        )
+                        dpm.setKeyguardDisabledFeatures(admin, targetFlags)
+                        check(dpm.getKeyguardDisabledFeatures(admin) == targetFlags) {
+                            "Android did not apply the lockscreen notification policy."
+                        }
+                        check(preferences.edit().putBoolean(key, true).commit()) {
+                            "Could not save lockscreen notification state."
+                        }
+                    } else {
+                        val hadSnapshot = preferences.contains(
+                            "lockscreen_notifications_restore_flags",
+                        )
+                        val targetFlags = if (hadSnapshot) {
+                            preferences.getInt(
+                                "lockscreen_notifications_restore_flags", 0,
+                            )
+                        } else {
+                            resolveKeyguardDisabledFeatures(
+                                currentFlags = currentFlags,
+                                secureNotificationsFlag =
+                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                blocked = false,
+                            )
+                        }
+                        dpm.setKeyguardDisabledFeatures(admin, targetFlags)
+                        check(dpm.getKeyguardDisabledFeatures(admin) == targetFlags) {
+                            "Android did not restore the lockscreen notification policy."
+                        }
+                        check(
+                            preferences.edit().putBoolean(key, false)
+                                .remove("lockscreen_notifications_restore_flags")
+                                .commit(),
+                        ) { "Could not save lockscreen notification state." }
+                    }
+                }
                 "camera" -> {
                     val previous = dpm.getCameraDisabled(admin)
                     try {
@@ -503,7 +650,10 @@ private suspend fun applyManagedCommandInternal(
             // Accessibility service (keyword guard also by the media
             // service). Enabling one remotely while its service is off
             // would ACK a protection that enforces nothing.
-            if (enabled && rule.id !in setOf("status_bar", "settings_owner_hidden")) {
+            if (enabled && rule.id !in setOf(
+                    "status_bar", "settings_owner_hidden", "reset_options",
+                )
+            ) {
                 check(
                     isManulAccessibilityServiceEnabled(
                         context, SettingsAndShadeAccessibilityService::class.java,
@@ -523,6 +673,10 @@ private suspend fun applyManagedCommandInternal(
             }
             val previousGuardValue = preferences.getBoolean(key, rule.defaultEnabled)
             when (rule.id) {
+                "reset_options" -> {
+                    // Same switch as factory_reset: apply both layers.
+                    applyFactoryResetBlockRemote(context, preferences, dpm, enabled)
+                }
                 "settings_owner_hidden" -> {
                     check(!enabled) {
                         "Hiding Android Settings is disabled to preserve recovery access."
@@ -555,8 +709,10 @@ private suspend fun applyManagedCommandInternal(
                 }
             }
             try {
-                check(preferences.edit().putBoolean(key, enabled).commit()) {
-                    "Could not save the managed guard setting."
+                if (rule.id != "reset_options") {
+                    check(preferences.edit().putBoolean(key, enabled).commit()) {
+                        "Could not save the managed guard setting."
+                    }
                 }
             } catch (error: Exception) {
                 // Roll the status-bar policy back to the previous guard

@@ -16,6 +16,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -195,9 +197,40 @@ internal fun InstallationManagementScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { revision++ }
+    val callScreeningLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { revision++ }
+    var ownerGrantAttempted by remember { mutableStateOf(false) }
+    var ownerGrantNote by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(owner) {
+        if (owner && !ownerGrantAttempted) {
+            ownerGrantAttempted = true
+            val result = grantRuntimePermissionsIfOwner(context)
+            ownerGrantNote = if (hebrew) {
+                "מנהל מכשיר פעיל: הוענקו אוטומטית ${result.granted.size} הרשאות רגילות" +
+                    if (result.failed.isEmpty()) "." else ", ${result.failed.size} לא הוענקו. " +
+                    "הרשאות מיוחדות ותפקידים (נגישות, VPN, סינון שיחות, מסך בית) עדיין דורשים אישור במסכי Android."
+            } else {
+                "Device Owner active: ${result.granted.size} runtime permissions granted automatically" +
+                    if (result.failed.isEmpty()) "." else ", ${result.failed.size} not granted. " +
+                    "Special access and roles (accessibility, VPN, call screening, Home) still require Android approval screens."
+            }
+            revision++
+        }
+    }
     val uninstallBlocked = remember(revision) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && owner &&
             runCatching { dpm.isUninstallBlocked(admin, context.packageName) }.getOrDefault(false)
+    }
+    // Effective block includes the global DISALLOW_UNINSTALL_APPS
+    // restriction. The switch below follows Manul's own consent, so
+    // cancelling Manul's block works (and shows off) even while the
+    // global app-uninstall block stays active.
+    val globalUninstallBlocked = remember(revision) {
+        runCatching {
+            (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                .hasUserRestriction(UserManager.DISALLOW_UNINSTALL_APPS)
+        }.getOrDefault(false)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -245,7 +278,7 @@ internal fun InstallationManagementScreen(
         Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (hebrew) "הגנה עצמית של מנעול" else "Manul self-protection",
+                    if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
@@ -262,19 +295,31 @@ internal fun InstallationManagementScreen(
                         Text(if (hebrew) "מניעת הסרת מנעול" else "Prevent Manul uninstall")
                         Text(
                             when {
-                                !owner -> if (hebrew) "נדרש Device Owner" else "Device Owner required"
-                                uninstallBlocked -> if (hebrew) "החסימה מאומתת ב־Android" else "Android confirms the block"
-                                selfProtectionEnabled -> if (hebrew) "הבקשה נשמרה אך החסימה אינה מאומתת" else "Requested, but not confirmed by Android"
+                                selfProtectionEnabled && !owner ->
+                                    if (hebrew) "המתג מופעל, אך נדרש Device Owner" else "Switch on, but Device Owner is required"
+                                selfProtectionEnabled && uninstallBlocked ->
+                                    if (hebrew) "החסימה מאומתת ב־Android" else "Android confirms the block"
+                                selfProtectionEnabled ->
+                                    if (hebrew) "הבקשה נשמרה אך החסימה אינה מאומתת" else "Requested, but not confirmed by Android"
+                                globalUninstallBlocked ->
+                                    if (hebrew) "חסימת הסרת מנעול בוטלה; החסימה הכללית של הסרת אפליקציות עדיין פעילה"
+                                    else "Manul's uninstall block is cancelled; the global app-uninstall block is still active"
+                                uninstallBlocked ->
+                                    if (hebrew) "המתג כבוי, אך הסרת מנעול עדיין חסומה ממקור אחר"
+                                    else "Switch off, but Manul uninstall is still blocked from another source"
                                 else -> if (hebrew) "כבוי" else "Off"
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    // Checked = Manul's own consent, never the effective
+                    // state: under the global uninstall restriction the
+                    // effective state stays true and would trap this
+                    // switch on. Turning off is always allowed.
                     Switch(
                         colors = manulSwitchColors(),
-                        checked = uninstallBlocked,
-                        enabled = owner,
+                        checked = selfProtectionEnabled,
                         onCheckedChange = { enabled ->
                             onSelfProtectionChange(enabled)
                             revision++
@@ -288,6 +333,9 @@ internal fun InstallationManagementScreen(
         Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission status", style = MaterialTheme.typography.titleMedium)
+                ownerGrantNote?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
                 PermissionStatusRow(if (hebrew) "בעל מכשיר (Device Owner)" else "Device Owner", owner, hebrew)
                 accessibilityServices.forEach { (title, enabled) ->
                     PermissionStatusRow(title, enabled, hebrew)
@@ -421,9 +469,25 @@ internal fun InstallationManagementScreen(
                     }
                 }
                 PermissionActionRow(if (hebrew) "סינון שיחות" else "Call screening", callScreeningRole, hebrew) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val roles = context.getSystemService(Context.ROLE_SERVICE) as RoleManager
-                        if (roles.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) && !roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) openSystemSettings(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+                    if (!callScreeningRole) {
+                        val intent = callScreeningRoleIntent(context)
+                        val opened = intent != null && runCatching {
+                            callScreeningLauncher.launch(intent)
+                        }.isSuccess
+                        actionError = when {
+                            opened && intent?.action == Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS ->
+                                if (hebrew) {
+                                    "בחרו את מנעול תחת ״אפליקציית זיהוי שיחות וספאם״ / סינון שיחות."
+                                } else {
+                                    "Choose Manul under Caller ID & spam / call screening."
+                                }
+                            opened -> null
+                            else -> if (hebrew) {
+                                "לא ניתן לפתוח את בקשת תפקיד סינון השיחות במכשיר הזה."
+                            } else {
+                                "The call-screening role request could not be opened on this device."
+                            }
+                        }
                     }
                 }
                 PermissionActionRow(if (hebrew) "מנהל מכשיר" else "Device admin", deviceAdmin, hebrew) {
@@ -435,7 +499,7 @@ internal fun InstallationManagementScreen(
         Card(colors = manulCardColors()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (hebrew) "שחזור מלא, ביטול ניהול והסרת מנעול" else "Full restore, deactivation & removal", style = MaterialTheme.typography.titleMedium)
-                // Same flow as the administration card in MainActivity:
+                // Full-restore flow (only here, inside all permissions):
                 // restore everything Manul enabled, show a per-step report,
                 // and deactivate only when no critical step failed. Device
                 // Owner release is attempted only after a clean restore
@@ -495,7 +559,10 @@ private fun PermissionStatusRow(title: String, granted: Boolean, hebrew: Boolean
 
 @Composable
 private fun PermissionActionRow(title: String, granted: Boolean, hebrew: Boolean, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = action),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title)
             Text(

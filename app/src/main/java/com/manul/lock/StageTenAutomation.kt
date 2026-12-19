@@ -269,7 +269,7 @@ internal object StageTenAutomation {
                 }
                 val active = ManulHomeLauncher.reconcile(app, preferences)
                 if (!MainActivity.settingsVisible) {
-                    app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent())
+                    app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent(app))
                 }
             }
         }

@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -60,6 +61,34 @@ object WirelessAdbGuide {
     private val discoveryListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
 
     fun start(context: Context, pairingCodeLabel: String) {
+        startDiscovery(context, excludeOwnAddresses = false)
+        showPairingNotification(
+            context.applicationContext,
+            pairingCodeLabel,
+            "פתחו ניפוי אלחוטי והזינו את הקוד בן 6 הספרות שמוצג במכשיר.",
+        )
+    }
+
+    /**
+     * Discovery for provisioning a *different* phone from this one. No pairing
+     * notification is shown (the code is typed in the provisioner screen), and
+     * this phone's own Wireless-debugging endpoints are ignored so the screen
+     * cannot pair with itself when both phones advertise ADB.
+     */
+    internal fun startTargetDiscovery(context: Context) {
+        startDiscovery(context, excludeOwnAddresses = true)
+    }
+
+    internal fun stopDiscovery(context: Context) {
+        val manager = context.applicationContext
+            .getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        discoveryListeners.values.forEach { listener ->
+            runCatching { manager.stopServiceDiscovery(listener) }
+        }
+        discoveryListeners.clear()
+    }
+
+    private fun startDiscovery(context: Context, excludeOwnAddresses: Boolean) {
         val appContext = context.applicationContext
         appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("pairing_host")
@@ -68,12 +97,24 @@ object WirelessAdbGuide {
             .remove("connect_port")
             .apply()
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-        discover(manager, appContext, PAIRING_TYPE)
-        discover(manager, appContext, CONNECT_TYPE)
-        showPairingNotification(appContext, pairingCodeLabel, "פתחו ניפוי אלחוטי והזינו את הקוד בן 6 הספרות שמוצג במכשיר.")
+        discover(manager, appContext, PAIRING_TYPE, excludeOwnAddresses)
+        discover(manager, appContext, CONNECT_TYPE, excludeOwnAddresses)
     }
 
-    private fun discover(manager: NsdManager, context: Context, serviceType: String) {
+    private fun ownAddresses(): Set<String> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .mapNotNull { it.hostAddress?.substringBefore('%') }
+            .toSet()
+    }.getOrDefault(emptySet())
+
+    private fun discover(
+        manager: NsdManager,
+        context: Context,
+        serviceType: String,
+        excludeOwnAddresses: Boolean,
+    ) {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
@@ -94,6 +135,7 @@ object WirelessAdbGuide {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             val address = info.host?.hostAddress ?: return
+                            if (excludeOwnAddresses && address in ownAddresses()) return
                             val key = if (serviceType == PAIRING_TYPE) "pairing" else "connect"
                             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                                 .putString("${key}_host", address)

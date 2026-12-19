@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.CompositionLocalProvider
@@ -103,6 +104,7 @@ internal fun ManulHomeScreen(
     val layoutDirection = LocalLayoutDirection.current
     val strings = StageNineStrings(hebrew)
     var floatingExpandRequest by remember { mutableIntStateOf(0) }
+    var floatingExpanded by remember { mutableStateOf(false) }
     var settingsRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
@@ -118,8 +120,13 @@ internal fun ManulHomeScreen(
             flashlightError = strings.flashlightPermissionDenied
         }
     }
-    DisposableEffect(flashlightOn) {
-        onDispose { if (flashlightOn) setFlashlight(context, false, strings) }
+    // Keyed on Unit, not flashlightOn: keying on the state re-ran onDispose
+    // with the old "on" value right after the user switched the flashlight
+    // off, issuing a redundant torch-off that some devices reject with an
+    // error. Only leaving the screen turns a still-lit flashlight off.
+    val flashlightOnNow by rememberUpdatedState(flashlightOn)
+    DisposableEffect(Unit) {
+        onDispose { if (flashlightOnNow) setFlashlight(context, false, strings) }
     }
     var homeSettingsRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(preferences) {
@@ -151,10 +158,13 @@ internal fun ManulHomeScreen(
     BackHandler(enabled = openUrl != null && mode != "single") {
         openUrl = null
     }
-    // The console's system Back action must not finish the Home activity
-    // and drop the user at the Android home screen. It opens the floating
-    // menu's password gate instead of settings directly.
-    BackHandler(enabled = mode == "console" && openUrl == null) {
+    // System Back must not finish the Home activity and drop the user at
+    // the stock Android home screen in any launcher mode. The multi-app
+    // kiosk previously had no handler here (only the console did), so Back
+    // escaped straight to the normal launcher even while the mode was on.
+    // Back opens the floating menu's password gate instead of settings
+    // directly; leaving still requires the master/kiosk password there.
+    BackHandler(enabled = openUrl == null) {
         settingsRequest++
     }
 
@@ -221,6 +231,7 @@ internal fun ManulHomeScreen(
             mode == "single" -> SingleKioskBody(
                 preferences, singleTarget, androidTv, strings, hebrew,
                 onSettingsRequest = { settingsRequest++ },
+                suppressRelaunch = floatingExpanded,
                 websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
             )
             mode == "multi_home" -> MultiHome(
@@ -307,6 +318,7 @@ internal fun ManulHomeScreen(
             showTopSettingsGear = mode != "console",
             settingsRequest = settingsRequest,
             expandRequest = floatingExpandRequest,
+            onExpandedChanged = { floatingExpanded = it },
         )
         when (radioPanel) {
             "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
@@ -336,6 +348,7 @@ private fun SingleKioskBody(
     // Choosing an app goes through the floating menu's password gate,
     // never straight to settings.
     onSettingsRequest: () -> Unit,
+    suppressRelaunch: Boolean = false,
     websiteMode: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -363,6 +376,9 @@ private fun SingleKioskBody(
             }
             if (target.isNotBlank()) {
                 recordLastLaunched(preferences, target)
+                // Overlay first, then the locked app underneath it.
+                // Opening the shade later never leaves that app.
+                SingleKioskOverlayService.startIfNeeded(context, preferences)
                 launchApp(context, target, androidTv, strings)
             }
         }
@@ -374,15 +390,25 @@ private fun SingleKioskBody(
     // this activity in that mode instead (ManulHomeActivity), so this
     // never traps the console/minimal launchers on the kiosk app.
     val lifecycleOwner = LocalLifecycleOwner.current
+    val suppressRelaunchNow by rememberUpdatedState(suppressRelaunch)
     DisposableEffect(lifecycleOwner, target, androidTv, matches) {
         var wasPaused = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> wasPaused = true
                 Lifecycle.Event.ON_RESUME -> {
-                    if (wasPaused && matches && target.isNotBlank()) {
-                        wasPaused = false
-                        launchApp(context, target, androidTv, strings)
+                    if (wasPaused) {
+                        // Manul is in front again (Home/settings): the
+                        // overlay handle must not float over Manul itself.
+                        SingleKioskOverlayService.stop(context)
+                        // While the floating shade/gate is open in Manul,
+                        // returning here must not immediately relaunch
+                        // the locked app and make the menu vanish.
+                        if (matches && target.isNotBlank() && !suppressRelaunchNow) {
+                            wasPaused = false
+                            SingleKioskOverlayService.startIfNeeded(context, preferences)
+                            launchApp(context, target, androidTv, strings)
+                        }
                     }
                 }
                 else -> Unit
@@ -451,6 +477,12 @@ private fun MultiHome(
     var settingsRevision by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // Back closes an open search first; the parent handler then keeps
+    // Back inside the kiosk (password gate) instead of escaping Home.
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        query = ""
+    }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> settingsRevision++ }
         preferences.registerOnSharedPreferenceChangeListener(listener)
@@ -464,7 +496,7 @@ private fun MultiHome(
         preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
-        value = withContext(Dispatchers.IO) { launcherApps(context).filter { it.packageName in approved } }
+        value = withContext(Dispatchers.IO) { launcherApps(context).filter { !it.hidden && it.packageName in approved } }
     }
     val tiles = remember(settingsRevision) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
@@ -813,7 +845,7 @@ private fun ConsoleHome(
         // pinned to the console Home selection. An empty pinned set
         // shows nothing, not everything. Search must never surface
         // unapproved apps.
-        app.packageName in pinnedPackages &&
+        !app.hidden && app.packageName in pinnedPackages &&
             when (filter) {
                 1 -> assigned == "games"
                 else -> assigned == "all"

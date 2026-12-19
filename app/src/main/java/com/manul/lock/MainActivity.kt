@@ -12,6 +12,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -104,6 +105,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,7 +194,7 @@ private data class Category(
     val stage: String,
     val titleHe: String,
     val subtitleHe: String,
-)
+) : java.io.Serializable
 
 internal data class Protection(
     val id: String,
@@ -279,8 +281,8 @@ internal val systemProtections = listOf(
     systemRestriction("nfc", "Block NFC", "חסימת NFC", "Android 15+: disable the NFC radio. Earlier versions: block Beam and use a best-effort Settings guard; NFC itself can remain active.", "ב-Android 15 ומעלה מכבה את רכיב ה-NFC. בגרסאות קודמות נחסמים Beam ומסכי הגדרות כמיטב יכולתם; NFC עשוי להישאר פעיל.", UserManager.DISALLOW_OUTGOING_BEAM),
     systemRestriction("bluetooth", "Block Bluetooth", "חסימת Bluetooth", "Prevent using Bluetooth.", "מונעת שימוש ב-Bluetooth.", UserManager.DISALLOW_BLUETOOTH),
     systemRestriction("microphone", "Mute microphone", "השתקת מיקרופון", "Mute the microphone globally through Device Owner policy; this can also affect calls.", "משתיקה את המיקרופון בכל המכשיר באמצעות מדיניות בעל מכשיר; עשויה להשפיע גם על שיחות.", UserManager.DISALLOW_UNMUTE_MICROPHONE),
-    systemRestriction("auto_rotate", "Lock auto-rotate", "נעילת סיבוב אוטומטי", "Disable automatic screen rotation through system settings.", "משבית סיבוב מסך אוטומטי דרך הגדרות המערכת.", "no_rotate"),
-    systemRestriction("airplane", "Lock airplane mode", "נעילת מצב טיסה", "Prevent enabling or changing airplane mode.", "מונעת הפעלה ושינוי של מצב טיסה.", "no_airplane_mode"),
+    Protection("auto_rotate", "Block auto-rotate", "Keep automatic screen rotation off. If it is turned back on elsewhere, Manul turns it off again; turning this switch off restores the previous state.", "חסימת סיבוב אוטומטי", "שומרת את הסיבוב האוטומטי כבוי. אם מדליקים אותו ממקום אחר, מנעול מכבה שוב; כיבוי המתג מחזיר את המצב הקודם."),
+    systemRestriction("airplane", "Lock airplane mode", "נעילת מצב טיסה", "Prevent enabling or changing airplane mode.", "מונעת הפעלה ושינוי של מצב טיסה.", UserManager.DISALLOW_AIRPLANE_MODE),
     systemRestriction("bluetooth_sharing", "Block Bluetooth sharing", "חסימת שיתוף Bluetooth", "Prevent sharing files over Bluetooth; other sharing methods may remain available.", "מונעת שיתוף קבצים באמצעות Bluetooth; שיטות שיתוף אחרות עשויות להישאר זמינות.", UserManager.DISALLOW_BLUETOOTH_SHARING),
     systemRestriction("tethering", "Lock hotspot settings", "נעילת הגדרות נקודה חמה", "Prevent configuring tethering and portable hotspots.", "מונעת שינוי הגדרות שיתוף אינטרנט ונקודה חמה.", UserManager.DISALLOW_CONFIG_TETHERING),
     systemRestriction("mobile_networks", "Lock mobile network settings", "נעילת הגדרות רשת סלולרית", "Prevent configuring mobile networks and APNs.", "מונעת שינוי הגדרות רשת סלולרית ונקודות גישה.", UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS),
@@ -290,24 +292,24 @@ internal val systemProtections = listOf(
     Protection("auto_timezone", "Require automatic timezone", "Require automatic timezone and prevent changing date/time settings. Android 11 or later.", "נעילת אזור זמן אוטומטי", "מחייבת אזור זמן אוטומטי ומונעת שינוי הגדרות התאריך והשעה. דורשת Android 11 ומעלה."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
-    systemRestriction("assist", "Block Assist content sharing", "חסימת שיתוף תוכן עם Assist", "Apply Android's no_assist_content restriction: apps cannot share screen content with the assistant. This does not disable every AI assistant.", "מפעילה את מגבלת no_assist_content של Android: אפליקציות לא ישתפו תוכן מסך עם העוזר. זו אינה השבתה של כל עוזר AI.", "no_assist_content"),
+    systemRestriction("assist", "Block Assist content sharing", "חסימת שיתוף תוכן עם Assist", "Apply Android's no_assist_content restriction: apps cannot share screen content with the assistant. This does not disable every AI assistant.", "מפעילה את מגבלת no_assist_content של Android: אפליקציות לא ישתפו תוכן מסך עם העוזר. זו אינה השבתה של כל עוזר AI.", "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */),
     Protection("keyguard", "Disable keyguard", "Disable the keyguard through Device Owner policy.", "השבתת מסך נעילה", "השבתת מסך הנעילה באמצעות מדיניות בעל מכשיר."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
     systemRestriction("volume", "Lock volume adjustment", "נעילת שינוי עוצמת הקול", "Prevent adjusting the master volume. The current volume level is not muted or changed by this switch.", "מונעת שינוי של עוצמת הקול הראשית. המתג אינו משתיק ואינו משנה את רמת הקול הנוכחית.", UserManager.DISALLOW_ADJUST_VOLUME),
-    systemRestriction("lockscreen_notifications", "Block lockscreen notifications", "חסימת התראות במסך נעילה", "Hide secure lockscreen notifications.", "מסתירה התראות מאובטחות במסך הנעילה.", "no_lock_screen_notifications"),
-    systemRestriction("system_errors", "Block system error dialogs", "חסימת חלונות שגיאה של המערכת", "Suppress system error dialogs.", "מונעת חלונות שגיאה של המערכת.", "no_system_error_dialogs"),
-    systemRestriction("vpn", "Lock VPN configuration", "נעילת הגדרות VPN", "Prevent changing VPN configuration.", "מונעת שינוי הגדרות VPN.", "no_config_vpn"),
-    systemRestriction("private_dns", "Lock Private DNS", "נעילת Private DNS", "Prevent changing Private DNS settings.", "מונעת שינוי הגדרות Private DNS.", "no_config_private_dns"),
+    Protection("lockscreen_notifications", "Block lockscreen notifications", "Hide secure lockscreen notifications.", "חסימת התראות במסך נעילה", "מסתירה התראות מאובטחות במסך הנעילה."),
+    systemRestriction("system_errors", "Block system error dialogs", "חסימת חלונות שגיאה של המערכת", "Suppress system error dialogs.", "מונעת חלונות שגיאה של המערכת.", UserManager.DISALLOW_SYSTEM_ERROR_DIALOGS),
+    systemRestriction("vpn", "Lock VPN configuration", "נעילת הגדרות VPN", "Prevent changing VPN configuration.", "מונעת שינוי הגדרות VPN.", UserManager.DISALLOW_CONFIG_VPN),
+    systemRestriction("private_dns", "Lock Private DNS", "נעילת Private DNS", "Prevent changing Private DNS settings.", "מונעת שינוי הגדרות Private DNS.", "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */),
     // Password settings (including the "password_change" entry block) live
     // only in the dedicated Passwords menu at the top of Settings
     // (PasswordUi.kt), not in this regular protections list.
     systemRestriction("add_user", "Block adding users", "חסימת הוספת משתמשים", "Prevent adding users and guests.", "מונעת הוספת משתמשים ואורחים.", UserManager.DISALLOW_ADD_USER),
     systemRestriction("remove_user", "Block removing users", "חסימת הסרת משתמשים", "Prevent removing users.", "מונעת הסרת משתמשים.", UserManager.DISALLOW_REMOVE_USER),
     systemRestriction("modify_accounts", "Block account changes", "חסימת שינוי חשבונות", "Prevent adding or removing accounts.", "מונעת הוספה והסרה של חשבונות.", UserManager.DISALLOW_MODIFY_ACCOUNTS),
-    systemRestriction("remove_work_profile", "Block work-profile removal", "חסימת הסרת פרופיל עבודה", "Prevent removing a managed work profile.", "מונעת הסרת פרופיל עבודה מנוהל.", "no_remove_managed_profile"),
+    systemRestriction("remove_work_profile", "Block work-profile removal", "חסימת הסרת פרופיל עבודה", "Prevent removing a managed work profile.", "מונעת הסרת פרופיל עבודה מנוהל.", UserManager.DISALLOW_REMOVE_MANAGED_PROFILE),
     systemRestriction("credentials", "Lock security credentials", "נעילת אישורי אבטחה", "Prevent configuring credentials and certificates; this is not a lockscreen-password policy.", "מונעת שינוי הגדרות אישורי אבטחה ותעודות; אינה מדיניות לסיסמת מסך הנעילה.", UserManager.DISALLOW_CONFIG_CREDENTIALS),
-    systemRestriction("factory_reset", "Block factory reset", "חסימת איפוס להגדרות יצרן", "Prevent factory reset from Settings; recovery reset may still be possible.", "מונעת איפוס דרך ההגדרות; איפוס דרך מצב שחזור עדיין עשוי להיות אפשרי.", UserManager.DISALLOW_FACTORY_RESET),
+    systemRestriction("factory_reset", "Block factory reset", "חסימת איפוס להגדרות יצרן", "One switch with the Accessibility reset-options guard: toggling either toggles both. Prevents factory reset from Settings; recovery reset may still be possible.", "מתג אחד עם חסימת מסכי האיפוס בנגישות: לחיצה על אחד מהם משנה את שניהם. מונעת איפוס דרך ההגדרות; איפוס דרך מצב שחזור עדיין עשוי להיות אפשרי.", UserManager.DISALLOW_FACTORY_RESET),
     systemRestriction("network_reset", "Block network reset", "חסימת איפוס רשת", "Prevent resetting network settings from Settings.", "מונעת איפוס הגדרות רשת דרך ההגדרות.", UserManager.DISALLOW_NETWORK_RESET),
     Protection("camera", "Block camera", "Disable cameras through Device Owner policy.", "חסימת מצלמה", "השבתת מצלמות באמצעות מדיניות בעל מכשיר."),
     Protection("screen_capture", "Block screen capture", "Disable screen capture through Device Owner policy.", "חסימת צילום מסך", "חסימת צילום והקלטת מסך באמצעות מדיניות בעל מכשיר."),
@@ -389,7 +391,9 @@ private val categories = listOf(
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
     Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
     Category("kiosk", "Launcher & Kiosk Modes", "Console and kiosk modes", "⌂", "5", "לאונצ'ר ומצבי קיוסק", "מצבי קונסולה וקיוסק"),
-    Category("protection", "Self-Protection & Remote Control", "Protection and administration", "⬡", "6", "הגנה עצמית ושליטה מרחוק", "הגנה וניהול המכשיר"),
+    // Internal id stays "protection" for saved navigation state; the
+    // category itself is now the direct app time-quota screen.
+    Category("protection", "App Time Quotas", "Daily time limits for selected apps", "◷", "6", "מכסת זמן לאפליקציות", "מכסת זמן יומית לאפליקציות נבחרות"),
     Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
 )
@@ -400,7 +404,7 @@ private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
     "kiosk" -> Icons.Default.Home
-    "protection" -> Icons.Default.Lock
+    "protection" -> Icons.Default.Schedule
     "updates" -> Icons.Default.Download
     "schedules" -> Icons.Default.Schedule
     else -> Icons.Default.Settings
@@ -467,6 +471,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BootLaunch.cancelFallback(this)
         intent?.removeExtra(EXTRA_QR_PIN)
         intent?.removeExtra(EXTRA_NFC_PIN)
         visibleActivities.add(this)
@@ -490,6 +495,25 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         visibleActivities.add(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Settle a pending Home-role request here too, not only in the
+        // launcher settings composition: with auto-close UI on, showing
+        // the system role dialog stops/finishes this activity, so that
+        // composition may never resume to confirm or roll back. The mode
+        // then stayed switched on while Manul was never made the default
+        // Home app, and Home/Back escaped to the stock launcher.
+        val preferences = (application as ManulApplication).securePreferences
+        if (ManulHomeLauncher.hasLaunchedPendingHome(preferences) ||
+            (ManulHomeLauncher.hasPendingHome(preferences) && ManulHomeLauncher.isDefaultHome(this))
+        ) {
+            runCatching { ManulHomeLauncher.resolvePendingHome(this, preferences) }
+                .onFailure {
+                    android.util.Log.e("ManulHome", "Could not settle pending Home role", it)
+                }
+        }
     }
 
     override fun onStop() {
@@ -541,6 +565,67 @@ internal fun SharedPreferences.Editor.commitChecked(message: String) {
 internal fun startActivityChecked(context: Context, intent: Intent): Boolean =
     runCatching { context.startActivity(intent) }.isSuccess
 
+/**
+ * Asks Android for the call-screening role. The RoleManager contract
+ * requires the request to be launched for a result from the foreground
+ * Activity; a plain startActivity (especially with FLAG_ACTIVITY_NEW_TASK)
+ * is not a valid role request, so the dialog never grants the role and
+ * the incoming-calls switch could never turn on. Returns true when the
+ * system dialog/settings was shown (or the role is already held).
+ */
+internal fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current != null) {
+        if (current is Activity) return current
+        current = (current as? ContextWrapper)?.baseContext
+    }
+    return null
+}
+
+internal fun callScreeningRoleIntent(context: Context): Intent? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    // A disabled screening service does not qualify for the role and
+    // does not appear in default-apps settings, so the request dialog
+    // silently does nothing. Re-enable our own component first, the
+    // same fix the Home role needed.
+    runCatching {
+        context.packageManager.setComponentEnabledSetting(
+            ComponentName(context, "com.manul.lock.ManulCallScreeningService"),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+    val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+        ?: return null
+    if (roles.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) return null
+    return if (roles.isRoleAvailable(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+        roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
+    } else {
+        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+    }
+}
+
+internal fun requestCallScreeningRole(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+    val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+        ?: return false
+    if (roles.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) return true
+    val intent = callScreeningRoleIntent(context) ?: return false
+    val activity = context.findActivity()
+    return runCatching {
+        if (activity != null) {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, 0x4D43)
+        } else {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }.isSuccess || startActivityChecked(
+        context,
+        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
 @Composable
 private fun ManulApp(
     app: ManulApplication,
@@ -582,7 +667,10 @@ private fun ManulApp(
     var updateStatus by remember { mutableStateOf("") }
     var downloadProgress by remember { mutableStateOf<Int?>(null) }
     var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
-    var screen by remember {
+    // Saveable: leaving to another app (or process death while the task
+    // stays in recents) returns to the same screen. Closing the app or
+    // auto-close removes the task, so the next launch starts fresh.
+    var screen by rememberSaveable {
         mutableStateOf(
             when {
                 openKioskSettings -> "stage_nine"
@@ -595,22 +683,32 @@ private fun ManulApp(
             },
         )
     }
-    var wifiAllowlistReturnScreen by remember { mutableStateOf("category") }
-    var managementReturnScreen by remember { mutableStateOf("app_center") }
-    var categoryReturnScreen by remember { mutableStateOf("home") }
-    var stageNineReturnScreen by remember { mutableStateOf("home") }
-    var passwordsReturnScreen by remember { mutableStateOf("home") }
-    var browserSitesReturnScreen by remember { mutableStateOf("category") }
-    var selectedCategory by remember { mutableStateOf<Category?>(null) }
+    var wifiAllowlistReturnScreen by rememberSaveable { mutableStateOf("category") }
+    var managementReturnScreen by rememberSaveable { mutableStateOf("app_center") }
+    var categoryReturnScreen by rememberSaveable { mutableStateOf("home") }
+    var stageNineReturnScreen by rememberSaveable { mutableStateOf("home") }
+    var passwordsReturnScreen by rememberSaveable { mutableStateOf("home") }
+    var browserSitesReturnScreen by rememberSaveable { mutableStateOf("category") }
+    var selectedCategory by rememberSaveable { mutableStateOf<Category?>(null) }
     var showInfo by remember { mutableStateOf(false) }
-    var showEmergency by remember { mutableStateOf(false) }
     var pendingPasswordAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Set when backgrounded on a locked screen: the screen is kept, but
+    // returning demands the master password again before it is usable;
+    // dismissing that gate falls back home instead of exposing it.
+    var relockPending by rememberSaveable { mutableStateOf(false) }
     var isAdminSessionUnlocked by remember {
         mutableStateOf(settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN ||
             settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN)
     }
     var protectionListUnlocked by remember { mutableStateOf(false) }
-    var appCenterAdmin by remember { mutableStateOf(false) }
+    // Restoring straight into the Updates Center must not demand a
+    // password either; management rights follow the configured access.
+    var appCenterAdmin by remember {
+        mutableStateOf(
+            isAdminSessionUnlocked ||
+                passwordManager.appCenterAccess == AppCenterAccess.OPEN,
+        )
+    }
     fun requireMaster(action: () -> Unit) {
         if (isAdminSessionUnlocked) action() else pendingPasswordAction = action
     }
@@ -657,12 +755,24 @@ private fun ManulApp(
             else categoryReturnScreen.takeIf { it != "category" } ?: "home"
     }
     fun openAppCenter() {
+        // Entering Manul and reaching updates never asks for a password.
+        // In UPDATES_ONLY (including a legacy LOCKED value, which
+        // PasswordManager now reads as UPDATES_ONLY) the center opens
+        // immediately and only its management parts stay protected
+        // behind the in-screen master-password unlock.
         when (passwordManager.appCenterAccess) {
             AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
-            AppCenterAccess.UPDATES_ONLY -> { appCenterAdmin = isAdminSessionUnlocked; screen = "app_center" }
-            AppCenterAccess.LOCKED -> requireMaster { appCenterAdmin = true; screen = "app_center" }
+            AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED -> {
+                appCenterAdmin = isAdminSessionUnlocked
+                screen = "app_center"
+            }
         }
     }
+    // Screens that must open without a password: app entry/home, first
+    // setup, and updates. Every other screen is settings/management and
+    // keeps the master-password gate when settings are locked.
+    fun isPasswordFreeScreen(value: String): Boolean =
+        value == "home" || value == "wizard" || value == "app_center"
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (kioskSettingsOnly) {
@@ -672,21 +782,35 @@ private fun ManulApp(
                 if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) {
                     screen = "stage_nine"
                     showInfo = false
-                    showEmergency = false
                     pendingPasswordAction = null
                     isAdminSessionUnlocked = false
                     protectionListUnlocked = false
                 }
-            } else if (event == Lifecycle.Event.ON_START && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
-                requireMaster { if (openStageNine) screen = "stage_nine" }
+            } else if (event == Lifecycle.Event.ON_START) {
+                if (relockPending && passwordManager.settingsLocked && !isAdminSessionUnlocked &&
+                    !isPasswordFreeScreen(screen)
+                ) {
+                    // Same screen as before leaving, behind a fresh gate.
+                    requireMaster {
+                        relockPending = false
+                        if (openStageNine) screen = "stage_nine"
+                    }
+                } else {
+                    relockPending = false
+                    if (openStageNine && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
+                        requireMaster { screen = "stage_nine" }
+                    }
+                }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 isAdminSessionUnlocked = false
                 protectionListUnlocked = false
                 pendingPasswordAction = null
-                if (passwordManager.settingsLocked || passwordManager.appCenterAccess != AppCenterAccess.OPEN) {
-                    screen = "home"
-                    showInfo = false
-                }
+                // Keep the current screen for the return trip (unless the
+                // app is closed or auto-close removes the task); only the
+                // admin session ends. ON_START re-gates protected settings
+                // screens only — home and updates return password-free.
+                relockPending = passwordManager.settingsLocked && !isPasswordFreeScreen(screen)
+                if (relockPending) showInfo = false
                 appCenterAdmin = passwordManager.appCenterAccess == AppCenterAccess.OPEN
             }
         }
@@ -727,7 +851,17 @@ private fun ManulApp(
                 devicePolicyProtections.associate {
                     it.id to protectionDesiredState(context, preferences, it)
                 } + stageFiveGuardRules.associate {
-                    it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+                    it.preferenceKey to if (it.id == "reset_options") {
+                        // Same switch as factory_reset, never a second state.
+                        protectionDesiredState(
+                            context, preferences,
+                            systemProtections.first { protection ->
+                                protection.id == FactoryResetBlockSync.PROTECTION_KEY
+                            },
+                        )
+                    } else {
+                        preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+                    }
                 }
             }
             // A toggle/resume refresh that ran meanwhile is newer; do not
@@ -778,10 +912,26 @@ private fun ManulApp(
                 }
             }
         }
+        // Factory-reset block and its Accessibility guard are one
+        // switch. Outside a launcher profile, align any legacy
+        // divergent keys before reading desired state; inside one, the
+        // profile overrides govern and regular keys must not be
+        // overwritten from the swapped guard value.
+        if (!ManulHomeLauncher.isActive(preferences)) {
+            FactoryResetBlockSync.reconcileLegacyKeys(context, preferences)
+        }
+        val factoryDesired = protectionDesiredState(
+            context, preferences,
+            systemProtections.first { it.id == FactoryResetBlockSync.PROTECTION_KEY },
+        )
         protectionDesiredStates = devicePolicyProtections.associate {
             it.id to protectionDesiredState(context, preferences, it)
         } + stageFiveGuardRules.associate {
-            it.preferenceKey to preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+            it.preferenceKey to if (it.id == "reset_options") {
+                factoryDesired
+            } else {
+                preferences.getBoolean(it.preferenceKey, it.defaultEnabled)
+            }
         }
         protectionStates = devicePolicyProtections.associate {
             it.id to protectionIsActive(context, devicePolicyManager, it)
@@ -807,30 +957,23 @@ private fun ManulApp(
         // Owner, Accessibility or a keyword. Only turning one ON checks
         // its prerequisites. The preference is the switch direction; the
         // real active state is recomputed separately in refreshProtections.
-        var warning: String? = null
-        fun rollbackStatusBar(failedRule: StageFiveGuardRule) {
-            if (failedRule.id == "status_bar" &&
-                devicePolicyManager.isDeviceOwnerApp(context.packageName)
-            ) {
-                runCatching {
-                    devicePolicyManager.setStatusBarDisabled(
-                        adminComponent,
-                        statusBarDisabled(
-                            preferences, failedRule.preferenceKey,
-                            preferences.getBoolean(failedRule.preferenceKey, false),
-                        ),
-                    )
-                }
-            }
-        }
-        try {
+        // Inside a launcher mode the guard changes only the launcher
+        // profile; the regular guard is restored on exit.
+        if (rule.id != "settings_owner_hidden" &&
+            ManulHomeLauncher.isActive(preferences)
+        ) {
             if (enabled) {
-                // Each rule depends on its own service: the keyword guard
-                // runs in the Media/keyword service, the Settings guards in
-                // the Settings/shade service, status-bar/owner-hidden in
-                // Device Owner policy (no Accessibility at all).
                 val requiredService = when (rule.id) {
-                    "status_bar", "settings_owner_hidden" -> null
+                    "status_bar" -> null
+                    // Factory-reset block is one switch: Device Owner
+                    // enforcement alone is enough, Accessibility is
+                    // only required when there is no Device Owner.
+                    "reset_options" ->
+                        if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                            null
+                        } else {
+                            SettingsAndShadeAccessibilityService::class.java
+                        }
                     "on_screen_keyword" -> MediaAndKeywordAccessibilityService::class.java
                     else -> SettingsAndShadeAccessibilityService::class.java
                 }
@@ -855,6 +998,129 @@ private fun ManulApp(
                     }
                     return false
                 }
+                if (rule.id == "status_bar" &&
+                    !devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                ) {
+                    categoryProtectionError = strings.deviceOwnerRequired
+                    return false
+                }
+            }
+            return try {
+                if (rule.id == "reset_options") {
+                    // Same switch as factory_reset: both launcher
+                    // overrides move together.
+                    LauncherSettingsProfile.saveFactoryResetOverride(preferences, enabled)
+                } else {
+                    LauncherSettingsProfile.saveOverride(
+                        preferences, rule.preferenceKey, enabled,
+                        preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled),
+                    )
+                }
+                LauncherSettingsProfile.applyForMode(context, preferences, true)
+                refreshProtections()
+                categoryProtectionError = if (hebrew) {
+                    "השינוי נשמר להגדרות הלאונצ'ר בלבד; ההגדרה הרגילה לא השתנתה ותחזור ביציאה."
+                } else {
+                    "Saved to the launcher settings only; the regular setting is unchanged and returns on exit."
+                }
+                true
+            } catch (error: RuntimeException) {
+                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+                refreshProtections()
+                false
+            }
+        }
+        var warning: String? = null
+        val previousFactoryDesired = FactoryResetBlockSync.desired(context, preferences)
+        val previousFactoryManual = preferences.getStringSet(
+            SettingRestrictionSource.MANUAL.preferenceKey, emptySet(),
+        ).orEmpty().toSet()
+        val previousFactoryRemote = FactoryResetBlockSync.RESTRICTION in preferences
+            .getStringSet(
+                SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey, emptySet(),
+            ).orEmpty()
+        val previousFactoryManual = preferences.getStringSet(
+            SettingRestrictionSource.MANUAL.preferenceKey, emptySet(),
+        ).orEmpty().toSet()
+        fun rollbackFactoryReset() {
+            if (rule.id != "reset_options") return
+            runCatching {
+                SettingPolicyEnforcementManager.setSourceRestrictions(
+                    context, SettingRestrictionSource.MANUAL, previousFactoryManual,
+                )
+            }
+            if (previousFactoryRemote) {
+                runCatching {
+                    val remote = preferences.getStringSet(
+                        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                        emptySet(),
+                    ).orEmpty().toMutableSet()
+                    remote += FactoryResetBlockSync.RESTRICTION
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        context, SettingRestrictionSource.REMOTE_PROTECTION, remote,
+                    )
+                }
+            }
+            runCatching {
+                FactoryResetBlockSync.saveDesired(preferences, previousFactoryDesired)
+            }
+        }
+        fun rollbackStatusBar(failedRule: StageFiveGuardRule) {
+            if (failedRule.id == "status_bar" &&
+                devicePolicyManager.isDeviceOwnerApp(context.packageName)
+            ) {
+                runCatching {
+                    devicePolicyManager.setStatusBarDisabled(
+                        adminComponent,
+                        preferences.getBoolean(failedRule.preferenceKey, false) ||
+                            preferences.getBoolean(OWNER_HIDE_SETTINGS, false),
+                    )
+                }
+            }
+        }
+        try {
+            if (enabled) {
+                // Each rule depends on its own service: the keyword guard
+                // runs in the Media/keyword service, the Settings guards in
+                // the Settings/shade service, status-bar/owner-hidden in
+                // Device Owner policy (no Accessibility at all).
+                val requiredService = when (rule.id) {
+                    "status_bar", "settings_owner_hidden", "reset_options" -> null
+                    "on_screen_keyword" -> MediaAndKeywordAccessibilityService::class.java
+                    else -> SettingsAndShadeAccessibilityService::class.java
+                }
+                if (requiredService != null &&
+                    !isManulAccessibilityServiceEnabled(context, requiredService)
+                ) {
+                    categoryProtectionError = if (hebrew) {
+                        "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
+                    } else {
+                        "Enable the corresponding Accessibility service before using this guard."
+                    }
+                    return false
+                }
+                if (rule.id == "on_screen_keyword" &&
+                    preferences.getStringSet("guard_keywords", emptySet()).orEmpty()
+                        .none { it.isNotBlank() }
+                ) {
+                    categoryProtectionError = if (hebrew) {
+                        "יש לשמור מילת מפתח לפני הפעלת החסימה."
+                    } else {
+                        "Save at least one keyword before enabling this guard."
+                    }
+                    return false
+                }
+                if (rule.id == "reset_options" &&
+                    !devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
+                    !FactoryResetBlockSync.accessibilityActive(context)
+                ) {
+                    categoryProtectionError = if (hebrew) {
+                        "להפעלת חסימת האיפוס נדרש בעל מכשיר או שירות הנגישות של ההגדרות."
+                    } else {
+                        "Blocking factory reset requires Device Owner or the Settings Accessibility service."
+                    }
+                    return false
+                }
                 if (rule.id == "settings_owner_hidden") {
                     // Honestly unavailable: hiding Android Settings would
                     // remove the recovery path. Turning it off (legacy
@@ -874,6 +1140,58 @@ private fun ManulApp(
                 }
             }
             when (rule.id) {
+                "reset_options" -> {
+                    // One switch, two layers: this Accessibility guard
+                    // and the Device Owner factory-reset restriction.
+                    // Toggling here toggles both; whichever layer is
+                    // available enforces, and turning off clears both.
+                    val isOwner =
+                        devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                    val accessibility = FactoryResetBlockSync.accessibilityActive(context)
+                    if (enabled) {
+                        setRestriction(
+                            context, devicePolicyManager, adminComponent,
+                            FactoryResetBlockSync.RESTRICTION, true,
+                        )
+                        if (isOwner) {
+                            check(
+                                SettingPolicyEnforcementManager
+                                    .isManualRestrictionEnabled(
+                                        context, FactoryResetBlockSync.RESTRICTION,
+                                    ),
+                            ) { strings.protectionApplyFailed }
+                        }
+                        warning = when {
+                            !isOwner && hebrew ->
+                                "החסימה פעילה דרך הנגישות בלבד; בלי בעל מכשיר אין הגבלת מערכת."
+                            !isOwner ->
+                                "Blocking is active through Accessibility only; without Device Owner there is no system restriction."
+                            !accessibility && hebrew ->
+                                "החסימה פעילה דרך בעל המכשיר; שירות הנגישות כבוי."
+                            !accessibility ->
+                                "Blocking is active through Device Owner; the Accessibility service is off."
+                            else -> null
+                        }
+                    } else {
+                        runCatching {
+                            SettingPolicyEnforcementManager
+                                .clearRestrictionFromAllManulSources(
+                                    context, FactoryResetBlockSync.RESTRICTION,
+                                )
+                        }
+                        val stillEnforced = runCatching {
+                            (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                                .hasUserRestriction(FactoryResetBlockSync.RESTRICTION)
+                        }.getOrDefault(false)
+                        if (stillEnforced) {
+                            warning = if (hebrew) {
+                                "המתג כובה בשני המקומות, אך ההגבלה עדיין פעילה ממקור חיצוני."
+                            } else {
+                                "The switch is off in both places, but the restriction is still active from an external source."
+                            }
+                        }
+                    }
+                }
                 "settings_owner_hidden" -> {
                     // Off only (enabling returned above). Restore access
                     // when we still can; without Device Owner the desired
@@ -908,10 +1226,13 @@ private fun ManulApp(
                 }
                 "status_bar" -> {
                     if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+                        // Regular guard only: the launcher status-bar
+                        // switch must not keep the shade disabled in
+                        // regular use (separate launcher profile).
                         check(
                             devicePolicyManager.setStatusBarDisabled(
                                 adminComponent,
-                                statusBarDisabled(preferences, rule.preferenceKey, enabled),
+                                enabled || preferences.getBoolean(OWNER_HIDE_SETTINGS, false),
                             ),
                         ) {
                             if (hebrew) "Android לא אישר את שינוי שורת המצב."
@@ -926,16 +1247,22 @@ private fun ManulApp(
                     }
                 }
             }
-            preferences.edit().putBoolean(rule.preferenceKey, enabled)
-                .commitChecked("Could not save the guard state.")
+            if (rule.id == "reset_options") {
+                FactoryResetBlockSync.saveDesired(preferences, enabled)
+            } else {
+                preferences.edit().putBoolean(rule.preferenceKey, enabled)
+                    .commitChecked("Could not save the guard state.")
+            }
             categoryProtectionError = warning
             return true
         } catch (error: SecurityException) {
+            rollbackFactoryReset()
             rollbackStatusBar(rule)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
             app.recordLog("ERROR", "שינוי הגנת נגישות ${rule.titleHe} נכשל: ${error.message}")
             return false
         } catch (error: IllegalStateException) {
+            rollbackFactoryReset()
             rollbackStatusBar(rule)
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
             app.recordLog("ERROR", "שינוי הגנת נגישות ${rule.titleHe} נכשל: ${error.message}")
@@ -953,6 +1280,50 @@ private fun ManulApp(
         // source is the switch direction (desired state); the real active
         // state is verified separately, and a mismatch is a warning about
         // inactivity or another source, not a reason to trap the switch.
+        // Inside a launcher mode, a profiled protection changes only
+        // the launcher profile; the regular setting stays as it was
+        // and is restored on exit (LauncherSettingsProfile).
+        if (LauncherSettingsProfile.isProfiled(protection) &&
+            ManulHomeLauncher.isActive(preferences)
+        ) {
+            if (enabled && protection.id == FactoryResetBlockSync.PROTECTION_KEY &&
+                !devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
+                !FactoryResetBlockSync.accessibilityActive(context)
+            ) {
+                categoryProtectionError = if (hebrew) {
+                    "להפעלת חסימת האיפוס נדרש בעל מכשיר או שירות הנגישות של ההגדרות."
+                } else {
+                    "Blocking factory reset requires Device Owner or the Settings Accessibility service."
+                }
+                return false
+            }
+            return try {
+                if (protection.id == FactoryResetBlockSync.PROTECTION_KEY) {
+                    // Same switch as the Accessibility guard: both
+                    // launcher overrides move together.
+                    LauncherSettingsProfile.saveFactoryResetOverride(preferences, enabled)
+                } else {
+                    val regularValue = protectionDesiredState(
+                        context, preferences, protection, ignoreLauncherProfile = true,
+                    )
+                    LauncherSettingsProfile.saveOverride(
+                        preferences, protection.id, enabled, regularValue,
+                    )
+                }
+                LauncherSettingsProfile.applyForMode(context, preferences, true)
+                refreshProtections()
+                categoryProtectionError = if (hebrew) {
+                    "השינוי נשמר להגדרות הלאונצ'ר בלבד; ההגדרה הרגילה לא השתנתה ותחזור ביציאה."
+                } else {
+                    "Saved to the launcher settings only; the regular setting is unchanged and returns on exit."
+                }
+                true
+            } catch (error: RuntimeException) {
+                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+                refreshProtections()
+                false
+            }
+        }
         var warning: String? = null
         var navigateToFrp = false
         val wifi = context.applicationContext
@@ -971,6 +1342,7 @@ private fun ManulApp(
             "backup_restore_enabled", "frp_snapshot_present",
             "frp_snapshot_enabled", "frp_snapshot_accounts",
             "incoming_calls_restore_role_held", "microphone_restore_muted",
+            FactoryResetBlockSync.GUARD_KEY,
         ).distinct()
         val previousPrefs: Map<String, Any?> = relevantKeys.associateWith { key ->
             if (preferences.contains(key)) preferences.all[key] else null
@@ -979,6 +1351,10 @@ private fun ManulApp(
             SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction)
         }.getOrDefault(false)
         val previousManualGeneric = protection.restriction?.let(::manualRestriction) ?: false
+        val previousFactoryRemote = FactoryResetBlockSync.RESTRICTION in preferences
+            .getStringSet(
+                SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey, emptySet(),
+            ).orEmpty()
         val previousManualWifi = manualRestriction(UserManager.DISALLOW_CONFIG_WIFI)
         val previousManualMobile = manualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
         val previousManualDateTime = manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)
@@ -1238,6 +1614,21 @@ private fun ManulApp(
                 }
                 "block_app_stop_settings" ->
                     AppStopBlock.setEnabled(context, preferences, previousDesired, hebrew)
+                "factory_reset" -> {
+                    SettingPolicyEnforcementManager.setSourceRestrictions(
+                        context, SettingRestrictionSource.MANUAL, previousFactoryManual,
+                    )
+                    if (previousFactoryRemote) {
+                        val remote = preferences.getStringSet(
+                            SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                            emptySet(),
+                        ).orEmpty().toMutableSet()
+                        remote += FactoryResetBlockSync.RESTRICTION
+                        SettingPolicyEnforcementManager.setSourceRestrictions(
+                            context, SettingRestrictionSource.REMOTE_PROTECTION, remote,
+                        )
+                    }
+                }
                 "incoming_calls", "disable_archive", "force_stop_clear", "open_app",
                 "password_change" -> Unit
                 else -> {
@@ -1294,10 +1685,59 @@ private fun ManulApp(
                     "disable_archive", "force_stop_clear", "open_app",
                     "block_app_stop_settings", "password_change",
                 )
-                if (enabled && !preferenceOnly && !isDeviceOwner) {
+                if (enabled && !preferenceOnly && !isDeviceOwner &&
+                    protection.id != FactoryResetBlockSync.PROTECTION_KEY
+                ) {
                     throw SecurityException(strings.deviceOwnerRequired)
                 }
                 when (protection.id) {
+                    "factory_reset" -> {
+                        // One switch, two layers: this Device Owner
+                        // restriction and the Accessibility reset guard.
+                        // Toggling here toggles both; whichever layer is
+                        // available enforces, turning off clears both.
+                        val accessibility =
+                            FactoryResetBlockSync.accessibilityActive(context)
+                        if (enabled) {
+                            if (!isDeviceOwner && !accessibility) {
+                                throw IllegalStateException(
+                                    if (hebrew) {
+                                        "להפעלת חסימת האיפוס נדרש בעל מכשיר או שירות הנגישות של ההגדרות."
+                                    } else {
+                                        "Blocking factory reset requires Device Owner or the Settings Accessibility service."
+                                    },
+                                )
+                            }
+                            setRestriction(
+                                context, devicePolicyManager, adminComponent,
+                                FactoryResetBlockSync.RESTRICTION, true,
+                            )
+                            if (isDeviceOwner) {
+                                check(
+                                    manualRestriction(FactoryResetBlockSync.RESTRICTION),
+                                ) { strings.protectionApplyFailed }
+                            }
+                            warning = when {
+                                !isDeviceOwner && hebrew ->
+                                    "החסימה פעילה דרך הנגישות בלבד; בלי בעל מכשיר אין הגבלת מערכת."
+                                !isDeviceOwner ->
+                                    "Blocking is active through Accessibility only; without Device Owner there is no system restriction."
+                                !accessibility && hebrew ->
+                                    "החסימה פעילה דרך בעל המכשיר; שירות הנגישות כבוי."
+                                !accessibility ->
+                                    "Blocking is active through Device Owner; the Accessibility service is off."
+                                else -> null
+                            }
+                        } else {
+                            runCatching {
+                                SettingPolicyEnforcementManager
+                                    .clearRestrictionFromAllManulSources(
+                                        context, FactoryResetBlockSync.RESTRICTION,
+                                    )
+                            }
+                        }
+                        FactoryResetBlockSync.saveDesired(preferences, enabled)
+                    }
                     "wifi_lock" -> {
                         val restoreWifiKey = "wifi_lock_restore_enabled"
                         if (enabled) {
@@ -1769,57 +2209,27 @@ private fun ManulApp(
                                     },
                                 )
                             }
-                            if (!preferences.contains("auto_rotate_restore_value")) {
-                                preferences.edit()
-                                    .putInt("auto_rotate_restore_value", previousRotation)
-                                    .commitChecked("Could not snapshot the rotation state.")
+                            check(AutoRotateBlock.enable(context, preferences)) {
+                                if (hebrew) "Android לא אישר את חסימת הסיבוב האוטומטי."
+                                else "Android rejected the auto-rotate block."
                             }
-                            check(
-                                Settings.System.putInt(
-                                    context.contentResolver,
-                                    Settings.System.ACCELEROMETER_ROTATION, 0,
-                                ),
-                            ) {
-                                if (hebrew) "Android לא אישר את שינוי הסיבוב האוטומטי."
-                                else "Android rejected the auto-rotate change."
-                            }
-                            check(
-                                Settings.System.getInt(
-                                    context.contentResolver,
-                                    Settings.System.ACCELEROMETER_ROTATION, -1,
-                                ) == 0,
-                            ) { strings.protectionApplyFailed }
-                            preferences.edit().putBoolean("auto_rotate", true)
-                                .commitChecked("Could not save the auto-rotate state.")
+                            AutoRotateBlock.startObserving(context, preferences)
                         } else {
                             // Turning off never requires canWrite: the
                             // desired state is cleared, rotation is restored
                             // only when we may write, and the snapshot is
                             // kept until that restore is verified.
-                            val hadSnapshot =
-                                preferences.contains("auto_rotate_restore_value")
-                            val targetRotation = preferences
-                                .getInt("auto_rotate_restore_value", 1)
-                            var restored = !hadSnapshot
-                            if (hadSnapshot && Settings.System.canWrite(context)) {
-                                restored = Settings.System.putInt(
-                                    context.contentResolver,
-                                    Settings.System.ACCELEROMETER_ROTATION, targetRotation,
-                                ) && Settings.System.getInt(
-                                    context.contentResolver,
-                                    Settings.System.ACCELEROMETER_ROTATION, -1,
-                                ) == targetRotation
-                            }
-                            if (!restored) {
+                            val result = AutoRotateBlock.disable(context, preferences)
+                            if (!result.restored) {
                                 warning = if (hebrew) {
                                     "המתג כובה, אך הסיבוב האוטומטי לא שוחזר בלי אישור שינוי הגדרות מערכת. צילום המצב נשמר."
                                 } else {
                                     "The switch is off, but auto-rotate was not restored without write-settings permission. The snapshot was kept."
                                 }
                             }
-                            val editor = preferences.edit().putBoolean("auto_rotate", false)
-                            if (restored) editor.remove("auto_rotate_restore_value")
-                            editor.commitChecked("Could not save the auto-rotate state.")
+                            check(result.desiredCleared) {
+                                "Could not save the auto-rotate state."
+                            }
                         }
                     }
                     "auto_time" -> {
@@ -2287,26 +2697,36 @@ private fun ManulApp(
                                     .commitChecked("Could not snapshot the call-screening role.")
                             }
                             if (!roleHeld) {
-                                val opened = roleManager != null && startActivityChecked(
-                                    context,
-                                    roleManager.createRequestRoleIntent(
-                                        android.app.role.RoleManager.ROLE_CALL_SCREENING,
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
+                                // Remember the intent: when the user
+                                // returns from the system dialog with the
+                                // role granted, ON_RESUME settles this and
+                                // turns the switch on by itself instead of
+                                // demanding a second toggle.
+                                preferences.edit()
+                                    .putBoolean("incoming_calls_pending_role", true)
+                                    .commitChecked("Could not save the pending call-screening request.")
+                                val opened = requestCallScreeningRole(context)
+                                if (!opened) {
+                                    preferences.edit()
+                                        .remove("incoming_calls_pending_role")
+                                        .commitChecked("Could not clear the pending call-screening request.")
+                                }
                                 throw IllegalStateException(
                                     if (hebrew) {
                                         if (opened) {
-                                            "אשרו את תפקיד סינון השיחות והפעילו שוב את המתג."
+                                            "אשרו את תפקיד סינון השיחות; החסימה תידלק אוטומטית בחזרה."
                                         } else {
                                             "לא ניתן לפתוח את בקשת תפקיד סינון השיחות."
                                         }
                                     } else if (opened) {
-                                        "Approve the call screening role, then enable the switch again."
+                                        "Approve the call screening role; blocking turns on automatically when you return."
                                     } else {
                                         "The call-screening role request could not be opened."
                                     },
                                 )
                             }
+                            preferences.edit().remove("incoming_calls_pending_role")
+                                .commitChecked("Could not clear the pending call-screening request.")
                             preferences.edit().putBoolean("incoming_calls", true)
                                 .commitChecked("Could not save the call-screening state.")
                         } else {
@@ -2316,6 +2736,7 @@ private fun ManulApp(
                             preferences.edit()
                                 .putBoolean("incoming_calls", false)
                                 .remove("incoming_calls_restore_role_held")
+                                .remove("incoming_calls_pending_role")
                                 .commitChecked("Could not save the call-screening state.")
                             if (roleHeld && !roleWasHeldBefore) {
                                 warning = if (hebrew) {
@@ -2437,6 +2858,21 @@ private fun ManulApp(
                             )
                             check(manualRestriction(restriction)) {
                                 strings.protectionApplyFailed
+                            }
+                        } else if (!previousDesired && runCatching {
+                                (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                                    .hasUserRestriction(restriction)
+                            }.getOrDefault(false)
+                        ) {
+                            // The switch was already off but Android still
+                            // enforces the restriction (the row's "turn
+                            // restriction off" action): release it from
+                            // every Manul source and clear it in Android,
+                            // adopting legacy ownership if needed, instead
+                            // of only clearing the manual source again.
+                            runCatching {
+                                SettingPolicyEnforcementManager
+                                    .clearRestrictionFromAllManulSources(context, restriction)
                             }
                         } else {
                             // Clear our manual source even without Device
@@ -2582,41 +3018,40 @@ private fun ManulApp(
             return
         }
         try {
-            val snapshotKey = "self_uninstall_blocked"
-            val currentlyBlocked =
-                devicePolicyManager.isUninstallBlocked(adminComponent, context.packageName)
-            val targetBlocked = if (shouldProtectSelf) {
-                if (AppStateMemory.originalValue(
-                        preferences, context.packageName, snapshotKey,
-                    ) == null
-                ) {
-                    // Snapshot the real prior state, not an assumed false:
-                    // another flow may already have blocked uninstall.
-                    AppStateMemory.rememberOriginalValue(
-                        preferences, context.packageName, snapshotKey,
-                        currentlyBlocked.toString(),
-                    )
-                }
-                true
-            } else {
-                (AppStateMemory.originalValue(
-                    preferences, context.packageName, snapshotKey,
-                ) ?: "false").toBooleanStrict()
-            }
+            // Turning self-protection off must really clear Manul's own
+            // per-package block, even while the global
+            // DISALLOW_UNINSTALL_APPS restriction is active. The old
+            // snapshot/restore logic captured the *effective* state
+            // (isUninstallBlocked also returns true because of the global
+            // restriction) and "restored" true on turn-off, so the switch
+            // could never cancel Manul's block while the global block was
+            // on. Manul's own package is excluded from the per-app picker,
+            // so this switch is the only source of its per-package block:
+            // on = block, off = clear, unconditionally.
+            val targetBlocked = shouldProtectSelf
             devicePolicyManager.setUninstallBlocked(
                 adminComponent, context.packageName, targetBlocked,
             )
+            val globalUninstallBlocked = runCatching {
+                (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                    .hasUserRestriction(UserManager.DISALLOW_UNINSTALL_APPS)
+            }.getOrDefault(false)
+            // isUninstallBlocked reports the effective state, which stays
+            // true under the global restriction even after Manul's own
+            // block was cleared above. That is not a rejection: the
+            // global block is a separate switch, reported separately in
+            // the status line, and must not trap this switch on.
             check(
                 devicePolicyManager.isUninstallBlocked(
                     adminComponent, context.packageName,
-                ) == targetBlocked,
+                ) == targetBlocked || (!targetBlocked && globalUninstallBlocked),
             ) { "Android rejected the uninstall protection state." }
-            if (!shouldProtectSelf) {
-                // Snapshot deleted only after the restore above verified.
-                AppStateMemory.clearOriginalValue(
-                    preferences, context.packageName, snapshotKey,
-                )
-            }
+            // Drop any legacy snapshot (it may hold a poisoned "true"
+            // captured from the global restriction) once the clear above
+            // succeeded.
+            AppStateMemory.clearOriginalValue(
+                preferences, context.packageName, "self_uninstall_blocked",
+            )
             protectionError = null
         } catch (error: Exception) {
             protectionError = error.localizedMessage
@@ -2762,6 +3197,25 @@ private fun ManulApp(
                 }
                 refreshAccounts()
                 applySelfProtection()
+                // Settle a pending call-screening role request: the user
+                // asked to enable incoming-call blocking, approved (or
+                // refused) the role in the system dialog, and returned.
+                if (preferences.getBoolean("incoming_calls_pending_role", false)) {
+                    val roleHeld = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        context.getSystemService(android.app.role.RoleManager::class.java)
+                            ?.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING) == true
+                    preferences.edit()
+                        .remove("incoming_calls_pending_role")
+                        .putBoolean("incoming_calls", roleHeld)
+                        .commit()
+                    categoryProtectionError = if (roleHeld) {
+                        if (hebrew) "חסימת שיחות נכנסות הופעלה." else "Incoming-call blocking is on."
+                    } else if (hebrew) {
+                        "תפקיד סינון השיחות לא אושר; חסימת שיחות נכנסות נשארה כבויה."
+                    } else {
+                        "The call-screening role was not approved; incoming-call blocking stays off."
+                    }
+                }
                 refreshProtections()
                 scope.launch { refreshSetupChecks() }
             }
@@ -2970,10 +3424,9 @@ private fun ManulApp(
     val contentColor = if (darkMode) DarkPrimaryText else ManulPalette.lightText
     val colorScheme = manulColorScheme(darkMode)
 
-    BackHandler(enabled = showInfo || showEmergency || screen != "home") {
+    BackHandler(enabled = showInfo || screen != "home") {
         when {
             showInfo -> showInfo = false
-            showEmergency -> showEmergency = false
             screen == "category" -> {
                 screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                 selectedCategory = null
@@ -3038,8 +3491,7 @@ private fun ManulApp(
                     ) {
                         when {
                             showInfo -> showInfo = false
-                            showEmergency -> showEmergency = false
-                            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
+                                            screen == "wifi_allowlist" -> screen = wifiAllowlistReturnScreen
                             screen == "remote_management" -> { screen = "home"; selectedCategory = null }
                             screen == "app_lock" -> backToCategory()
                             screen == "stage_five" -> backToCategory()
@@ -3220,10 +3672,7 @@ private fun ManulApp(
 
                 "preferences" -> PreferencesScreen(
                     strings = strings,
-                    checkboxMode = checkboxMode,
                     hebrew = hebrew,
-                    protectionConsent = protectionConsent,
-                    protectionError = protectionError,
                     categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
                     onCategory = { category ->
                         if (category.id == "updates") {
@@ -3243,7 +3692,6 @@ private fun ManulApp(
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onDeviceHealth = { screen = "device_health" },
                     onInstallationManagement = { screen = "installation_management" },
-                    onProtectionConsent = { setProtectionConsent(it) },
                     onBack = { screen = "home" },
                 )
 
@@ -3383,6 +3831,18 @@ private fun ManulApp(
                         vectorIcon = Icons.Default.Shield,
                         onClick = { screen = "parental_controls" },
                     )
+                    ManulCard(
+                        title = if (hebrew) "נעילת אפליקציות" else "App lock",
+                        subtitle = if (hebrew) "אפליקציות נבחרות נפתחות רק עם סיסמה נפרדת או תג NFC."
+                            else "Selected apps open only with a separate password or an NFC tag.",
+                        icon = "🔒",
+                        vectorIcon = Icons.Default.Lock,
+                        onClick = {
+                            selectedCategory = null
+                            categoryReturnScreen = "app_management"
+                            screen = "app_lock"
+                        },
+                    )
                     ManulButton(
                         if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
                         onClick = {
@@ -3466,19 +3926,14 @@ private fun ManulApp(
                             onFrpSettings = if (category.id == "system") ({ screen = "frp" }) else null,
                         )
                     } else if (category.id == "protection") {
-                        PageShell(category.title, strings.back, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null }) {
-                            ManulCard(
-                                title = if (hebrew) "נעילת אפליקציות"
-                                    else "App lock",
-                                subtitle = if (hebrew) "אפליקציות נבחרות נפתחות רק עם סיסמה נפרדת או תג NFC."
-                                    else "Selected apps open only with a separate password or an NFC tag.",
-                                icon = "🔒",
-                                vectorIcon = Icons.Default.Lock,
-                                onClick = {
-                                    screen = "app_lock"
-                                },
-                            )
-                        }
+                        // No intermediate category/card: the quota menu
+                        // itself opens directly.
+                        StageTenScreen(
+                            app = app,
+                            hebrew = hebrew,
+                            quotaOnly = true,
+                            onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
+                        )
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null })
                     } else {
@@ -3514,9 +3969,9 @@ private fun ManulApp(
                     // Google account button in the PS5 launcher top bar:
                     // same connection flow as the Updates Center.
                     onConnectGoogleAccount = {
-                        // Through the same gate as Updates: LOCKED asks
-                        // for the master password, UPDATES_ONLY opens
-                        // without admin rights.
+                        // Updates open without a password; in
+                        // UPDATES_ONLY the Google-account management
+                        // inside stays behind the master-password unlock.
                         if (!kioskSettingsOnly) openAppCenter()
                     },
                     initialPage = if (openKioskSettings) "settings" else "overview",
@@ -3696,7 +4151,6 @@ private fun ManulApp(
                     onQuickPreferences = { openSettings { screen = "quick_preferences" } },
                     onPasswords = { openPasswords("home") },
                     onFavorites = { openSettings { screen = "favorites" } },
-                    onEmergency = { showEmergency = true },
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onInfo = { showInfo = true },
@@ -3738,7 +4192,16 @@ private fun ManulApp(
                             },
                         )
                     },
-                    onDismiss = { pendingPasswordAction = null },
+                    onDismiss = {
+                        pendingPasswordAction = null
+                        if (relockPending) {
+                            // Refused the re-entry gate: do not expose the
+                            // restored locked screen.
+                            relockPending = false
+                            screen = "home"
+                            selectedCategory = null
+                        }
+                    },
                     onSubmit = { secret, _ ->
                         if (passwordManager.verifyMasterPassword(secret)) {
                             val action = pendingPasswordAction
@@ -3789,10 +4252,11 @@ private fun ManulApp(
                                 screen = "remote_management"
                             }
                         },
-                        // Sensitive entries stay, but behind the same
-                        // settings lock as Settings itself: Info must
-                        // not bypass it. Remote management above is
-                        // already gated by openRemoteManagement.
+                        // Update settings (channel, disable) stay behind
+                        // the settings lock, but checking for and
+                        // installing updates below are password-free.
+                        // Remote management above is already gated by
+                        // openRemoteManagement.
                         onUpdateChannel = { channel ->
                             openSettings {
                                 updateChannel = channel
@@ -3806,8 +4270,8 @@ private fun ManulApp(
                                 preferences.edit().putBoolean("updates_disabled", disabled).apply()
                             }
                         },
-                        onCheckUpdates = { openSettings { checkForUpdates() } },
-                        onInstallUpdate = { openSettings { installAvailableUpdate() } },
+                        onCheckUpdates = { checkForUpdates() },
+                        onInstallUpdate = { installAvailableUpdate() },
                         onNetFree = {
                             openSettings {
                                 managementReturnScreen = "home"
@@ -3826,27 +4290,6 @@ private fun ManulApp(
                 }
             }
 
-            if (showEmergency) {
-                OverlaySheet(onDismiss = { showEmergency = false }) {
-                    Text(strings.emergencyTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(strings.emergencyBody)
-                    Spacer(Modifier.height(16.dp))
-                    ManulButton(strings.openDialer, onClick = {
-                        if (startActivityChecked(context, Intent(Intent.ACTION_DIAL))) {
-                            showEmergency = false
-                        } else {
-                            android.widget.Toast.makeText(
-                                context,
-                                if (hebrew) "לא ניתן לפתוח את החייגן."
-                                else "Could not open the dialer.",
-                                android.widget.Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    })
-                    ManulButton(strings.close, onClick = { showEmergency = false })
-                }
-              }
               }
             }
         }
@@ -3933,9 +4376,22 @@ internal fun protectionDesiredState(
     context: Context,
     preferences: SharedPreferences,
     protection: Protection,
+    ignoreLauncherProfile: Boolean = false,
 ): Boolean {
+    // Inside a launcher mode a profiled protection shows its
+    // launcher-only value; the regular value is untouched.
+    if (!ignoreLauncherProfile && LauncherSettingsProfile.isProfiled(protection) &&
+        ManulHomeLauncher.isActive(preferences)
+    ) {
+        LauncherSettingsProfile.override(preferences, protection.id)?.let { return it }
+    }
     if (protection.id == "block_app_stop_settings") {
         return AppStopBlock.isEnabled(preferences)
+    }
+    if (protection.id == FactoryResetBlockSync.PROTECTION_KEY) {
+        // One switch with the Accessibility guard: either key (or a
+        // Manul restriction source) being on means the switch is on.
+        return FactoryResetBlockSync.desired(context, preferences)
     }
     if (preferences.contains(protection.id)) {
         return preferences.getBoolean(protection.id, false)
@@ -3980,9 +4436,20 @@ internal fun stageFiveProtectionIsActive(
     preferences: SharedPreferences,
     rule: StageFiveGuardRule,
 ): Boolean {
-    if (!preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)) return false
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
         as DevicePolicyManager
+    if (rule.id == "reset_options") {
+        // Same switch as factory_reset: active when the unified switch
+        // is on and either layer really enforces (Accessibility guard
+        // or the Device Owner restriction).
+        if (!FactoryResetBlockSync.desired(context, preferences)) return false
+        return FactoryResetBlockSync.accessibilityActive(context) ||
+            runCatching {
+                (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                    .hasUserRestriction(FactoryResetBlockSync.RESTRICTION)
+            }.getOrDefault(false)
+    }
+    if (!preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)) return false
     return when (rule.id) {
         "status_bar" -> dpm.isDeviceOwnerApp(context.packageName)
         "settings_owner_hidden" -> dpm.isDeviceOwnerApp(context.packageName) &&
@@ -4049,6 +4516,18 @@ internal fun protectionIsActive(
                 context, SettingsAndShadeAccessibilityService::class.java,
             )
     }
+    if (protection.id == FactoryResetBlockSync.PROTECTION_KEY) {
+        // Real active state of the unified switch: the Android
+        // restriction (whoever holds it) or the Accessibility guard
+        // actually running. Desired state stays separate.
+        val restrictionActive = runCatching {
+            (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                .hasUserRestriction(FactoryResetBlockSync.RESTRICTION)
+        }.getOrDefault(false)
+        val guardActive = FactoryResetBlockSync.desired(context, prefs) &&
+            FactoryResetBlockSync.accessibilityActive(context)
+        return restrictionActive || guardActive
+    }
     return when (protection.id) {
         "wifi_lock" -> actualRestriction(UserManager.DISALLOW_CONFIG_WIFI) &&
             !(context.applicationContext.getSystemService(Context.WIFI_SERVICE)
@@ -4070,9 +4549,7 @@ internal fun protectionIsActive(
         }
         "mobile_networks" ->
             actualRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
-        "auto_rotate" -> Settings.System.getInt(
-            context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1,
-        ) == 0
+        "auto_rotate" -> AutoRotateBlock.isActive(context, prefs)
         "backup_service" -> isDeviceOwner && runCatching {
             !devicePolicyManager.isBackupServiceEnabled(admin)
         }.getOrDefault(false)
@@ -4159,10 +4636,17 @@ internal fun protectionIsActive(
             }
         }
         else -> protection.restriction?.let { restriction ->
-            // Our manual source plus a real enforcement path: Device Owner
-            // policy, or the restriction actually present for this user.
-            manualRestriction(restriction) &&
-                (isDeviceOwner || actualRestriction(restriction))
+            // Real Android state for this user, whoever holds it. The
+            // old manual-source check hid a restriction that stayed
+            // enforced after turn-off (legacy application, another Manul
+            // source, or another administrator) and could also report
+            // active from the ledger alone. Desired state stays
+            // separate, so the row can say "switch off, still active
+            // from another source" with a working turn-off action.
+            runCatching {
+                (context.getSystemService(Context.USER_SERVICE) as UserManager)
+                    .hasUserRestriction(restriction)
+            }.getOrDefault(false)
         } ?: false
     }
 }
@@ -4227,7 +4711,6 @@ private fun HomeScreen(
     onQuickPreferences: () -> Unit,
     onPasswords: () -> Unit,
     onFavorites: () -> Unit,
-    onEmergency: () -> Unit,
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
     onInfo: () -> Unit,
@@ -4417,15 +4900,6 @@ private fun HomeScreen(
                 onClick = onUpdates,
             )
 
-            // Emergency stays on home, outside Settings and without the
-            // admin-password gate, so it is always reachable.
-            ManulCard(
-                title = strings.emergency,
-                subtitle = if (hebrew) "פתיחת אפשרויות חירום." else "Open emergency options.",
-                icon = "!",
-                vectorIcon = Icons.Default.Warning,
-                onClick = onEmergency,
-            )
 
         }
     }
@@ -4949,42 +5423,19 @@ private fun QuickPreferencesScreen(
 @Composable
 private fun PreferencesScreen(
     strings: UiStrings,
-    checkboxMode: Boolean,
     hebrew: Boolean,
-    protectionConsent: Boolean,
-    protectionError: String?,
     categories: List<Category>,
     onCategory: (Category) -> Unit,
     onSetup: () -> Unit,
     onDeviceHealth: () -> Unit,
     onInstallationManagement: () -> Unit,
-    onProtectionConsent: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val preferences = (context.applicationContext as ManulApplication).securePreferences
-    val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-    val adminComponent = manulAdminComponent(context)
-    var adminStateRevision by remember { mutableStateOf(0) }
-    val manulIsDeviceOwner = remember(adminStateRevision) {
-        devicePolicyManager.isDeviceOwnerApp(context.packageName)
-    }
-    val activeAdminComponent = remember(adminStateRevision) {
-        activeManulAdminComponent(context)
-    }
-    val manulIsAdmin = activeAdminComponent != null
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) adminStateRevision++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
     // Bottom home Settings = management only: protection categories
     // (launcher/kiosk included, once, in the regular list), setup,
-    // required permissions, Manul administration/full restore, and
-    // device health. Passwords and the non-management appearance/
+    // required permissions (Manul administration/full restore live
+    // only inside that screen), and device health. Passwords and the
+    // non-management appearance/
     // language items live behind the top lock icon; nothing is deleted.
     PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
         SettingsSectionHeader(
@@ -5012,8 +5463,8 @@ private fun PreferencesScreen(
             onClick = onSetup,
         )
         SettingsSectionHeader(
-            title = if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
-            subtitle = if (hebrew) "הרשאות מערכת, בעלות מכשיר והגנת הסרה." else "System permissions, device ownership, and uninstall protection.",
+            title = if (hebrew) "הרשאות" else "Permissions",
+            subtitle = if (hebrew) "כל ההרשאות והגדרות החובה, כולל ניהול מנעול ושחזור מלא בפנים." else "All required permissions & settings, including Manul administration and full restore inside.",
         )
         Card(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
@@ -5026,100 +5477,9 @@ private fun PreferencesScreen(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    if (hebrew) "בדיקת הרשאות מערכת, ניהול הגנת הסרה ופתיחת אשף התקנה." else "Review system permissions, manage uninstall protection and open the setup wizard.",
+                    if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        Card(
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    when {
-                        manulIsDeviceOwner -> if (hebrew) "מנעול מוגדרת כבעלת המכשיר. שחרור הבעלות נעשה רק אחרי שחזור מלא נקי, ורק כשאין פרופילי משתמש נוספים." else "Manul is the Device Owner. Ownership is released only after a clean full restore, and only with no extra user profiles."
-                        manulIsAdmin -> if (hebrew) "למנעול יש הרשאת מנהל מכשיר רגילה." else "Manul has standard device-admin permission."
-                        else -> if (hebrew) "למנעול אין כרגע הרשאת מנהל מכשיר." else "Manul currently has no device-admin permission."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // One self-protection switch for the whole screen: its
-                // direction is the consent preference, and whether
-                // uninstall is really blocked is a separate status line.
-                // It stays visible (and turn-off-able) without Device
-                // Owner, with one message explaining inactivity.
-                val selfUninstallBlocked = manulIsDeviceOwner &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                    runCatching {
-                        devicePolicyManager.isUninstallBlocked(
-                            adminComponent, context.packageName,
-                        )
-                    }.getOrDefault(false)
-                Text(
-                    if (hebrew) "מניעת הסרה של מנעול" else "Prevent Manul from being uninstalled",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        when {
-                            protectionConsent && selfUninstallBlocked ->
-                                if (hebrew) "חסימת הסרה פעילה" else "Uninstall protection is active"
-                            protectionConsent && !selfUninstallBlocked ->
-                                if (hebrew) "המתג מופעל, אך חסימת ההסרה אינה פעילה"
-                                else "Switch on, but uninstall protection is not active"
-                            !protectionConsent && selfUninstallBlocked ->
-                                if (hebrew) "המתג כבוי, אך הסרת מנעול עדיין חסומה ממקור אחר"
-                                else "Switch off, but Manul uninstall is still blocked from another source"
-                            else -> if (hebrew) "אפשר להסיר את מנעול" else "Manul can be uninstalled"
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (checkboxMode) {
-                        Checkbox(
-                            checked = protectionConsent,
-                            onCheckedChange = { enabled ->
-                                onProtectionConsent(enabled)
-                                adminStateRevision++
-                            },
-                        )
-                    } else {
-                        Switch(
-                            colors = manulSwitchColors(),
-                            checked = protectionConsent,
-                            onCheckedChange = { enabled ->
-                                onProtectionConsent(enabled)
-                                adminStateRevision++
-                            },
-                        )
-                    }
-                }
-                Text(
-                    strings.selfProtectionDescription,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (protectionError != null) {
-                    Text(protectionError, color = MaterialTheme.colorScheme.error)
-                }
-                HorizontalDivider()
-                // Full restore first, deactivation only after a clean
-                // critical report (see FullRestore.kt). Available also
-                // without an admin role, to switch off VPN/launcher/guards.
-                FullRestoreSection(
-                    hebrew = hebrew,
-                    onFinished = {
-                        adminStateRevision++
-                        onProtectionConsent(false)
-                    },
                 )
             }
         }
@@ -5182,6 +5542,24 @@ private fun DeviceHealthScreen(
     PageShell(if (hebrew) "תקינות המכשיר" else "Device health", if (hebrew) "חזרה" else "Back", onBack) {
         checks.forEach { (name, value) ->
             Text("$name: $value")
+        }
+        var weeklyCacheCleanup by remember {
+            mutableStateOf(preferences.getBoolean(CacheCleanupWorker.PREF_WEEKLY_CACHE_CLEANUP, true))
+        }
+        ToggleRow(
+            if (hebrew) "ניקוי מטמון אוטומטי שבועי" else "Weekly automatic cache cleanup",
+            if (hebrew) {
+                "פעם בשבוע, כשהמכשיר פנוי, נמחקים קבצי מטמון ישנים של מנעול עצמה (כמו עדכונים שהורדו). קבצים מהיום האחרון נשמרים. אנדרואיד לא מאפשרת למחוק מטמון של אפליקציות אחרות."
+            } else {
+                "Once a week, while the device is idle, Manul deletes its own stale cache files (such as downloaded updates). Files from the last day are kept. Android does not allow clearing other apps' caches."
+            },
+            weeklyCacheCleanup,
+            preferences.getBoolean("checkbox_mode", false),
+            preferences.getBoolean("controls_on_right", true),
+        ) { enabled ->
+            weeklyCacheCleanup = enabled
+            preferences.edit().putBoolean(CacheCleanupWorker.PREF_WEEKLY_CACHE_CLEANUP, enabled).apply()
+            if (enabled) CacheCleanupWorker.schedule(context) else CacheCleanupWorker.cancel(context)
         }
         Text(
             if (hebrew) "אישור VPN והגדרות אינם מעידים שהשירות פועל. נגישות מציגה הגדרות מופעלות, לא תקינות בפועל." else
@@ -5847,7 +6225,10 @@ private fun AppCenterScreen(
                             LauncherAppIcon(LauncherApp(update.appName, update.packageName, 0), Modifier.size(40.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(update.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(update.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    if (update.hidden) HiddenAppBadge(hebrew)
+                                }
                                 Text(update.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(
@@ -6789,7 +7170,6 @@ private interface UiStrings {
     val appCenterUpdatesDescription: String
     val appCenterUpdateAvailable: String
     val manageApps: String
-    val emergency: String
     val stageOneNote: String
     val darkTheme: String
     val darkThemeDescription: String
@@ -6898,9 +7278,6 @@ private interface UiStrings {
     val infoTitle: String
     val infoBody: String
     val close: String
-    val emergencyTitle: String
-    val emergencyBody: String
-    val openDialer: String
     fun stageLabel(stage: String): String
     fun categoryStage(stage: String): String
     fun accountsFound(count: Int): String
@@ -6946,7 +7323,6 @@ private object EnglishStrings : UiStrings {
     override val appCenterUpdatesTitle = "Manul updates"
     override val appCenterUpdatesDescription = "Check GitHub Releases and install a verified update without leaving App Center."
     override val appCenterUpdateAvailable = "An update for Manul is available"
-    override val emergency = "Emergency"
     override val stageOneNote = "Parental Accessibility rules start OFF; service access is enabled explicitly in Android Settings."
     override val darkTheme = "AMOLED dark theme"
     override val darkThemeDescription = "Use a dark background with readable light text."
@@ -7056,9 +7432,6 @@ private object EnglishStrings : UiStrings {
     override val infoTitle = "Manul · Stage 5"
     override val infoBody = "Optional parental Accessibility rules, network and hardware restrictions, release updates, and event logs."
     override val close = "Close"
-    override val emergencyTitle = "Emergency"
-    override val emergencyBody = "Use the system dialer to contact local emergency services. Manul will not place a call automatically."
-    override val openDialer = "Open system dialer"
     override fun stageLabel(stage: String) = "Category $stage"
     override fun categoryStage(stage: String) = "Category $stage"
     override fun accountsFound(count: Int) = "$count Google account(s) detected"
@@ -7104,7 +7477,6 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val appCenterUpdatesTitle = "עדכוני מנעול מ-GitHub"
     override val appCenterUpdatesDescription = "בדיקת GitHub Releases והתקנת עדכון מאומת ישירות ממרכז האפליקציות."
     override val appCenterUpdateAvailable = "עדכון זמין עבור מנעול"
-    override val emergency = "חירום"
     override val stageOneNote = "כללי נגישות לבקרת הורים כבויים כברירת מחדל ודורשים הפעלה מפורשת בהגדרות Android."
     override val darkTheme = "ערכת נושא AMOLED כהה"
     override val darkThemeDescription = "מציגה רקע כהה וטקסט בהיר וקריא."
@@ -7214,9 +7586,6 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val infoTitle = "מנעול · שלב 5"
     override val infoBody = "כללי נגישות אופציונליים לבקרת הורים, הגבלות רשת וחומרה, עדכוני גרסאות ויומן אירועים."
     override val close = "סגירה"
-    override val emergencyTitle = "חירום"
-    override val emergencyBody = "השתמשו בחייגן המערכת לשיחה לשירותי החירום המקומיים. מנעול לא ייזום שיחה."
-    override val openDialer = "פתיחת חייגן המערכת"
     override fun stageLabel(stage: String) = "קטגוריה $stage"
     override fun categoryStage(stage: String) = "קטגוריה $stage"
     override fun accountsFound(count: Int) = "זוהו $count חשבונות Google"

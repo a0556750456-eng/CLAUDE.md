@@ -52,6 +52,7 @@ private data class ParentalApp(
     val label: String,
     val system: Boolean,
     val launcher: Boolean,
+    val hidden: Boolean = false,
 )
 private data class ParentalRule(val id: String, val title: String, val titleHe: String)
 private enum class ParentalAppFilter { LAUNCHER, USER, SYSTEM, ALL, PROTECTED }
@@ -494,6 +495,7 @@ fun ParentalControlScreen(
                             maxLines = 1,
                         )
                     }
+                    if (app.hidden) HiddenAppBadge(hebrew)
                     if (activeSettings.isNotEmpty() || mediaBlocked) {
                         val activelyProtected = appActivelyProtected(app.packageName)
                         Surface(
@@ -815,7 +817,10 @@ private fun loadParentalApps(context: Context): List<ParentalApp> {
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
-    return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+    val hiddenPackages = manulHiddenPackages(context)
+    return packageManager.getInstalledApplications(
+        PackageManager.GET_META_DATA or PackageManager.MATCH_ALL,
+    )
         .asSequence()
         .filter { it.packageName != context.packageName }
         .map { info ->
@@ -824,6 +829,7 @@ private fun loadParentalApps(context: Context): List<ParentalApp> {
                 label = packageManager.getApplicationLabel(info).toString(),
                 system = info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
                 launcher = info.packageName in launchablePackages,
+                hidden = info.packageName in hiddenPackages,
             )
         }
         .sortedBy { it.label.lowercase() }

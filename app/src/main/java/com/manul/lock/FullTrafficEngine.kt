@@ -70,6 +70,11 @@ internal class FullTrafficEngine(
     private val handleDns: suspend (ByteArray, List<String>) -> ByteArray?,
     private val log: (String, String, String) -> Unit,
     private val isActive: () -> Boolean,
+    // Selected system Private DNS host exemption from the strict
+    // port-853 block (see ManulVpnService): without it, Android's
+    // activation connectivity check and the system resolver cannot
+    // reach the chosen host through the tunnel at all.
+    private val allowDnsOverTls: (String?) -> Boolean = { false },
 ) {
     // IpAddress has value equals/hashCode; keying on it avoids building
     // two address strings for every packet on the hot path.
@@ -271,7 +276,7 @@ internal class FullTrafficEngine(
                 return
             }
             if (strictBypassBlocking && flow.serverPort == DNS_OVER_TLS_PORT &&
-                flow.mode == DnsAppMode.FILTERED
+                flow.mode == DnsAppMode.FILTERED && !allowDnsOverTls(flow.domain)
             ) {
                 log(flow.packages.joinToString(",").ifEmpty { "—" }, flow.domain ?: "DoT",
                     "חסום — מצב Strict: DNS מוצפן (DoT/853) חסום")
@@ -725,7 +730,7 @@ internal class FullTrafficEngine(
                     return@launch
                 }
                 strictBypassBlocking && udp.destinationPort == DNS_OVER_TLS_PORT &&
-                    mode == DnsAppMode.FILTERED -> {
+                    mode == DnsAppMode.FILTERED && !allowDnsOverTls(domain) -> {
                     log(
                         flow.packages.joinToString(",").ifEmpty { "—" }, domain ?: "DoT",
                         "חסום — מצב Strict: DNS מוצפן (DoT/853) חסום",

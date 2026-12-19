@@ -10,7 +10,13 @@ internal fun isUserAppFlags(flags: Int?): Boolean =
 
 internal fun isUserAppPackage(context: Context, packageName: String): Boolean =
     try {
-        isUserAppFlags(context.packageManager.getApplicationInfo(packageName, 0).flags)
+        // MATCH_ALL: a Device-Owner-hidden app must still classify.
+        // With flags=0 it looks uninstalled, the schedule ledger would
+        // drop it from the desired set and release its suspension, and
+        // unhiding it mid-window would leave it open until the boundary.
+        isUserAppFlags(
+            context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL).flags,
+        )
     } catch (error: PackageManager.NameNotFoundException) {
         Log.w("ManulPolicy", "Cannot classify package: $packageName", error)
         false

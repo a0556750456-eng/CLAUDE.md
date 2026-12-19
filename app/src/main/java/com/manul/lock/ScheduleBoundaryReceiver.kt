@@ -26,6 +26,11 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             if (intent.action !in handledActions) return
             val app = context.applicationContext as? ManulApplication ?: return
             if ((app.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked != true) return
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                // Open Manul immediately on device boot (Home screen in
+                // a launcher/kiosk mode, main app otherwise).
+                BootLaunch.launchOnBoot(context, app.securePreferences)
+            }
             val pending = goAsync()
             scope.launch {
                 try {

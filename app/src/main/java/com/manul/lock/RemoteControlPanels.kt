@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -215,12 +214,20 @@ internal fun RemoteControlAdminPanel(
         if (phase == AdminRemotePhase.ACTIVE) peer?.sendControl(message)
     }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                if (hebrew) "שליטה מרחוק (לפי בקשה)" else "Remote control (on demand)",
-                style = MaterialTheme.typography.titleMedium,
-            )
+    RemoteCollapsibleCard(
+        title = (if (hebrew) "שליטה מרחוק (לפי בקשה)" else "Remote control (on demand)") + when (phase) {
+            AdminRemotePhase.WAITING_CONSENT -> if (hebrew) " · ממתינה לאישור" else " · Awaiting approval"
+            AdminRemotePhase.CONNECTING -> if (hebrew) " · מתחברת" else " · Connecting"
+            AdminRemotePhase.ACTIVE -> if (hebrew) " · פעילה" else " · Active"
+            else -> ""
+        },
+        hebrew = hebrew,
+        stateKey = "remote-control-admin",
+        // A live or pending session must never hide its disconnect action.
+        forceExpanded = phase == AdminRemotePhase.WAITING_CONSENT ||
+            phase == AdminRemotePhase.CONNECTING || phase == AdminRemotePhase.ACTIVE,
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 when (phase) {
                     AdminRemotePhase.IDLE -> if (hebrew) {
@@ -379,12 +386,19 @@ internal fun RemoteControlManagedCard(hebrew: Boolean) {
             delay(1_000L)
         }
     }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (hebrew) "שליטה מרחוק (לפי בקשה)" else "Remote control (on demand)",
-                style = MaterialTheme.typography.titleMedium,
-            )
+    RemoteCollapsibleCard(
+        title = (if (hebrew) "שליטה מרחוק (לפי בקשה)" else "Remote control (on demand)") + when (managerState) {
+            RemoteControlManager.State.AWAITING_CONSENT -> if (hebrew) " · ממתינה לאישור" else " · Awaiting approval"
+            RemoteControlManager.State.CONNECTING -> if (hebrew) " · מתחברת" else " · Connecting"
+            RemoteControlManager.State.ACTIVE -> if (hebrew) " · פעילה" else " · Active"
+            RemoteControlManager.State.IDLE -> ""
+        },
+        hebrew = hebrew,
+        stateKey = "remote-control-managed",
+        // A live or pending session must never hide its disconnect action.
+        forceExpanded = managerState != RemoteControlManager.State.IDLE,
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 when (managerState) {
                     RemoteControlManager.State.ACTIVE -> {

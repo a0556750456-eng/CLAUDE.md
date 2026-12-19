@@ -58,6 +58,7 @@ data class AppUpdate(
     val playOfferType: Int = 0,
     val fdroidApkName: String? = null,
     val fdroidSha256: String? = null,
+    val hidden: Boolean = false,
 )
 
 data class UpdateScanResult(
@@ -81,7 +82,8 @@ object UpdateCenterManager {
     ): UpdateScanResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val packageManager = appContext.packageManager
-        val installed = packageManager.getInstalledPackages(0)
+        val hiddenPackages = manulHiddenPackages(appContext)
+        val installed = packageManager.getInstalledPackages(PackageManager.MATCH_ALL)
             .asSequence()
             .filter { it.packageName != appContext.packageName && it.applicationInfo != null }
             .associateBy { it.packageName }
@@ -112,7 +114,8 @@ object UpdateCenterManager {
                 val event = results.receive()
                 val result = event.result
                 if (event.sourceComplete) completedSources++
-                result.updates.forEach { candidate ->
+                result.updates.map { it.copy(hidden = it.packageName in hiddenPackages) }
+                    .forEach { candidate ->
                     val previous = updates[candidate.packageName]
                     if (previous == null || candidate.availableVersionCode > previous.availableVersionCode) {
                         updates[candidate.packageName] = candidate

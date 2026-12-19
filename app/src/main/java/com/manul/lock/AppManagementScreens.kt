@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.UserManager
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -98,6 +99,17 @@ private fun rememberOriginalIfAbsent(
         AppStateMemory.rememberOriginalValue(preferences, packageName, key, value)
     }
 }
+
+/**
+ * The global DISALLOW_UNINSTALL_APPS restriction makes
+ * isUninstallBlocked() true for every package. Clearing one app's own
+ * per-package block must still succeed (and be recorded) while the
+ * global block stays active; the effective state alone cannot verify it.
+ */
+private fun globalUninstallBlocked(context: Context): Boolean = runCatching {
+    (context.getSystemService(Context.USER_SERVICE) as UserManager)
+        .hasUserRestriction(UserManager.DISALLOW_UNINSTALL_APPS)
+}.getOrDefault(false)
 
 private fun originalBooleanOrError(
     preferences: SharedPreferences,
@@ -227,19 +239,24 @@ internal fun UninstallProtectionScreen(
                                     withContext(Dispatchers.IO) {
                                         if (blocked) requireUserAppForRestriction(context, app.packageName)
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetBlocked = if (blocked) {
+                                        // Off always clears this app's own block,
+                                        // even under the global restriction;
+                                        // restoring a snapshot captured from
+                                        // the effective state would keep it on.
+                                        val targetBlocked = blocked
+                                        if (blocked) {
                                             rememberOriginalIfAbsent(
                                                 statePreferences,
                                                 app.packageName,
                                                 "uninstall_blocked",
                                                 devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName).toString(),
                                             )
-                                            true
-                                        } else {
-                                            originalBooleanOrError(statePreferences, app.packageName, "uninstall_blocked")
                                         }
                                         devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, targetBlocked)
-                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked) {
+                                        check(
+                                            devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked ||
+                                                (!targetBlocked && globalUninstallBlocked(context)),
+                                        ) {
                                             "Android rejected uninstall protection."
                                         }
                                         AppStateMemory.setUninstallBlocked(
@@ -420,13 +437,14 @@ fun AppCatalogScreen(
 
     val filteredApps = apps.filter { app ->
         val matchesFilter = when (filter) {
-            // Hidden apps stay out of Launcher, but ALL/Hidden keep them manageable.
-            AppFilter.LAUNCHER -> app.launcher && !app.hidden
+            // Hidden apps stay in Manul's own menu, marked as hidden;
+            // only the real Android Home screen excludes them.
+            AppFilter.LAUNCHER -> app.launcher
             AppFilter.ALL -> true
-            AppFilter.USER -> app.userInstalled && !app.hidden
-            AppFilter.SYSTEM -> app.system && !app.hidden
-            AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
-            AppFilter.DISABLED -> (app.disabled || app.suspended == true) && !app.hidden
+            AppFilter.USER -> app.userInstalled
+            AppFilter.SYSTEM -> app.system
+            AppFilter.BLOCKED -> app.uninstallBlocked == true
+            AppFilter.DISABLED -> app.disabled || app.suspended == true
             AppFilter.PROTECTED ->
                 app.suspended == true || app.uninstallBlocked == true || app.hidden ||
                     app.packageName in parentalProtectedPackages
@@ -664,6 +682,7 @@ fun AppCatalogScreen(
                                 maxLines = 1,
                             )
                         }
+                        if (app.hidden) HiddenAppBadge(hebrew)
                         if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
                     }
                     Row(
@@ -980,18 +999,21 @@ fun AppCatalogScreen(
                                 performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetBlocked = if (blocked) {
+                                        // Off always clears this app's own block,
+                                        // even under the global restriction.
+                                        val targetBlocked = blocked
+                                        if (blocked) {
                                             requireUserAppForRestriction(context, app.packageName)
                                             rememberOriginalIfAbsent(
                                                 statePreferences, app.packageName, "uninstall_blocked",
                                                 devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName).toString(),
                                             )
-                                            true
-                                        } else {
-                                            originalBooleanOrError(statePreferences, app.packageName, "uninstall_blocked")
                                         }
                                         devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, targetBlocked)
-                                        check(devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked) {
+                                        check(
+                                            devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked ||
+                                                (!targetBlocked && globalUninstallBlocked(context)),
+                                        ) {
                                             strings.actionFailed
                                         }
                                         AppStateMemory.setUninstallBlocked(

@@ -189,12 +189,39 @@ class ManulApplication : Application() {
         }
         if (!(getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
 
+        // Event-driven auto-rotate block: if another surface turns
+        // rotation back on while Manul's protection is desired, turn it
+        // off again. No polling or resident work beyond the observer.
+        runCatching { AutoRotateBlock.startObserving(this, securePreferences) }
+            .onFailure { Log.w("AutoRotateBlock", "Could not start rotation observer", it) }
+
+        loggingScope.launch {
+            // Device/Profile Owner can silently grant Manul's declared
+            // runtime permissions; do it on startup so enabling device
+            // management is enough for those. Special access and roles
+            // still need Android's own approval screens.
+            runCatching { grantRuntimePermissionsIfOwner(this@ManulApplication) }
+                .onFailure { Log.w("OwnerPermissions", "Runtime permission grant failed", it) }
+        }
+
         loggingScope.launch {
             try {
                 DnsFilterListWorker.schedule(this@ManulApplication)
             } catch (error: RuntimeException) {
                 Log.e("DnsFilterLists", "Could not schedule nightly DNS list refresh", error)
                 recordLog("WARN", "לא ניתן לתזמן עדכון לילי לרשימות חסימת האתרים: ${error.message}")
+            }
+        }
+
+        loggingScope.launch {
+            try {
+                if (securePreferences.getBoolean(CacheCleanupWorker.PREF_WEEKLY_CACHE_CLEANUP, true)) {
+                    CacheCleanupWorker.schedule(this@ManulApplication)
+                } else {
+                    CacheCleanupWorker.cancel(this@ManulApplication)
+                }
+            } catch (error: RuntimeException) {
+                Log.e("CacheCleanup", "Could not schedule weekly cache cleanup", error)
             }
         }
 
