@@ -246,8 +246,8 @@ object NetFreeCertificateManager {
      * The store is re-scanned before and after each removal instead of
      * trusting one snapshot: duplicate copies hidden by the fingerprint
      * dedupe in [installedCertificates], a stale UI list, or a store that
-     * settles late are all picked up on the next pass. The Boolean result
-     * of each removal is checked and verified against a fresh scan. One
+     * settles late are all picked up on the next pass. Each removal is
+     * verified against a fresh scan. One
      * failing certificate never stops the rest: it is retried up to
      * [MAX_REMOVAL_ATTEMPTS] times, then reported in
      * [NetFreeCertificateRemovalResult.failedFingerprints] while the
@@ -291,12 +291,12 @@ object NetFreeCertificateManager {
             }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
             attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
             onProgress(removed + 1, maxOf(total, removed + 1))
-            // The call's Boolean is read, but success is decided by the
-            // fresh-scan verification below: a false/throwing call whose
+            // uninstallCaCert returns Unit; success is decided by the
+            // fresh-scan verification below: a throwing call whose
             // certificate is nevertheless gone counts as removed, and
-            // an accepted call whose certificate remains is retried.
+            // a call whose certificate remains is retried.
             try {
-                withContext<Boolean>(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     devicePolicyManager.uninstallCaCert(adminComponent, target.encoded)
                 }
             } catch (error: CancellationException) {
