@@ -1295,6 +1295,11 @@ fun NetFreeCertificateScreen(
     // certificate at a time; this queue holds the ones still waiting.
     var manualInstallQueue by remember { mutableStateOf<List<NetFreeCertificate>>(emptyList()) }
     var manualInstallTotal by remember { mutableStateOf(0) }
+    // Next certificate to hand to Android's installer. The result callback
+    // cannot reference keyChainLauncher itself (it is still being
+    // initialized there), so it stages the certificate here and the
+    // LaunchedEffect below launches it.
+    var nextManualInstall by remember { mutableStateOf<NetFreeCertificate?>(null) }
     var refreshGeneration by remember { mutableStateOf(0L) }
     // Live tunnel state: the shield text must follow the real VPN
     // service, never a hardcoded "not active".
@@ -1359,9 +1364,7 @@ fun NetFreeCertificateScreen(
             } else {
                 "Installing certificate ${manualInstallTotal - remaining.size + 1} of $manualInstallTotal in Android's installer…"
             }
-            keyChainLauncher.launch(
-                NetFreeCertificateManager.createInstallIntent(remaining.first()),
-            )
+            nextManualInstall = remaining.first()
         } else {
             if (result.resultCode != android.app.Activity.RESULT_OK) {
                 manualInstallQueue = emptyList()
@@ -1383,6 +1386,13 @@ fun NetFreeCertificateScreen(
             }
         }
         refreshStatus()
+    }
+    LaunchedEffect(nextManualInstall) {
+        val certificate = nextManualInstall ?: return@LaunchedEffect
+        nextManualInstall = null
+        keyChainLauncher.launch(
+            NetFreeCertificateManager.createInstallIntent(certificate),
+        )
     }
     fun downloadAndContinue() {
         if (busy) return

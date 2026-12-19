@@ -581,3 +581,5 @@ enrolled server-side. Not built/device tested.
   top-left menu (Info sheet button, still behind the remote-management
   gate) and was removed from the bottom Settings protection category,
   where app lock remains. Back from remote management returns home.
+- Remote-management foreground notification now says the device is syncing
+  with Manul (מנעול), not Supabase.

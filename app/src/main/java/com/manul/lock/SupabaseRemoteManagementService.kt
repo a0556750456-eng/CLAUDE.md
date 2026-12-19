@@ -69,7 +69,7 @@ class SupabaseRemoteManagementService : Service() {
             NotificationCompat.Builder(this, RemoteManagementNotifications.SERVICE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_manul)
                 .setContentTitle(if (hebrew) "ניהול מרחוק פעיל" else "Remote management active")
-                .setContentText(if (hebrew) "המכשיר מסונכרן עם Supabase." else "Device is syncing with Supabase.")
+                .setContentText(if (hebrew) "המכשיר מסונכרן עם מנעול." else "Device is syncing with Manul.")
                 .setOngoing(true)
                 .build(),
         )
