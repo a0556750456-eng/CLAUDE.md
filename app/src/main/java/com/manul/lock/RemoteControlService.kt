@@ -122,14 +122,24 @@ class RemoteControlService : Service() {
     private fun startWatchdog() {
         watchdogJob = serviceScope.launch {
             while (isActive && !ending) {
-                delay(1_000L)
+                // Sleep until the nearest deadline instead of waking
+                // every second; capped so state changes are noticed.
                 val now = System.currentTimeMillis()
+                val idleDeadline = if (
+                    RemoteControlManager.state == RemoteControlManager.State.ACTIVE
+                ) {
+                    lastAdminMessageMs + RemoteControlLimits.IDLE_TIMEOUT_MS
+                } else {
+                    Long.MAX_VALUE
+                }
+                val sleepMs = minOf(deadlineMs, idleDeadline) - now
+                delay(sleepMs.coerceIn(250L, 15_000L))
+                val after = System.currentTimeMillis()
                 when {
-                    now >= deadlineMs -> endSession("time_limit")
+                    after >= deadlineMs -> endSession("time_limit")
                     RemoteControlManager.state == RemoteControlManager.State.ACTIVE &&
-                        now - lastAdminMessageMs > RemoteControlLimits.IDLE_TIMEOUT_MS ->
+                        after - lastAdminMessageMs > RemoteControlLimits.IDLE_TIMEOUT_MS ->
                         endSession("idle_timeout")
-                    now % 10_000L < 1_000L -> updateNotification()
                 }
             }
         }
@@ -188,12 +198,13 @@ class RemoteControlService : Service() {
                 if (hebrew) "שליטה מרחוק פעילה" else "Remote control active",
             )
             .setContentText(
-                if (hebrew) {
-                    "$adminName רואה ושולט במסך · נותרו ${remainingSeconds / 60}:${"%02d".format(remainingSeconds % 60)} דקות"
-                } else {
-                    "$adminName is viewing and controlling the screen · ${remainingSeconds / 60}:${"%02d".format(remainingSeconds % 60)} left"
-                },
+                if (hebrew) "$adminName רואה ושולט במסך"
+                else "$adminName is viewing and controlling the screen",
             )
+            // System-rendered countdown: no periodic notify() wakeups.
+            .setWhen(deadlineMs)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(

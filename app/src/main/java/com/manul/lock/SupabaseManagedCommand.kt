@@ -54,6 +54,21 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "remove_work_profile" to "no_remove_managed_profile",
     "lockscreen_notifications" to "no_lock_screen_notifications",
     "system_errors" to "no_system_error_dialogs",
+    "credentials" to UserManager.DISALLOW_CONFIG_CREDENTIALS,
+    "factory_reset" to UserManager.DISALLOW_FACTORY_RESET,
+    "network_reset" to UserManager.DISALLOW_NETWORK_RESET,
+    "auto_rotate" to "no_rotate",
+)
+
+/**
+ * Protections that must never be turned ON remotely: they cut the
+ * device's connectivity, so the command that enables them can be the
+ * last one the device ever receives. They are removed from the remote
+ * UI; a command to turn one OFF is still accepted as a rescue path for
+ * devices where it was enabled locally.
+ */
+private val remoteConnectivityKillers = setOf(
+    "wifi_lock", "mobile_data", "mobile_networks", "vpn", "private_dns",
 )
 
 // Strict field accessors: optBoolean/optString silently default a
@@ -177,6 +192,109 @@ private suspend fun applyManagedCommandInternal(
                 app.recordLog("INFO", "SUPABASE content protection $key updated.")
                 return
             }
+            // Connectivity killers: enabling remotely is refused (it can
+            // sever remote control itself); disabling is a rescue path.
+            if (key in remoteConnectivityKillers) {
+                check(!enabled) {
+                    "This protection cuts device connectivity and cannot be enabled remotely."
+                }
+                check(dpm.isDeviceOwnerApp(context.packageName)) {
+                    "Protection commands require Device Owner."
+                }
+                val restriction = when (key) {
+                    "wifi_lock" -> UserManager.DISALLOW_CONFIG_WIFI
+                    "vpn" -> "no_config_vpn"
+                    "private_dns" -> "no_config_private_dns"
+                    else -> UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+                }
+                SettingPolicyEnforcementManager.setManualRestriction(context, restriction, false)
+                check(
+                    !SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, restriction),
+                ) { "Android did not clear the connectivity restriction." }
+                if (key == "wifi_lock") {
+                    // Best effort: turning Wi-Fi back on is deprecated
+                    // for apps; the cleared restriction at least lets
+                    // the user re-enable it locally.
+                    runCatching {
+                        val wifi = context.applicationContext
+                            .getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                        if (!wifi.isWifiEnabled) wifi.setWifiEnabled(true)
+                    }
+                }
+                check(preferences.edit().putBoolean(key, false).commit()) {
+                    "Could not save the managed protection state."
+                }
+                app.recordLog("INFO", "SUPABASE connectivity protection $key turned off remotely.")
+                return
+            }
+            // App-info guards: preference enforced by the Settings
+            // Accessibility service, exactly like the local toggle.
+            if (key in setOf("disable_archive", "force_stop_clear", "open_app")) {
+                check(
+                    !enabled || isManulAccessibilityServiceEnabled(
+                        context, SettingsAndShadeAccessibilityService::class.java,
+                    ),
+                ) {
+                    "The Settings Accessibility service must be enabled locally on the managed device."
+                }
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the managed guard setting."
+                }
+                app.recordLog("INFO", "SUPABASE app-info guard $key updated.")
+                return
+            }
+            if (key == "block_app_stop_settings") {
+                AppStopBlock.setEnabled(context, preferences, enabled)
+                check(AppStopBlock.isEnabled(preferences) == enabled) {
+                    "Android did not apply the app-stop block."
+                }
+                app.recordLog("INFO", "SUPABASE app-stop block updated.")
+                return
+            }
+            if (key == "watermark") {
+                check(!enabled || android.provider.Settings.canDrawOverlays(context)) {
+                    "Overlay permission must be approved locally before enabling the watermark remotely."
+                }
+                val previous = preferences.getBoolean(key, false)
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the watermark state."
+                }
+                try {
+                    if (enabled) {
+                        check(
+                            context.startForegroundService(
+                                android.content.Intent(context, WatermarkOverlayService::class.java),
+                            ) != null,
+                        ) { "Android did not start the watermark overlay." }
+                    } else {
+                        context.stopService(
+                            android.content.Intent(context, WatermarkOverlayService::class.java),
+                        )
+                    }
+                } catch (error: Exception) {
+                    runCatching { preferences.edit().putBoolean(key, previous).commit() }
+                    throw error
+                }
+                app.recordLog("INFO", "SUPABASE watermark updated.")
+                return
+            }
+            if (key == "incoming_calls") {
+                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "Call screening requires Android 10 or later."
+                }
+                val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
+                val roleHeld = roleManager?.isRoleHeld(
+                    android.app.role.RoleManager.ROLE_CALL_SCREENING,
+                ) == true
+                check(!enabled || roleHeld) {
+                    "The call-screening role must be approved locally on the managed device."
+                }
+                check(preferences.edit().putBoolean(key, enabled).commit()) {
+                    "Could not save the call-screening state."
+                }
+                app.recordLog("INFO", "SUPABASE incoming-call block updated.")
+                return
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) {
                 "Protection commands require Device Owner."
             }
@@ -222,6 +340,139 @@ private suspend fun applyManagedCommandInternal(
                         runCatching {
                             preferences.edit().putBoolean("backup_service", previous).commit()
                         }
+                        throw error
+                    }
+                }
+                "nfc" -> {
+                    // Same enforcement as the local toggle: Beam always,
+                    // NFC radio on Android 15+, Settings guard below that.
+                    check(
+                        !enabled || Build.VERSION.SDK_INT >= 35 ||
+                            isManulAccessibilityServiceEnabled(
+                                context, SettingsAndShadeAccessibilityService::class.java,
+                            ),
+                    ) {
+                        "The Settings Accessibility service must be enabled locally on the managed device."
+                    }
+                    val restrictions = buildList {
+                        add(UserManager.DISALLOW_OUTGOING_BEAM)
+                        if (Build.VERSION.SDK_INT >= 35) {
+                            add(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
+                        }
+                    }
+                    val previous = restrictions.associateWith {
+                        SettingPolicyEnforcementManager.isManualRestrictionEnabled(context, it)
+                    }
+                    try {
+                        restrictions.forEach {
+                            SettingPolicyEnforcementManager.setManualRestriction(context, it, enabled)
+                            check(
+                                SettingPolicyEnforcementManager
+                                    .isManualRestrictionEnabled(context, it) == enabled,
+                            ) { "Android did not apply the NFC policy." }
+                        }
+                        check(preferences.edit().putBoolean(key, enabled).commit()) {
+                            "Could not save the NFC state."
+                        }
+                    } catch (error: Exception) {
+                        previous.forEach { (restriction, wasEnabled) ->
+                            runCatching {
+                                SettingPolicyEnforcementManager
+                                    .setManualRestriction(context, restriction, wasEnabled)
+                            }
+                        }
+                        throw error
+                    }
+                }
+                "auto_time", "auto_timezone" -> {
+                    // Enable-only remotely: turning automatic time off
+                    // lets the clock drift, which breaks TLS/Supabase
+                    // and therefore remote control itself. Turning it
+                    // off stays a local action.
+                    check(enabled) {
+                        "Automatic time/timezone cannot be turned off remotely."
+                    }
+                    if (key == "auto_timezone") {
+                        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            "Automatic timezone requires Android 11 or later."
+                        }
+                    }
+                    val restoreKey = "${key}_restore_enabled"
+                    val globalKey = if (key == "auto_time") {
+                        android.provider.Settings.Global.AUTO_TIME
+                    } else {
+                        android.provider.Settings.Global.AUTO_TIME_ZONE
+                    }
+                    if (!preferences.contains(restoreKey)) {
+                        val current = android.provider.Settings.Global.getInt(
+                            context.contentResolver, globalKey, 1,
+                        ) == 1
+                        check(preferences.edit().putBoolean(restoreKey, current).commit()) {
+                            "Could not snapshot the automatic-time state."
+                        }
+                    }
+                    if (key == "auto_time") {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            dpm.setAutoTimeEnabled(admin, true)
+                        } else {
+                            dpm.setAutoTimeRequired(admin, true)
+                        }
+                    } else {
+                        dpm.setAutoTimeZoneEnabled(admin, true)
+                    }
+                    check(
+                        android.provider.Settings.Global.getInt(
+                            context.contentResolver, globalKey, 0,
+                        ) == 1,
+                    ) { "Android did not apply the automatic-time policy." }
+                    SettingPolicyEnforcementManager.setManualRestriction(
+                        context, UserManager.DISALLOW_CONFIG_DATE_TIME, true,
+                    )
+                    check(
+                        SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                            context, UserManager.DISALLOW_CONFIG_DATE_TIME,
+                        ),
+                    ) { "Android did not lock date/time settings." }
+                    check(preferences.edit().putBoolean(key, true).commit()) {
+                        "Could not save the automatic-time state."
+                    }
+                }
+                "keyguard" -> {
+                    val previousDesired = preferences.getBoolean(key, false)
+                    if (enabled && !preferences.contains("keyguard_restore_disabled")) {
+                        check(
+                            preferences.edit()
+                                .putBoolean("keyguard_restore_disabled", previousDesired)
+                                .commit(),
+                        ) { "Could not snapshot the keyguard state." }
+                    }
+                    val target = if (enabled) {
+                        true
+                    } else {
+                        preferences.getBoolean("keyguard_restore_disabled", false)
+                    }
+                    check(dpm.setKeyguardDisabled(admin, target)) {
+                        "Android did not allow the keyguard change."
+                    }
+                    val editor = preferences.edit().putBoolean(key, enabled)
+                    if (!enabled) editor.remove("keyguard_restore_disabled")
+                    check(editor.commit()) { "Could not save the keyguard state." }
+                }
+                "third_party_capture" -> {
+                    // Shares the capture policy with screen_capture:
+                    // policy stays on while either protection is on.
+                    val otherDesired = preferences.getBoolean("screen_capture", false)
+                    val previous = dpm.getScreenCaptureDisabled(admin)
+                    try {
+                        dpm.setScreenCaptureDisabled(admin, enabled || otherDesired)
+                        check(
+                            dpm.getScreenCaptureDisabled(admin) == (enabled || otherDesired),
+                        ) { "Android did not apply the screen-capture policy." }
+                        check(preferences.edit().putBoolean(key, enabled).commit()) {
+                            "Could not save the capture state."
+                        }
+                    } catch (error: Exception) {
+                        runCatching { dpm.setScreenCaptureDisabled(admin, previous) }
                         throw error
                     }
                 }
@@ -441,6 +692,11 @@ private suspend fun applyManagedCommandInternal(
             require(parts.size == 2 && parts[0] in supabaseRemoteRestrictions && parts[1] in setOf("block", "allow")) {
                 "Unsupported remote restriction."
             }
+            // Wi-Fi config block can sever remote control itself:
+            // enabling it remotely is refused; "allow" stays as rescue.
+            check(!(parts[0] == "wifi" && parts[1] == "block")) {
+                "Wi-Fi settings cannot be blocked remotely."
+            }
             val key = "remote_block_${parts[0]}"
             val previous = preferences.getBoolean(key, false)
             check(preferences.edit().putBoolean(key, parts[1] == "block").commit()) {
@@ -605,10 +861,9 @@ private suspend fun applyManagedCommandInternal(
             }
             app.recordLog("INFO", "SUPABASE app-lock password deleted remotely; app lock off.")
         }
-        "unlink_approve" -> {
-            onUnlinkApproved()
-            app.recordLog("INFO", "SUPABASE unlink approved by Admin.")
-        }
+        // No sender exists in the app and unlinking remotely would cut
+        // management with no way back: always refuse.
+        "unlink_approve" -> error("Remote unlink is not supported.")
         else -> error("Unsupported remote command.")
     }
 }

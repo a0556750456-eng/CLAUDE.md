@@ -111,6 +111,35 @@ internal object RemoteSettingsMirror {
             "stage9_wallpaper", kind = Kind.INT, defaultInt = 0, intRange = 0..7))
         add(Entry("launcher_website", LAUNCHER_HE, LAUNCHER_EN, "אתר קיוסק", "Kiosk website",
             "stage9_website_url", kind = Kind.STRING))
+        add(Entry("launcher_global_landscape", LAUNCHER_HE, LAUNCHER_EN, "נוף גלובלי", "Global landscape",
+            "stage9_global_landscape"))
+        add(Entry("launcher_notch_spacer", LAUNCHER_HE, LAUNCHER_EN, "מרווח מגרעת", "Notch spacer",
+            "stage9_notch_spacer"))
+        add(Entry("launcher_left_edge_shade", LAUNCHER_HE, LAUNCHER_EN, "מגירה מקצה שמאל", "Left-edge shade",
+            "stage9_left_edge_shade"))
+        add(Entry("launcher_top_edge_shade", LAUNCHER_HE, LAUNCHER_EN, "מגירה מקצה עליון", "Top-edge shade",
+            "stage9_top_edge_shade", defaultBoolean = true))
+        add(Entry("launcher_triple_tap_shade", LAUNCHER_HE, LAUNCHER_EN, "מגירה בהקשה משולשת", "Triple-tap shade",
+            "stage9_triple_tap_shade"))
+        // Floating-menu icons that cannot cut connectivity or kill the
+        // device session. Deliberately NOT mirrored: wifi, cellular,
+        // hotspot, airplane, battery_saver, close_app and power icons —
+        // enabling them remotely would hand the local user a one-tap way
+        // to disconnect the device and break remote control itself.
+        listOf(
+            Triple("bluetooth", "אייקון Bluetooth בתפריט צף", "Floating Bluetooth icon"),
+            Triple("rotation", "אייקון סיבוב מסך בתפריט צף", "Floating auto-rotate icon"),
+            Triple("screenshot", "אייקון צילום מסך בתפריט צף", "Floating screenshot icon"),
+            Triple("location", "אייקון מיקום בתפריט צף", "Floating location icon"),
+            Triple("dnd", "אייקון נא לא להפריע בתפריט צף", "Floating Do Not Disturb icon"),
+            Triple("flashlight", "אייקון פנס בתפריט צף", "Floating flashlight icon"),
+            Triple("brightness", "אייקון בהירות בתפריט צף", "Floating brightness icon"),
+            Triple("volume", "אייקון עוצמת שמע בתפריט צף", "Floating volume icon"),
+            Triple("media", "אייקון מדיה בתפריט צף", "Floating media icon"),
+        ).forEach { (key, titleHe, titleEn) ->
+            add(Entry("launcher_floating_$key", LAUNCHER_HE, LAUNCHER_EN, titleHe, titleEn,
+                "stage9_qs_tile_$key"))
+        }
         // Apps & updates.
         add(Entry("apps_block_stop", APPS_HE, APPS_EN, "חסימת כיבוי/עצירת מנעול דרך ההגדרות", "Block stopping Manul from Settings",
             AppStopBlock.PREF))
@@ -120,8 +149,10 @@ internal object RemoteSettingsMirror {
             "auto_disable_new_apps"))
         add(Entry("apps_update_notifications", APPS_HE, APPS_EN, "התראות עדכוני אפליקציות", "App update notifications",
             "app_update_notifications"))
-        add(Entry("updates_disabled", APPS_HE, APPS_EN, "השהיית עדכוני מנעול", "Pause Manul updates",
-            "updates_disabled"))
+        // No "updates_disabled": pausing Manul updates remotely can
+        // strand the managed device on an old build and break remote
+        // control itself. It stays a local-only setting (still reported
+        // read-only in the application snapshot).
         // General.
         add(Entry("general_protection_password", GENERAL_HE, GENERAL_EN, "סיסמה לרשימת ההגנות", "Password for protections list",
             "protection_list_requires_password"))

@@ -250,6 +250,26 @@ internal object DnsFilterPolicy {
         "dns.alidns.com", "doh.pub",
     )
 
+    /**
+     * Permanent infrastructure allowlist: Manul's own Supabase backend
+     * (remote management / NFC verification) and GitHub (self-updates and
+     * release downloads) must never be blocked by any VPN/DNS rule —
+     * category lists, personal blacklist/keywords, per-app rules, a
+     * fully blocked app, or Strict NetFree. Checked first in evaluate().
+     * Suffix matching covers every subdomain (project ref, api, auth,
+     * storage, release assets, raw/codeload, avatars, ...).
+     */
+    val permanentAllowlistDomains = setOf(
+        "supabase.co",
+        "supabase.com",
+        "github.com",
+        "githubusercontent.com",
+        "githubassets.com",
+    )
+
+    fun isPermanentAllowed(domain: String): Boolean =
+        matchedRule(normalizeDomain(domain), permanentAllowlistDomains) != null
+
     // Exempt from the ads/trackers category ONLY (every other category
     // still blocks them): connectivity checks, Google sign-in, and the
     // login/API/CDN domains shopping apps need to sign in at all. HaGeZi
@@ -454,8 +474,9 @@ internal object DnsFilterPolicy {
         val appModes: Map<String, DnsAppMode>,
         val appBlockedDomains: Map<String, Set<String>>,
     ) {
-        val hasPerAppRules: Boolean
-            get() = appBlockedDomains.values.any { it.isNotEmpty() } ||
+        // Computed once per snapshot, not scanned per query/flow.
+        val hasPerAppRules: Boolean =
+            appBlockedDomains.values.any { it.isNotEmpty() } ||
                 appModes.values.any { it != DnsAppMode.FILTERED }
 
         val enabledCategoryMask: Int = categoryMask(enabledCategoryIds)
@@ -563,6 +584,9 @@ internal object DnsFilterPolicy {
         activeBlocklistIndex: BlocklistIndex? = null,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
+        if (isPermanentAllowed(normalized)) {
+            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub לעולם לא נחסמים")
+        }
         val blockedApp = packageNames.firstOrNull { policy.appModes[it] == DnsAppMode.BLOCKED }
         if (blockedApp != null) {
             return DnsDecision(true, normalized, "חסום", "האפליקציה $blockedApp חסומה לגמרי בהגדרות DNS")
@@ -647,8 +671,18 @@ internal object DnsFilterPolicy {
         }
     }
 
-    fun normalizeDomain(value: String): String =
-        value.trim().trimEnd('.').lowercase().removePrefix("*.").take(253)
+    fun normalizeDomain(value: String): String {
+        // Fast path: most packet-path domains are already normalized;
+        // avoid four allocating string passes per query.
+        if (value.length <= 253 && value.isNotEmpty() &&
+            !value.first().isWhitespace() && !value.last().isWhitespace() &&
+            !value.endsWith('.') && !value.startsWith("*.") &&
+            value.none { it.isUpperCase() }
+        ) {
+            return value
+        }
+        return value.trim().trimEnd('.').lowercase().removePrefix("*.").take(253)
+    }
 
     fun matchesDomain(domain: String, rule: String): Boolean {
         val normalizedRule = normalizeDomain(rule)
@@ -677,6 +711,7 @@ internal object DnsFilterPolicy {
         allowedDomains: Set<String> = emptySet(),
     ): Boolean {
         val normalized = normalizeDomain(domain)
+        if (isPermanentAllowed(normalized)) return false
         if (allowedDomains.any { matchesDomain(normalized, it) }) return false
         return categories.any { category -> categoryBlocksDomain(category, normalized) }
     }
@@ -769,6 +804,10 @@ class ManulVpnService : VpnService() {
         val networkRevision = AtomicLong()
         var networkCallback: ConnectivityManager.NetworkCallback? = null
         var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+        // Last relevant capability signature per network. Android fires
+        // onCapabilitiesChanged for signal-strength/bandwidth estimates
+        // too; those must not re-run underlay selection or NetFree checks.
+        val capabilitySignatures = ConcurrentHashMap<String, Int>()
     }
 
     private data class Upstream(val network: Network?, val servers: List<InetAddress>)
@@ -1298,7 +1337,13 @@ class ManulVpnService : VpnService() {
                 protectDatagram = { socket -> protect(socket) },
                 underlyingNetwork = { upstream.network },
                 ownerPackages = { protocol, src, srcPort, dst, dstPort ->
-                    connectionPackages(protocol, src, srcPort, dst, dstPort)
+                    // Owner lookup is IPC per flow/query; with no
+                    // per-app rules it cannot change any decision.
+                    if (policySnapshot?.hasPerAppRules == false) {
+                        emptyList()
+                    } else {
+                        connectionPackages(protocol, src, srcPort, dst, dstPort)
+                    }
                 },
                 decide = { packages, domain -> decideTraffic(preferences, packages, domain) },
                 appMode = { packages -> trafficAppMode(preferences, packages) },
@@ -1619,6 +1664,38 @@ class ManulVpnService : VpnService() {
     // network-change callbacks); queries never trigger a check and
     // there is no polling loop.
 
+    /** True only when a capability the underlay logic uses changed. */
+    private fun capabilitiesChanged(
+        current: TunnelSession,
+        network: Network,
+        capabilities: NetworkCapabilities,
+        callbackName: String,
+    ): Boolean {
+        var signature = 0
+        val relevantCapabilities = intArrayOf(
+            NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+            NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED,
+            NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+            NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+        )
+        relevantCapabilities.forEachIndexed { index, capability ->
+            if (capabilities.hasCapability(capability)) signature = signature or (1 shl index)
+        }
+        val relevantTransports = intArrayOf(
+            NetworkCapabilities.TRANSPORT_WIFI,
+            NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_ETHERNET,
+            NetworkCapabilities.TRANSPORT_VPN,
+        )
+        relevantTransports.forEachIndexed { index, transport ->
+            if (capabilities.hasTransport(transport)) {
+                signature = signature or (1 shl (relevantCapabilities.size + index))
+            }
+        }
+        return current.capabilitySignatures.put("$callbackName:$network", signature) != signature
+    }
+
     private fun registerNetworkMonitor(current: TunnelSession) {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -1631,10 +1708,13 @@ class ManulVpnService : VpnService() {
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                refreshNetworkStatus(current, network)
+                if (capabilitiesChanged(current, network, networkCapabilities, "default")) {
+                    refreshNetworkStatus(current, network)
+                }
             }
 
             override fun onLost(network: Network) {
+                current.capabilitySignatures.keys.removeAll { it.endsWith(":$network") }
                 refreshNetworkStatus(current, null, network)
             }
         }
@@ -1654,10 +1734,13 @@ class ManulVpnService : VpnService() {
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                refreshPhysicalNetwork(current, network, capabilities = networkCapabilities)
+                if (capabilitiesChanged(current, network, networkCapabilities, "physical")) {
+                    refreshPhysicalNetwork(current, network, capabilities = networkCapabilities)
+                }
             }
 
             override fun onLost(network: Network) {
+                current.capabilitySignatures.keys.removeAll { it.endsWith(":$network") }
                 refreshNetworkStatus(current, null, network)
             }
         }
@@ -1911,7 +1994,7 @@ class ManulVpnService : VpnService() {
                             PER_RESOLVER_TIMEOUT_MILLIS,
                         ).toInt().coerceAtLeast(1)
                         socket.send(DatagramPacket(query, query.size))
-                        val buffer = ByteArray(65535)
+                        val buffer = dnsResponseBuffer.get()!!
                         val response = DatagramPacket(buffer, buffer.size)
                         socket.receive(response)
                         val bytes = response.data.copyOfRange(response.offset, response.offset + response.length)
@@ -2229,6 +2312,9 @@ class ManulVpnService : VpnService() {
         private const val MAX_CACHE_SECONDS = 300L
         private const val NEGATIVE_CACHE_SECONDS = 30L
         private const val DNS_LOG_THROTTLE_MILLIS = 30_000L
+        // Reused per forwarding thread instead of a fresh 64KB
+        // allocation for every uncached query.
+        private val dnsResponseBuffer = ThreadLocal.withInitial { ByteArray(65535) }
 
     }
 }

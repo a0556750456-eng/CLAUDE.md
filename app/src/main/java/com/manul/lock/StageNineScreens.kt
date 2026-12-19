@@ -297,6 +297,10 @@ internal fun StageNineScreen(
         )
     }
     var floatingExpandRequest by remember { mutableIntStateOf(0) }
+    // Persistent notice after a refused Home-role request: a toast
+    // alone left the user outside with no idea where the setting is.
+    var homeRoleNotice by remember { mutableStateOf(false) }
+    var homeStatusRevision by remember { mutableIntStateOf(0) }
     // Settle a pending Home-role request when returning from the system
     // dialog: confirmed if Manul became Home, rolled back if refused.
     // The first ON_RESUME is skipped because it fires before any dialog.
@@ -304,19 +308,12 @@ internal fun StageNineScreen(
         var resumedOnce = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                homeStatusRevision++
                 if (!resumedOnce) {
                     resumedOnce = true
                 } else if (ManulHomeLauncher.hasPendingHome(preferences)) {
                     if (ManulHomeLauncher.resolvePendingHome(context, preferences)) {
-                        android.widget.Toast.makeText(
-                            context,
-                            if (hebrew) {
-                                "מנעול לא אושר כאפליקציית הבית, ולכן המצב הוחזר לקודם."
-                            } else {
-                                "Manul was not approved as the Home app, so the mode was rolled back."
-                            },
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
+                        homeRoleNotice = true
                     }
                 }
             }
@@ -1148,6 +1145,53 @@ internal fun StageNineScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (!kioskSettingsOnly) ExitKioskButton(context, preferences, hebrew)
+                        // The Home role, visible and grantable right here:
+                        // the console/kiosk only replaces the Home button
+                        // when Manul is the default Home app. Without
+                        // Device Owner Android requires this approval;
+                        // it is not a runtime permission buried in
+                        // Android settings.
+                        val homeIsManul = remember(homeStatusRevision, resolvedMode) {
+                            ManulHomeLauncher.isDefaultHome(context)
+                        }
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = ManulShapes.extraLarge,
+                            colors = manulCardColors(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    if (hebrew) "מסך בית (לאונצ'ר)" else "Home app (launcher)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    when {
+                                        homeIsManul && hebrew -> "מנעול היא אפליקציית הבית. לחיצה על בית פותחת את המצב הפעיל."
+                                        homeIsManul -> "Manul is the Home app. Pressing Home opens the active mode."
+                                        hebrew -> "מנעול עדיין לא אפליקציית הבית, ולכן לחיצה על בית חוזרת למסך הבית הרגיל. " +
+                                            "הקונסולה דורשת אישור זה כדי להחליף את כפתור הבית; בלי בעלות מכשיר אנדרואיד דורש אישור ידני."
+                                        else -> "Manul is not the Home app yet, so Home returns to the stock launcher. " +
+                                            "The console needs this approval to replace the Home button; without Device Owner Android requires manual approval."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!homeIsManul) {
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                ManulHomeLauncher.requestHomeRole(context)
+                                            } catch (failure: IllegalStateException) {
+                                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                                    }
+                                }
+                            }
+                        }
                         // Exactly one switch can be on: the resolved mode.
                         // A scheduled mode therefore shows as the active
                         // launcher instead of hiding behind the manual
@@ -1316,6 +1360,38 @@ internal fun StageNineScreen(
                 title = { Text(strings.errorTitle) },
                 text = { Text(message) },
                 confirmButton = { TextButton(onClick = { error = null }) { Text(strings.close) } },
+            )
+        }
+        if (homeRoleNotice) {
+            AlertDialog(
+                onDismissRequest = { homeRoleNotice = false },
+                title = { Text(if (hebrew) "נדרש אישור מסך בית" else "Home app approval needed") },
+                text = {
+                    Text(
+                        if (hebrew) {
+                            "מנעול לא אושרה כאפליקציית הבית, ולכן המצב לא הופעל. " +
+                                "אפשר לאשר עכשיו, או בכל זמן בהגדרות > לאונצ'ר ומצבי קיוסק > בחירת מנעול כמסך בית, " +
+                                "וגם בהגדרות > כל ההרשאות והגדרות החובה > מסך בית (לאונצ'ר)."
+                        } else {
+                            "Manul was not approved as the Home app, so the mode stayed off. " +
+                                "Approve now, or any time in Settings > Launcher & kiosk modes > Choose Manul as Home app, " +
+                                "or Settings > All required permissions & settings > Home app (launcher)."
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        homeRoleNotice = false
+                        try {
+                            ManulHomeLauncher.requestHomeRole(context)
+                        } catch (failure: IllegalStateException) {
+                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                        }
+                    }) { Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { homeRoleNotice = false }) { Text(strings.close) }
+                },
             )
         }
         notice?.let { message ->

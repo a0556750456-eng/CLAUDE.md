@@ -81,7 +81,35 @@ data class DailyQuotaEntity(
     val packageNames: String,
     val allowanceMinutes: Int,
     val enabled: Boolean = false,
+    // Optional daily enforcement window. Off = quota applies all day.
+    @ColumnInfo(defaultValue = "0") val windowEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "480") val windowStartMinute: Int = 8 * 60,
+    @ColumnInfo(defaultValue = "1200") val windowEndMinute: Int = 20 * 60,
 )
+
+/** True when [time] is inside the quota's optional enforcement window. */
+internal fun DailyQuotaEntity.isWithinWindow(time: LocalTime): Boolean {
+    if (!windowEnabled) return true
+    val minute = time.hour * 60 + time.minute
+    return if (windowStartMinute < windowEndMinute) {
+        minute in windowStartMinute until windowEndMinute
+    } else {
+        // Overnight window, e.g. 22:00-07:00.
+        minute >= windowStartMinute || minute < windowEndMinute
+    }
+}
+
+/** Next start/end of the quota window after [now], or null. */
+internal fun DailyQuotaEntity.nextWindowBoundary(now: Instant, zoneId: ZoneId): Instant? {
+    if (!enabled || !windowEnabled) return null
+    val today = now.atZone(zoneId).toLocalDate()
+    return listOf(today, today.plusDays(1))
+        .flatMap { date -> listOf(windowStartMinute, windowEndMinute).map { minute ->
+            date.atTime(minute / 60, minute % 60).atZone(zoneId).toInstant()
+        } }
+        .filter { it.isAfter(now) }
+        .minOrNull()
+}
 
 @Entity(tableName = "geofence_zones")
 data class GeofenceZoneEntity(

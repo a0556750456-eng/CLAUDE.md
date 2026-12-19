@@ -33,7 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.content.ContextCompat
+import com.manul.lock.security.PasswordManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -108,6 +112,7 @@ internal fun SupabaseRemoteManagementScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val repository = remember(preferences) { SupabaseRemoteRepository(preferences) }
     var chatNotificationsEnabled by remember {
@@ -135,7 +140,23 @@ internal fun SupabaseRemoteManagementScreen(
     var email by remember { mutableStateOf("") }
     var publishableKey by remember { mutableStateOf(preferences.getString("supabase_publishable_key", "").orEmpty().ifBlank { BuildConfig.SUPABASE_PUBLISHABLE_KEY }) }
     var password by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf(Build.MODEL.ifBlank { "Manul device" }) }
+    val phoneNames = remember(context) { phoneOwnNames(context) }
+    // Registration name is mandatory and must be chosen by the person; the
+    // phone model/name is never prefilled or accepted.
+    var displayName by remember {
+        mutableStateOf(validSavedRegistrationName(preferences.getString(PREF_REMOTE_CUSTOM_DEVICE_NAME, null), phoneNames))
+    }
+    var adminName by remember {
+        mutableStateOf(validSavedRegistrationName(preferences.getString(PREF_REMOTE_CUSTOM_ADMIN_NAME, null), phoneNames))
+    }
+    var rootAdminAccessAllowed by remember {
+        mutableStateOf(preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, false))
+    }
+    var rootAdminAccessChosen by remember {
+        mutableStateOf(preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_CHOSEN, false))
+    }
+    val displayNameValid = isCustomRegistrationName(displayName, phoneNames)
+    val adminNameValid = isCustomRegistrationName(adminName, phoneNames)
     var signedIn by remember { mutableStateOf(repository.isSignedIn) }
     var role by remember { mutableStateOf(preferences.getString(SUPABASE_REMOTE_ROLE, "").orEmpty()) }
     var adminDeviceId by remember { mutableStateOf("") }
@@ -190,17 +211,44 @@ internal fun SupabaseRemoteManagementScreen(
     }
     var busy by remember { mutableStateOf(false) }
     var awaitingAcknowledgementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Cancelling a manager from the managed phone always needs a fresh
+    // master-password verification on this phone. The settings-entry
+    // unlock is deliberately not reused: whoever is holding the managed
+    // device must not be able to revoke the manager, opt out of Root
+    // Admin, sign out, or leave the managed role on their own.
+    val passwordManager = remember(preferences) {
+        PasswordManager(EncryptedPasswordStore(preferences))
+    }
+    var approvedAdminsLoaded by remember { mutableStateOf(false) }
+    var pendingProtectedAction by remember { mutableStateOf<String?>(null) }
+    var pendingProtectedTargetId by remember { mutableStateOf("") }
 
     fun reportError(error: Throwable) {
         status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
         app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
     }
 
-    LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds) {
+    LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds, lifecycleOwner) {
+        // ACK polling is UI-only: pause it entirely while the screen is
+        // not visible instead of waking the radio every 2.5s in background.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         val expectedIds = awaitingAcknowledgementIds
         if (selectedDeviceId.isNotBlank() && expectedIds.isNotEmpty()) {
+            var attempts = 0
             while (isActive && awaitingAcknowledgementIds == expectedIds) {
                 delay(2_500L)
+                // Bounded: an offline device must not keep the radio
+                // polling forever. The 48h queue keeps the change; the
+                // screen refresh on return shows the eventual result.
+                if (++attempts > 48) {
+                    status = if (hebrew) {
+                        "השינויים נשלחו וממתינים למכשיר. אפשר לצאת ולחזור מאוחר יותר."
+                    } else {
+                        "Changes were sent and are waiting for the device. You can leave and check later."
+                    }
+                    awaitingAcknowledgementIds = emptySet()
+                    break
+                }
                 try {
                     val statuses = repository.commandStatuses(expectedIds)
                     val statusById = buildMap {
@@ -243,6 +291,7 @@ internal fun SupabaseRemoteManagementScreen(
                     reportError(error)
                 }
             }
+        }
         }
     }
 
@@ -301,6 +350,104 @@ internal fun SupabaseRemoteManagementScreen(
             selectedApps = repository.installedApps(selectedDeviceId)
             unlockRequests = repository.unlockRequests(selectedDeviceId)
             commandHistory = repository.recentCommands(selectedDeviceId)
+        }
+    }
+
+    // Every path that cancels or escapes an existing manager from this
+    // managed phone funnels through here. Fail closed while the approved
+    // manager list has not loaded yet, and when no master password exists
+    // at all: without one there is nothing to verify, so the action is
+    // blocked instead of silently allowed. Approving a new manager also
+    // requires a master password first, so a paired manager can never be
+    // cancelled later without one.
+    fun requireMasterForManagerChange(action: String, targetId: String = "") {
+        if (busy) return
+        if (action != "approve_pairing" && role == "managed" && !approvedAdminsLoaded) {
+            status = if (hebrew) {
+                "רשימת המנהלים עדיין לא נטענה. רעננו ונסו שוב; בינתיים אי אפשר לבטל מנהל."
+            } else {
+                "The manager list has not loaded yet. Refresh and try again; cancelling a manager is blocked meanwhile."
+            }
+            return
+        }
+        if (!passwordManager.hasMasterPassword) {
+            status = if (hebrew) {
+                "אי אפשר לבטל או לשנות מנהל בלי סיסמת מנהל בטלפון הזה. יש להגדיר סיסמת מנהל קודם."
+            } else {
+                "A manager cannot be cancelled or changed without a master password on this phone. Set a master password first."
+            }
+            return
+        }
+        pendingProtectedTargetId = targetId
+        pendingProtectedAction = action
+    }
+
+    fun performProtectedManagerAction(action: String, targetId: String) {
+        when (action) {
+            "revoke_admin" -> scope.launch {
+                busy = true
+                try {
+                    repository.removeApprovedAdmin(deviceId, targetId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    commandHistory = repository.recentCommands(deviceId)
+                    status = if (hebrew) "הרשאת המנהל בוטלה, והשינויים הממתינים שלו בוטלו." else "Administrator access revoked; their queued changes were cancelled."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "approve_pairing" -> scope.launch {
+                busy = true
+                try {
+                    repository.decidePairing(targetId, true)
+                    pairingRequests = repository.pairingRequests(deviceId)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    status = if (hebrew) "הרשאת הניהול אושרה." else "Management permission approved."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "register_update" -> scope.launch {
+                busy = true
+                try {
+                    preferences.edit()
+                        .putString(PREF_REMOTE_CUSTOM_DEVICE_NAME, displayName.trim())
+                        .putBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, rootAdminAccessAllowed)
+                        .putBoolean(PREF_ROOT_ADMIN_ACCESS_CHOSEN, true)
+                        .apply()
+                    repository.registerDevice(
+                        deviceId,
+                        displayName.trim(),
+                        BuildConfig.VERSION_NAME,
+                        rootAdminAccessAllowed,
+                    )
+                    repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                    approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
+                    status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
+                } catch (error: Exception) { reportError(error) }
+                finally { busy = false }
+            }
+            "switch_to_admin" -> {
+                role = "admin"
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, SupabaseRemoteManagementService::class.java),
+                )
+                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+            }
+            "sign_out" -> {
+                RemoteControlManager.requestEnd()
+                scope.launch {
+                    repository.signOut()
+                    signedIn = false
+                    role = ""
+                    approvedAdmins = JSONArray()
+                    approvedAdminsLoaded = false
+                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
+                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                }
+            }
         }
     }
 
@@ -503,6 +650,20 @@ internal fun SupabaseRemoteManagementScreen(
             OutlinedTextField(publishableKey, { publishableKey = it.trim() }, label = { Text(if (hebrew) "מפתח Supabase Publishable" else "Supabase Publishable key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(email, { email = it }, label = { Text(if (hebrew) "דוא״ל" else "Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(
+                adminName,
+                { adminName = it },
+                label = { Text(if (hebrew) "שם חובה לרישום (לא שם הטלפון)" else "Required registration name (not the phone name)") },
+                supportingText = {
+                    if (!adminNameValid) Text(
+                        if (hebrew) "חובה לרשום שם אחר, לא שם/דגם הטלפון."
+                        else "Enter a different name, not the phone name/model.",
+                    )
+                },
+                isError = adminName.isNotBlank() && !adminNameValid,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
             Button(
                 enabled = !busy && email.isNotBlank() && password.length >= 6,
                 onClick = {
@@ -520,13 +681,13 @@ internal fun SupabaseRemoteManagementScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (hebrew) "התחברות" else "Sign in") }
             Button(
-                enabled = !busy && email.isNotBlank() && password.length >= 8,
+                enabled = !busy && email.isNotBlank() && password.length >= 8 && adminNameValid,
                 onClick = {
                     scope.launch {
                         busy = true
                         try {
                             preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
-                            val result = repository.signUp(email, password, displayName)
+                            val result = repository.signUp(email, password, adminName.trim())
                             signedIn = repository.isSignedIn
                             status = if (signedIn) {
                                 if (hebrew) "החשבון נוצר והתחברת." else "Account created and signed in."
@@ -562,20 +723,25 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    LaunchedEffect(signedIn, role, deviceId) {
+    LaunchedEffect(signedIn, role, deviceId, lifecycleOwner) {
         if (!signedIn) return@LaunchedEffect
+        // Screen refresh only while visible; background remote work is
+        // push-driven by SupabaseRemoteManagementService, not this loop.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         while (isActive) {
             try {
                 if (role == "managed") {
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
+                    approvedAdminsLoaded = true
                     managedMessages = repository.messages(deviceId)
                     if (managedPanel == "chat") repository.markMessagesRead(deviceId)
                 } else if (role == "admin") {
                     refreshAdmin()
                 }
             } catch (error: Exception) { reportError(error) }
-            delay(8_000L)
+            delay(20_000L)
+        }
         }
     }
 
@@ -591,15 +757,19 @@ internal fun SupabaseRemoteManagementScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 role = "managed"
-                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).putString("supabase_remote_device_name", displayName).apply()
+                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
                 androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
             Button(onClick = {
-                role = "admin"
-                preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
-                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
-                status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
+                // Leaving the managed role stops the managed service, so
+                // with a manager paired (or not yet known) it needs the
+                // master password on this phone first.
+                if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
+                    requireMasterForManagerChange("switch_to_admin")
+                } else {
+                    performProtectedManagerAction("switch_to_admin", "")
+                }
             }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
         }
 
@@ -676,19 +846,73 @@ internal fun SupabaseRemoteManagementScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "פרטי המכשיר" else "Device details", style = MaterialTheme.typography.titleMedium)
                     Text(if (hebrew) "מזהה מכשיר: $deviceId" else "Device ID: $deviceId")
-                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המכשיר" else "Device name") }, modifier = Modifier.fillMaxWidth())
-                    Button(onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                preferences.edit().putString("supabase_remote_device_name", displayName).apply()
-                                repository.registerDevice(deviceId, displayName, BuildConfig.VERSION_NAME)
-                                repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
-                                status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
-                            } catch (error: Exception) { reportError(error) }
-                            finally { busy = false }
+                    OutlinedTextField(
+                        displayName,
+                        { displayName = it },
+                        label = { Text(if (hebrew) "שם חובה למכשיר (לא שם הטלפון)" else "Required device name (not the phone name)") },
+                        supportingText = {
+                            if (!displayNameValid) Text(
+                                if (hebrew) "חובה לרשום שם אחר, לא שם/דגם הטלפון."
+                                else "Enter a different name, not the phone name/model.",
+                            )
+                        },
+                        isError = displayName.isNotBlank() && !displayNameValid,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Text(if (hebrew) "האם לתת גישה למנהל הראשי?" else "Give the Root Admin access?")
+                    Text(
+                        if (hebrew) {
+                            "כן: המנהל הראשי יראה בקשות מנהל למכשיר הזה ויוכל לאשר אותן. לא: המנהל הראשי לא יראה ולא יאשר בקשות למכשיר הזה; רק אישור צימוד במכשיר עצמו."
+                        } else {
+                            "Yes: the Root Admin can see and approve manager requests for this device. No: the Root Admin cannot see or approve requests for this device; only pairing approval on the device itself."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                rootAdminAccessAllowed = true
+                                rootAdminAccessChosen = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                (if (rootAdminAccessChosen && rootAdminAccessAllowed) "✓ " else "") +
+                                    if (hebrew) "כן, לתת גישה" else "Yes, allow",
+                            )
                         }
-                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                rootAdminAccessAllowed = false
+                                rootAdminAccessChosen = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                (if (rootAdminAccessChosen && !rootAdminAccessAllowed) "✓ " else "") +
+                                    if (hebrew) "לא, בלי גישה" else "No access",
+                            )
+                        }
+                    }
+                    if (!rootAdminAccessChosen) Text(
+                        if (hebrew) "בחרו כן או לא לגישת המנהל הראשי לפני הרישום."
+                        else "Choose yes or no for Root Admin access before registering.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Button(onClick = {
+                        // Updating registration can opt out of Root Admin
+                        // access, which disconnects a paired Root Admin on
+                        // the server. With any manager paired (or the list
+                        // not loaded yet) that needs the master password.
+                        if (!approvedAdminsLoaded || approvedAdmins.length() > 0) {
+                            requireMasterForManagerChange("register_update")
+                        } else {
+                            performProtectedManagerAction("register_update", "")
+                        }
+                    }, enabled = !busy && displayNameValid && rootAdminAccessChosen, modifier = Modifier.fillMaxWidth()) {
                         Text(if (hebrew) "רישום / עדכון מכשיר" else "Register / update device")
                     }
                 }
@@ -713,17 +937,18 @@ internal fun SupabaseRemoteManagementScreen(
                                 },
                             )
                         }
-                        // Revoking stays available even after expiry, to clean up.
-                        TextButton(onClick = {
-                            scope.launch {
-                                try {
-                                    repository.removeApprovedAdmin(deviceId, admin.optString("admin_uid"))
-                                    approvedAdmins = repository.approvedAdmins(deviceId)
-                                    commandHistory = repository.recentCommands(deviceId)
-                                    status = if (hebrew) "הרשאת המנהל בוטלה, והשינויים הממתינים שלו בוטלו." else "Administrator access revoked; their queued changes were cancelled."
-                                } catch (error: Exception) { reportError(error) }
-                            }
-                        }) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
+                        // Revoking stays available even after expiry, to
+                        // clean up — but always only after a fresh master
+                        // password verification on this managed phone.
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                requireMasterForManagerChange(
+                                    "revoke_admin",
+                                    admin.optString("admin_uid"),
+                                )
+                            },
+                        ) { Text(if (hebrew) "ביטול הרשאה" else "Revoke access") }
                     }
                 }
             }
@@ -750,19 +975,13 @@ internal fun SupabaseRemoteManagementScreen(
                             Button(
                                 enabled = !busy,
                                 onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        try {
-                                            repository.decidePairing(request.optString("id"), true)
-                                            pairingRequests = repository.pairingRequests(deviceId)
-                                            approvedAdmins = repository.approvedAdmins(deviceId)
-                                            status = if (hebrew) "הרשאת הניהול אושרה." else "Management permission approved."
-                                        } catch (error: Exception) {
-                                            reportError(error)
-                                        } finally {
-                                            busy = false
-                                        }
-                                    }
+                                    // Granting a manager requires the master
+                                    // password too, so the manager can never
+                                    // later be cancelled without one.
+                                    requireMasterForManagerChange(
+                                        "approve_pairing",
+                                        request.optString("id"),
+                                    )
                                 },
                                 modifier = Modifier.weight(1f),
                             ) { Text(if (hebrew) "אישור הרשאת ניהול" else "Approve management access") }
@@ -923,13 +1142,22 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                            enabled = !busy && adminDeviceId.isNotBlank() &&
+                            enabled = !busy && adminDeviceId.isNotBlank() && adminNameValid &&
                                 pendingNotificationRequestId.isBlank(),
                             onClick = {
                             scope.launch {
                                 busy = true
                                 try {
-                                    val row = repository.createManagerAccessRequest(adminDeviceId, displayName)
+                                    if (!repository.deviceRootAdminAccessAllowed(adminDeviceId)) {
+                                        managerAccessStatus = if (hebrew) {
+                                            "המכשיר הזה בחר שלא לתת גישה למנהל הראשי. אין בקשת מנהל ראשית; שלחו בקשת צימוד ואשרו אותה במכשיר עצמו."
+                                        } else {
+                                            "This device chose no Root Admin access. Skip the Root Admin request; send a pairing request and approve it on the device itself."
+                                        }
+                                        return@launch
+                                    }
+                                    preferences.edit().putString(PREF_REMOTE_CUSTOM_ADMIN_NAME, adminName.trim()).apply()
+                                    val row = repository.createManagerAccessRequest(adminDeviceId, adminName.trim())
                                     expiredManagerDeviceId =
                                         if (isManagerAccessExpired(row)) adminDeviceId else ""
                                     managerAccessStatus = (if (hebrew) "הבקשה נשלחה למנהל הראשי וממתינה לאישור."
@@ -1063,7 +1291,20 @@ internal fun SupabaseRemoteManagementScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "צימוד מכשיר" else "Pair a device", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "מזהה המכשיר" else "Device ID") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(displayName, { displayName = it }, label = { Text(if (hebrew) "שם המנהל" else "Administrator name") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        adminName,
+                        { adminName = it },
+                        label = { Text(if (hebrew) "שם חובה למנהל (לא שם הטלפון)" else "Required administrator name (not the phone name)") },
+                        supportingText = {
+                            if (!adminNameValid) Text(
+                                if (hebrew) "חובה לרשום שם אחר, לא שם/דגם הטלפון."
+                                else "Enter a different name, not the phone name/model.",
+                            )
+                        },
+                        isError = adminName.isNotBlank() && !adminNameValid,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
                     if (expiredManagerDeviceId.isNotBlank() && expiredManagerDeviceId == adminDeviceId) {
                         Text(
                             if (hebrew) "הרשאת המנהל למכשיר הזה פגה, ולכן הצימוד חסום. יש לבקש אישור מנהל חדש."
@@ -1073,13 +1314,14 @@ internal fun SupabaseRemoteManagementScreen(
                         )
                     }
                     Button(
-                        enabled = !busy && adminDeviceId.isNotBlank() &&
+                        enabled = !busy && adminDeviceId.isNotBlank() && adminNameValid &&
                             expiredManagerDeviceId != adminDeviceId,
                         onClick = {
                         scope.launch {
                             busy = true
                             try {
-                                repository.createPairingRequest(adminDeviceId, displayName)
+                                preferences.edit().putString(PREF_REMOTE_CUSTOM_ADMIN_NAME, adminName.trim()).apply()
+                                repository.createPairingRequest(adminDeviceId, adminName.trim())
                                 status = if (hebrew) "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל." else "Pairing request sent. Approve it on the managed device."
                             } catch (error: Exception) { reportError(error) }
                             finally { busy = false }
@@ -1177,7 +1419,7 @@ internal fun SupabaseRemoteManagementScreen(
                         preferences = preferences,
                         repository = repository,
                         selectedDeviceId = selectedDeviceId,
-                        adminDisplayName = displayName,
+                        adminDisplayName = adminName.trim(),
                         hebrew = hebrew,
                         onStatus = { status = it },
                     )
@@ -1271,14 +1513,24 @@ internal fun SupabaseRemoteManagementScreen(
                             addAll(setOf(
                                 "camera", "screen_capture", "safe_boot",
                                 "usb_file_transfer", "physical_media", "backup_service",
-                                "unknown_sources", "uninstall_apps", "mobile_networks",
+                                "unknown_sources", "uninstall_apps",
                                 "debugging", "config_location", "bluetooth", "microphone",
                                 "bluetooth_sharing", "tethering", "cell_broadcasts", "printing",
                                 "autofill", "wallpaper", "user_icon", "volume", "add_user",
                                 "remove_user", "modify_accounts", "outgoing_calls", "sms",
-                                "airplane", "assist", "vpn", "private_dns",
+                                "airplane", "assist",
                                 "remove_work_profile", "lockscreen_notifications", "system_errors",
+                                "credentials", "factory_reset", "network_reset", "auto_rotate",
+                                "nfc", "auto_time", "auto_timezone", "keyguard",
+                                "third_party_capture", "incoming_calls", "watermark",
+                                // block_app_stop_settings is edited once,
+                                // in the settings mirror (apps_block_stop).
                             ))
+                            // App-info guards need the Settings Accessibility
+                            // service on the managed device.
+                            if (parentalCapabilities.optBoolean("settings_service_enabled")) {
+                                addAll(setOf("disable_archive", "force_stop_clear", "open_app"))
+                            }
                             if (parentalCapabilities.optBoolean("whatsapp_service_enabled")) {
                                 add(ParentalControlPreferences.WHATSAPP_CHANNELS)
                                 add(ParentalControlPreferences.WHATSAPP_STATUS)
@@ -1293,7 +1545,14 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                         for ((groupTitle, protections) in protectionGroups) {
                             Text(groupTitle, style = MaterialTheme.typography.titleSmall)
-                            for (protection in protections) {
+                            // wifi_lock / mobile_data are removed from remote
+                            // control entirely: enabling them cuts the
+                            // device's connectivity and can sever remote
+                            // control itself. The device still accepts a
+                            // turn-off command as a rescue path.
+                            for (protection in protections.filter {
+                                it.id !in setOf("wifi_lock", "mobile_data")
+                            }) {
                                 val key = protection.id
                                 val remotelyEditable = key in remotelyEditableProtectionIds
                                 val enabled = protectionState.optBoolean(key, false)
@@ -1357,27 +1616,70 @@ internal fun SupabaseRemoteManagementScreen(
                                         ParentalControlPreferences.EXTERNAL_VIDEO,
                                         ParentalControlPreferences.SHORTS,
                                         ParentalControlPreferences.REELS,
+                                        // Enforced without Device Owner on the
+                                        // device (Accessibility / overlay /
+                                        // call-screening role / app-stop guard).
+                                        "disable_archive", "force_stop_clear", "open_app",
+                                        "watermark", "incoming_calls", "block_app_stop_settings",
                                     )
                                     val androidSupportsProtection = key != "bluetooth_sharing" ||
                                         selectedState.optInt("android_api", 0) >= Build.VERSION_CODES.S
                                     Switch(
                                         colors = manulSwitchColors(),
                                         checked = enabled,
+                                        // Automatic time/timezone are enable-only
+                                        // remotely; turning them off can drift
+                                        // the clock and break remote control.
                                         enabled = !busy && remotelyEditable && androidSupportsProtection &&
-                                            (localServiceProtection || canApplyDevicePolicy),
+                                            (localServiceProtection || canApplyDevicePolicy) &&
+                                            !(key in setOf("auto_time", "auto_timezone") && enabled),
                                         onCheckedChange = { stageProtectionToggle(key, it) },
                                     )
                                 }
                             }
                         }
-                        Text(if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction", style = MaterialTheme.typography.bodyMedium)
                         val remoteState = previewState.optJSONObject("settings")?.optJSONObject("remote") ?: JSONObject()
-                        Switch(
-                            colors = manulSwitchColors(),
-                            checked = remoteState.optBoolean("bluetooth_blocked"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Wi-Fi settings restriction",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Switch(
+                                colors = manulSwitchColors(),
+                                checked = remoteState.optBoolean("wifi_blocked"),
+                                enabled = !busy && canApplyDevicePolicy && remoteState.optBoolean("wifi_blocked"),
+                                onCheckedChange = { stageSimpleCommand("restriction", "wifi:allow", "remote:wifi", it) },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (hebrew) "חסימת שינוי הגדרות Bluetooth" else "Bluetooth settings restriction",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Switch(
+                                colors = manulSwitchColors(),
+                                checked = remoteState.optBoolean("bluetooth_blocked"),
+                                enabled = !busy && canApplyDevicePolicy,
+                                onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
+                            )
+                        }
+                        Button(
                             enabled = !busy && canApplyDevicePolicy,
-                            onCheckedChange = { stageSimpleCommand("restriction", if (it) "bluetooth:block" else "bluetooth:allow", "remote:bluetooth", it) },
-                        )
+                            onClick = { stageSimpleCommand("maintenance", "15") },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (hebrew) "מצב תחזוקה ל-15 דקות (לטיוטה)" else "15-minute maintenance mode (stage)")
+                        }
                     }
                 }
                 // Full settings mirror: the whole app inside the app. Every
@@ -1680,8 +1982,62 @@ internal fun SupabaseRemoteManagementScreen(
                         Text("${if (hebrew) "אפליקציות Console" else "Console apps"}: ${consoleApps.length()}")
                         Text("${if (hebrew) "הפעלה מחדש אוטומטית" else "Auto relaunch"}: ${launcher.optBoolean("auto_relaunch")}")
                         Text("${if (hebrew) "הסתרת שורת מצב" else "Hide status bar"}: ${launcher.optBoolean("status_bar_disabled")}")
+                        val stagedMode = pendingChanges.optJSONObject("mode")
+                            ?.optJSONObject("payload")?.optString("value")
+                        val reportedMode = launcher.optString("mode", "off")
+                        Text(
+                            "${if (hebrew) "מצב פעיל" else "Active mode"}: " +
+                                when (stagedMode ?: reportedMode) {
+                                    "console" -> "Console"
+                                    "kiosk", "multi_home" -> "Kiosk"
+                                    "single" -> if (hebrew) "אפליקציה יחידה" else "Single app"
+                                    else -> if (hebrew) "כבוי" else "Off"
+                                } + if (stagedMode != null) {
+                                    if (hebrew) " (בטיוטה)" else " (staged)"
+                                } else "",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busy && selectedState.optBoolean("device_owner") &&
+                                    (stagedMode ?: reportedMode) != "console",
+                                onClick = { stageSimpleCommand("mode", "console") },
+                            ) { Text("Console") }
+                            Button(
+                                enabled = !busy && selectedState.optBoolean("device_owner") &&
+                                    (stagedMode ?: reportedMode) !in setOf("kiosk", "multi_home"),
+                                onClick = { stageSimpleCommand("mode", "kiosk") },
+                            ) { Text("Kiosk") }
+                            Button(
+                                enabled = !busy && selectedState.optBoolean("device_owner") &&
+                                    (stagedMode ?: reportedMode) != "off",
+                                onClick = { stageSimpleCommand("mode", "off") },
+                            ) { Text(if (hebrew) "כיבוי מצב" else "Turn mode off") }
+                        }
                         val schedules = selectedState.optJSONArray("weekly_schedules") ?: JSONArray()
                         Text("${if (hebrew) "לוחות זמנים" else "Schedules"} · ${schedules.length()}", style = MaterialTheme.typography.titleSmall)
+                        val stagedScheduleState = pendingChanges.optJSONObject("schedule:state")
+                            ?.optJSONObject("payload")?.optString("value")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busy && schedules.length() > 0 && stagedScheduleState != "pause",
+                                onClick = { stageSimpleCommand("schedule", "pause") },
+                            ) { Text(if (hebrew) "השהיית כל הלוחות" else "Pause all schedules") }
+                            Button(
+                                enabled = !busy && schedules.length() > 0 && stagedScheduleState != "resume",
+                                onClick = { stageSimpleCommand("schedule", "resume") },
+                            ) { Text(if (hebrew) "חידוש הלוחות" else "Resume schedules") }
+                        }
+                        if (stagedScheduleState != null) {
+                            Text(
+                                if (stagedScheduleState == "pause") {
+                                    if (hebrew) "השהיית כל הלוחות נמצאת בטיוטה." else "Pause-all is staged."
+                                } else {
+                                    if (hebrew) "חידוש הלוחות נמצא בטיוטה." else "Resume is staged."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         for (index in 0 until schedules.length()) {
                             val schedule = schedules.optJSONObject(index) ?: continue
                             // Show the staged draft value, not only the last
@@ -1772,17 +2128,6 @@ internal fun SupabaseRemoteManagementScreen(
                         }
                     }
                 }
-                Text(if (hebrew) "פקודות למכשיר הנבחר" else "Commands for selected device", style = MaterialTheme.typography.titleMedium)
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "wifi:block", "remote:wifi", true) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת שינוי הגדרות Wi-Fi" else "Block Wi-Fi settings changes") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "wifi:allow", "remote:wifi", false) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת שינוי הגדרות Wi-Fi" else "Allow Wi-Fi settings changes") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "bluetooth:block", "remote:bluetooth", true) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חסימת Bluetooth" else "Block Bluetooth") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("restriction", "bluetooth:allow", "remote:bluetooth", false) }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "התרת Bluetooth" else "Allow Bluetooth") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "pause") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "השהיית לוחות זמנים" else "Pause schedules") }
-                Button(enabled = !busy, onClick = { stageSimpleCommand("schedule", "resume") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חידוש לוחות זמנים" else "Resume schedules") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "console") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Console" else "Enable Console mode") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "kiosk") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "הפעלת מצב Kiosk" else "Enable Kiosk mode") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("mode", "off") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "יציאה ממצב Kiosk / Console" else "Exit Kiosk / Console mode") }
-                Button(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = { stageSimpleCommand("maintenance", "15") }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "מצב תחזוקה ל-15 דקות" else "15-minute maintenance mode") }
                 }
                 if (adminPanel == "chat") {
                     Card(Modifier.fillMaxWidth()) {
@@ -1847,13 +2192,13 @@ internal fun SupabaseRemoteManagementScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
-                RemoteControlManager.requestEnd()
-                scope.launch {
-                    repository.signOut()
-                    signedIn = false
-                    role = ""
-                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                // Signing out on a managed device cuts the manager off, so
+                // with a manager paired (or not yet known) it needs the
+                // master password on this phone first.
+                if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
+                    requireMasterForManagerChange("sign_out")
+                } else {
+                    performProtectedManagerAction("sign_out", "")
                 }
             }) { Text(if (hebrew) "התנתקות" else "Sign out") }
             TextButton(onClick = {
@@ -1863,6 +2208,7 @@ internal fun SupabaseRemoteManagementScreen(
                         else if (role == "managed") {
                             pairingRequests = repository.pairingRequests(deviceId)
                             approvedAdmins = repository.approvedAdmins(deviceId)
+                            approvedAdminsLoaded = true
                             repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                         }
                         status = if (hebrew) "הנתונים עודכנו." else "Data refreshed."
@@ -1872,5 +2218,33 @@ internal fun SupabaseRemoteManagementScreen(
         }
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
         Text(if (hebrew) "המכשיר מדווח מצב והגדרות ברקע. שינויים מוצגים לאחר שהמכשיר קיבל ואישר את הפקודה." else "The device reports status and settings in the background. Changes appear after the device receives and acknowledges the command.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+
+    pendingProtectedAction?.let { action ->
+        PasswordModal(
+            title = if (hebrew) "סיסמת מנהל" else "Master password",
+            hebrew = hebrew,
+            onDismiss = {
+                pendingProtectedAction = null
+                pendingProtectedTargetId = ""
+            },
+            onSubmit = { secret, _ ->
+                if (passwordManager.verifyMasterPassword(secret)) {
+                    val targetId = pendingProtectedTargetId
+                    pendingProtectedAction = null
+                    pendingProtectedTargetId = ""
+                    performProtectedManagerAction(action, targetId)
+                    null
+                } else {
+                    val waitSeconds = (passwordManager.masterLockRemainingMillis() + 999L) / 1000L
+                    when {
+                        waitSeconds > 0 && hebrew -> "יותר מדי ניסיונות. נסו שוב בעוד $waitSeconds שניות."
+                        waitSeconds > 0 -> "Too many attempts. Try again in $waitSeconds seconds."
+                        hebrew -> "סיסמת מנהל שגויה. המנהל לא בוטל."
+                        else -> "Incorrect master password. The manager was not cancelled."
+                    }
+                }
+            },
+        )
     }
 }

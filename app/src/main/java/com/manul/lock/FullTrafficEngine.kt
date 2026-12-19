@@ -94,7 +94,7 @@ internal class FullTrafficEngine(
 
     fun handlePacket(packet: ByteArray) {
         if (closed.get() || !isActive()) return
-        val parsed = TrafficPacketCodec.parsePacket(packet) ?: return
+        val parsed = TrafficPacketCodec.parsePacket(packet, verifyChecksums = false) ?: return
         if (parsed.ip.isFragmented) return // no fragment reassembly; see limits
         when {
             parsed.tcp != null -> handleTcp(parsed)
@@ -670,8 +670,11 @@ internal class FullTrafficEngine(
                     parsed.ip.source.toInetAddress(), udp.sourcePort,
                     parsed.ip.destination.toInetAddress(), udp.destinationPort,
                 )
-                if (appMode(packages) == DnsAppMode.BLOCKED) {
-                    logBlocked(packages, null, decide(packages, null))
+                val dnsDomain = DnsFilterPolicy.parseQuestion(payload, payload.size)?.domain
+                if (appMode(packages) == DnsAppMode.BLOCKED &&
+                    (dnsDomain == null || !DnsFilterPolicy.isPermanentAllowed(dnsDomain))
+                ) {
+                    logBlocked(packages, dnsDomain, decide(packages, dnsDomain))
                     return@launch
                 }
                 val response = handleDns(payload, packages) ?: return@launch
@@ -714,7 +717,8 @@ internal class FullTrafficEngine(
             val domain = domainForIp(parsed.ip.destination.toInetAddress())
             val mode = flow.mode
             when {
-                mode == DnsAppMode.BLOCKED -> {
+                mode == DnsAppMode.BLOCKED &&
+                    (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain)) -> {
                     logBlocked(flow.packages, domain, decide(flow.packages, domain))
                     TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                     flow.close()
@@ -742,7 +746,8 @@ internal class FullTrafficEngine(
                             return@launch
                         }
                         strictBypassBlocking && udp.destinationPort == QUIC_PORT &&
-                            mode == DnsAppMode.FILTERED -> {
+                            mode == DnsAppMode.FILTERED &&
+                            (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain)) -> {
                             // Strict only: refuse QUIC so the app falls
                             // back to TCP, where the SNI domain check
                             // applies. ICMP port-unreachable makes the

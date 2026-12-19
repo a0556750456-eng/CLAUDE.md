@@ -40,7 +40,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +58,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.Data
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -124,9 +125,9 @@ internal fun DnsFilteringScreen(
     // tunnel then fails to establish, instead of leaving a switch on
     // with no filtering behind it.
     var pendingEnableRollback by remember { mutableStateOf<String?>(null) }
-    val vpnStatus by ManulVpnService.status.collectAsState()
-    val hotspotProxyStatus by HotspotFilterProxyService.status.collectAsState()
-    val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsState(initial = emptyList())
+    val vpnStatus by ManulVpnService.status.collectAsStateWithLifecycle()
+    val hotspotProxyStatus by HotspotFilterProxyService.status.collectAsStateWithLifecycle()
+    val logs by app.database.dnsTrafficLogDao().observeRecent().collectAsStateWithLifecycle(initialValue = emptyList())
     // Display numbers only: read the count stored when each list was
     // loaded. Never scan/count list contents here (that read every list
     // and built a unique set on each open/toggle). null = a downloaded
@@ -842,6 +843,11 @@ internal fun DnsFilteringScreen(
                             return@Button
                         }
                         val request = OneTimeWorkRequestBuilder<DnsFilterListWorker>()
+                            .setInputData(
+                                Data.Builder()
+                                    .putBoolean(DnsFilterListWorker.INPUT_FORCE, true)
+                                    .build(),
+                            )
                             // Same retry spacing as the nightly job: a
                             // failed manual refresh must not re-download
                             // all lists every ~30s in the background.
@@ -1012,6 +1018,11 @@ internal fun DnsFilteringScreen(
                         status = if (hebrew) "הרשימה השחורה נשמרה." else "Blacklist saved."
                     }
                 }
+                Text(
+                    if (hebrew) "רשימה לבנה קבועה: Supabase ו-GitHub (כולל תתי-דומיינים והורדות גרסאות) לעולם לא נחסמים ב-VPN/DNS."
+                    else "Permanent whitelist: Supabase and GitHub (including subdomains and release downloads) are never blocked by VPN/DNS.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 DomainSetEditor(
                     if (hebrew) "רשימה לבנה אישית" else "Personal whitelist",
                     whitelistText,
@@ -1241,13 +1252,27 @@ internal fun DnsFilteringScreen(
                 Text(
                     if (hebrew) {
                         "הוסף שם מארח DNS פרטי (DoT) והפעל אותו כמנהל מערכת (Device Owner). " +
-                            "המצב הקודם נשמר, וכיבוי מחזיר בדיוק אליו. בלי Device Owner אי אפשר לקבוע אותו."
+                            "המצב הקודם נשמר, וכיבוי מחזיר אליו; אם המצב הקודם היה כבוי, Android מאפשר למנהל מערכת להחזיר רק למצב אוטומטי. בלי Device Owner אי אפשר לקבוע אותו."
                     } else {
                         "Add a Private DNS (DoT) hostname and activate it as system manager " +
                             "(Device Owner). The previous state is snapshotted and turning this " +
-                            "off restores it exactly. Without Device Owner it cannot be set."
+                            "off restores it; if the previous state was off, Android lets a " +
+                            "Device Owner return only to automatic. Without Device Owner it cannot be set."
                     },
                     style = MaterialTheme.typography.bodySmall,
+                )
+                // Warning, always visible before the field/switch:
+                // system Private DNS bypasses the local VPN's DNS
+                // filtering, so enabling it can silently un-filter
+                // name resolution even while every VPN switch is on.
+                Text(
+                    if (hebrew) {
+                        "⚠ אזהרה: DNS פרטי עוקף את סינון ה־DNS של ה־VPN המקומי. השאילתות נשלחות מוצפנות (DoT) ישירות למארח שבחרתם, ולכן קטגוריות, רשימה שחורה, מילות מפתח ו־Strict NetFree של סינון ה־VPN עלולים לא לחול עליהן. אם הסינון חשוב, השאירו את ה־DNS הפרטי כבוי או בחרו מארח שמסנן בעצמו."
+                    } else {
+                        "Warning: Private DNS bypasses the local VPN's DNS filtering. Queries go encrypted (DoT) directly to the host you chose, so the VPN filter's categories, blacklist, keywords and Strict NetFree may not apply to them. If filtering matters, leave Private DNS off or choose a host that filters itself."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
                 )
                 OutlinedTextField(
                     value = privateDnsHost,
@@ -1278,6 +1303,12 @@ internal fun DnsFilteringScreen(
                             context, adminComponent, preferences, privateDnsHost, hebrew,
                         )
                         if (error != null) {
+                            // A failed enable can still leave the host
+                            // active (recorded in prefs); show that
+                            // truthfully instead of a stale off switch.
+                            privateDnsEnabled = preferences.getBoolean(
+                                PrivateDnsManager.PREF_ENABLED, false,
+                            )
                             status = error
                         } else {
                             privateDnsEnabled = true
@@ -1288,19 +1319,42 @@ internal fun DnsFilteringScreen(
                             app.recordLog("INFO", "DNS פרטי הופעל כמנהל מערכת: $privateDnsHost")
                         }
                     } else {
-                        // Off is always allowed, even without Device Owner.
-                        val exact = PrivateDnsManager.restore(context, adminComponent, preferences)
-                        privateDnsEnabled = false
-                        status = if (exact) {
-                            if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר."
-                            else "Private DNS off; the previous state was restored."
-                        } else {
-                            if (hebrew) {
-                                "המתג כובה, אבל המצב הקודם לא שוחזר בדיוק (Android לא מאפשר למנהל מערכת לקבוע כבוי, או שאין בעלות)."
-                            } else {
-                                "Switch is off, but the previous state was not restored exactly " +
-                                    "(Android gives a Device Owner no OFF setter, or ownership is gone)."
-                            }
+                        // Turning off is always allowed to attempt, even
+                        // without Device Owner. The switch then shows
+                        // the recorded state: on a failed restore while
+                        // Manul's host is still active it stays on
+                        // instead of claiming off, and the message says
+                        // how to finish manually and retry.
+                        val restored = PrivateDnsManager.restoreDetailed(
+                            context, adminComponent, preferences,
+                        )
+                        privateDnsEnabled = preferences.getBoolean(
+                            PrivateDnsManager.PREF_ENABLED, false,
+                        )
+                        status = when (restored.outcome) {
+                            PrivateDnsManager.RestoreOutcome.RESTORED_EXACT ->
+                                if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר בדיוק."
+                                else "Private DNS off; the previous state was restored exactly."
+                            PrivateDnsManager.RestoreOutcome.RESTORED_CLOSEST ->
+                                if (hebrew) {
+                                    "המארח של מנעול אינו פעיל עוד וה־DNS הפרטי הוחזר למצב הקרוב ביותר ש־Android מאפשר (אוטומטי במקום כבוי או במקום מארח קודם שכבר לא זמין, או בלי בעלות אי אפשר לקבוע את המצב הקודם בדיוק)."
+                                } else {
+                                    "Manul's host is no longer active and Private DNS was returned to the closest state Android allows (automatic instead of off or instead of a previous host that is no longer available, or the exact previous state cannot be set without ownership)."
+                                }
+                            PrivateDnsManager.RestoreOutcome.NOTHING_TO_RESTORE ->
+                                if (restored.manualHostPreserved) {
+                                    if (hebrew) "לא היה מארח של מנעול להסיר; מארח שנקבע ידנית לא נדרס."
+                                    else "There was no Manul host to remove; a manually set host was not overridden."
+                                } else {
+                                    if (hebrew) "DNS פרטי של מנעול אינו פעיל."
+                                    else "Manul's Private DNS is not active."
+                                }
+                            PrivateDnsManager.RestoreOutcome.FAILED ->
+                                if (hebrew) {
+                                    "השחזור נכשל והמארח עדיין פעיל, ולכן המתג נשאר דלוק. כבו או שנו Private DNS בהגדרות Android (רשת ואינטרנט > DNS פרטי) ואז כבו את המתג שוב."
+                                } else {
+                                    "Restore failed and the host is still active, so the switch stays on. Turn Private DNS off or change it in Android Settings (Network & internet > Private DNS), then turn this switch off again."
+                                }
                         }
                     }
                 }

@@ -5,14 +5,16 @@ versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בני�
 ## מה בפנים
 - design-132: פלטת כחול-סגול, גרדיאנט, זכוכית, פינות גדולות, מתגים זוהרים, בלי סמל סוני/PS5 בממשק.
 - fix-132/netfree: הסרה והתקנת תעודות NetFree אוטומטית אחת אחרי השנייה.
+- תעודות NetFree (2026-12-19): לפי ויקי נטפרי הרשמי יש 10 תעודות אחידות בשני סטים של 5 — X2 לגרסה החדשה ו־united ללקוחות RL שטרם עברו — ועוד תעודה יחידה ישנה (netfree-ca.crt) ללקוחות בודדים בגרסה הישנה לגמרי. העדכון מוריד את כל 10 האחידות (RSA/Ed25519/P-256/P-384/RSA-2037 בכל סט) כדי לכסות את שני סוגי הלקוחות, מתקין ומאמת אחת־אחת כ־Device/Profile Owner ורק אז מסיר ישנות; בלי בעלות תור ידני במתקין Android אחת־אחת. הורדה חלקית נכשלת כולה בלי התקנה. לא נבנה/לא נבדק במכשיר.
 - fix-132/password: מחיקת סיסמת מנהל בלי הקלדה לא קורסת (issue #73).
 - fix-132/launcher: הפרדת לאונצ'ר/קיוסק/אפליקציה אחת, מעבר בין מצבים ואפליקציות.
 - פעולות שקטות במנהל מערכת עמוק (Device/Profile Owner): התקנת APK/ארכיון, עדכון אפליקציות ממרכז העדכונים, עדכון עצמי של מנעול והסרת אפליקציות מתבצעים בשקט דרך PackageInstaller (INSTALL_REASON_POLICY + USER_ACTION_NOT_REQUIRED) בלי בקשת אישור. בלי בעלות עמוקה: נפילה חיננית לאישור Android רגיל.
 
 ## ארגון מדויק
-- בית: מצב ההגנות פעיל/לא פעיל (תפריט ראשון, רשימה מתקפלת), מתחתיו הגדרות, מתחתיו מרכז עדכונים.
+- בית: למעלה־שמאל כמו 1.3.2 — סמל מנעול אדום (סיסמאות) ליד גלגל ההגדרות, ואחריו מידע. מצב ההגנות פעיל/לא פעיל ראשון, מתחתיו הגדרות (כל הניהול בלבד), מתחתיו מועדפים, מתחתיו מרכז עדכונים, ולמטה חירום (2026-12-19).
+- הפרדת תפריטים (2026-12-19): הגדרות למטה בבית, מעל מועדפים/עדכונים, מכילות רק ניהול — כל הקטגוריות (כולל לאונצ׳ר/קיוסק ברשימה הרגילה), הקמה והרשאות, כל ההרשאות והגדרות החובה, ניהול והרשאות של מנעול (מניעת הסרה + שחזור מלא) ותקינות המכשיר. סיסמאות נמצאות מאחורי סמל המנעול למעלה, והדברים שלא רלוונטיים לניהול (מראה/שפה: AMOLED, תיבות סימון, עברית, צד פקדים, סגירה אוטומטית, הודעה לאחר אתחול) עברו לתוך תפריט הסיסמאות; הם נשארים גם בתפריט גלגל השיניים למעלה־שמאל, שנשאר כמו ב־1.3.2. שום דבר לא נמחק. מועדפים בבית מיד מעל מרכז העדכונים, חירום בבית מתחת לעדכונים ובלי שער סיסמת מנהל. לא נבנה/לא נבדק במכשיר.
 - קטגוריות ההגדרות שהיו בתוך תפריט ההגנות ירדו לתוך הגדרות, במדור נפרד למעלה.
-- כל הגדרות הקיוסק מרוכזות בהגדרות > לאונצ'ר וקיוסק, לא בתפריטים בחוץ.
+- כל הגדרות הקיוסק מרוכזות בהגדרות > לאונצ'ר וקיוסק, לא בתפריטים בחוץ. הכניסה אליהן רק מהרשימה הרגילה של הקטגוריות בהגדרות: הוסרו כרטיס הלאונצ׳ר מהבית והמדור הנפרד בתחתית ההגדרות (2026-12-19).
 
 ## איחוד חפיפות
 - ManulHomeScreen ו-StageNineScreens: מיזוג תלת-כיווני מול בסיס 1.3.1, בלי קונפליקטים.
@@ -220,6 +222,7 @@ the missing string that broke the build). See `APP_LOCK.md`.
 - Device fixes: AppLock whole page scrolls; category sub-screen Back no longer loops; launcher/kiosk activation requires master password, existing no-password mode exits free.
 
 - Home default without Device Owner: enabling a launcher opens the system ROLE_HOME dialog (Android 10+) or Home settings (older); Manul cannot silently become Home without Device Owner, where addPersistentPreferredActivity does it silently. Fixed activate() to open the launcher when Manul is already default and to launch the role dialog from the Activity without NEW_TASK.
+- תיקון הרשאת מסך בית (2026-12-19): פעילות ה-HOME הייתה מושבתת כשאין מצב פעיל, ולכן מנעול לא הופיעה בהגדרות מסך הבית של Android ולא הייתה זכאית ל-ROLE_HOME — הפעלת קונסולה תמיד נדחתה/הוחזרה וההגדרה לא נמצאה. עכשיו הפעילות תמיד מופעלת (מניפסט + reconcile), הבקשה נשלחת ב-startActivityForResult מהמסך הקדמי (`ManulHomeLauncher.requestHomeRole`), במסך לאונצ'ר ומצבי קיוסק יש כרטיס "מסך בית (לאונצ'ר)" עם סטטוס וכפתור בחירה, סירוב מציג דיאלוג עם כפתור אישור ומיקום ההגדרה (לא רק טוסט), ובמרכז ההרשאות השורה נקראת "מסך בית (לאונצ'ר/קונסולה)" עם סטטוס ברירת-מחדל אמיתי. כיבוי מצב מתוך הגדרות לא זורק החוצה; אם מנעול נשארת מסך בית בלי מצב פעיל מוצג מסך כבוי עם כפתורי הגדרות/בחירת בית אחר (בלי לולאה). הקונסולה אכן דורשת את התפקיד כדי שכפתור הבית יחזור אליה; בלי בעלות מכשיר Android דורש אישור ידני. לא נבנה ולא נבדק במכשיר.
 
 - Update center fixes: LauncherAppIcon state is keyed by package
   (produceState kept the previous app's icon in a reused slot, so icons
@@ -426,4 +429,157 @@ enrolled server-side. Not built/device tested.
 
 - ביקורת כל הלחצנים/הרשאות/חסימות (2026-12-19): נספרו 102 מתגים לוגיים במסך הראשי, 51 קבועים בהגנות/DNS, 93 מופעים בלאונצ'ר/זמנים, 39 הגדרות מראה מרחוק, 42 חריגים באזור סיסמאות/מרחוק/שחזור. תוקנו מקומית: כיבוי תמיד מותר בלי בעלות/נגישות, מצב מוצג מול אכיפה אמיתית, snapshot/commit מאומת ו-rollback, VPN/hotspot מצב אמיתי וסגירת חיבורים, קיוסק PIN/אוטומציה בלי מעקף סיסמת מנהל, lock-task מאומת, NFC רגיל רק רמת קיוסק (לא מנהל — מתקן את הקטע למעלה), AppLock Back/relock, QR/NFC צריכה וביטול מאומתים, מראה/פקודות מרחוק אכיפה וולידציה, אישור הסרת אפליקציה. ניקוי מלא תמיד בהגדרות (אישור → סיסמת מנהל אם קיימת → דוח): אוטומציה/לוחות/מכסות/אזורים כבויים ראשונים, כל החסימות/מדיניות/לאונצ'ר/VPN/תעודות NetFree/הרשאות עצמיות מנוקים או מדווחים כידניים כש-Android לא מאפשר הסרה עצמית; סיסמאות ונתונים לא נמחקים. לא נבנה ולא אומת במכשיר — בניית PR ובדיקת מכשיר (עם ובלי Device Owner, שני מכשירים למרחוק) עדיין נדרשות, וסמלים המוגדרים מחוץ לעץ המקומי יאומתו רק בבנייה.
 
-- חסימת כניסה להגדרות סיסמאות: המתג לשעבר "שינוי סיסמת מסך נעילה (לא זמין)" חוסם כעת כניסה להגדרות הסיסמאות של מנעול — כל כניסה דורשת סיסמת מנהל מחדש גם בתוך מושב פתוח, הפעלה/כיבוי דורשים סיסמת מנהל, אי אפשר להפעיל בלי סיסמת מנהל, מחיקת סיסמת מנהל ושחזור מלא מכבים את החסימה. לא נבנה/לא נבדק במכשיר.
+- חסימת כניסה להגדרות סיסמאות: המתג לשעבר "שינוי סיסמת מסך נעילה (לא זמין)" חוסם כעת כניסה להגדרות הסיסמאות של מנעול — כל כניסה דורשת סיסמת מנהל מחדש גם בתוך מושב פתוח, הפעלה/כיבוי דורשים סיסמת מנהל, אי אפשר להפעיל בלי סיסמת מנהל, מחיקת סיסמת מנהל ושחזור מלא מכבים את החסימה. המתג מופיע רק בתפריט הסיסמאות למעלה בהגדרות, לא ברשימת ההגנות הרגילה. לא נבנה/לא נבדק במכשיר.
+
+- Battery minimization (local, not pushed/built): no wakelock existed and
+  none was added; VPN/Supabase background work stays event/push-driven.
+  Remote-management screen polling (8s refresh, 2.5s ACK) now pauses
+  unless the screen is STARTED, and ACK polling stops after ~2 minutes
+  (48h queue keeps the change). All Compose Flow collection is
+  lifecycle-aware, so Room/status flows stop in background. AppLock
+  accessibility caches enabled/locked/IME packages via a preference
+  listener instead of decrypting/copying sets and listing IMEs per
+  window event. VPN network callbacks ignore capability changes that
+  cannot affect underlay choice (signal/bandwidth). Full-traffic parse
+  skips unused checksum verification and allocates TCP options only on
+  SYN; owner-package IPC is skipped when no per-app rules exist;
+  hasPerAppRules is computed once per snapshot; DNS forwarding reuses a
+  ThreadLocal 64KB buffer and normalizeDomain has an allocation-free
+  fast path. Hotspot proxy reloads are debounced/coalesced, stale
+  generations skip disk work, index rebuilds only for category/list
+  changes, relay flushes at burst end, and tethering-interface lookup
+  is cached 30s on the accept path. Supabase HTTPS keeps connections
+  alive after fully-read bodies instead of TCP+TLS per request.
+  Remote-control watchdog sleeps to the nearest deadline (capped 15s)
+  and its notification countdown is system chronometer, not periodic
+  notify(). Nightly DNS-list WorkManager gets a 6h flex window plus
+  battery/storage-not-low constraints. Default VPN mode and all
+  visuals unchanged. Not built/device-measured: PR build, then device
+  battery measurement (idle overnight, VPN on/off, full-traffic
+  download, remote screen backgrounded) is still required; three
+  accessibility services and their XML are outside this local tree and
+  were not audited here.
+
+- Battery minimization (VPN default unchanged): Device Owner paths stay event-driven (FCM wake-up, no background polling; remote screen refresh only while visible, now every 20s; ACK checks bounded and visible-only), schedules use one next-boundary exact alarm (inexact fallback without permission), DNS lists refresh nightly in a 6-hour flex window with battery/storage/network constraints and exponential backoff, and accessibility services are package-scoped where possible with notificationTimeout 100–200ms instead of 0 to coalesce UI event bursts. No wake locks added. Not built/device measured yet.
+  Follow-up from the same audit: nightly DNS-list downloads now run
+  only when filtering is wanted and only for enabled categories (manual
+  refresh forces all), use ETag/304 to skip unchanged lists, and stop
+  retrying after 3 attempts. Remote-control accessibility requests zero
+  events at runtime (touch injection only). AppLock returns before any
+  preference/IME read when disabled. Accessibility enabled-timestamp
+  writes are throttled to stale/pre-update values. Geofence transitions
+  run one automation refresh (not two), empty-zone removal is skipped
+  when already empty, and the registration signature is geometry-only
+  so package/hour edits do not re-register geofences.
+
+- Root Admin access choice + mandatory custom registration name (local only,
+  not pushed/built/applied): managed-device registration now asks an explicit
+  yes/no — "כן, לתת גישה" / "לא, בלי גישה" — with no preselected answer;
+  registration stays disabled until a choice is made. Yes keeps Root Admin
+  visibility/approval of manager requests; no means the Root Admin cannot
+  see/decide them, gets no manager-request email, has no root pairing bypass
+  and no NFC tag-admin authority for that device — pairing is approved only
+  on the managed device itself, with no Root Admin pre-approval. Enforced in
+  migration `017_root_admin_access_choice.sql` (RLS, pairing gate, decide/
+  expire RPCs) plus `notify-manager-request` and `nfc-tag-admin` Edge
+  Functions; existing devices default to no access until the owner chooses.
+  Registration names are mandatory and must be chosen by the person: account
+  creation, device registration, manager request and pairing all reject a
+  blank name and the phone's own model/device/Settings name (never prefilled
+  from `Build.MODEL`); the background service refuses to register until a
+  custom name and the yes/no choice exist. Migration 017 must be applied
+  (owner approval) before/with the release — registration fails closed
+  without it instead of silently ignoring the choice. Not built or
+  device/server verified yet.
+
+- Manager cancellation from the managed phone requires the master password
+  (local only, not pushed/built): revoking an approved manager, approving a
+  new pairing, updating registration while a manager is paired (including
+  opting out of Root Admin access, which disconnects a paired Root Admin),
+  leaving the managed role, and signing out on a managed device all ask for
+  a fresh master-password verification on that phone; the settings-entry
+  unlock is not reused. The actions fail closed while the approved-manager
+  list has not loaded and when no master password is set at all. Remote
+  unlink commands remain unsupported. Not built or device-verified yet.
+
+- Location-permission setup now enters Location settings (local only, not
+  pushed/built): approving precise location from the "הגדרת הרשאה" button in
+  the location-zones section opens the app's Location permission page
+  (deep link, falling back to app details, same task) for step 2
+  "Allow all the time", instead of only showing "אזורי המיקום עודכנו.".
+  The same applies when fine location is already granted, when it is
+  permanently denied (dialog will not show again), and when the in-app
+  background-location request is denied (Android 11+ grants it only in
+  Settings). Returning from Settings re-checks fine+background location
+  and registers enabled zones, or says honestly that background location
+  is still missing. The zone switch keeps its in-place flow. Not built or
+  device-verified yet: PR build, then device check of the approve →
+  Location settings → "Allow all the time" → return flow.
+
+- כל הרשאות והגדרות החובה מרוכזות במסך אחד בהגדרות; תפריטים אחרים רק מפנים אליו.
+
+- Daily-quota clock fixed locally (not pushed/built): the analog picker
+  was composed inside the weekly-schedule section, so with that section
+  collapsed tapping the quota duration field opened nothing. The picker
+  now lives in the quotas section and opens immediately for duration,
+  start and end. Quotas gained an optional enforcement window
+  ("המכסה נאכפת רק בשעות מסוימות", start/end on the clock, overnight
+  supported, DB v9 migration 8→9, existing quotas stay all-day):
+  outside the window the quota does not block, and the next window
+  boundary wakes automation. Device check still required.
+
+- Daily quota is duration-only locally: 1, 1.5 (default), 2, or 3 hours; no start/end window.
+
+- Home top-left as in 1.3.2: red lock icon (passwords) beside the settings gear, then info. Bottom Settings card above Favorites/Updates holds management only; appearance/language moved into the passwords menu and also remain in the top gear menu. Nothing deleted.
+
+- Favorites card on home immediately above Updates center (local only, not pushed/built).
+
+- Remote management old command list removed locally (not pushed/built):
+  Wi-Fi/Bluetooth settings restrictions are switches in Device protections
+  (with 15-minute maintenance), Console/Kiosk/off are mode buttons in the
+  launcher section, and pause/resume-all are in the schedules section
+  beside per-schedule switches. All stage into the draft and use the
+  existing device command handlers; two-device check still required.
+
+- Permanent VPN/DNS whitelist: Supabase (`supabase.co`, `supabase.com`) and GitHub (`github.com`, `githubusercontent.com`, `githubassets.com`), including all subdomains, are checked before every block rule (categories, blacklist/keywords, per-app rules, fully blocked apps, Strict NetFree, strict QUIC refusal) and are never blocked.
+
+- Home: bottom Settings card opens all management settings; top gear opens the small appearance/language menu (unchanged), top lock opens passwords with appearance/language below them.
+
+- Remote-control audit vs regular settings (local only, not pushed/built):
+  added remotely editable protections credentials, factory/network reset,
+  auto-rotate, NFC, auto time/timezone (enable-only remotely), keyguard,
+  third-party capture, incoming calls, watermark, app-stop block and
+  app-info guards (disable/archive, force-stop/clear, open); mirror added
+  launcher landscape/notch/shade gestures and safe floating-menu icons.
+  Removed/blocked as harmful to remote control itself: wifi_lock and
+  mobile_data rows removed from remote UI and remote enable rejected
+  (turn-off still accepted as rescue), updates_disabled removed from the
+  mirror catalog, and connectivity-killing floating icons (wifi, cellular,
+  hotspot, airplane, battery saver, close app, power) plus Private DNS
+  host are not mirrored. Still local-only by design: passwords/QR/NFC
+  registration, permissions/roles, FRP accounts, Wi-Fi allowlist SSIDs,
+  schedule/quota/geofence editing (per-schedule toggle exists), app
+  install/uninstall. Two-device check still required.
+
+- Location zones are search-first locally (not pushed/built): typing a
+  city/place shows automatic suggestions from a 1,228-locality offline
+  Israeli catalog (CBS locality data in assets/israel_localities.tsv) (Hebrew/English names and common aliases), with
+  Android Geocoder as a fallback for streets and smaller places inside
+  Israel. Choosing a result moves the zone, labels the selected place,
+  and fills an empty zone name. The map is clearer (sea/land contrast,
+  all catalog localities as dots, major-city labels, north marker,
+  selected-place label and exact radius) and tapping it identifies the
+  nearest catalog city when close. Device check still required,
+  including Geocoder availability/network behavior on the phone.
+- Location-zone precision (local only): search accepts a full street
+  address with building number or an Israeli postal code; geocoder
+  suggestions show the full address line and postal code for verification
+  before selection. Radius can be typed exactly in meters or kilometers
+  (100 m–50 km) or chosen from 100/200/500 m and 1/2/5 km presets, in
+  addition to the slider. Device/geocoder check still required.
+- Remote management entry moved (local only): it now lives only in the
+  top-left menu (Info sheet button, still behind the remote-management
+  gate) and was removed from the bottom Settings protection category,
+  where app lock remains. Back from remote management returns home.
+- Remote-management foreground notification now says the device is syncing
+  with Manul (מנעול), not Supabase.

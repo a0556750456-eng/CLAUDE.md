@@ -572,6 +572,59 @@ internal object FullRestore {
         //    the VPN and hotspot proxy is verified.
         steps += step("vpn_dns", "VPN מקומי וסינון DNS", "Local VPN and DNS filtering", true) {
             val notes = mutableListOf<String>()
+            // System Private DNS Manul set as Device Owner: restore the
+            // snapshotted mode/host. This runs with or without
+            // ownership: without it, restoreDetailed still verifies the
+            // current state (including a manual change in Android
+            // Settings), preserves a manual host, and only fails while
+            // Manul's own host is still active. An original OFF state
+            // restored to opportunistic (the closest state Android
+            // allows a Device Owner to set), a discarded corrupt/
+            // rejected snapshot, and "nothing of Manul's was active"
+            // are completed restores and must not block full restore or
+            // deactivation forever; only a real failure blocks, with
+            // the switch and snapshot kept for a retry.
+            if (preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false) ||
+                preferences.contains(PrivateDnsManager.PREF_RESTORE_MODE)
+            ) {
+                val restored = PrivateDnsManager.restoreDetailed(
+                    appContext, admin, preferences,
+                )
+                check(restored.outcome != PrivateDnsManager.RestoreOutcome.FAILED) {
+                    t(
+                        "DNS פרטי של מנעול עדיין פעיל ולא שוחזר למצב הקודם, ולכן ביטול הניהול חסום כדי לא להשאיר אותו תקוע. יש לכבות או לשנות Private DNS בהגדרות Android (רשת ואינטרנט > DNS פרטי) ולהריץ שחזור מלא שוב; המתג והמצב השמור נשמרו לניסיון חוזר.",
+                        "Manul's Private DNS is still active and was not restored to the previous state, so deactivation is blocked rather than stranding it. Turn Private DNS off or change it in Android Settings (Network & internet > Private DNS) and run full restore again; the switch and saved state were kept for the retry.",
+                    )
+                }
+                notes += when (restored.outcome) {
+                    PrivateDnsManager.RestoreOutcome.RESTORED_EXACT ->
+                        t("DNS פרטי שוחזר בדיוק למצב הקודם.", "Private DNS restored exactly to the previous state.")
+                    PrivateDnsManager.RestoreOutcome.RESTORED_CLOSEST ->
+                        t(
+                            "המארח של מנעול אינו פעיל עוד וה־DNS הפרטי הוחזר למצב הקרוב ביותר ש־Android מאפשר (אוטומטי/opportunistic במקום כבוי או במקום מארח קודם שכבר לא מגיש DNS פרטי, או בלי בעלות אי אפשר לקבוע את המצב הקודם בדיוק); זה אינו חוסם את ביטול הניהול.",
+                            "Manul's host is no longer active and Private DNS was returned to the closest state Android allows (automatic/opportunistic instead of off or instead of a previous host that no longer serves Private DNS, or the exact previous state cannot be set without ownership); this does not block deactivation.",
+                        )
+                    PrivateDnsManager.RestoreOutcome.NOTHING_TO_RESTORE ->
+                        t(
+                            "לא היה DNS פרטי של מנעול לשחזר.",
+                            "There was no Manul Private DNS to restore.",
+                        )
+                    PrivateDnsManager.RestoreOutcome.FAILED ->
+                        t("DNS פרטי לא שוחזר.", "Private DNS was not restored.")
+                }
+                if (restored.snapshotDiscarded) {
+                    notes += t(
+                        "המצב השמור של ה־DNS הפרטי היה פגום או נדחה על ידי Android ולכן נמחק, במקום לחסום כל שחזור עתידי.",
+                        "The saved Private DNS state was corrupt or rejected by Android and was discarded, instead of blocking every future restore.",
+                    )
+                }
+                if (restored.manualHostPreserved) {
+                    notes += t(
+                        "מארח DNS פרטי שנקבע ידנית לא נדרס.",
+                        "A manually set Private DNS host was not overridden.",
+                    )
+                }
+            }
             if (owner) {
                 val currentAlwaysOn = dpm.getAlwaysOnVpnPackage(admin)
                 if (currentAlwaysOn == appContext.packageName ||
@@ -589,20 +642,6 @@ internal object FullRestore {
                     } else {
                         t("Always-on VPN שוחרר.", "Always-on VPN released.")
                     }
-                }
-                // System Private DNS Manul set as Device Owner: restore
-                // the snapshotted mode/host.
-                if (preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false) ||
-                    preferences.contains("private_dns_restore_mode")
-                ) {
-                    val exact = PrivateDnsManager.restore(appContext, admin, preferences)
-                    check(exact) {
-                        t(
-                            "DNS פרטי של מנעול לא שוחזר בדיוק למצב הקודם.",
-                            "Manul's Private DNS was not restored exactly to the previous state.",
-                        )
-                    }
-                    notes += t("DNS פרטי שוחזר למצב הקודם.", "Private DNS restored to the previous state.")
                 }
                 // Hotspot guard is Manul's own restriction source.
                 SettingPolicyEnforcementManager.setHotspotRestriction(
@@ -624,7 +663,14 @@ internal object FullRestore {
             val editor = preferences.edit()
                 .remove("always_on_vpn_restore_package")
                 .remove("dns_strict_owns_master")
-            vpnBooleanKeys.forEach { editor.putBoolean(it, false) }
+            // PrivateDnsManager.PREF_ENABLED is deliberately excluded
+            // from this blanket clearing: restoreDetailed above already
+            // cleared it on a completed restore, and on failure this
+            // step has already thrown with the switch kept truthfully
+            // on while Manul's host is still active.
+            vpnBooleanKeys
+                .filter { it != PrivateDnsManager.PREF_ENABLED }
+                .forEach { editor.putBoolean(it, false) }
             check(editor.commit()) {
                 t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.")
             }
@@ -672,9 +718,13 @@ internal object FullRestore {
                     .putBoolean("stage9_status_bar_disabled", false)
                     .commit(),
             ) { t("לא ניתן לשמור את יציאת הקיוסק.", "Could not save kiosk exit.") }
-            // reconcile() restores the remembered original Home, disables
-            // Manul's Home component, removes only Manul-owned Lock Task
-            // packages and broadcasts stop-lock-task to Manul Home.
+            // reconcile() restores the remembered original Home (Device
+            // Owner), removes only Manul-owned Lock Task packages and
+            // broadcasts stop-lock-task to Manul Home. The HOME
+            // component stays enabled on purpose (a disabled one cannot
+            // be granted the role again); without Device Owner the
+            // check below honestly asks the user to pick another Home
+            // app in Android Settings and retry.
             ManulHomeLauncher.reconcile(appContext, preferences)
             if (owner) {
                 check(dpm.setStatusBarDisabled(admin, false)) {
@@ -1302,13 +1352,21 @@ internal object FullRestore {
                         (attempts[it.sha256] ?: 0) < maxAttempts
                 }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
                 attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
-                val accepted = runCatching {
+                // The Boolean result is read, but success is decided by
+                // the verification scan: a false/throwing call whose
+                // certificate is nevertheless gone counts as removed,
+                // and an accepted call whose certificate remains is
+                // retried. (Full restore removes every user-store
+                // NetFree CA on purpose; the keep-without-replacement
+                // protection applies to update cleanup in
+                // NetFreeCertificateManager, not to deactivation.)
+                runCatching {
                     dpm.uninstallCaCert(admin, target.encoded)
-                }.isSuccess
-                val stillThere = accepted && NetFreeCertificateManager
+                }
+                val stillThere = NetFreeCertificateManager
                     .installedCertificates()
                     .any { it.userInstalled && it.sha256 == target.sha256 }
-                if (accepted && !stillThere) {
+                if (!stillThere) {
                     removed++
                 } else if ((attempts[target.sha256] ?: 0) < maxAttempts) {
                     try {
@@ -1320,11 +1378,32 @@ internal object FullRestore {
                 }
             }
             val remaining = NetFreeCertificateManager.installedCertificates()
-            val remainingUser = remaining.count { it.userInstalled }
+            val remainingUserCertificates = remaining.filter { it.userInstalled }
+            val remainingUser = remainingUserCertificates.size
             val remainingSystem = remaining.count { !it.userInstalled }
+            // Partial failure is reported exactly from the final scan:
+            // how many were removed, how many remain in each store,
+            // and the fingerprints of the user-store certificates that
+            // could not be removed (including any that could not be
+            // attempted at all), so the manual step can be checked
+            // certificate by certificate.
+            val failedFingerprints = remainingUserCertificates
+                .joinToString(", ") { it.sha256 }
             val detail = t(
-                "הוסרו $removed תעודות NetFree מחנות המשתמש אחת אחרי השנייה ואומתו בסריקה חוזרת. נשארו $remainingUser בחנות המשתמש ו־$remainingSystem בחנות המערכת. אין ספר טביעות־אצבע שמבדיל תעודה שמנעול התקינה מתעודה שהותקנה ידנית או על ידי ספק אחר, ולכן כל תעודות NetFree בחנות המשתמש טופלו אותו דבר. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
-                "Removed $removed NetFree certificates from the user store one after another, verified by re-scan. $remainingUser remain in the user store and $remainingSystem in the system store. There is no fingerprint ledger distinguishing a certificate Manul installed from one installed manually or by another provider, so every user-store NetFree CA was treated the same. A system-store certificate cannot be removed by any app.",
+                "הוסרו $removed תעודות NetFree מחנות המשתמש אחת אחרי השנייה ואומתו בסריקה חוזרת. נשארו $remainingUser בחנות המשתמש ו־$remainingSystem בחנות המערכת." +
+                    if (remainingUser > 0) {
+                        " התעודות שלא הוסרו מחנות המשתמש (SHA-256): $failedFingerprints."
+                    } else {
+                        ""
+                    } +
+                    " אין ספר טביעות־אצבע שמבדיל תעודה שמנעול התקינה מתעודה שהותקנה ידנית או על ידי ספק אחר, ולכן כל תעודות NetFree בחנות המשתמש טופלו אותו דבר. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
+                "Removed $removed NetFree certificates from the user store one after another, verified by re-scan. $remainingUser remain in the user store and $remainingSystem in the system store." +
+                    if (remainingUser > 0) {
+                        " User-store certificates that could not be removed (SHA-256): $failedFingerprints."
+                    } else {
+                        ""
+                    } +
+                    " There is no fingerprint ledger distinguishing a certificate Manul installed from one installed manually or by another provider, so every user-store NetFree CA was treated the same. A system-store certificate cannot be removed by any app.",
             )
             if (remainingUser == 0 && remainingSystem == 0) {
                 fullRestoreSuccess(detail)

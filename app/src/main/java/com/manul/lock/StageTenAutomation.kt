@@ -278,10 +278,12 @@ internal object StageTenAutomation {
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {
-        val quotas = app.database.dailyQuotaDao().getAll()
-            .filter { it.enabled }
+        val enabledQuotas = app.database.dailyQuotaDao().getAll().filter { it.enabled }
+        val windowBoundary: Instant? = null
+        // Duration-only: legacy start/end windows are ignored.
+        val quotas = enabledQuotas
             .map { DailyQuotaRule(it.id, true, it.packageNames.parsePackageList(), it.allowanceMinutes * 60_000L) }
-        if (quotas.isEmpty()) return QuotaDecision(emptyMap(), emptySet(), null)
+        if (quotas.isEmpty()) return QuotaDecision(emptyMap(), emptySet(), windowBoundary)
         val appOps = app.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val permission = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName)
         check(permission == AppOpsManager.MODE_ALLOWED) { "Usage access is required for daily quotas." }
@@ -318,7 +320,7 @@ internal object StageTenAutomation {
         val today = now.atZone(zone).toLocalDate()
         val nextDayStart = today.plusDays(1).atStartOfDay(zone).toInstant()
         val result = resolveDailyQuotas(quotas, start, now, nextDayStart, initial, interactive, timeline)
-        return result.copy(nextDeadline = listOfNotNull(result.nextDeadline, nextDayStart).minOrNull())
+        return result.copy(nextDeadline = listOfNotNull(result.nextDeadline, nextDayStart, windowBoundary).minOrNull())
     }
 
     private fun zoneLocalStart(now: Instant, zone: ZoneId): Instant =

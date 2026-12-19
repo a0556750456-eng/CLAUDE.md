@@ -311,19 +311,7 @@ internal fun AppLockScreen(
                             "The app-lock accessibility service is off, so the lock will not be enforced."
                         },
                     )
-                    OutlinedButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                        serviceOn = isManulAccessibilityServiceEnabled(
-                            context, AppLockAccessibilityService::class.java,
-                        )
-                    }) {
-                        Text(if (hebrew) "פתיחת הגדרות נגישות" else "Open accessibility settings")
-                    }
+                    Text(if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings.")
                 }
             }
         }
@@ -499,9 +487,40 @@ internal fun AppLockScreen(
  * only: no polling, no wakelock.
  */
 class AppLockAccessibilityService : AccessibilityService() {
+    // Cached policy snapshot: window-state events are frequent, and the
+    // encrypted preferences decrypt/copy the locked set on every read.
+    // A preference-change listener refreshes this only when it changes.
+    @Volatile private var cachedEnabled = false
+    @Volatile private var cachedLockedPackages: Set<String> = emptySet()
+    @Volatile private var cachedInputMethodPackages: Set<String> = emptySet()
+    private var preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        val preferences = (applicationContext as? ManulApplication)?.securePreferences
+        if (preferences != null) {
+            refreshCachedPolicy(preferences)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+                if (key == null || key == AppLockStore.KEY_ENABLED ||
+                    key == AppLockStore.KEY_PACKAGES
+                ) {
+                    refreshCachedPolicy(prefs)
+                }
+            }
+            preferencesListener = listener
+            preferences.registerOnSharedPreferenceChangeListener(listener)
+        }
+        cachedInputMethodPackages = runCatching {
+            (getSystemService(INPUT_METHOD_SERVICE)
+                as? android.view.inputmethod.InputMethodManager)
+                ?.inputMethodList?.mapTo(mutableSetOf()) { it.packageName }.orEmpty()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun refreshCachedPolicy(preferences: SharedPreferences) {
+        cachedEnabled = AppLockStore.isEnabled(preferences)
+        cachedLockedPackages = AppLockStore.lockedPackages(preferences)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -510,11 +529,23 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        preferencesListener?.let { listener ->
+            (applicationContext as? ManulApplication)?.securePreferences
+                ?.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        preferencesListener = null
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     companion object {
+        private val transientPackages = setOf(
+            "com.android.systemui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+        )
         @Volatile private var instance: AppLockAccessibilityService? = null
 
         /** Screenshot for the floating menu; false when service is off. */
@@ -531,21 +562,16 @@ class AppLockAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
+        if (!cachedEnabled) {
+            foregroundPackage = packageName
+            return
+        }
         val preferences = (applicationContext as? ManulApplication)?.securePreferences ?: return
         // Transient system surfaces (keyboard, permission dialogs,
         // document picker) are not "leaving" the unlocked app.
-        val transientPackages = setOf(
-            "com.android.systemui",
-            "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller",
-            "com.android.documentsui",
-            "com.google.android.documentsui",
-        )
-        val isInputMethod = runCatching {
-            val imm = getSystemService(INPUT_METHOD_SERVICE)
-                as? android.view.inputmethod.InputMethodManager
-            imm?.inputMethodList?.any { it.packageName == packageName } == true
-        }.getOrDefault(false)
+        val isInputMethod = packageName in cachedInputMethodPackages ||
+            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                ?.substringBefore('/') == packageName
         if (packageName in transientPackages || isInputMethod) return
         val previousForeground = foregroundPackage
         foregroundPackage = packageName
@@ -558,7 +584,10 @@ class AppLockAccessibilityService : AccessibilityService() {
         ) {
             AppLockStore.relock(preferences, previousForeground)
         }
-        if (!AppLockStore.shouldGate(preferences, packageName)) {
+        val shouldGate = cachedEnabled && packageName != "com.manul.lock" &&
+            packageName in cachedLockedPackages &&
+            !AppLockStore.isUnlocked(preferences, packageName)
+        if (!shouldGate) {
             // Foreground moved elsewhere (gate, home, another app): the
             // next arrival at a locked app must raise the gate again,
             // never be swallowed by an earlier debounce window. This is

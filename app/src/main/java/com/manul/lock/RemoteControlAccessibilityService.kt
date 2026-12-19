@@ -18,6 +18,9 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Touch injection needs no events at all; do not let Android
+        // wake this service for window changes it would only discard.
+        serviceInfo = serviceInfo?.apply { eventTypes = 0 }
         instance = this
     }
 

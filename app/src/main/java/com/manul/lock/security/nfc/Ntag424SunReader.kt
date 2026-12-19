@@ -5,7 +5,6 @@ import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
-import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
 import java.nio.charset.Charset
 
@@ -19,8 +18,11 @@ import java.nio.charset.Charset
  *
  * The dynamic SUN parameters mirrored
  * into the NDEF URI are forwarded, and only the server can verify them.
- * Static NDEF content (text, fixed URL/code) and non-Type-4 tags are
- * rejected here, before any network call.
+ * Static NDEF content (text, fixed URL/code) is rejected here, before any
+ * network call. A card with no NDEF application at all (payment card,
+ * Rav-Kav, other ISO14443 cards — most of them IsoDep) is reported as an
+ * ordinary card by UID; whether that UID opens anything is the caller's
+ * decision (registered cards only, kiosk/app-lock gates only).
  */
 internal class Ntag424SunReader(private val activity: Activity) {
 
@@ -74,14 +76,15 @@ internal class Ntag424SunReader(private val activity: Activity) {
     }
 
     private fun readTag(tag: Tag): TapResult {
-        // NTAG 424 DNA is ISO 14443-4 (IsoDep) with an NDEF application.
-        // Only a tag with neither technology is an ordinary card. A tag
-        // that HAS IsoDep/Ndef but whose SUN content cannot be read or
-        // parsed is rejected outright: falling back to its plain UID
-        // would downgrade a secure tag (or a crafted look-alike) to the
-        // cloneable-card path.
+        // The dividing line is the NDEF application, not IsoDep: payment
+        // cards and Rav-Kav are IsoDep (ISO 14443-4) with no NDEF, and
+        // they must reach the ordinary-card path by UID. An NTAG 424 DNA
+        // SUN tag always carries NDEF, so a tag WITH Ndef whose SUN
+        // content cannot be read or parsed is rejected outright below:
+        // falling back to its plain UID would downgrade a secure tag
+        // (or a crafted look-alike) to the cloneable-card path.
         val techs = tag.techList.orEmpty().toSet()
-        if (IsoDep::class.java.name !in techs && Ndef::class.java.name !in techs) {
+        if (Ndef::class.java.name !in techs) {
             return plainCardOrReject(tag)
         }
         val ndef = Ndef.get(tag) ?: return TapResult.Rejected(NfcRejection.NO_NDEF)

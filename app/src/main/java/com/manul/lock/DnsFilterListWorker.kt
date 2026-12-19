@@ -23,18 +23,64 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         val preferences = app.securePreferences
         val refreshedCounts = mutableMapOf<String, Int>()
         val failures = mutableListOf<String>()
+        // Nightly work only downloads lists that can actually be used:
+        // filtering on (phone or hotspot) and category enabled. A
+        // manual refresh forces all lists, as the button promises.
+        val force = inputData.getBoolean(INPUT_FORCE, false)
+        val filteringWanted = listOf(
+            DnsFilterPolicy.PREF_MASTER,
+            DnsFilterPolicy.PREF_FILTER_HOTSPOT,
+            DnsFilterPolicy.PREF_STRICT_NETFREE,
+            DnsFilterPolicy.PREF_ALWAYS_ON,
+            DnsFilterPolicy.PREF_FULL_TRAFFIC,
+            DnsFilterPolicy.PREF_BLOCK_HOTSPOT,
+        ).any { preferences.getBoolean(it, false) }
+        val enabledCategoryIds = DnsFilterPolicy.categories
+            .filter { preferences.getBoolean(it.preferenceKey, false) }
+            .mapTo(mutableSetOf()) { it.id }
+        val sources = when {
+            force -> LIST_SOURCES
+            !filteringWanted || enabledCategoryIds.isEmpty() -> emptyMap()
+            else -> LIST_SOURCES.filterKeys { it in enabledCategoryIds }
+        }
+        if (sources.isEmpty()) {
+            preferences.edit()
+                .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "success")
+                .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
+                .commit()
+            app.database.dnsTrafficLogDao().deleteOlderThan(
+                System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30),
+            )
+            return Result.success()
+        }
         preferences.edit()
             .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "running")
             .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, "")
             .commit()
 
-        LIST_SOURCES.forEach { (categoryId, source) ->
+        sources.forEach { (categoryId, source) ->
             try {
-                val domains = DnsFilterPolicy.categories.firstOrNull { it.id == categoryId }?.domains.orEmpty() +
-                    fetchWithFallback(source.primary, source.fallback)
-                // The saved count is the display number; the UI only
-                // reads it and never scans/counts the list itself.
-                refreshedCounts[categoryId] = DnsBlocklistStore.save(applicationContext, categoryId, domains)
+                val fetched = fetchWithFallback(categoryId, source.primary, source.fallback)
+                if (fetched == null) {
+                    // 304 Not Modified: keep the saved list and count.
+                    refreshedCounts[categoryId] = preferences.getInt(
+                        DnsFilterPolicy.listCountKey(categoryId),
+                        DnsFilterPolicy.categories.firstOrNull { it.id == categoryId }
+                            ?.domains?.size ?: 0,
+                    )
+                } else {
+                    val domains = DnsFilterPolicy.categories
+                        .firstOrNull { it.id == categoryId }?.domains.orEmpty() + fetched.domains
+                    // The saved count is the display number; the UI only
+                    // reads it and never scans/counts the list itself.
+                    refreshedCounts[categoryId] =
+                        DnsBlocklistStore.save(applicationContext, categoryId, domains)
+                    if (!fetched.etag.isNullOrBlank()) {
+                        preferences.edit()
+                            .putString(etagKey(categoryId, fetched.url), fetched.etag)
+                            .apply()
+                    }
+                }
             } catch (error: IOException) {
                 failures += categoryId
                 Log.e(TAG, "Could not refresh $categoryId DNS list; bundled/current list remains available.", error)
@@ -55,7 +101,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                 .putString(DnsFilterPolicy.PREF_LIST_REFRESH_STATE, "failed")
                 .putString(DnsFilterPolicy.PREF_LIST_REFRESH_FAILED, failures.joinToString(", "))
                 .commit()
-            return Result.retry()
+            return if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
 
         val editor = preferences.edit()
@@ -80,15 +126,27 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         app.database.dnsTrafficLogDao().deleteOlderThan(
             System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30),
         )
-        return if (failures.isEmpty()) Result.success() else Result.retry()
+        return if (failures.isEmpty() || runAttemptCount >= 2) {
+            Result.success()
+        } else {
+            Result.retry()
+        }
     }
 
-    private fun fetchWithFallback(primary: String, fallback: String): Set<String> {
+    private data class FetchedList(val domains: Set<String>, val etag: String?, val url: String)
+
+    private fun etagKey(categoryId: String, url: String): String =
+        "dns_filter_etag_${categoryId}_${url.hashCode()}"
+
+    /** Null means 304: the saved list is already current. */
+    private fun fetchWithFallback(categoryId: String, primary: String, fallback: String): FetchedList? {
         return try {
-            fetchDomains(primary).also { check(it.isNotEmpty()) { "Primary DNS list was empty." } }
+            fetchDomains(categoryId, primary)
+                ?.also { check(it.domains.isNotEmpty()) { "Primary DNS list was empty." } }
         } catch (primaryError: Exception) {
             try {
-                fetchDomains(fallback).also { check(it.isNotEmpty()) { "Fallback DNS list was empty." } }
+                fetchDomains(categoryId, fallback)
+                    ?.also { check(it.domains.isNotEmpty()) { "Fallback DNS list was empty." } }
             } catch (fallbackError: Exception) {
                 throw IOException(
                     "Both DNS list sources failed. Primary: ${primaryError.message}; fallback: ${fallbackError.message}",
@@ -98,14 +156,19 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         }
     }
 
-    private fun fetchDomains(url: String): Set<String> {
+    private fun fetchDomains(categoryId: String, url: String): FetchedList? {
+        val preferences = (applicationContext as ManulApplication).securePreferences
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 12_000
         connection.readTimeout = 30_000
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "text/plain")
         connection.setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+        preferences.getString(etagKey(categoryId, url), null)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { connection.setRequestProperty("If-None-Match", it) }
         try {
+            if (connection.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) return null
             check(connection.responseCode in 200..299) { "List server returned HTTP ${connection.responseCode}." }
             check(connection.contentLengthLong <= MAX_LIST_BYTES) { "Downloaded DNS list is too large." }
             var totalBytes = 0L
@@ -122,13 +185,14 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
             check(domains.size >= MIN_DOMAIN_COUNT) {
                 "Downloaded DNS list had only ${domains.size} domains; keeping previous list."
             }
-            return domains
+            return FetchedList(domains, connection.getHeaderField("ETag"), url)
         } finally {
             connection.disconnect()
         }
     }
 
     companion object {
+        const val INPUT_FORCE = "force"
         private const val TAG = "DnsFilterLists"
         private const val MAX_LIST_BYTES = 40L * 1024 * 1024
         private const val MAX_DOMAIN_COUNT = 1_000_000
@@ -206,7 +270,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
             // Remove the previous rolling 24-hour schedule when upgrading to the nightly schedule.
             workManager.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
 
-            val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<DnsFilterListWorker>(24, TimeUnit.HOURS, 6, TimeUnit.HOURS)
                 .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
                 // Result.retry() with the default 30s backoff would
                 // re-download all six lists again and again on a server
@@ -216,6 +280,7 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
                         .setRequiresBatteryNotLow(true)
+                        .setRequiresStorageNotLow(true)
                         .build(),
                 )
                 .build()

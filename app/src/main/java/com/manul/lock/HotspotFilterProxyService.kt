@@ -22,6 +22,9 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -73,6 +76,12 @@ internal class HotspotFilterProxyService : Service() {
         Thread(runnable, "manul-hotspot-policy").apply { isDaemon = true }
     }
     private val reloadGeneration = AtomicLong()
+    private val reloadScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "manul-hotspot-debounce").apply { isDaemon = true }
+        }
+    @Volatile private var pendingReload: ScheduledFuture<*>? = null
+    private val indexDirty = AtomicBoolean(true)
     // Every accepted client and upstream socket, so turning the toggle
     // off closes live connections too, not only the listening socket.
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -139,6 +148,8 @@ internal class HotspotFilterProxyService : Service() {
         preferencesListener = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        pendingReload?.cancel(false)
+        reloadScheduler.shutdownNow()
         reloadExecutor.shutdownNow()
         executor.shutdownNow()
         super.onDestroy()
@@ -151,18 +162,40 @@ internal class HotspotFilterProxyService : Service() {
             // single reload thread; unrelated preference writes (logs,
             // UI state) must not queue full blocklist rebuilds.
             if (running.get() && (key == null || key.startsWith("dns_filter_"))) {
-                scheduleReload(preferences)
+                // Only category/list changes need a blocklist index
+                // rebuild; per-app/personal/keyword changes are policy
+                // snapshot only. Debounced below either way.
+                val rebuildIndex = key == null ||
+                    key.startsWith("dns_filter_category_") ||
+                    key.startsWith("dns_filter_list_")
+                scheduleReload(preferences, rebuildIndex = rebuildIndex, debounce = true)
             }
         }
         preferencesListener = listener
         preferences.registerOnSharedPreferenceChangeListener(listener)
     }
 
-    private fun scheduleReload(preferences: SharedPreferences) {
+    private fun scheduleReload(
+        preferences: SharedPreferences,
+        rebuildIndex: Boolean = true,
+        debounce: Boolean = false,
+    ) {
+        if (rebuildIndex) indexDirty.set(true)
         val generation = reloadGeneration.incrementAndGet()
-        runCatching {
-            reloadExecutor.execute { reloadPolicy(preferences, generation) }
-        }
+        // Coalesce bursts (the nightly worker writes many keys in one
+        // commit) into one reload instead of one full index build each.
+        pendingReload?.cancel(false)
+        pendingReload = runCatching {
+            reloadScheduler.schedule(
+                {
+                    runCatching {
+                        reloadExecutor.execute { reloadPolicy(preferences, generation) }
+                    }
+                },
+                if (debounce) RELOAD_DEBOUNCE_MILLIS else 0L,
+                TimeUnit.MILLISECONDS,
+            )
+        }.getOrNull()
     }
 
     /** Same snapshot + downloaded-list index the VPN itself evaluates. */
@@ -170,6 +203,8 @@ internal class HotspotFilterProxyService : Service() {
         preferences: SharedPreferences,
         generation: Long = reloadGeneration.incrementAndGet(),
     ) {
+        // Superseded before it even started: skip the disk work whole.
+        if (reloadGeneration.get() != generation) return
         try {
             // masterEnabled is forced on for the copy: the hotspot toggle
             // is its own opt-in, so the regular categories/blacklist/
@@ -177,16 +212,21 @@ internal class HotspotFilterProxyService : Service() {
             // own DNS filtering master switch is off.
             val newPolicy = DnsFilterPolicy.snapshot(preferences)
                 .copy(masterEnabled = true)
-            val builder = DnsFilterPolicy.BlocklistIndex.Builder()
-            DnsBlocklistStore.streamEnabled(this, preferences) { categoryId, domain ->
-                builder.add(categoryId, domain)
+            val newIndex = if (indexDirty.get() || blocklistIndex == null) {
+                val builder = DnsFilterPolicy.BlocklistIndex.Builder()
+                DnsBlocklistStore.streamEnabled(this, preferences) { categoryId, domain ->
+                    builder.add(categoryId, domain)
+                }
+                builder.build()
+            } else {
+                blocklistIndex
             }
-            val newIndex = builder.build()
             // A newer reload was requested while this one loaded: its
             // result wins, this stale snapshot is discarded whole.
             if (reloadGeneration.get() == generation) {
                 policy = newPolicy
                 blocklistIndex = newIndex
+                if (reloadGeneration.get() == generation) indexDirty.set(false)
             }
         } catch (error: Exception) {
             (application as ManulApplication).recordLog(
@@ -271,7 +311,7 @@ internal class HotspotFilterProxyService : Service() {
      */
     private fun isAllowedClient(address: InetAddress?): Boolean {
         if (address == null || !address.isSiteLocalAddress) return false
-        val downstream = tetheringAddresses()
+        val downstream = cachedTetheringAddresses()
         if (downstream.isEmpty()) return true
         val clientBytes = address.address
         return downstream.any { local ->
@@ -457,7 +497,9 @@ internal class HotspotFilterProxyService : Service() {
                 val read = input.read(buffer)
                 if (read < 0) break
                 output.write(buffer, 0, read)
-                output.flush()
+                // Flush at burst end, not per chunk: flushing every
+                // 16KB defeats buffering and wakes the radio per chunk.
+                if (input.available() == 0) output.flush()
             }
         } catch (error: Exception) {
             // Peer closed/reset; the other direction ends on its own.
@@ -496,6 +538,8 @@ internal class HotspotFilterProxyService : Service() {
         private const val CONNECT_TIMEOUT_MILLIS = 10_000
         private const val RELAY_JOIN_MILLIS = 5_000L
         private const val NETFREE_CACHE_MILLIS = 60_000L
+        private const val RELOAD_DEBOUNCE_MILLIS = 400L
+        private const val TETHERING_CACHE_MILLIS = 30_000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -537,6 +581,20 @@ internal class HotspotFilterProxyService : Service() {
             val downstream = tetheringAddresses().mapNotNull { it.hostAddress }
             if (downstream.isNotEmpty()) return downstream.distinct()
             return allPrivateIpv4Addresses().mapNotNull { it.hostAddress }.distinct()
+        }
+
+        @Volatile private var cachedTethering: List<Inet4Address> = emptyList()
+        @Volatile private var cachedTetheringAtMillis: Long = 0L
+
+        /** Accept-path cache: enumerating interfaces per connection is waste. */
+        private fun cachedTetheringAddresses(): List<Inet4Address> {
+            val now = System.currentTimeMillis()
+            if (now - cachedTetheringAtMillis < TETHERING_CACHE_MILLIS) {
+                return cachedTethering
+            }
+            cachedTethering = tetheringAddresses()
+            cachedTetheringAtMillis = now
+            return cachedTethering
         }
 
         private fun tetheringAddresses(): List<Inet4Address> =

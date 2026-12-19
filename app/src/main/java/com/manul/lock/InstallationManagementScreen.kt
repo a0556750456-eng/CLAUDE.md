@@ -1,6 +1,9 @@
 package com.manul.lock
 
+import android.Manifest
+import android.app.AlarmManager
 import android.app.admin.DevicePolicyManager
+import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -30,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
@@ -84,6 +90,10 @@ internal fun InstallationManagementScreen(
             (if (hebrew) "נגישות: נעילת אפליקציות" else "Accessibility: app lock") to
                 isManulAccessibilityServiceEnabled(
                     context, AppLockAccessibilityService::class.java,
+                ),
+            (if (hebrew) "נגישות: שליטה מרחוק" else "Accessibility: remote control") to
+                isManulAccessibilityServiceEnabled(
+                    context, RemoteControlAccessibilityService::class.java,
                 ),
         )
     }
@@ -151,6 +161,40 @@ internal fun InstallationManagementScreen(
             }
         }
     }
+    fun runtimeGranted(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    val location = remember(revision) { runtimeGranted(Manifest.permission.ACCESS_FINE_LOCATION) }
+    val backgroundLocation = remember(revision) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || runtimeGranted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+    val notifications = remember(revision) {
+        Build.VERSION.SDK_INT < 33 || runtimeGranted(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val usageAccess = remember(revision) {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        @Suppress("DEPRECATION")
+        appOps.checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName) == android.app.AppOpsManager.MODE_ALLOWED
+    }
+    val writeSettings = remember(revision) { Settings.System.canWrite(context) }
+    val exactAlarms = remember(revision) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+    }
+    val notificationListener = remember(revision) {
+        Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            ?.contains(context.packageName) == true
+    }
+    // Real default-Home state on every Android version, not only the
+    // Q+ role: this is what decides whether Home opens the console.
+    val homeRole = remember(revision) { ManulHomeLauncher.isDefaultHome(context) }
+    val callScreeningRole = remember(revision) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (context.getSystemService(Context.ROLE_SERVICE) as RoleManager).isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+    }
+    val deviceAdmin = remember(revision) { dpm.isAdminActive(admin) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { revision++ }
     val uninstallBlocked = remember(revision) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && owner &&
             runCatching { dpm.isUninstallBlocked(admin, context.packageName) }.getOrDefault(false)
@@ -189,7 +233,7 @@ internal fun InstallationManagementScreen(
         ) {
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
             Text(
-                if (hebrew) "ניהול התקנה, הרשאות והגנת מנעול" else "Installation, permissions & Manul protection",
+                if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
                 style = MaterialTheme.typography.titleLarge,
             )
         }
@@ -271,6 +315,16 @@ internal fun InstallationManagementScreen(
                     unknownSourcesDetail,
                 )
                 PermissionInfoRow(if (hebrew) "גישה לכל הקבצים" else "All Files access", allFilesAccessStatus)
+                PermissionStatusRow(if (hebrew) "מיקום" else "Location", location, hebrew)
+                PermissionStatusRow(if (hebrew) "מיקום ברקע" else "Background location", backgroundLocation, hebrew)
+                PermissionStatusRow(if (hebrew) "התראות" else "Notifications", notifications, hebrew)
+                PermissionStatusRow(if (hebrew) "גישה לנתוני שימוש" else "Usage access", usageAccess, hebrew)
+                PermissionStatusRow(if (hebrew) "שינוי הגדרות מערכת" else "Modify system settings", writeSettings, hebrew)
+                PermissionStatusRow(if (hebrew) "אזעקות מדויקות" else "Exact alarms", exactAlarms, hebrew)
+                PermissionStatusRow(if (hebrew) "גישה להתראות" else "Notification access", notificationListener, hebrew)
+                PermissionStatusRow(if (hebrew) "מסך בית (לאונצ'ר/קונסולה)" else "Home app (launcher/console)", homeRole, hebrew)
+                PermissionStatusRow(if (hebrew) "סינון שיחות" else "Call screening", callScreeningRole, hebrew)
+                PermissionStatusRow(if (hebrew) "מנהל מכשיר" else "Device admin", deviceAdmin, hebrew)
                 Button(onClick = onOpenWizard, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "פתיחת אשף התקנה ו־ADB" else "Open setup & ADB wizard")
                 }
@@ -323,6 +377,57 @@ internal fun InstallationManagementScreen(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         openSystemSettings(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).setData(Uri.parse("package:${context.packageName}")))
                     }
+                }
+                PermissionActionRow(if (hebrew) "מיקום" else "Location", location, hebrew) {
+                    if (location) openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
+                    else permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
+                PermissionActionRow(if (hebrew) "מיקום ברקע" else "Background location", backgroundLocation, hebrew) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && location && !backgroundLocation) {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+                    } else {
+                        openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
+                    }
+                }
+                PermissionActionRow(if (hebrew) "התראות" else "Notifications", notifications, hebrew) {
+                    if (Build.VERSION.SDK_INT >= 33 && !notifications) permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    else openSystemSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
+                PermissionActionRow(if (hebrew) "גישה לנתוני שימוש" else "Usage access", usageAccess, hebrew) {
+                    openSystemSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }
+                PermissionActionRow(if (hebrew) "שינוי הגדרות מערכת" else "Modify system settings", writeSettings, hebrew) {
+                    openSystemSettings(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).setData(Uri.parse("package:${context.packageName}")))
+                }
+                PermissionActionRow(if (hebrew) "אזעקות מדויקות" else "Exact alarms", exactAlarms, hebrew) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) openSystemSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).setData(Uri.parse("package:${context.packageName}")))
+                }
+                PermissionActionRow(if (hebrew) "גישה להתראות" else "Notification access", notificationListener, hebrew) {
+                    openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+                PermissionActionRow(if (hebrew) "מסך בית (לאונצ'ר/קונסולה)" else "Home app (launcher/console)", homeRole, hebrew) {
+                    // Same request as the launcher screen: enables the
+                    // HOME component first (a disabled one never
+                    // appears in Home settings and cannot be granted
+                    // the role), then the system role dialog.
+                    try {
+                        if (homeRole) {
+                            openSystemSettings(Intent(Settings.ACTION_HOME_SETTINGS))
+                        } else {
+                            ManulHomeLauncher.requestHomeRole(context)
+                        }
+                    } catch (failure: IllegalStateException) {
+                        actionError = failure.localizedMessage
+                    }
+                }
+                PermissionActionRow(if (hebrew) "סינון שיחות" else "Call screening", callScreeningRole, hebrew) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val roles = context.getSystemService(Context.ROLE_SERVICE) as RoleManager
+                        if (roles.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) && !roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) openSystemSettings(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+                    }
+                }
+                PermissionActionRow(if (hebrew) "מנהל מכשיר" else "Device admin", deviceAdmin, hebrew) {
+                    openSystemSettings(Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin))
                 }
             }
         }
