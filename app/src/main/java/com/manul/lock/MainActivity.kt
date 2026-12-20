@@ -6107,10 +6107,14 @@ private fun AppCenterScreen(
             if (ignoredUpdates.isEmpty()) {
                 Text(if (hebrew) "אין אפליקציות מוחרגות." else "No apps are ignored.")
             }
+            val ignoredHiddenPackages = remember(ignoredUpdates) { manulHiddenPackages(context) }
             ignoredUpdates.forEach { ignored ->
                 val label = try {
                     context.packageManager.getApplicationLabel(
-                        context.packageManager.getApplicationInfo(ignored.packageName, 0),
+                        context.packageManager.getApplicationInfo(
+                            ignored.packageName,
+                            android.content.pm.PackageManager.MATCH_ALL,
+                        ),
                     ).toString()
                 } catch (_: PackageManager.NameNotFoundException) {
                     ignored.packageName
@@ -6125,7 +6129,10 @@ private fun AppCenterScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(label, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(label, fontWeight = FontWeight.SemiBold)
+                                if (ignored.packageName in ignoredHiddenPackages) HiddenAppBadge(hebrew)
+                            }
                             Text(ignored.packageName, style = MaterialTheme.typography.bodySmall)
                         }
                         ManulButton(

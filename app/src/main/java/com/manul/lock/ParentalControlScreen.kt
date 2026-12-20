@@ -388,13 +388,14 @@ fun ParentalControlScreen(
                     hiddenSystemPackages.sorted().forEach { packageName ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(packageName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            HiddenAppBadge(hebrew)
                             TextButton(onClick = {
                                 scope.launch {
                                     try {
                                         withContext(Dispatchers.IO) {
                                             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
                                                 as DevicePolicyManager
-                                            check(dpm.isDeviceOwnerApp(context.packageName)) {
+                                            check(dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)) {
                                                 if (hebrew) "נדרשת בעלות על המכשיר כדי להציג מחדש." else
                                                     "Device Owner is required to unhide."
                                             }
@@ -781,6 +782,7 @@ private fun loadParentalApps(context: Context): List<ParentalApp> {
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
     val hiddenPackages = manulHiddenPackages(context)
+    launchablePackages += hiddenPackages
     return packageManager.getInstalledApplications(
         PackageManager.GET_META_DATA or PackageManager.MATCH_ALL,
     )

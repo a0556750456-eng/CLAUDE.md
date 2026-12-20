@@ -123,7 +123,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
             } else {
                 "Manul started after the device rebooted."
             }
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            // restartBootServices runs on a background thread; Toast
+            // needs the main looper.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 }

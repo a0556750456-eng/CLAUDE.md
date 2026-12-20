@@ -365,6 +365,7 @@ internal object StageTenAutomation {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
             PackageManager.MATCH_ALL,
         ).mapNotNullTo(mutableSetOf()) { it.activityInfo?.packageName }
+            .apply { addAll(manulHiddenPackages(context)) }
             .filterNotTo(mutableSetOf()) { it == context.packageName || isEssentialPackage(context, it) }
 }
 

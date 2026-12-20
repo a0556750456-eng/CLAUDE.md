@@ -2232,6 +2232,7 @@ internal fun SupabaseRemoteManagementScreen(
                         ) {
                         val capabilityLabels = listOf(
                             "device_owner" to (if (hebrew) "בעל מכשיר" else "Device Owner"),
+                            "profile_owner" to (if (hebrew) "בעל פרופיל" else "Profile Owner"),
                             "settings_accessibility" to (if (hebrew) "נגישות הגדרות" else "Settings accessibility"),
                             "whatsapp_accessibility" to (if (hebrew) "נגישות WhatsApp" else "WhatsApp accessibility"),
                             "media_accessibility" to (if (hebrew) "נגישות מדיה" else "Media accessibility"),
@@ -2494,7 +2495,7 @@ internal fun SupabaseRemoteManagementScreen(
                             onClick = { enqueueCommand("inventory_refresh", "now") },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(if (hebrew) "רענון רשימת אפליקציות מהמכשיר" else "Refresh app list from device") }
-                        if (!selectedState.optBoolean("device_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device Owner במכשיר." else "Hide and suspend actions require Device Owner on the device.", style = MaterialTheme.typography.bodySmall)
+                        if (!selectedState.optBoolean("device_owner") && !selectedState.optBoolean("profile_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device/Profile Owner במכשיר." else "Hide and suspend actions require Device/Profile Owner on the device.", style = MaterialTheme.typography.bodySmall)
                         if (selectedApps.length() == 0) Text(
                             if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
                             else "The app list will appear after the first device sync.",
@@ -2532,14 +2533,14 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(
-                                        enabled = !busy && selectedState.optBoolean("device_owner"),
+                                        enabled = !busy && (selectedState.optBoolean("device_owner") || selectedState.optBoolean("profile_owner")),
                                         onClick = {
                                             stageAppCommand(packageName, if (effectiveHidden) "unhide" else "hide")
                                         },
                                     ) {
                                         Text(if (effectiveHidden) (if (hebrew) "הצג" else "Unhide") else (if (hebrew) "הסתר" else "Hide"))
                                     }
-                                    TextButton(enabled = !busy && selectedState.optBoolean("device_owner"), onClick = {
+                                    TextButton(enabled = !busy && (selectedState.optBoolean("device_owner") || selectedState.optBoolean("profile_owner")), onClick = {
                                         stageAppCommand(packageName, if (effectiveDisabled) "resume" else "suspend")
                                     }) { Text(if (effectiveDisabled) (if (hebrew) "הפעל" else "Resume") else (if (hebrew) "השהה" else "Suspend")) }
                                 }

@@ -180,6 +180,7 @@ internal fun DnsFilteringScreen(
                             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
                         android.content.pm.PackageManager.MATCH_ALL,
                     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+                    launchablePackages += hiddenPackages
                     context.packageManager.getInstalledApplications(
                         android.content.pm.PackageManager.MATCH_ALL,
                     )

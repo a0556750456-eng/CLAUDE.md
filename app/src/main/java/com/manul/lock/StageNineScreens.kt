@@ -3197,7 +3197,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
         context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
     }
     val hiddenPackages = manulHiddenPackages(context)
-    return resolved.mapNotNull { info ->
+    val resolvedApps = resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
         LauncherApp(
@@ -3207,7 +3207,28 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
             hidden = packageName in hiddenPackages,
         )
-    }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+    }
+    // Hidden apps can be missing from the launcher query on some
+    // Android versions; union them from the MATCH_ALL installed list
+    // so launcher/kiosk settings still show them marked hidden.
+    // Actual Home/console/kiosk surfaces filter hidden apps out.
+    val hiddenApps = if (hiddenPackages.isEmpty()) emptyList() else runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
+            .filter { it.packageName in hiddenPackages && it.packageName != context.packageName }
+            .map { info ->
+                LauncherApp(
+                    context.packageManager.getApplicationLabel(info).toString(),
+                    info.packageName,
+                    info.category,
+                    info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                    hidden = true,
+                )
+            }
+    }.getOrDefault(emptyList())
+    return (resolvedApps + hiddenApps)
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
 }
 
 private fun stopKioskLock(

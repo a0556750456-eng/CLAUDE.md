@@ -181,8 +181,17 @@ private fun lockableApps(context: Context): List<LockableApp> {
         @Suppress("DEPRECATION") pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
     }
     val hiddenPackages = manulHiddenPackages(context)
-    return resolved
+    val resolvedApps = resolved
         .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+    // Hidden apps can be missing from the launcher query; union them
+    // from the MATCH_ALL installed list so they stay selectable here.
+    val hiddenApps = if (hiddenPackages.isEmpty()) emptyList() else runCatching {
+        @Suppress("DEPRECATION")
+        pm.getInstalledApplications(PackageManager.MATCH_ALL)
+            .filter { it.packageName in hiddenPackages }
+            .map { it.packageName to pm.getApplicationLabel(it).toString() }
+    }.getOrDefault(emptyList())
+    return (resolvedApps + hiddenApps)
         .filter { it.first != context.packageName }
         .distinctBy { it.first }
         .map { LockableApp(it.first, it.second, hidden = it.first in hiddenPackages) }
