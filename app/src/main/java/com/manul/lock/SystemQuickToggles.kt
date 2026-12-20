@@ -41,7 +41,7 @@ internal enum class QuickToggleResult {
 internal object SystemQuickToggles {
 
     private const val POLL_INTERVAL_MILLIS = 250L
-    private const val POLL_TIMEOUT_MILLIS = 4_000L
+    private const val POLL_TIMEOUT_MILLIS = 8_000L
 
     fun readAirplane(context: Context): Boolean? = runCatching {
         Settings.Global.getInt(
@@ -146,6 +146,9 @@ internal object SystemQuickToggles {
         // path that actually flips battery saver with
         // WRITE_SECURE_SETTINGS. Turning off must also clear the sticky
         // flag, or the system re-enables saver on its own.
+        if (writeLowPowerViaOwner(context, target) && awaitBatterySaver(context, target)) {
+            return QuickToggleResult.SUCCESS
+        }
         if (writeLowPowerSetting(context, target) && awaitBatterySaver(context, target)) {
             return QuickToggleResult.SUCCESS
         }
@@ -160,6 +163,26 @@ internal object SystemQuickToggles {
             QuickToggleResult.DENIED
         }
     }
+
+    private fun writeLowPowerViaOwner(context: Context, target: Boolean): Boolean =
+        runCatching {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as DevicePolicyManager
+            if (!dpm.isDeviceOwnerApp(context.packageName) &&
+                !dpm.isProfileOwnerApp(context.packageName)
+            ) {
+                return false
+            }
+            if (!target) {
+                runCatching {
+                    dpm.setGlobalSetting(adminComponent(context), "low_power_sticky", "0")
+                }
+            }
+            dpm.setGlobalSetting(
+                adminComponent(context), "low_power", if (target) "1" else "0",
+            )
+            true
+        }.getOrDefault(false)
 
     private fun writeLowPowerSetting(context: Context, target: Boolean): Boolean =
         runCatching {
@@ -201,5 +224,5 @@ internal object SystemQuickToggles {
     }
 
     private fun adminComponent(context: Context): ComponentName =
-        ComponentName(context.packageName, "com.manul.lock.admin.ManulDeviceAdminReceiver")
+        manulAdminComponent(context)
 }

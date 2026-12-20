@@ -3305,6 +3305,14 @@ private fun openSystemSettings(context: Context, intent: Intent, strings: StageN
  * the flashlight as unavailable.
  */
 internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
+    if (enabled && androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.CAMERA,
+        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) {
+        // Device/Profile Owner grants CAMERA silently; without ownership
+        // the host screen requests it in context before calling here.
+        runCatching { grantRuntimePermissionsIfOwner(context) }
+    }
     val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
     // Prefer the rear flash; a front camera with a flash unit must not win
     // just because it is listed first.

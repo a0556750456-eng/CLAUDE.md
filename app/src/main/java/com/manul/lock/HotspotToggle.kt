@@ -155,11 +155,15 @@ internal object HotspotToggle {
     private fun requestViaWifiManager(context: Context, target: Boolean): Boolean {
         val wifi = wifiManager(context) ?: return false
         return runCatching {
+            val config = runCatching {
+                wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi)
+                    as? android.net.wifi.WifiConfiguration
+            }.getOrNull()
             wifi.javaClass.getMethod(
                 "setWifiApEnabled",
                 android.net.wifi.WifiConfiguration::class.java,
                 Boolean::class.javaPrimitiveType,
-            ).invoke(wifi, null, target) as? Boolean
+            ).invoke(wifi, config, target) as? Boolean
         }.getOrNull() == true
     }
 
