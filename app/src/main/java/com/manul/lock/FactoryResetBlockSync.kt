@@ -16,7 +16,7 @@ import android.os.UserManager
 internal object FactoryResetBlockSync {
     const val PROTECTION_KEY = "factory_reset"
     const val GUARD_KEY = "guard_reset_options"
-    const val RESTRICTION = UserManager.DISALLOW_FACTORY_RESET
+    val RESTRICTION: String = UserManager.DISALLOW_FACTORY_RESET
 
     /**
      * Unified desired state. Legacy installs could leave the two keys
