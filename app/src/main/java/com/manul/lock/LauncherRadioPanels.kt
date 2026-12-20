@@ -603,8 +603,10 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                 BluetoothProfile.A2DP,
                 BluetoothProfile.HEADSET,
                 BluetoothProfile.HID_DEVICE,
-                BluetoothProfile.HID_HOST,
-                BluetoothProfile.PAN,
+                // HID_HOST (4) and PAN (5) are hidden BluetoothProfile
+                // constants, so they cannot be referenced by name.
+                4,
+                5,
                 BluetoothProfile.GATT,
             ).forEach {
                 try { adapter.getProfileProxy(context, listener, it) }

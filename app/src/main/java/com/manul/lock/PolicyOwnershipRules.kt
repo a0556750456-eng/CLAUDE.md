@@ -125,8 +125,8 @@ internal fun isEssentialPackage(context: Context, packageName: String): Boolean 
  * Installed at all. MATCH_ALL keeps hidden and disabled apps classifying,
  * so releasing a legacy block is not silently skipped.
  */
-internal fun isInstalledPackage(context: Context, packageName: String): Boolean =
-    try {
+internal fun isInstalledPackage(context: Context, packageName: String): Boolean {
+    return try {
         context.packageManager.getApplicationInfo(
             packageName,
             PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
@@ -144,6 +144,7 @@ internal fun isInstalledPackage(context: Context, packageName: String): Boolean 
         Log.e("ManulPolicy", "Cannot classify package: $packageName", error)
         false
     }
+}
 
 internal data class PolicyOwnershipPlan(
     val desired: Set<String>,
