@@ -2,6 +2,11 @@
 
 versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בנייה.
 
+## 1.3.7 — מוסתרות, קיוסק ואריחים (2026-12-20)
+- יומן הסתרה קבוע: אפליקציה שמנעול הסתירה נשמרת לפני ההסתרה, מופיעה עם תג „מוסתרת” בהגנה/תזמון/מכסה/אזור/נעילת אפליקציות/DNS/לאונצ׳ר/מרחוק/עדכונים גם אם PackageManager לא מחזיר אותה, ניתנת לבחירה לתזמון שעות, ובסוף חלון משוחררת רק חסימת התזמון בלי לפתוח הסתרה ידנית. שחזור מלא מחזיר הכול ומאמת לפני ניקוי היומן.
+- קיוסק/קונסולה: מנעול נקבעת ומאומתת כמסך בית לפני כניסה למצב, Lock Task בכל המצבים עם בעלות, Home/Back/מחוות לא יוצאים למסך הרגיל בלי סיסמה/כיבוי מכוון, שורת הסטטוס והניווט מוסתרים, ושורת מנעול מציגה קליטה/Wi-Fi/Bluetooth/מיקום.
+- Bluetooth/Wi-Fi מהתפריט הצף ומהקיוסק: חלונות חיבור אמיתיים, סריקה/צימוד/חיבור/ניתוק, ביקורת כל האריחים וההגנות אחד־אחד ותיקון קריסות. לא נבדק במכשיר.
+
 ## 1.3.6 — מסך בית, immersive והדלקה מהירה (2026-12-20)
 - בכל מצב קונסולה/קיוסק לכמה אפליקציות/קיוסק לאפליקציה אחת מנעול נקבעת באמת כמסך הבית: עם Device/Profile Owner בשקט דרך persistent preferred HOME עם אימות, ובלי בעלות דרך בקשת ROLE_HOME תקפה מהמסך הקדמי (startActivityForResult). סירוב לא משאיר מצב חצי־דלוק שקט: מצב ידני חוזר אחורה, ובמצב מתוזמן/מרחוק/מתחת נשאר באנר קבוע בלאונצ׳ר עם כפתור בחירה חוזר.
 - במסך הלאונצ׳ר עצמו immersive מלא: פס הסטטוס ולחצני הניווט מוסתרים (החלקה מציגה אותם זמנית), בלי לשנות את הגדרת שורת הסטטוס הרגילה/פרופיל הלאונצ׳ר ובלי לחסום יציאה מכוונת דרך התפריט הצף ושער הסיסמה.
@@ -952,3 +957,64 @@ enrolled server-side. Not built/device tested.
   Settings/floating tile (rotation returns off / tile says blocked),
   disable block (previous on/off state returns), and repeat remotely
   and after reboot/app restart.
+- Hidden-app ledger, kiosk Home/Lock Task/status indicators and
+  floating-tile crash audit (local only, next update): Android has no
+  official API listing every hidden package, and a hidden package can
+  be absent from PackageManager even with MATCH_ALL, so Manul now keeps
+  a durable ledger (package, last label, source(s), time) written
+  before `setApplicationHidden(true)`, verified after, and cleared
+  only after verified unhide; failure keeps the record. Every
+  hide/unhide path uses the central ledger path (app management, Play
+  Store icon, parental, remote, Settings recovery, full restore).
+  `manulHiddenPackages` unions the ledger, MATCH_ALL +
+  MATCH_UNINSTALLED_PACKAGES scans and known packages from
+  schedule/quota/zone/app-lock/parental/DNS/launcher/remote sources,
+  checks `isApplicationHidden` per package, and adopts verified legacy
+  hidden apps into the ledger. Synthetic ledger rows appear with a
+  "מוסתרת" badge and working unhide in app management, parental,
+  schedule/quota/zone picker, app lock, DNS, launcher/kiosk settings,
+  remote inventory and Updates Center/ignored list, even with no
+  ApplicationInfo; Home/console/kiosk surfaces still exclude them.
+  Schedule enforcement no longer drops a ledger-hidden app as
+  essential/not-installed; window end releases only schedule
+  suspension/source, a manual hide stays hidden, and a schedule-source
+  hide is released at window end. Full restore unhides ledger + scan.
+  Kiosk/console: strict default-Home verification (ROLE_HOME held and
+  HOME resolves to Manul on Android 10+), manual/remote enable without
+  verified Home saves only a pending desired mode and requests
+  ROLE_HOME from the foreground instead of turning on half-on;
+  scheduled/remote/boot entry without verified Home shows a gate
+  screen, not kiosk content as locked. With Device/Profile Owner,
+  persistent preferred HOME is verified before entry, Lock Task covers
+  console/multi/single with Manul + approved apps allowlisted,
+  `LOCK_TASK_FEATURE_NONE`, approved apps launched with
+  `setLockTaskEnabled(true)`, status-bar policy always hides the
+  regular bar in mode and restores the regular guard on exit, and
+  immersive hides status/navigation in Manul screens. Without
+  ownership, immersive + verified ROLE_HOME are the limit Android
+  allows; approved-app system bars cannot be forced. Manul's own
+  status row in console/multi/single shows live cellular level,
+  Wi-Fi connected/not, Bluetooth on/connected/off and location on/off
+  from broadcasts/NetworkCallback/TelephonyCallback (no polling),
+  without hiding clock/battery; the single-kiosk overlay handle shows
+  the same compact status over the approved app. Bluetooth/Wi-Fi/
+  tiles audit: single-kiosk overlay now opens the real radio panels
+  (scan, pair, auto-connect after pairing, connect/disconnect, unpair)
+  instead of "unavailable"; Bluetooth profile proxies no longer churn
+  on every broadcast, discovery/bond state is shown, and device
+  name/address/class, Wi-Fi SSID/scan results, tile state reads,
+  cellular, DND verify, volume, media callback and screenshot are
+  guarded against permission revocation/platform exceptions.
+  Protection switches catch generic RuntimeException with rollback,
+  refresh reads each protection safely, and launcher-profile
+  restrictions/status-bar are verified instead of silently swallowed.
+  Not pushed/built/device-tested yet — verify on device: hide an app
+  and find/unhide it in every menu above and schedule it; enter
+  console/multi/single manually, by schedule, remotely and after
+  reboot with and without ownership, approve/refuse Home, press
+  Home/Back/gestures and open approved apps (must stay in Manul/gate,
+  bars hidden as Android allows), exit with password (normal Home and
+  bars return); watch status indicators change with radios/location;
+  pair/connect/disconnect Bluetooth and connect Wi-Fi from the
+  floating menu in every mode; toggle every tile/protection and
+  confirm real state, refresh and no crash.

@@ -146,7 +146,7 @@ fun ParentalControlScreen(
             (packageName in mediaPackages && mediaServiceEnabled)
     val visibleApps = apps.filter { app ->
         val hasRules = appActivelyProtected(app.packageName)
-        val matchesFilter = when (filter) {
+        val matchesFilter = app.hidden || when (filter) {
             ParentalAppFilter.LAUNCHER -> app.launcher
             ParentalAppFilter.USER -> !app.system
             ParentalAppFilter.SYSTEM -> app.system
@@ -399,15 +399,12 @@ fun ParentalControlScreen(
                                                 if (hebrew) "נדרשת בעלות על המכשיר כדי להציג מחדש." else
                                                     "Device Owner is required to unhide."
                                             }
-                                            val admin = manulAdminComponent(context)
-                                            if (dpm.isApplicationHidden(admin, packageName)) {
-                                                check(dpm.setApplicationHidden(admin, packageName, false)) {
-                                                    "Android did not unhide the app."
-                                                }
-                                            }
-                                            check(!dpm.isApplicationHidden(admin, packageName)) {
-                                                "App is still hidden."
-                                            }
+                                            setManulApplicationHidden(
+                                                context,
+                                                packageName,
+                                                hidden = false,
+                                                source = HiddenAppSources.PARENTAL,
+                                            )
                                         }
                                         val nextHidden = hiddenSystemPackages - packageName
                                         check(
@@ -539,6 +536,31 @@ fun ParentalControlScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (app.hidden) {
+                        HiddenAppBadge(hebrew)
+                        Button(onClick = {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        setManulApplicationHidden(
+                                            context,
+                                            app.packageName,
+                                            hidden = false,
+                                            label = app.label,
+                                            source = HiddenAppSources.PARENTAL,
+                                        )
+                                    }
+                                    apps = withContext(Dispatchers.IO) { loadParentalApps(context) }
+                                    selectedApp = null
+                                    actionSucceeded = true
+                                    actionError = if (hebrew) "האפליקציה מוצגת מחדש." else "The app is visible again."
+                                } catch (failure: Exception) {
+                                    actionSucceeded = false
+                                    actionError = failure.localizedMessage ?: if (hebrew) "הצגת האפליקציה נכשלה." else "Unhiding failed."
+                                }
+                            }
+                        }) { Text(if (hebrew) "הצגה מחדש" else "Unhide") }
+                    }
                     ParentalSwitch(
                         title = if (hebrew) "הגנה על פעולות ניהול" else "Protect management actions",
                         description = null,
@@ -781,10 +803,12 @@ private fun loadParentalApps(context: Context): List<ParentalApp> {
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
-    val hiddenPackages = manulHiddenPackages(context)
+    val hiddenRecords = manulHiddenAppRecords(context)
+    val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     launchablePackages += hiddenPackages
-    return packageManager.getInstalledApplications(
-        PackageManager.GET_META_DATA or PackageManager.MATCH_ALL,
+    val installedApps = packageManager.getInstalledApplications(
+        PackageManager.GET_META_DATA or PackageManager.MATCH_ALL or
+            PackageManager.MATCH_UNINSTALLED_PACKAGES,
     )
         .asSequence()
         .filter { it.packageName != context.packageName }
@@ -797,6 +821,19 @@ private fun loadParentalApps(context: Context): List<ParentalApp> {
                 hidden = info.packageName in hiddenPackages,
             )
         }
-        .sortedBy { it.label.lowercase() }
         .toList()
+    val syntheticHidden = hiddenRecords
+        .filter { record -> installedApps.none { it.packageName == record.packageName } }
+        .map { record ->
+            ParentalApp(
+                packageName = record.packageName,
+                label = record.label,
+                system = false,
+                launcher = true,
+                hidden = true,
+            )
+        }
+    return (installedApps + syntheticHidden)
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
 }

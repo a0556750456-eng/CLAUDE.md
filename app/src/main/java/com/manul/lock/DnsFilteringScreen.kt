@@ -174,15 +174,17 @@ internal fun DnsFilteringScreen(
             try {
                 installedApps = withContext(Dispatchers.IO) {
                     @Suppress("DEPRECATION")
-                    val hiddenPackages = manulHiddenPackages(context)
+                    val hiddenRecords = manulHiddenAppRecords(context)
+                    val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
                     val launchablePackages = context.packageManager.queryIntentActivities(
                         android.content.Intent(android.content.Intent.ACTION_MAIN)
                             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
                         android.content.pm.PackageManager.MATCH_ALL,
                     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
                     launchablePackages += hiddenPackages
-                    context.packageManager.getInstalledApplications(
-                        android.content.pm.PackageManager.MATCH_ALL,
+                    val installedApps = context.packageManager.getInstalledApplications(
+                        android.content.pm.PackageManager.MATCH_ALL or
+                            android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
                     )
                         .filter { info ->
                             info.packageName != context.packageName &&
@@ -195,6 +197,11 @@ internal fun DnsFilteringScreen(
                                 hidden = info.packageName in hiddenPackages,
                             )
                         }
+                    val syntheticHidden = hiddenRecords
+                        .filter { record -> installedApps.none { it.packageName == record.packageName } }
+                        .map { DnsAppInfo(it.packageName, it.label, hidden = true) }
+                    (installedApps + syntheticHidden)
+                        .distinctBy { it.packageName }
                         .sortedBy { it.label.lowercase() }
                 }
                 appsLoaded = true

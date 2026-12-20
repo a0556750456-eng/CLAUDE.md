@@ -147,9 +147,12 @@ internal object LauncherSettingsProfile {
                     preferences.getBoolean(protection.id, false),
                 )
             }
-            runCatching {
-                SettingPolicyEnforcementManager.setManualRestriction(context, restriction, desired)
-            }
+            SettingPolicyEnforcementManager.setManualRestriction(context, restriction, desired)
+            check(
+                SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                    context, restriction,
+                ) == desired,
+            ) { "Android did not apply the launcher profile restriction $restriction." }
         }
         // Preference-only protections and guards: their services read
         // the regular preference key, so swap its value in/out. The
@@ -173,9 +176,7 @@ internal object LauncherSettingsProfile {
             }
         }
         if (dirty) {
-            runCatching {
-                editor.commitChecked("Could not apply the launcher profile settings.")
-            }
+            editor.commitChecked("Could not apply the launcher profile settings.")
         }
         applyStatusBar(context, preferences, launcherActive)
     }
@@ -197,14 +198,12 @@ internal object LauncherSettingsProfile {
             preferences, REGULAR_STATUS_BAR,
             preferences.getBoolean(REGULAR_STATUS_BAR, false),
         )
-        val desired = if (launcherActive) {
-            preferences.getBoolean(LAUNCHER_STATUS_BAR, false) ||
-                (override(preferences, REGULAR_STATUS_BAR) ?: regularGuard)
-        } else {
-            regularGuard
-        }
-        runCatching {
-            dpm.setStatusBarDisabled(manulAdminComponent(context), desired)
+        // Kiosk/console always hides the regular status bar while a
+        // Manul mode is active, regardless of the old toggle. Exit
+        // restores exactly the regular guard.
+        val desired = if (launcherActive) true else regularGuard
+        check(dpm.setStatusBarDisabled(manulAdminComponent(context), desired)) {
+            "Android did not apply the Manul status-bar policy."
         }
     }
 

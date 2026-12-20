@@ -711,7 +711,9 @@ private fun QuickSettingsShade(
     val wifi = remember(context) {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     }
-    val wifiOn = remember(revision) { wifi.isWifiEnabled }
+    val wifiOn = remember(revision) {
+        runCatching { wifi.isWifiEnabled }.getOrDefault(false)
+    }
 
     val bluetoothAdapter = remember(context) {
         context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -725,17 +727,23 @@ private fun QuickSettingsShade(
         context, bluetoothPermission,
     ) == PackageManager.PERMISSION_GRANTED
     val bluetoothOn = remember(revision, bluetoothGranted) {
-        bluetoothAdapter != null && bluetoothGranted && bluetoothAdapter.isEnabled
+        bluetoothAdapter != null && bluetoothGranted &&
+            runCatching { bluetoothAdapter.isEnabled }.getOrDefault(false)
     }
 
     val notificationManager = remember(context) {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     }
-    val dndAccess = remember(revision) { notificationManager.isNotificationPolicyAccessGranted }
+    val dndAccess = remember(revision) {
+        runCatching { notificationManager.isNotificationPolicyAccessGranted }
+            .getOrDefault(false)
+    }
     val dndOn = remember(revision) {
-        val filter = notificationManager.currentInterruptionFilter
-        filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
-            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        runCatching {
+            val filter = notificationManager.currentInterruptionFilter
+            filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        }.getOrDefault(false)
     }
 
     val locationOn = remember(revision) {
@@ -916,8 +924,10 @@ private fun QuickSettingsShade(
                 // request path as the mobile-data protection. Android
                 // Settings never opens from the kiosk.
                 onClick = {
-                    val attempt = if (mobileDataOn) requestMobileDataOff(context)
-                    else requestMobileDataOn(context)
+                    val attempt = runCatching {
+                        if (mobileDataOn) requestMobileDataOff(context)
+                        else requestMobileDataOn(context)
+                    }.getOrDefault(MobileDataAttempt.UNAVAILABLE)
                     toast(
                         when (attempt) {
                             MobileDataAttempt.DISABLED ->
@@ -986,9 +996,9 @@ private fun QuickSettingsShade(
                 // must not open from the kiosk without an admin.
                 onClick = {
                     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                        as DevicePolicyManager
-                    if (dpm.isDeviceOwnerApp(context.packageName) ||
-                        dpm.isProfileOwnerApp(context.packageName)
+                        as? DevicePolicyManager
+                    if (dpm != null && (dpm.isDeviceOwnerApp(context.packageName) ||
+                        dpm.isProfileOwnerApp(context.packageName))
                     ) {
                         try {
                             dpm.setLocationEnabled(manulAdminComponent(context), !locationOn)
@@ -1025,10 +1035,18 @@ private fun QuickSettingsShade(
                         // never open it from the kiosk without an admin.
                         unavailableInKiosk()
                     } else try {
-                        notificationManager.setInterruptionFilter(
-                            if (dndOn) NotificationManager.INTERRUPTION_FILTER_ALL
-                            else NotificationManager.INTERRUPTION_FILTER_PRIORITY,
-                        )
+                        val targetFilter = if (dndOn) {
+                            NotificationManager.INTERRUPTION_FILTER_ALL
+                        } else {
+                            NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        }
+                        notificationManager.setInterruptionFilter(targetFilter)
+                        if (notificationManager.currentInterruptionFilter != targetFilter) {
+                            toast(
+                                if (hebrew) "Android לא אישרה את שינוי נא לא להפריע."
+                                else "Android did not apply the Do Not Disturb change.",
+                            )
+                        }
                     } catch (security: SecurityException) {
                         toast(security.localizedMessage ?: "Do Not Disturb change denied")
                     }
@@ -1198,7 +1216,9 @@ private fun QuickSettingsShade(
                 // the shot, then capture via the accessibility service.
                 onClick = {
                     onClose()
-                    if (!AppLockAccessibilityService.takeScreenshot()) {
+                    if (!runCatching { AppLockAccessibilityService.takeScreenshot() }
+                            .getOrDefault(false)
+                    ) {
                         toast(
                             if (hebrew) "צילום מסך דורש ששירות הנגישות של מנעול יהיה פעיל."
                             else "Screenshot requires Manul's accessibility service to be on.",
@@ -1610,12 +1630,12 @@ private fun QsVolumeSlider(hebrew: Boolean) {
         value = volume,
         enabled = true,
     ) { value ->
-        volume = value
-        audio.setStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            (value * maxVolume / 100f).toInt().coerceIn(0, maxVolume),
-            0,
-        )
+        val target = (value * maxVolume / 100f).toInt().coerceIn(0, maxVolume)
+        val applied = runCatching {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }.getOrNull()
+        volume = if (applied != null) applied * 100f / maxVolume else volume
     }
 }
 
@@ -1808,8 +1828,8 @@ private fun QsMediaCard(hebrew: Boolean) {
             override fun onMetadataChanged(metadata: MediaMetadata?) { mediaRevision++ }
             override fun onPlaybackStateChanged(state: PlaybackState?) { mediaRevision++ }
         }
-        controller?.registerCallback(callback)
-        onDispose { controller?.unregisterCallback(callback) }
+        runCatching { controller?.registerCallback(callback) }
+        onDispose { runCatching { controller?.unregisterCallback(callback) } }
     }
     val title = remember(mediaController, mediaRevision) {
         mediaController?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()

@@ -215,6 +215,29 @@ internal object StageTenAutomation {
                 now.plusSeconds(300),
             ).minOrNull()
         }
+        // If a schedule itself hid an app, the end of its window
+        // releases only the schedule source. A manual/remote/parental
+        // hide underneath stays hidden until explicitly unhidden.
+        hiddenAppLedger(app).values
+            .filter {
+                HiddenAppSources.SCHEDULE in it.sources &&
+                    it.packageName !in schedule.blockedPackages
+            }
+            .forEach { record ->
+                runCatching {
+                    unhideManulApplicationForSource(
+                        app,
+                        record.packageName,
+                        HiddenAppSources.SCHEDULE,
+                    )
+                }.onFailure { error ->
+                    Log.e(TAG, "Could not release schedule-hidden ${record.packageName}", error)
+                    app.recordLog(
+                        "ERROR",
+                        "החזרת ${record.label} בסוף חלון התזמון נכשלה: ${error.message}",
+                    )
+                }
+            }
         if (preferences.contains(PREF_AUTOMATION_ERROR) &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("schedule:") &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("preset:")

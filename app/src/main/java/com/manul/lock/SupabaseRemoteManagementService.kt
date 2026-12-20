@@ -28,8 +28,12 @@ internal fun collectInstalledAppsSnapshot(
     val packageManager = context.packageManager
     val flags = android.content.pm.PackageManager.GET_META_DATA or
         android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
-        android.content.pm.PackageManager.MATCH_ALL
+        android.content.pm.PackageManager.MATCH_ALL or
+        android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES
+    val hiddenRecords = manulHiddenAppRecords(context)
+    val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     return JSONArray().also { rows ->
+        val seen = mutableSetOf<String>()
         packageManager.getInstalledApplications(flags)
             .asSequence()
             .filter { it.packageName != context.packageName }
@@ -37,7 +41,9 @@ internal fun collectInstalledAppsSnapshot(
             .forEach { info ->
                 val label = runCatching { packageManager.getApplicationLabel(info).toString() }
                     .getOrDefault(info.packageName)
-                val hidden = runCatching { dpm.isApplicationHidden(admin, info.packageName) }.getOrDefault(false)
+                seen += info.packageName
+                val hidden = info.packageName in hiddenPackages ||
+                    runCatching { dpm.isApplicationHidden(admin, info.packageName) }.getOrDefault(false)
                 val suspended = runCatching { dpm.isPackageSuspended(admin, info.packageName) }.getOrDefault(false)
                 rows.put(
                     JSONObject()
@@ -47,6 +53,17 @@ internal fun collectInstalledAppsSnapshot(
                         .put("is_disabled", suspended),
                 )
             }
+        // Synthetic ledger rows reach the manager even when the
+        // managed device's PackageManager no longer returns the app.
+        hiddenRecords.filter { it.packageName !in seen }.forEach { record ->
+            rows.put(
+                JSONObject()
+                    .put("package_name", record.packageName)
+                    .put("app_name", record.label)
+                    .put("is_hidden", true)
+                    .put("is_disabled", false),
+            )
+        }
     }
 }
 

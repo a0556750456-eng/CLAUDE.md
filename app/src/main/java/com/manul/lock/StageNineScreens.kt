@@ -3196,7 +3196,8 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
         @Suppress("DEPRECATION")
         context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
     }
-    val hiddenPackages = manulHiddenPackages(context)
+    val hiddenRecords = manulHiddenAppRecords(context)
+    val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     val resolvedApps = resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
@@ -3208,24 +3209,12 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             hidden = packageName in hiddenPackages,
         )
     }
-    // Hidden apps can be missing from the launcher query on some
-    // Android versions; union them from the MATCH_ALL installed list
-    // so launcher/kiosk settings still show them marked hidden.
-    // Actual Home/console/kiosk surfaces filter hidden apps out.
-    val hiddenApps = if (hiddenPackages.isEmpty()) emptyList() else runCatching {
-        @Suppress("DEPRECATION")
-        context.packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
-            .filter { it.packageName in hiddenPackages && it.packageName != context.packageName }
-            .map { info ->
-                LauncherApp(
-                    context.packageManager.getApplicationLabel(info).toString(),
-                    info.packageName,
-                    info.category,
-                    info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
-                    hidden = true,
-                )
-            }
-    }.getOrDefault(emptyList())
+    // Synthetic ledger rows keep launcher/kiosk settings able to show
+    // and unhide an app even when PackageManager returns nothing for
+    // it. Actual Home/console/kiosk surfaces filter hidden apps out.
+    val hiddenApps = hiddenRecords.map { record ->
+        LauncherApp(record.label, record.packageName, 0, false, hidden = true)
+    }
     return (resolvedApps + hiddenApps)
         .distinctBy { it.packageName }
         .sortedBy { it.label.lowercase(Locale.getDefault()) }
@@ -3292,7 +3281,29 @@ internal fun launchApp(
         )
     }
     try {
-        context.startActivity(launchIntent)
+        val preferences = (context.applicationContext as? ManulApplication)?.securePreferences
+        val lockTaskOptions = if (
+            context is Activity && preferences != null &&
+            ManulHomeLauncher.isActive(preferences) &&
+            ManulHomeLauncher.isOwner(context)
+        ) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as android.app.admin.DevicePolicyManager
+            if (packageName in dpm.getLockTaskPackages(manulAdminComponent(context))) {
+                android.app.ActivityOptions.makeBasic()
+                    .setLockTaskEnabled(true)
+                    .toBundle()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        if (lockTaskOptions != null) {
+            context.startActivity(launchIntent, lockTaskOptions)
+        } else {
+            context.startActivity(launchIntent)
+        }
     } catch (missing: android.content.ActivityNotFoundException) {
         unavailable()
     } catch (security: SecurityException) {

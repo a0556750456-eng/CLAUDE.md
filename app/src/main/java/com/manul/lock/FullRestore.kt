@@ -253,9 +253,14 @@ internal object FullRestore {
      * "no packages".
      */
     private fun scanPackages(context: Context): Pair<List<String>?, String?> = try {
-        val packages = context.packageManager
-            .getInstalledApplications(PackageManager.MATCH_ALL)
-            .map { it.packageName }
+        val packages = (
+            context.packageManager
+                .getInstalledApplications(
+                    PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                )
+                .map { it.packageName } +
+                manulHiddenAppRecords(context).map { it.packageName }
+            ).distinct()
         if (packages.isEmpty()) {
             null to "package scan returned no packages"
         } else {
@@ -811,13 +816,19 @@ internal object FullRestore {
             }
             val failures = mutableListOf<String>()
             var restored = 0
-            packages.forEach { packageName ->
+            (packages + manulHiddenAppRecords(appContext).map { it.packageName })
+                .distinct()
+                .forEach { packageName ->
                 try {
-                    if (dpm.isApplicationHidden(admin, packageName)) {
-                        check(dpm.setApplicationHidden(admin, packageName, false)) {
-                            "setApplicationHidden rejected"
-                        }
-                        check(!dpm.isApplicationHidden(admin, packageName)) { "still hidden" }
+                    if (dpm.isApplicationHidden(admin, packageName) ||
+                        isInHiddenAppLedger(appContext, packageName)
+                    ) {
+                        setManulApplicationHidden(
+                            appContext,
+                            packageName,
+                            hidden = false,
+                            source = HiddenAppSources.MANUAL,
+                        )
                         restored++
                     }
                     if (AppStateMemory.originalValue(preferences, packageName, "hidden") != null) {

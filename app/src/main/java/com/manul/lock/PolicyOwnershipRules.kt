@@ -106,10 +106,16 @@ internal fun isEssentialPackage(context: Context, packageName: String): Boolean 
     ) return true
     return try {
         val info = context.packageManager.getApplicationInfo(
-            packageName, PackageManager.MATCH_ALL,
+            packageName,
+            PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
         )
         info.flags and ApplicationInfo.FLAG_PERSISTENT != 0
     } catch (error: Exception) {
+        // A package Manul itself hid was classified non-essential before
+        // hiding and is in the durable ledger. If PackageManager no
+        // longer returns it, that absence must not reclassify it as
+        // essential and drop it from a schedule/quota/zone source.
+        if (isInHiddenAppLedger(context, packageName)) return false
         Log.w("ManulPolicy", "Cannot classify essential package: $packageName", error)
         true
     }
@@ -121,12 +127,20 @@ internal fun isEssentialPackage(context: Context, packageName: String): Boolean 
  */
 internal fun isInstalledPackage(context: Context, packageName: String): Boolean =
     try {
-        context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL)
+        context.packageManager.getApplicationInfo(
+            packageName,
+            PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+        )
         true
     } catch (error: PackageManager.NameNotFoundException) {
+        // Hidden by Manul and absent from PackageManager: the ledger
+        // is proof it exists for schedule/quota/zone enforcement and
+        // for the exact release at the end of the window.
+        if (isInHiddenAppLedger(context, packageName)) return true
         Log.w("ManulPolicy", "Cannot classify package: $packageName", error)
         false
     } catch (error: SecurityException) {
+        if (isInHiddenAppLedger(context, packageName)) return true
         Log.e("ManulPolicy", "Cannot classify package: $packageName", error)
         false
     }
