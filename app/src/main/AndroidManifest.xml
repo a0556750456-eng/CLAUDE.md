@@ -154,6 +154,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- Bluetooth pairing approval inside the launcher. Lock Task
+             hides Android's pairing notification, so this high-priority
+             receiver lets Manul answer the request with its own card
+             while a launcher mode is active; outside a mode it does
+             nothing and Android's normal dialog handles pairing. -->
+        <receiver
+            android:name=".BluetoothPairingReceiver"
+            android:exported="true">
+            <intent-filter android:priority="999">
+                <action android:name="android.bluetooth.device.action.PAIRING_REQUEST" />
+                <action android:name="android.bluetooth.device.action.PAIRING_CANCEL" />
+                <action android:name="android.bluetooth.device.action.BOND_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />

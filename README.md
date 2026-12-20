@@ -2,6 +2,12 @@
 
 versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בנייה.
 
+## תיקון מקומי אחרי 1.3.7 — חיפוש Bluetooth, אישור חיבור וברירת מחדל לאונצ׳ר (2026-12-20)
+- שליחת לוג שגיאות אוטומטית (מקומי, שרת לא הופעל): מתג הסכמה במסך הלוגים, כבוי כברירת מחדל. כשהוא דלוק כל קריסה ושגיאת ERROR נכנסות לתור מקומי מנוקה מפרטים אישיים (גרסה, מסך/פעולה, סוג, הודעה ו־stack מנוקים; בלי סיסמאות/טוקנים/טלפונים/צ׳אט/מיקום), כפילויות מאוחדות עם מונה, מגבלות 50 בתור/5 בשליחה/20 ביום, ו־WorkManager שולח כשחוזר חיבור ל־Edge Function `report-error` שיוצר/מעדכן Issue ב־GitHub בצד שרת. אין טוקן GitHub באפליקציה. כיבוי המתג מוחק את התור. קוד שרת ומיגרציה 018 מוכנים ב־`supabase/` אבל לא הוחלו/נפרסו; החיבור ל־GitHub דורש אישור מפורש (מיגרציה, PAT עם Issues בלבד כסוד שרת, פריסת פונקציה). פירוט: `docs/ERROR_REPORTING_HE.md`. לא נבדק במכשיר.
+- אישור חיבור Bluetooth בתוך הלאונצ׳ר: Lock Task נשאר עם `LOCK_TASK_FEATURE_NONE` ושורת סטטוס מושבתת, כך שהתראות ו־heads-up של אפליקציות אחרות נשארות חסומות. החריג היחיד הוא Bluetooth: כשמצב קונסולה/קיוסק מרובה/קיוסק יחיד פעיל, מנעול תופסת את `ACTION_PAIRING_REQUEST` בעדיפות גבוהה לפני שהיא הופכת להתראת מערכת מוסתרת, ומציגה כרטיס אישור משלה בתוך מסך הבית של הלאונצ׳ר, בתריס הקיוסק היחיד ובשכבת התפריט הצף מעל האפליקציה הנעולה. הכרטיס מטפל באמת בכל סוגי הצימוד: אישור/דחייה, קוד אישור מוצג, הזנת PIN/passkey, ביטול צימוד וכשל Android עם ניסיון חוזר. מחוץ למצב לאונצ׳ר הבקשה לא נתפסת ודיאלוג Android הרגיל מטפל בה. לא נבדק במכשיר — לבדוק צימוד נכנס ויוצא בכל שלושת המצבים, עם אפליקציה מאושרת בחזית בקיוסק יחיד, ושהתראות אחרות עדיין לא קופצות.
+- חיפוש Bluetooth בתפריט צף/לאונצ׳ר/קיוסק: סריקה קלאסית ו־BLE יחד, לחיצה חוזרת בזמן סריקה לא מדווחת כשל, כפתור עצירה וניסיון חוזר, אישור הרשאות מפעיל את החיפוש לבד, עם בעלות ההרשאות מוענקות בשקט ובלי בעלות מתבקשות בהקשר, באנדרואיד 11 ומטה נבדקים שירותי מיקום, מכשיר בלי שם/כתובת/class לא מפיל את החלון, הרשאה שנשללת באמצע לא קורסת, ושגיאות מוצגות בעברית ברורה עם ניסיון חוזר בלי הודעות Android גולמיות. לא נבדק במכשיר.
+- לחיצה על קונסולה/קיוסק מרובה/קיוסק יחיד קובעת את מנעול כמסך בית בעצמה: עם Device/Profile Owner persistent preferred HOME בשקט עם ניקוי העדפות מתחרות ואימות, בלי דיאלוג בחירה; בלי בעלות באנדרואיד 10+ רק אישור ROLE_HOME ישיר של מנעול מהמסך הקדמי, בלי בוחר מסך בית כללי, ואם כבר אושר לא מבקשים שוב. אותו נתיב בכניסה ידנית, תזמון, מרחוק ואתחול. באנדרואיד 8/9 אין API לבקשת ROLE_HOME, ולכן בלי בעלות מסך הגדרות הבית של Android הוא הדרך היחידה. לא נבדק במכשיר.
+
 ## 1.3.7 — מוסתרות, קיוסק ואריחים (2026-12-20)
 - יומן הסתרה קבוע: אפליקציה שמנעול הסתירה נשמרת לפני ההסתרה, מופיעה עם תג „מוסתרת” בהגנה/תזמון/מכסה/אזור/נעילת אפליקציות/DNS/לאונצ׳ר/מרחוק/עדכונים גם אם PackageManager לא מחזיר אותה, ניתנת לבחירה לתזמון שעות, ובסוף חלון משוחררת רק חסימת התזמון בלי לפתוח הסתרה ידנית. שחזור מלא מחזיר הכול ומאמת לפני ניקוי היומן.
 - קיוסק/קונסולה: מנעול נקבעת ומאומתת כמסך בית לפני כניסה למצב, Lock Task בכל המצבים עם בעלות, Home/Back/מחוות לא יוצאים למסך הרגיל בלי סיסמה/כיבוי מכוון, שורת הסטטוס והניווט מוסתרים, ושורת מנעול מציגה קליטה/Wi-Fi/Bluetooth/מיקום.
@@ -1018,3 +1024,34 @@ enrolled server-side. Not built/device tested.
   pair/connect/disconnect Bluetooth and connect Wi-Fi from the
   floating menu in every mode; toggle every tile/protection and
   confirm real state, refresh and no crash.
+- Bluetooth enable error + admin-exit recovery (local only, next
+  update): Android 13+ removed silent Bluetooth enable()/disable()
+  for apps, which surfaced as a raw denial error in the floating
+  menu/launcher/kiosk. Turning Bluetooth on now uses Android's
+  ACTION_REQUEST_ENABLE approval from the Bluetooth panel (the tile
+  opens that panel on Android 13+), a DISALLOW_BLUETOOTH protection
+  is named explicitly with the master-password settings path, and
+  turning off on Android 13+ explains the platform limit instead of
+  erroring. Panel errors are inline, Hebrew, and self-clear after
+  10 seconds; the panel always has Close and Safe-exit. Exit never
+  depends on Bluetooth or its error window: Settings/Safe-exit are
+  now first in the shade (always visible, no scrolling past tiles),
+  long-pressing the floating pill or settings gear opens the
+  safe-exit master-password gate directly, and a radio panel can
+  request that gate through an independent exitRequest path. The
+  StageNine admin menu is always composed with pill+gear even if
+  every edge gesture is off. Single-kiosk overlay: bigger handle
+  below the top edge/cutout, tap/long-press/drag all open a fresh
+  panel (a stale panel window can no longer make the handle dead),
+  and handle/panel window failure falls back to the drawer activity
+  hosting the same shade + password gate instead of trapping the
+  admin. A stale Bluetooth pairing prompt expires by itself after
+  60 seconds and always has Reject. No free exit to normal Home was
+  added: exit still requires the master password (kiosk PIN still
+  cannot exit). Not pushed/built/device-tested yet — verify:
+  Bluetooth on/off from tile and panel in console/multi/single with
+  and without ownership and with Bluetooth block on; force a
+  Bluetooth error and confirm Close/Safe-exit still work; open the
+  menu by pill, gear, long-press, edge drag and handle tap/drag/
+  long-press; kill overlay permission and confirm the fallback
+  drawer still reaches the password gate.

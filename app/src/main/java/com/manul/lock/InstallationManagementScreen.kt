@@ -459,11 +459,11 @@ internal fun InstallationManagementScreen(
                     // appears in Home settings and cannot be granted
                     // the role), then the system role dialog.
                     try {
-                        if (homeRole) {
-                            openSystemSettings(Intent(Settings.ACTION_HOME_SETTINGS))
-                        } else {
-                            ManulHomeLauncher.requestHomeRole(context)
-                        }
+                        // Already approved: do not reopen a general
+                        // Home chooser. Owner sets it silently and
+                        // non-owner direct ROLE_HOME approval is only
+                        // requested when Manul does not hold it yet.
+                        ManulHomeLauncher.requestHomeRole(context)
                     } catch (failure: IllegalStateException) {
                         actionError = failure.localizedMessage
                     }

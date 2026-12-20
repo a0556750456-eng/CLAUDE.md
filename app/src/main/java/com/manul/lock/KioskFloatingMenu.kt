@@ -16,6 +16,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.UserManager
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -39,6 +40,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -197,6 +200,7 @@ internal val kioskFloatingIcons = listOf(
 internal fun enabledKioskFloatingIcons(preferences: SharedPreferences): List<KioskFloatingIcon> =
     kioskFloatingIcons.filter { preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun KioskFloatingMenu(
     preferences: SharedPreferences,
@@ -210,6 +214,10 @@ internal fun KioskFloatingMenu(
     modifier: Modifier = Modifier,
     showTopSettingsGear: Boolean = true,
     settingsRequest: Int = 0,
+    // Independent admin path: a radio-panel error can request the
+    // safe-exit password gate directly, without depending on the
+    // shade/handle opening first.
+    exitRequest: Int = 0,
     // External shade gestures/keys (edge drag, triple-tap, MODE, START)
     // route here instead of the removed legacy control shade.
     expandRequest: Int = 0,
@@ -301,6 +309,10 @@ fun exitKiosk() {
         if (expandRequest > 0) expanded = true
     }
 
+    LaunchedEffect(exitRequest) {
+        if (exitRequest > 0) requestAction(KioskGatedAction.EXIT)
+    }
+
 
     // One success path for every credential kind: typed password, one-time
     // QR token, or verified NFC tag. Master chooses kiosk/main settings and
@@ -387,6 +399,10 @@ fun exitKiosk() {
                     )
                     .border(1.dp, ManulGlassBorder, CircleShape)
                     .controllerActivation { requestAction(KioskGatedAction.SETTINGS) }
+                    .combinedClickable(
+                        onClick = { requestAction(KioskGatedAction.SETTINGS) },
+                        onLongClick = { requestAction(KioskGatedAction.EXIT) },
+                    )
                     .stageNineFocusRing()
                     .focusable(),
             ) {
@@ -417,7 +433,12 @@ fun exitKiosk() {
                 .controllerActivation { expanded = !expanded }
                 .stageNineFocusRing()
                 .focusable()
-                .clickable { expanded = !expanded }
+                .combinedClickable(
+                    onClick = { expanded = !expanded },
+                    // Admin fallback that does not depend on the shade
+                    // opening: long-press always reaches the exit gate.
+                    onLongClick = { requestAction(KioskGatedAction.EXIT) },
+                )
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -876,12 +897,46 @@ private fun QuickSettingsShade(
                         } -> onBluetooth()
                         else -> {
                             val target = !bluetoothOn
+                            val bluetoothBlocked = runCatching {
+                                (context.getSystemService(Context.USER_SERVICE) as? UserManager)
+                                    ?.hasUserRestriction(UserManager.DISALLOW_BLUETOOTH) == true
+                            }.getOrDefault(false)
+                            if (target && bluetoothBlocked) {
+                                toast(
+                                    if (hebrew) "Bluetooth חסום בהגנה פעילה. כבו את החסימה בהגדרות עם סיסמת מנהל."
+                                    else "Bluetooth is blocked by an active protection. Turn the block off in settings with the master password.",
+                                )
+                                revision++
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                // Android 13+ apps cannot enable/disable
+                                // Bluetooth silently. Turning on goes to
+                                // the panel, which launches Android's
+                                // ACTION_REQUEST_ENABLE approval; turning
+                                // off is explained, never a raw error.
+                                if (target) {
+                                    onBluetooth()
+                                } else {
+                                    toast(
+                                        if (hebrew) "באנדרואיד זה אפליקציה לא יכולה לכבות Bluetooth בעצמה."
+                                        else "On this Android version an app cannot turn Bluetooth off itself.",
+                                    )
+                                }
+                                revision++
+                            } else {
                             try {
                                 @Suppress("DEPRECATION")
                                 if (target) bluetoothAdapter.enable()
                                 else bluetoothAdapter.disable()
                             } catch (security: SecurityException) {
-                                toast(security.localizedMessage ?: "Bluetooth change denied")
+                                toast(
+                                    if (hebrew) "Android דחתה את שינוי ה־Bluetooth. נסו שוב מהחלון."
+                                    else "Android denied the Bluetooth change. Retry from the panel.",
+                                )
+                            } catch (failure: RuntimeException) {
+                                toast(
+                                    if (hebrew) "Android דחתה את שינוי ה־Bluetooth. נסו שוב מהחלון."
+                                    else "Android denied the Bluetooth change. Retry from the panel.",
+                                )
                             }
                             Thread {
                                 val deadline = System.currentTimeMillis() + 5_000L
@@ -900,6 +955,7 @@ private fun QuickSettingsShade(
                                     revision++
                                 }
                             }.apply { isDaemon = true }.start()
+                            }
                         }
                     }
                     revision++
@@ -1285,6 +1341,30 @@ private fun QuickSettingsShade(
             }
         }
 
+        // Admin access is first and always visible: a tile/radio error
+        // below can never push Settings/Safe-exit off-screen or trap
+        // the admin behind scrolling.
+        HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
+
+        QsActionRow(
+            icon = Icons.Default.Settings,
+            title = if (hebrew) "הגדרות" else "Settings",
+            detail = if (hebrew) "מנהל בוחר קיוסק או ראשי · קיוסק רק קיוסק"
+            else "Admin chooses kiosk or main · Kiosk only kiosk",
+            danger = false,
+            locked = true,
+            onClick = onSettings,
+        )
+        QsActionRow(
+            icon = Icons.Default.ExitToApp,
+            title = if (hebrew) "יציאה בטוחה" else "Safe exit",
+            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל"
+            else "Master password only · Return to normal Home",
+            danger = true,
+            locked = true,
+            onClick = onExit,
+        )
+
         if (tileEnabled["media"] == true) {
             QsMediaCard(hebrew)
         }
@@ -1343,26 +1423,6 @@ private fun QuickSettingsShade(
             )
         }
 
-        HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
-
-        QsActionRow(
-            icon = Icons.Default.Settings,
-            title = if (hebrew) "הגדרות" else "Settings",
-            detail = if (hebrew) "מנהל בוחר קיוסק או ראשי · קיוסק רק קיוסק"
-            else "Admin chooses kiosk or main · Kiosk only kiosk",
-            danger = false,
-            locked = true,
-            onClick = onSettings,
-        )
-        QsActionRow(
-            icon = Icons.Default.ExitToApp,
-            title = if (hebrew) "יציאה בטוחה" else "Safe exit",
-            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל"
-            else "Master password only · Return to normal Home",
-            danger = true,
-            locked = true,
-            onClick = onExit,
-        )
     }
 }
 
