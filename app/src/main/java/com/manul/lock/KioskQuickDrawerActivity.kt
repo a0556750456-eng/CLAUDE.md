@@ -30,6 +30,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         const val EXTRA_QR_PIN = "com.manul.lock.extra.QR_PIN"
         const val EXTRA_NFC_PIN = "com.manul.lock.extra.NFC_PIN"
         const val EXTRA_FORCE_ANSWER = "com.manul.lock.extra.FORCE_ANSWER"
+        const val EXTRA_RADIO_PANEL = "com.manul.lock.extra.RADIO_PANEL"
 
         // Same call-screening answer key/limit as the top-level
         // constants in ManulCallScreeningConstants.kt.
@@ -61,7 +62,9 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         val hebrew = preferences.getBoolean("hebrew", true)
         val strings = StageNineStrings(hebrew)
         setContent {
-            var radioPanel by remember { mutableStateOf<String?>(null) }
+            var radioPanel by remember {
+                mutableStateOf(intent?.getStringExtra(EXTRA_RADIO_PANEL))
+            }
             var flashlightOn by remember { mutableStateOf(false) }
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 if (granted) flashlightOn = setFlashlight(this, true, strings)

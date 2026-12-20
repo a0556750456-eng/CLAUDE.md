@@ -209,11 +209,12 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
     LaunchedEffect(enabled, locationGranted) {
         if (enabled && locationGranted) scan()
     }
-    val info = remember(revision) { wifi.connectionInfo }
+    val info = remember(revision) { runCatching { wifi.connectionInfo }.getOrNull() }
     val networks = remember(revision, enabled) {
         if (!enabled || !canScan()) emptyList()
         else try {
-            wifi.scanResults.filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }.distinctBy { it.SSID }
+            wifi.scanResults.orEmpty().filter { !it.SSID.isNullOrBlank() }
+                .sortedByDescending { it.level }.distinctBy { it.SSID }
         } catch (error: SecurityException) {
             android.util.Log.w("ManulWifi", "Cannot read scan results", error)
             emptyList()
@@ -237,11 +238,11 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                     })
                 }
                 OutlinedButton(onClick = ::scan, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "סרוק שוב" else "Scan again") }
-                if (enabled && info.networkId >= 0) {
+                if (enabled && info != null && info.networkId >= 0) {
                     val ip = info.ipAddress
                     Card(colors = manulCardColors()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                            Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.removeSurrounding("\"")}")
+                            Text("${if (hebrew) "מחובר" else "Connected"}: ${info.ssid.orEmpty().removeSurrounding("\"")}")
                             Text("${WifiManager.calculateSignalLevel(info.rssi, 5)}/4 · ${info.linkSpeed} Mbps · ${ip and 255}.${ip shr 8 and 255}.${ip shr 16 and 255}.${ip shr 24 and 255}")
                             TextButton(onClick = {
                                 try {
@@ -463,6 +464,8 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var nearby by remember { mutableStateOf<Map<String, Pair<BluetoothDevice, Int>>>(emptyMap()) }
     var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var discovering by remember { mutableStateOf(false) }
+    var pendingConnectAddress by remember { mutableStateOf<String?>(null) }
     var profileProxies by remember { mutableStateOf<Map<Int, BluetoothProfile>>(emptyMap()) }
     // Android 12+: BLUETOOTH_SCAN (neverForLocation) + BLUETOOTH_CONNECT,
     // no location permission. Older Android needs fine location only for
@@ -518,7 +521,39 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                         catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
                     }
                 }
-                if (intent.action != BluetoothDevice.ACTION_FOUND) profileRevision++
+                when (intent.action) {
+                    BluetoothAdapter.ACTION_DISCOVERY_STARTED -> discovering = true
+                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> discovering = false
+                    BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                        @Suppress("DEPRECATION")
+                        val device = intent.getParcelableExtra<BluetoothDevice>(
+                            BluetoothDevice.EXTRA_DEVICE,
+                        )
+                        val bondState = intent.getIntExtra(
+                            BluetoothDevice.EXTRA_BOND_STATE,
+                            BluetoothDevice.BOND_NONE,
+                        )
+                        if (device != null && bondState == BluetoothDevice.BOND_BONDED &&
+                            runCatching { device.address }.getOrNull() == pendingConnectAddress
+                        ) {
+                            // Pairing finished: connect now instead of
+                            // leaving the user with a paired-but-dead row.
+                            val done = invokeBluetoothProfileAction(
+                                profileProxies,
+                                device,
+                                connect = true,
+                            )
+                            message = if (done) {
+                                if (hebrew) "הצימוד הושלם ובקשת החיבור נשלחה."
+                                else "Pairing complete; connection requested."
+                            } else {
+                                if (hebrew) "הצימוד הושלם. לחצו חבר כדי להתחבר."
+                                else "Pairing complete. Tap Connect to connect."
+                            }
+                            pendingConnectAddress = null
+                        }
+                    }
+                }
                 revision++
             }
         }
@@ -527,6 +562,9 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         onDispose {
@@ -536,7 +574,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
             }
         }
     }
-    DisposableEffect(adapter, hasPermission, profileRevision) {
+    DisposableEffect(adapter, hasPermission) {
         val proxies = mutableMapOf<Int, BluetoothProfile>()
         profileProxies = emptyMap()
         var disposed = false
@@ -558,10 +596,23 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                 catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth access denied" }
             }
         }
-        if (adapter != null && hasPermission && adapter.isEnabled) {
-            listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET).forEach {
+        if (adapter != null && hasPermission &&
+            runCatching { adapter.isEnabled }.getOrDefault(false)
+        ) {
+            listOf(
+                BluetoothProfile.A2DP,
+                BluetoothProfile.HEADSET,
+                BluetoothProfile.HID_DEVICE,
+                // HID_HOST (4) and PAN (5) are hidden BluetoothProfile
+                // constants, so they cannot be referenced by name.
+                4,
+                5,
+                BluetoothProfile.GATT,
+            ).forEach {
                 try { adapter.getProfileProxy(context, listener, it) }
-                catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth profile access denied" }
+                catch (error: RuntimeException) {
+                    android.util.Log.w("ManulBluetooth", "Profile $it unavailable", error)
+                }
             }
         }
         onDispose {
@@ -615,21 +666,44 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                         })
                     }
                     OutlinedButton(onClick = {
-                        if (!ensureBluetoothAccess()) requestMissingPermissions() else try {
+                        if (!adapter.isEnabled) {
+                            message = if (hebrew) "Bluetooth כבוי; הדליקו אותו למעלה." else "Bluetooth is off; turn it on above."
+                        } else if (!ensureBluetoothAccess()) {
+                            requestMissingPermissions()
+                        } else try {
                             nearby = emptyMap()
-                            if (!adapter.startDiscovery()) message = if (hebrew) "חיפוש Bluetooth נכשל." else "Bluetooth discovery failed."
-                        } catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth scan denied" }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "חפש מכשירים" else "Find devices") }
+                            discovering = true
+                            if (!adapter.startDiscovery()) {
+                                discovering = false
+                                message = if (hebrew) "חיפוש Bluetooth נכשל." else "Bluetooth discovery failed."
+                            } else {
+                                message = if (hebrew) "מחפש מכשירים…" else "Searching for devices…"
+                            }
+                        } catch (error: SecurityException) {
+                            discovering = false
+                            message = error.localizedMessage ?: "Bluetooth scan denied"
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            when {
+                                discovering && hebrew -> "מחפש מכשירים…"
+                                discovering -> "Searching…"
+                                hebrew -> "חפש מכשירים"
+                                else -> "Find devices"
+                            },
+                        )
+                    }
                     Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
                     bonded.forEach { device ->
-                        val name = device.name ?: device.address
+                        val address = runCatching { device.address }.getOrDefault("")
+                        val name = runCatching { device.name }.getOrNull() ?: address
                         Column {
-                            Text("${bluetoothIcon(device)} $name · ${if (device.address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
+                            Text("${bluetoothIcon(device)} $name · ${if (address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
                             // Stay inside the launcher popup: never route to Android Settings.
                             // Profile connect/disconnect and unpair are attempted here;
                             // Android may still deny them without system privileges.
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                val isConnected = device.address in connected
+                                val isConnected = address in connected
                                 TextButton(onClick = {
                                     val done = invokeBluetoothProfileAction(profileProxies, device, connect = !isConnected)
                                     message = when {
@@ -637,7 +711,7 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                                         done -> if (hebrew) "בקשת ניתוק נשלחה." else "Disconnection requested."
                                         else -> if (hebrew) "Android לא אפשר את הפעולה מתוך מנעול במכשיר זה." else "Android did not allow this action from Manul on this device."
                                     }
-                                    profileRevision++
+                                    revision++
                                 }) { Text(if (isConnected) (if (hebrew) "נתק" else "Disconnect") else (if (hebrew) "חבר" else "Connect")) }
                                 TextButton(onClick = {
                                     val done = invokeBluetoothRemoveBond(device)
@@ -653,17 +727,60 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                     }
                     Text(if (hebrew) "הכול נשאר בחלון זה; Android עלול לסרב לחיבור או לביטול צימוד בלי הרשאות מערכת." else "Everything stays in this popup; Android may refuse connection or unpairing without system privileges.")
                     Text(if (hebrew) "מכשירים בסביבה" else "Nearby devices", style = MaterialTheme.typography.titleSmall)
-                    nearby.values.filter { (device, _) -> bonded.none { it.address == device.address } }.forEach { (device, rssi) ->
+                    nearby.values.filter { (device, _) ->
+                        val address = runCatching { device.address }.getOrNull()
+                        bonded.none { runCatching { it.address }.getOrNull() == address }
+                    }.forEach { (device, rssi) ->
+                        val address = runCatching { device.address }.getOrDefault("")
+                        val name = runCatching { device.name }.getOrNull() ?: address
                         OutlinedButton(onClick = {
                             try {
                                 adapter.cancelDiscovery()
-                                if (device.createBond()) message = if (hebrew) "בקשת צימוד נשלחה; ייתכן שיידרש אישור Android." else "Pairing requested; Android may require confirmation."
-                                else message = if (hebrew) "הצימוד נדחה." else "Pairing request rejected."
-                            } catch (error: SecurityException) { message = error.localizedMessage ?: "Pairing denied" }
+                                discovering = false
+                                pendingConnectAddress = address
+                                val bondState = runCatching { device.bondState }
+                                    .getOrDefault(BluetoothDevice.BOND_NONE)
+                                when {
+                                    bondState == BluetoothDevice.BOND_BONDED -> {
+                                        val done = invokeBluetoothProfileAction(
+                                            profileProxies,
+                                            device,
+                                            connect = true,
+                                        )
+                                        message = if (done) {
+                                            if (hebrew) "בקשת חיבור נשלחה." else "Connection requested."
+                                        } else {
+                                            if (hebrew) "Android לא אפשר חיבור מתוך מנעול במכשיר זה."
+                                            else "Android did not allow connecting from Manul on this device."
+                                        }
+                                        pendingConnectAddress = null
+                                    }
+                                    device.createBond() -> message = if (hebrew) {
+                                        "בקשת צימוד נשלחה; אחרי האישור מנעול תנסה להתחבר לבד."
+                                    } else {
+                                        "Pairing requested; Manul will try to connect after approval."
+                                    }
+                                    else -> {
+                                        pendingConnectAddress = null
+                                        message = if (hebrew) "הצימוד נדחה." else "Pairing request rejected."
+                                    }
+                                }
+                            } catch (error: SecurityException) {
+                                pendingConnectAddress = null
+                                message = error.localizedMessage ?: "Pairing denied"
+                            }
                         }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
-                            Text("${bluetoothIcon(device)} ${device.name ?: device.address} · $rssi dBm")
+                            Text("${bluetoothIcon(device)} $name · $rssi dBm")
                         }
-
+                    }
+                    if (!discovering && nearby.isEmpty() && enabled) {
+                        Text(
+                            if (hebrew) {
+                                "לא נמצאו מכשירים בסביבה עדיין. לחצו חפש מכשירים וודאו שהמכשיר במצב צימוד."
+                            } else {
+                                "No nearby devices yet. Tap Find devices and make sure the device is in pairing mode."
+                            },
+                        )
                     }
                 }
                 if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
@@ -674,7 +791,9 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
 }
 
 @SuppressLint("MissingPermission")
-private fun bluetoothIcon(device: BluetoothDevice): String = when (device.bluetoothClass?.majorDeviceClass) {
+private fun bluetoothIcon(device: BluetoothDevice): String = when (
+    runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
+) {
     BluetoothClass.Device.Major.PERIPHERAL -> "🎮"
     BluetoothClass.Device.Major.AUDIO_VIDEO -> "🎧"
     BluetoothClass.Device.Major.PHONE -> "📱"

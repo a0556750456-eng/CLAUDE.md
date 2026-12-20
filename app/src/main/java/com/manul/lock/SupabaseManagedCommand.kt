@@ -687,11 +687,13 @@ private suspend fun applyManagedCommandInternal(
                     check(dpm.isDeviceOwnerApp(context.packageName)) {
                         "Restoring Android Settings requires Device Owner."
                     }
-                    if (dpm.isApplicationHidden(admin, "com.android.settings")) {
-                        check(dpm.setApplicationHidden(admin, "com.android.settings", false)) {
-                            "Android rejected restoring access to Settings."
-                        }
-                    }
+                    setManulApplicationHidden(
+                        context,
+                        "com.android.settings",
+                        hidden = false,
+                        label = "Settings",
+                        source = HiddenAppSources.REMOTE,
+                    )
                     check(dpm.setStatusBarDisabled(
                         admin,
                         statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
@@ -767,31 +769,23 @@ private suspend fun applyManagedCommandInternal(
                 // a hide the owner set by other means). No snapshot =
                 // refuse rather than guess the original state.
                 val currentlyHidden = dpm.isApplicationHidden(admin, packageName)
-                val targetHidden = if (operation == "hide") {
-                    if (AppStateMemory.originalValue(preferences, packageName, "hidden") == null) {
-                        AppStateMemory.rememberOriginalValue(
-                            preferences, packageName, "hidden", currentlyHidden.toString(),
-                        )
-                    }
-                    true
-                } else {
-                    // Explicit remote unhide always shows the app,
-                    // even if no original-visibility ledger entry
-                    // exists (e.g. hidden locally or by parental rules).
-                    AppStateMemory.originalValue(preferences, packageName, "hidden")
-                        ?.toBooleanStrictOrNull() ?: false
+                val targetHidden = operation == "hide"
+                if (targetHidden &&
+                    AppStateMemory.originalValue(preferences, packageName, "hidden") == null
+                ) {
+                    AppStateMemory.rememberOriginalValue(
+                        preferences, packageName, "hidden", currentlyHidden.toString(),
+                    )
                 }
-                try {
-                    check(dpm.setApplicationHidden(admin, packageName, targetHidden)) {
-                        "Android rejected changing app visibility."
-                    }
-                    check(dpm.isApplicationHidden(admin, packageName) == targetHidden) {
-                        "Android did not apply the app visibility change."
-                    }
-                } catch (error: Exception) {
-                    runCatching { dpm.setApplicationHidden(admin, packageName, currentlyHidden) }
-                    throw error
-                }
+                // Central ledger path: hide is recorded before Android
+                // applies it; explicit remote unhide always shows the
+                // app and clears the ledger only after verification.
+                setManulApplicationHidden(
+                    context,
+                    packageName,
+                    hidden = targetHidden,
+                    source = HiddenAppSources.REMOTE,
+                )
                 AppStateMemory.setHidden(preferences, packageName, targetHidden, currentlyHidden)
                 if (operation == "unhide") {
                     AppStateMemory.clearOriginalValue(preferences, packageName, "hidden")

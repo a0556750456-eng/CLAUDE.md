@@ -222,6 +222,10 @@ internal fun ManulHomeScreen(
     ) {
         HomeWallpaper(preferences)
         val url = openUrl
+        Box(
+            Modifier.fillMaxSize()
+                .padding(top = if (mode == "single" && url == null) 0.dp else 42.dp),
+        ) {
         when {
             url != null -> LockedWebTile(
                 url = url,
@@ -248,6 +252,7 @@ internal fun ManulHomeScreen(
                 { floatingExpandRequest++ },
                 { settingsRequest++ },
             )
+        }
         }
         if (url != null && mode != "single") {
             Text(
@@ -294,6 +299,10 @@ internal fun ManulHomeScreen(
         // password-gated: master chooses kiosk or main settings and may
         // exit; kiosk PIN reaches only restricted kiosk settings, never
         // main settings or exit.
+        ManulStatusIndicators(
+            hebrew = hebrew,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+        )
         KioskFloatingMenu(
             preferences = preferences,
             hebrew = hebrew,

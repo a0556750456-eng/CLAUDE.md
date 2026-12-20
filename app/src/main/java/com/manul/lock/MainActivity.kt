@@ -959,18 +959,25 @@ private fun ManulApp(
             }
         }
         protectionStates = devicePolicyProtections.associate {
-            it.id to protectionIsActive(context, devicePolicyManager, it)
+            it.id to runCatching {
+                protectionIsActive(context, devicePolicyManager, it)
+            }.onFailure { error ->
+                app.recordLog("ERROR", "בדיקת הגנה ${it.titleHe} נכשלה: ${error.message}")
+            }.getOrDefault(false)
         } + stageFiveGuardRules.associate {
-            it.preferenceKey to stageFiveProtectionIsActive(context, preferences, it)
+            it.preferenceKey to runCatching {
+                stageFiveProtectionIsActive(context, preferences, it)
+            }.getOrDefault(false)
         }
         protectionsLoading = false
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         // Only our own wifi_lock desire re-disables Wi-Fi; a restriction
         // held by another source is reported, not fought.
         if (protectionDesiredStates["wifi_lock"] == true &&
-            wifi.wifiState == WifiManager.WIFI_STATE_ENABLED
+            runCatching { wifi.wifiState }.getOrDefault(WifiManager.WIFI_STATE_UNKNOWN) ==
+            WifiManager.WIFI_STATE_ENABLED
         ) {
-            if (!wifi.setWifiEnabled(false)) {
+            if (!runCatching { wifi.setWifiEnabled(false) }.getOrDefault(false)) {
                 categoryProtectionError = strings.wifiDisableFailed
                 app.recordLog("ERROR", "Android לא אפשר לכבות את ה-Wi-Fi לאחר הפעלת הנעילה.")
             }
@@ -1220,18 +1227,13 @@ private fun ManulApp(
                     // state is still cleared and the remainder is a warning,
                     // never a reason to block turning it off.
                     if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                        if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
-                            check(
-                                devicePolicyManager.setApplicationHidden(
-                                    adminComponent, "com.android.settings", false,
-                                ),
-                            ) { "Android rejected restoring access to Settings." }
-                            check(
-                                !devicePolicyManager.isApplicationHidden(
-                                    adminComponent, "com.android.settings",
-                                ),
-                            ) { "Android Settings is still hidden." }
-                        }
+                        setManulApplicationHidden(
+                            context,
+                            "com.android.settings",
+                            hidden = false,
+                            label = "Settings",
+                            source = HiddenAppSources.MANUAL,
+                        )
                         check(
                             devicePolicyManager.setStatusBarDisabled(
                                 adminComponent,
@@ -2990,8 +2992,17 @@ private fun ManulApp(
             categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
             app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
             return false
+        } catch (error: RuntimeException) {
+            // Platform policy calls can throw DeadObject/ClassCast/NPE
+            // family failures; a protection switch must report and roll
+            // back, never crash the app.
+            val rolledBack = runCatching { rollbackPlatform() }.getOrDefault(false)
+            runCatching { restorePreviousPrefs(includeSnapshots = rolledBack) }
+            categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
+            app.recordLog("ERROR", "הפעלת הגנה ${protection.titleHe} נכשלה: $categoryProtectionError")
+            return false
         } finally {
-            refreshProtections()
+            runCatching { refreshProtections() }
             if (navigateToFrp) screen = "frp"
         }
     }
@@ -3140,11 +3151,13 @@ private fun ManulApp(
         ) {
             try {
                 withContext(Dispatchers.IO) {
-                    if (devicePolicyManager.isApplicationHidden(adminComponent, "com.android.settings")) {
-                        check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.settings", false)) {
-                            "Android rejected restoring access to Settings during startup."
-                        }
-                    }
+                    setManulApplicationHidden(
+                        context,
+                        "com.android.settings",
+                        hidden = false,
+                        label = "Settings",
+                        source = HiddenAppSources.MANUAL,
+                    )
                     check(devicePolicyManager.setStatusBarDisabled(
                         adminComponent, statusBarDisabled(preferences, OWNER_HIDE_SETTINGS, false),
                     )) { "Android rejected restoring the status bar state during startup." }
@@ -5692,6 +5705,11 @@ private fun AppCenterScreen(
     var selectedTab by remember { mutableStateOf(0) }
     var showIgnoredApps by remember { mutableStateOf(false) }
     var expandedChangelogs by remember { mutableStateOf(emptySet<String>()) }
+    var hiddenAppRecords by remember { mutableStateOf(emptyList<HiddenAppRecord>()) }
+    var hiddenAppStatus by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        hiddenAppRecords = withContext(Dispatchers.IO) { manulHiddenAppRecords(context) }
+    }
     var selfUpdateSelected by remember { mutableStateOf(false) }
     var selfUpdateSelectionTag by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(release?.tagName) {
@@ -6107,13 +6125,14 @@ private fun AppCenterScreen(
             if (ignoredUpdates.isEmpty()) {
                 Text(if (hebrew) "אין אפליקציות מוחרגות." else "No apps are ignored.")
             }
-            val ignoredHiddenPackages = remember(ignoredUpdates) { manulHiddenPackages(context) }
+            val ignoredHiddenPackages = hiddenAppRecords.mapTo(mutableSetOf()) { it.packageName }
             ignoredUpdates.forEach { ignored ->
-                val label = try {
+                val label = hiddenAppRecords.firstOrNull { it.packageName == ignored.packageName }?.label ?: try {
                     context.packageManager.getApplicationLabel(
                         context.packageManager.getApplicationInfo(
                             ignored.packageName,
-                            android.content.pm.PackageManager.MATCH_ALL,
+                            android.content.pm.PackageManager.MATCH_ALL or
+                                android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
                         ),
                     ).toString()
                 } catch (_: PackageManager.NameNotFoundException) {
@@ -6135,6 +6154,33 @@ private fun AppCenterScreen(
                             }
                             Text(ignored.packageName, style = MaterialTheme.typography.bodySmall)
                         }
+                        if (ignored.packageName in ignoredHiddenPackages) {
+                            ManulButton(
+                                if (hebrew) "הצגה" else "Unhide",
+                                onClick = {
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                setManulApplicationHidden(
+                                                    context,
+                                                    ignored.packageName,
+                                                    hidden = false,
+                                                    label = label,
+                                                    source = HiddenAppSources.MANUAL,
+                                                )
+                                            }
+                                            hiddenAppRecords = withContext(Dispatchers.IO) {
+                                                manulHiddenAppRecords(context)
+                                            }
+                                            hiddenAppStatus = if (hebrew) "האפליקציה מוצגת מחדש." else "The app is visible again."
+                                        } catch (failure: Exception) {
+                                            hiddenAppStatus = failure.localizedMessage
+                                                ?: if (hebrew) "הצגת האפליקציה נכשלה." else "Unhiding failed."
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         ManulButton(
                             if (hebrew) "הסר החרגה" else "Unignore",
                             onClick = { scope.launch { ignoredDao.unignore(ignored.packageName) } },
@@ -6153,6 +6199,66 @@ private fun AppCenterScreen(
                 embedded = true,
             )
         } else {
+            if (!updatesOnly && hiddenAppRecords.isNotEmpty()) {
+                Text(
+                    if (hebrew) "אפליקציות מוסתרות" else "Hidden apps",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (hiddenAppStatus.isNotBlank()) Text(hiddenAppStatus)
+                hiddenAppRecords.forEach { record ->
+                    Card(
+                        border = CardDefaults.outlinedCardBorder(),
+                        colors = manulCardColors(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(record.label, fontWeight = FontWeight.SemiBold)
+                                    HiddenAppBadge(hebrew)
+                                }
+                                Text(record.packageName, style = MaterialTheme.typography.bodySmall)
+                            }
+                            ManulButton(
+                                if (hebrew) "הצגה" else "Unhide",
+                                onClick = {
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                setManulApplicationHidden(
+                                                    context,
+                                                    record.packageName,
+                                                    hidden = false,
+                                                    label = record.label,
+                                                    source = HiddenAppSources.MANUAL,
+                                                )
+                                            }
+                                            hiddenAppRecords = withContext(Dispatchers.IO) {
+                                                manulHiddenAppRecords(context)
+                                            }
+                                            hiddenAppStatus = if (hebrew) {
+                                                "האפליקציה מוצגת מחדש."
+                                            } else {
+                                                "The app is visible again."
+                                            }
+                                        } catch (failure: Exception) {
+                                            hiddenAppStatus = failure.localizedMessage
+                                                ?: if (hebrew) "הצגת האפליקציה נכשלה." else "Unhiding failed."
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             if (release?.hasUpdate == true && context.packageName !in ignoredPackages) {
                 SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate, updateStatus)
             }

@@ -82,7 +82,9 @@ object UpdateCenterManager {
         val appContext = context.applicationContext
         val packageManager = appContext.packageManager
         val hiddenPackages = manulHiddenPackages(appContext)
-        val installed = packageManager.getInstalledPackages(PackageManager.MATCH_ALL)
+        val installed = packageManager.getInstalledPackages(
+                PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+            )
             .asSequence()
             .filter { it.packageName != appContext.packageName && it.applicationInfo != null }
             .associateBy { it.packageName }

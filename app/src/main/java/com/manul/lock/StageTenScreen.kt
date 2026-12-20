@@ -132,9 +132,11 @@ private fun StageTenContent(
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
-            val hiddenPackages = manulHiddenPackages(context)
-            context.packageManager.getInstalledApplications(
-                android.content.pm.PackageManager.MATCH_ALL,
+            val hiddenRecords = manulHiddenAppRecords(context)
+            val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
+            val installedApps = context.packageManager.getInstalledApplications(
+                android.content.pm.PackageManager.MATCH_ALL or
+                    android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
             )
                 .filter { it.packageName != context.packageName }
                 .map {
@@ -145,7 +147,13 @@ private fun StageTenContent(
                         it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
                         hidden = it.packageName in hiddenPackages,
                     )
-                }.sortedBy { it.label.lowercase() }
+                }
+            val syntheticHidden = hiddenRecords
+                .filter { record -> installedApps.none { it.packageName == record.packageName } }
+                .map { LauncherApp(it.label, it.packageName, 0, false, hidden = true) }
+            (installedApps + syntheticHidden)
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase() }
         }
     }
     val title = when {

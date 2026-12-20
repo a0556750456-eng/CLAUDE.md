@@ -435,7 +435,7 @@ fun AppCatalogScreen(
     }
 
     val filteredApps = apps.filter { app ->
-        val matchesFilter = when (filter) {
+        val matchesFilter = app.hidden || when (filter) {
             // Hidden apps stay in Manul's own menu, marked as hidden;
             // only the real Android Home screen excludes them.
             AppFilter.LAUNCHER -> app.launcher
@@ -586,18 +586,18 @@ fun AppCatalogScreen(
                                     else {
                                         busy = true
                                         val result = runCatching {
-                                            val targetHidden = if (checked) {
+                                            if (checked) {
                                                 val original = devicePolicyManager.isApplicationHidden(adminComponent, "com.android.vending")
                                                 rememberOriginalIfAbsent(appStatePreferences, "com.android.vending", "hidden", original.toString())
-                                                true
-                                            } else {
-                                                (AppStateMemory.originalValue(appStatePreferences, "com.android.vending", "hidden")?.toBooleanStrictOrNull() ?: false)
                                             }
-                                            check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", targetHidden))
-                                            check(devicePolicyManager.isApplicationHidden(adminComponent, "com.android.vending") == targetHidden) {
-                                                strings.actionFailed
-                                            }
-                                            targetHidden
+                                            setManulApplicationHidden(
+                                                context,
+                                                "com.android.vending",
+                                                hidden = checked,
+                                                label = "Google Play",
+                                                source = HiddenAppSources.PLAY_STORE,
+                                            )
+                                            checked
                                         }
                                         busy = false
                                         playStoreHidden = playStoreHiddenActual(
@@ -693,16 +693,17 @@ fun AppCatalogScreen(
                                     withContext(Dispatchers.IO) {
                                         if (!app.hidden) requireNonessentialApp(context, app.packageName)
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetHidden = if (!app.hidden) {
+                                        if (!app.hidden) {
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "hidden", app.hidden.toString())
-                                            true
-                                        } else {
-                                            (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")?.toBooleanStrictOrNull() ?: false)
                                         }
-                                        check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, targetHidden)) {
-                                            strings.actionFailed
-                                        }
-                                        AppStateMemory.setHidden(statePreferences, app.packageName, targetHidden, app.hidden)
+                                        setManulApplicationHidden(
+                                            context,
+                                            app.packageName,
+                                            hidden = !app.hidden,
+                                            label = app.label,
+                                            source = HiddenAppSources.MANUAL,
+                                        )
+                                        AppStateMemory.setHidden(statePreferences, app.packageName, !app.hidden, app.hidden)
                                         if (app.hidden) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "hidden")
                                     }
                                 }
@@ -882,20 +883,18 @@ fun AppCatalogScreen(
                                 performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
                                         val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetHidden = if (hidden) {
+                                        if (hidden) {
                                             requireNonessentialApp(context, app.packageName)
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "hidden", app.hidden.toString())
-                                            true
-                                        } else {
-                                            (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")?.toBooleanStrictOrNull() ?: false)
                                         }
-                                        val updated = devicePolicyManager.setApplicationHidden(
-                                            adminComponent,
+                                        setManulApplicationHidden(
+                                            context,
                                             app.packageName,
-                                            targetHidden,
+                                            hidden = hidden,
+                                            label = app.label,
+                                            source = HiddenAppSources.MANUAL,
                                         )
-                                        if (!updated) throw IllegalStateException(strings.actionFailed)
-                                        AppStateMemory.setHidden(statePreferences, app.packageName, targetHidden, app.hidden)
+                                        AppStateMemory.setHidden(statePreferences, app.packageName, hidden, app.hidden)
                                         if (!hidden) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "hidden")
                                     }
                                 }
@@ -1132,7 +1131,8 @@ private suspend fun loadManagedApps(
     owner: Boolean,
 ): List<ManagedApp> = coroutineScope {
     val packageManager = context.packageManager
-    val hiddenPackages = if (owner) manulHiddenPackages(context) else emptySet()
+    val hiddenRecords = manulHiddenAppRecords(context)
+    val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     val launchablePackages = packageManager.queryIntentActivities(
         android.content.Intent(android.content.Intent.ACTION_MAIN)
             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
@@ -1145,8 +1145,10 @@ private suspend fun loadManagedApps(
     launchablePackages += hiddenPackages
     // MATCH_ALL keeps Device-Owner-hidden packages in Manul's own recovery list.
     // Hidden apps must remain discoverable here so the user can unhide them.
-    val installed = packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
-    installed.chunked(((installed.size + 7) / 8).coerceAtLeast(1))
+    val installed = packageManager.getInstalledApplications(
+        PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+    )
+    val installedApps = installed.chunked(((installed.size + 7) / 8).coerceAtLeast(1))
         .map { chunk ->
             async(Dispatchers.IO) {
                 chunk.mapNotNull { info ->
@@ -1184,6 +1186,23 @@ private suspend fun loadManagedApps(
         }
         .awaitAll()
         .flatten()
+    val syntheticHidden = hiddenRecords
+        .filter { record -> installedApps.none { it.packageName == record.packageName } }
+        .map { record ->
+            ManagedApp(
+                packageName = record.packageName,
+                label = record.label,
+                system = false,
+                userInstalled = true,
+                launcher = true,
+                suspended = null,
+                uninstallBlocked = null,
+                hidden = true,
+                disabled = false,
+            )
+        }
+    (installedApps + syntheticHidden)
+        .distinctBy { it.packageName }
         .sortedBy { it.label.lowercase() }
 }
 

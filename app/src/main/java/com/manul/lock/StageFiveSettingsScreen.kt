@@ -377,9 +377,13 @@ fun StageFiveSettingsScreen(
                                     val dpm = context.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE)
                                         as android.app.admin.DevicePolicyManager
                                     val admin = manulAdminComponent(context)
-                                    if (dpm.isApplicationHidden(admin, "com.android.settings")) {
-                                        check(dpm.setApplicationHidden(admin, "com.android.settings", false))
-                                    }
+                                    setManulApplicationHidden(
+                                        context,
+                                        "com.android.settings",
+                                        hidden = false,
+                                        label = "Settings",
+                                        source = HiddenAppSources.MANUAL,
+                                    )
                                     check(
                                         dpm.setStatusBarDisabled(
                                             admin,

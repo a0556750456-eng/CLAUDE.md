@@ -65,10 +65,9 @@ class ManulHomeActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == ACTION_STOP_LOCK_TASK) {
                 val preferences = (application as ManulApplication).securePreferences
-                // Lock Task belongs to single-app mode only. Switching to
-                // the console/minimal launcher releases it and stays in
-                // Manul Home; only a full exit finishes to the stock Home.
-                if (ManulHomeLauncher.isSingleMode(preferences)) return
+                // Lock Task now covers every Manul mode with ownership.
+                // Only a full exit releases it and finishes to stock Home.
+                if (ManulHomeLauncher.isActive(preferences)) return
                 try {
                     stopLockTask()
                 } catch (error: IllegalStateException) {
@@ -95,6 +94,7 @@ class ManulHomeActivity : ComponentActivity() {
     private var activeLaunchConfig: String? = null
     private var homeRolePrompted = false
     private var homeRoleRefused by mutableStateOf(false)
+    private var homeGateRequired by mutableStateOf(false)
     private var realContentLoaded = false
 
     override fun onNewIntent(intent: Intent) {
@@ -149,7 +149,17 @@ class ManulHomeActivity : ComponentActivity() {
         // screen: after enabling single-app mode and then the kiosk/console
         // (or the reverse) the old screen -- usually the single kiosk app --
         // kept coming back and switching appeared impossible.
-        if (!refreshModeIfChanged()) ensureDefaultHome()
+        if (!refreshModeIfChanged()) {
+            ensureDefaultHome()
+            val preferences = (application as ManulApplication).securePreferences
+            if (ManulHomeLauncher.isActive(preferences) &&
+                ManulHomeLauncher.isOwner(this) &&
+                ManulHomeLauncher.isDefaultHome(this)
+            ) {
+                ManulHomeLauncher.reconcile(this, preferences)
+                ManulHomeLauncher.startLockTaskVerified(this)
+            }
+        }
     }
 
     /**
@@ -163,7 +173,10 @@ class ManulHomeActivity : ComponentActivity() {
     private fun ensureDefaultHome() {
         if (isFinishing || isDestroyed || !realContentLoaded) return
         val preferences = (application as ManulApplication).securePreferences
-        if (!ManulHomeLauncher.isActive(preferences)) return
+        if (!ManulHomeLauncher.isActive(preferences)) {
+            homeGateRequired = false
+            return
+        }
         if (ManulHomeLauncher.isOwner(this)) {
             // Re-enforce on every return to the launcher: persistent
             // preferred Home + app-control/uninstall lock, in case
@@ -171,6 +184,7 @@ class ManulHomeActivity : ComponentActivity() {
             runCatching { ManulHomeLauncher.applyOwnerHomeState(this, active = true) }
         }
         if (ManulHomeLauncher.isDefaultHome(this)) {
+            homeGateRequired = false
             homeRoleRefused = false
             homeRolePrompted = false
             if (ManulHomeLauncher.hasPendingHome(preferences)) {
@@ -185,17 +199,16 @@ class ManulHomeActivity : ComponentActivity() {
             if (rolledBack && !ManulHomeLauncher.isActive(preferences)) {
                 if (ManulHomeLauncher.goHomeAfterExit(this)) finish() else recreate()
             } else {
-                // Still active (scheduled/remote or a mode underneath):
-                // never leave it half-on silently. The persistent banner
-                // in the launcher explains and offers the request again.
+                // Scheduled/remote/boot without verified Home: gate
+                // screen only, never kiosk content presented as locked.
                 homeRoleRefused = true
+                homeGateRequired = true
             }
             return
         }
         if (homeRolePrompted) {
-            // We already showed the system dialog/settings once and came
-            // back still not default: refusal is now visible in-launcher.
             homeRoleRefused = true
+            homeGateRequired = true
             return
         }
         homeRolePrompted = true
@@ -203,6 +216,7 @@ class ManulHomeActivity : ComponentActivity() {
             .onSuccess { granted -> if (granted) homeRoleRefused = false }
             .onFailure {
                 homeRoleRefused = true
+                homeGateRequired = true
                 android.util.Log.e("ManulHome", "Could not request Home role", it)
             }
     }
@@ -326,7 +340,50 @@ class ManulHomeActivity : ComponentActivity() {
                     LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                    ManulHomeScreen(
+                    if (homeGateRequired) {
+                        androidx.activity.compose.BackHandler { }
+                        Column(
+                            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(
+                                if (hebrew) "מנעול עדיין לא מסך הבית" else "Manul is not the Home app yet",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                if (hebrew) {
+                                    "בלי אישור מסך בית, Android עלולה להוציא אתכם למסך הבית הרגיל, " +
+                                        "ולכן תוכן הקיוסק לא מוצג כנעול. אשרו את מנעול כמסך בית, " +
+                                        "או פתחו הגדרות עם סיסמת מנהל כדי לכבות את המצב."
+                                } else {
+                                    "Without Home approval Android may leave to the stock launcher, " +
+                                        "so kiosk content is not shown as locked. Approve Manul as Home, " +
+                                        "or open Settings with the master password to turn the mode off."
+                                },
+                            )
+                            Button(
+                                onClick = {
+                                    homeRolePrompted = true
+                                    runCatching { ManulHomeLauncher.requestHomeRole(this@ManulHomeActivity) }
+                                        .onFailure { homeRoleRefused = true }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    startActivity(
+                                        Intent(this@ManulHomeActivity, MainActivity::class.java),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (hebrew) "פתיחת הגדרות מנעול" else "Open Manul settings")
+                            }
+                        }
+                    } else ManulHomeScreen(
                         preferences = preferences,
                         hebrew = hebrew,
                         mode = mode,
@@ -394,6 +451,11 @@ class ManulHomeActivity : ComponentActivity() {
             }
         }
         ensureDefaultHome()
+        if (ManulHomeLauncher.isOwner(this) && ManulHomeLauncher.isDefaultHome(this)) {
+            // Owner Lock Task for console/multi/single alike; allowlist
+            // and LOCK_TASK_FEATURE_NONE were reconciled above.
+            ManulHomeLauncher.startLockTaskVerified(this)
+        }
     }
 
     /**

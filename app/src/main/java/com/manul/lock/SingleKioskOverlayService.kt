@@ -4,7 +4,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -63,6 +65,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
     private lateinit var windowManager: WindowManager
     private lateinit var preferences: SharedPreferences
     private var handleView: View? = null
+    private var statusReceiver: BroadcastReceiver? = null
     private var panelView: ComposeView? = null
     private var flashlightOn by mutableStateOf(false)
 
@@ -97,6 +100,8 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
     override fun onDestroy() {
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         closePanel()
+        statusReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
+        statusReceiver = null
         handleView?.let { view -> runCatching { windowManager.removeView(view) } }
         handleView = null
         if (flashlightOn) {
@@ -140,14 +145,16 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
         val handle = TextView(this).apply {
-            text = if (hebrew) "⌄  מנעול" else "⌄  Manul"
+            text = (if (hebrew) "⌄  מנעול · " else "⌄  Manul · ") +
+                manulStatusCompactText(this@SingleKioskOverlayService, hebrew)
             contentDescription = if (hebrew) {
                 "פתיחת התפריט הצף מעל האפליקציה"
             } else {
                 "Open the floating menu over the app"
             }
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 11f
+            maxLines = 1
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(3), dp(18), dp(5))
             background = GradientDrawable().apply {
@@ -184,7 +191,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         }
         val params = LayoutParams(
             LayoutParams.WRAP_CONTENT,
-            dp(30),
+            dp(34),
             LayoutParams.TYPE_APPLICATION_OVERLAY,
             LayoutParams.FLAG_NOT_FOCUSABLE or
                 LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -197,6 +204,27 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         try {
             windowManager.addView(handle, params)
             handleView = handle
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    val currentHebrew = preferences.getBoolean("hebrew", true)
+                    handle.text = (if (currentHebrew) "⌄  מנעול · " else "⌄  Manul · ") +
+                        manulStatusCompactText(this@SingleKioskOverlayService, currentHebrew)
+                }
+            }
+            statusReceiver = receiver
+            registerReceiver(
+                receiver,
+                IntentFilter().apply {
+                    addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
+                    addAction(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION)
+                    addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+                    addAction(android.bluetooth.BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+                    addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+                    addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                    addAction(android.location.LocationManager.MODE_CHANGED_ACTION)
+                    addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+                },
+            )
         } catch (failure: RuntimeException) {
             Toast.makeText(
                 this,
@@ -251,8 +279,8 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
                             },
                             // Radio selection panels are Activity dialogs;
                             // the tiles themselves still toggle in place.
-                            onWifi = { radioPanelUnavailable(hebrew) },
-                            onBluetooth = { radioPanelUnavailable(hebrew) },
+                            onWifi = { openRadioPanel("wifi") },
+                            onBluetooth = { openRadioPanel("bluetooth") },
                             onOpenKioskSettings = { restricted ->
                                 openSettings(
                                     if (restricted) {
@@ -309,16 +337,28 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         // simply reveals it again, exactly where it was.
     }
 
-    private fun radioPanelUnavailable(hebrew: Boolean) {
-        Toast.makeText(
-            this,
-            if (hebrew) {
-                "המתג עצמו עובד כאן. בחירת רשת או מכשיר נעשית מההגדרות."
-            } else {
-                "The toggle works here. Choosing a network or device is done in Settings."
-            },
-            Toast.LENGTH_LONG,
-        ).show()
+    private fun openRadioPanel(panel: String) {
+        // Radio panels need an Activity for permission results; the
+        // drawer activity hosts the real Wi-Fi/Bluetooth dialogs over
+        // the locked app and finishing it returns to that app.
+        closePanel()
+        try {
+            startActivity(
+                Intent(this, KioskQuickDrawerActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(KioskQuickDrawerActivity.EXTRA_RADIO_PANEL, panel),
+            )
+        } catch (failure: RuntimeException) {
+            Toast.makeText(
+                this,
+                if (preferences.getBoolean("hebrew", true)) {
+                    "לא ניתן לפתוח את חלון החיבור כרגע."
+                } else {
+                    "The connection panel cannot open right now."
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private fun openSettings(access: MainActivity.SettingsAccess) {
