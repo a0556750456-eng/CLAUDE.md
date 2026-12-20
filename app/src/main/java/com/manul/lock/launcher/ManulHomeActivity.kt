@@ -337,7 +337,7 @@ class ManulHomeActivity : ComponentActivity() {
                         // restricted-kiosk session by another app.
                         onOpenKioskSettings = { restricted ->
                             startActivity(
-                                Intent(this, MainActivity::class.java)
+                                Intent(this@ManulHomeActivity, MainActivity::class.java)
                                     .putExtra(
                                         MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
                                         MainActivity.issueSettingsAccess(
@@ -352,7 +352,7 @@ class ManulHomeActivity : ComponentActivity() {
                         },
                         onOpenMainSettings = {
                             startActivity(
-                                Intent(this, MainActivity::class.java)
+                                Intent(this@ManulHomeActivity, MainActivity::class.java)
                                     .putExtra(
                                         MainActivity.EXTRA_SETTINGS_ACCESS_TOKEN,
                                         MainActivity.issueSettingsAccess(
