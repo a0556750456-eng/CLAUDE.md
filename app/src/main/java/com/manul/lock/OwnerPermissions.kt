@@ -84,5 +84,16 @@ internal fun grantRuntimePermissionsIfOwner(context: Context): OwnerPermissionGr
         }.getOrDefault(false)
         if (ok) granted += permission else failed += permission
     }
+    // WRITE_SETTINGS is an app-op special permission; owners can often
+    // grant it through the same API, which the rotation/brightness tiles
+    // need. Best effort, verified by canWrite at the tile.
+    runCatching {
+        dpm.setPermissionGrantState(
+            admin,
+            appContext.packageName,
+            Manifest.permission.WRITE_SETTINGS,
+            DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
+        )
+    }
     return OwnerPermissionGrantResult(true, granted, failed)
 }

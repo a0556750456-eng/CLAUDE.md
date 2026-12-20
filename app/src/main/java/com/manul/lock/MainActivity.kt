@@ -477,6 +477,29 @@ class MainActivity : ComponentActivity() {
         intent?.removeExtra(EXTRA_QR_PIN)
         intent?.removeExtra(EXTRA_NFC_PIN)
         visibleActivities.add(this)
+        if (intent?.getBooleanExtra(BootLaunch.EXTRA_BOOT_FAST, false) == true) {
+            // Boot first frame before encrypted preferences/database:
+            // plain Manul shell, real app on the next frame.
+            setContent {
+                Box(
+                    Modifier.fillMaxSize().background(ManulPalette.navyDeep).padding(24.dp),
+                ) {
+                    androidx.compose.material3.Text(
+                        "מנעול",
+                        color = ManulPalette.text,
+                        style = androidx.compose.material3.MaterialTheme.typography.headlineLarge,
+                    )
+                }
+            }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) loadMainContent()
+            }
+            return
+        }
+        loadMainContent()
+    }
+
+    private fun loadMainContent() {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -4685,7 +4708,29 @@ private fun setRestriction(
     restriction: String,
     enabled: Boolean,
 ) {
-    SettingPolicyEnforcementManager.setManualRestriction(context, restriction, enabled)
+    if (enabled) {
+        SettingPolicyEnforcementManager.setManualRestriction(context, restriction, true)
+    } else {
+        // Turning a restriction switch off releases every Manul source
+        // (manual/preset/remote), not only the manual one: a stale
+        // preset/remote entry must not keep e.g. location blocked after
+        // the user cancelled the block. Ownership ledger is cleared by
+        // reconcile only after Android confirms the clear.
+        SettingPolicyEnforcementManager.clearRestrictionFromAllManulSources(context, restriction)
+        if (restriction == UserManager.DISALLOW_CONFIG_LOCATION) {
+            // Restore location itself: services back on as owner and the
+            // location runtime permissions re-granted, so cancelling the
+            // block really unblocks location.
+            runCatching { grantRuntimePermissionsIfOwner(context) }
+            runCatching {
+                if (devicePolicyManager.isDeviceOwnerApp(context.packageName) ||
+                    devicePolicyManager.isProfileOwnerApp(context.packageName)
+                ) {
+                    devicePolicyManager.setLocationEnabled(adminComponent, true)
+                }
+            }
+        }
+    }
 }
 
 private fun runDeviceOwnerCommand(context: Context): String =
@@ -6062,10 +6107,14 @@ private fun AppCenterScreen(
             if (ignoredUpdates.isEmpty()) {
                 Text(if (hebrew) "אין אפליקציות מוחרגות." else "No apps are ignored.")
             }
+            val ignoredHiddenPackages = remember(ignoredUpdates) { manulHiddenPackages(context) }
             ignoredUpdates.forEach { ignored ->
                 val label = try {
                     context.packageManager.getApplicationLabel(
-                        context.packageManager.getApplicationInfo(ignored.packageName, 0),
+                        context.packageManager.getApplicationInfo(
+                            ignored.packageName,
+                            android.content.pm.PackageManager.MATCH_ALL,
+                        ),
                     ).toString()
                 } catch (_: PackageManager.NameNotFoundException) {
                     ignored.packageName
@@ -6080,7 +6129,10 @@ private fun AppCenterScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(label, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(label, fontWeight = FontWeight.SemiBold)
+                                if (ignored.packageName in ignoredHiddenPackages) HiddenAppBadge(hebrew)
+                            }
                             Text(ignored.packageName, style = MaterialTheme.typography.bodySmall)
                         }
                         ManulButton(

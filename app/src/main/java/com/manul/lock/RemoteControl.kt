@@ -615,7 +615,7 @@ internal class RemoteControlPeer(
                     val signals = signaling.fetchSignals(sessionId, peerRole, lastSignalId)
                     for (index in 0 until signals.length()) {
                         val signal = signals.optJSONObject(index) ?: continue
-                        lastSignalId = maxOf(lastSignalId, signal.optLong("id", 0L))
+                        lastSignalId = lastSignalId.coerceAtLeast(signal.optLong("id", 0L))
                         handleSignal(signal.optString("kind"), signal.optJSONObject("payload") ?: JSONObject())
                     }
                 }.onFailure {

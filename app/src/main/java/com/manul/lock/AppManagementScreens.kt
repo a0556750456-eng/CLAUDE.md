@@ -136,7 +136,7 @@ private fun playStoreHiddenActual(
     devicePolicyManager: DevicePolicyManager,
     adminComponent: ComponentName,
 ): Boolean = runCatching {
-    devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
+    (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName)) &&
         devicePolicyManager.isApplicationHidden(adminComponent, "com.android.vending")
 }.getOrDefault(false)
 
@@ -152,7 +152,7 @@ internal fun UninstallProtectionScreen(
     // Live owner state: Device Owner can be granted/released while this
     // screen is open; a remembered value would show/enforce stale state.
     var owner by remember {
-        mutableStateOf(devicePolicyManager.isDeviceOwnerApp(context.packageName))
+        mutableStateOf((devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName)))
     }
     var apps by remember { mutableStateOf<List<ManagedApp>>(emptyList()) }
     var query by remember { mutableStateOf("") }
@@ -161,7 +161,7 @@ internal fun UninstallProtectionScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     suspend fun refresh() {
-        owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+        owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
         apps = withContext(Dispatchers.IO) {
             loadManagedApps(context, devicePolicyManager, adminComponent, owner)
         }
@@ -224,6 +224,7 @@ internal fun UninstallProtectionScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                if (app.hidden) HiddenAppBadge(hebrew)
                 if (!app.system) {
                     Switch(
                         colors = manulSwitchColors(),
@@ -325,7 +326,7 @@ fun AppCatalogScreen(
     var pendingUninstall by remember { mutableStateOf<ManagedApp?>(null) }
     // Live owner state, refreshed with every app reload / resume.
     var owner by remember {
-        mutableStateOf(devicePolicyManager.isDeviceOwnerApp(context.packageName))
+        mutableStateOf((devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName)))
     }
     val strings = if (hebrew) CatalogStrings.hebrew else CatalogStrings.english
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -346,7 +347,7 @@ fun AppCatalogScreen(
     }
 
     fun refreshApps() {
-        owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+        owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
         playStoreDisabled = playStoreDisabledActual(context)
         playStoreHidden = playStoreHiddenActual(context, devicePolicyManager, adminComponent)
         watchdogTargets = preferences
@@ -384,7 +385,7 @@ fun AppCatalogScreen(
             try {
                 action()
                 status = strings.updated
-                owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
                 playStoreDisabled = playStoreDisabledActual(context)
                 playStoreHidden = playStoreHiddenActual(context, devicePolicyManager, adminComponent)
                 val refreshedApps = withContext(Dispatchers.IO) {
@@ -542,7 +543,7 @@ fun AppCatalogScreen(
                                 enabled = !busy,
                                 onCheckedChange = { checked ->
                                     if (busy) return@HorizontalAppSwitch
-                                    owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                                    owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
                                     if (!owner) showOwnerWarning = true
                                     else {
                                         busy = true
@@ -580,7 +581,7 @@ fun AppCatalogScreen(
                                 enabled = !busy,
                                 onCheckedChange = { checked ->
                                     if (busy) return@HorizontalAppSwitch
-                                    owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                                    owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
                                     if (!owner) showOwnerWarning = true
                                     else {
                                         busy = true
@@ -590,7 +591,7 @@ fun AppCatalogScreen(
                                                 rememberOriginalIfAbsent(appStatePreferences, "com.android.vending", "hidden", original.toString())
                                                 true
                                             } else {
-                                                originalBooleanOrError(appStatePreferences, "com.android.vending", "hidden")
+                                                (AppStateMemory.originalValue(appStatePreferences, "com.android.vending", "hidden")?.toBooleanStrictOrNull() ?: false)
                                             }
                                             check(devicePolicyManager.setApplicationHidden(adminComponent, "com.android.vending", targetHidden))
                                             check(devicePolicyManager.isApplicationHidden(adminComponent, "com.android.vending") == targetHidden) {
@@ -696,7 +697,7 @@ fun AppCatalogScreen(
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "hidden", app.hidden.toString())
                                             true
                                         } else {
-                                            originalBooleanOrError(statePreferences, app.packageName, "hidden")
+                                            (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")?.toBooleanStrictOrNull() ?: false)
                                         }
                                         check(devicePolicyManager.setApplicationHidden(adminComponent, app.packageName, targetHidden)) {
                                             strings.actionFailed
@@ -818,6 +819,7 @@ fun AppCatalogScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (app.hidden) HiddenAppBadge(hebrew)
                     Text(
                         if (hebrew) "המתגים האלה דורשים הרשאת Device Owner." else "These controls require Device Owner privileges.",
                         style = MaterialTheme.typography.bodySmall,
@@ -829,7 +831,7 @@ fun AppCatalogScreen(
                         onCheckedChange = { selected ->
                             if (busy) return@HorizontalAppSwitch
                             try {
-                                owner = devicePolicyManager.isDeviceOwnerApp(context.packageName)
+                                owner = (devicePolicyManager.isDeviceOwnerApp(context.packageName) || devicePolicyManager.isProfileOwnerApp(context.packageName))
                                 when {
                                     selected && app.packageName == context.packageName ->
                                         status = if (hebrew) {
@@ -885,7 +887,7 @@ fun AppCatalogScreen(
                                             rememberOriginalIfAbsent(statePreferences, app.packageName, "hidden", app.hidden.toString())
                                             true
                                         } else {
-                                            originalBooleanOrError(statePreferences, app.packageName, "hidden")
+                                            (AppStateMemory.originalValue(statePreferences, app.packageName, "hidden")?.toBooleanStrictOrNull() ?: false)
                                         }
                                         val updated = devicePolicyManager.setApplicationHidden(
                                             adminComponent,
@@ -1065,7 +1067,7 @@ fun AppCatalogScreen(
 }
 
 internal fun requireUserAppForRestriction(context: Context, packageName: String) {
-    val info = context.packageManager.getApplicationInfo(packageName, 0)
+    val info = context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL)
     check(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be disabled or blocked." }
 }
 
@@ -1130,15 +1132,21 @@ private suspend fun loadManagedApps(
     owner: Boolean,
 ): List<ManagedApp> = coroutineScope {
     val packageManager = context.packageManager
+    val hiddenPackages = if (owner) manulHiddenPackages(context) else emptySet()
     val launchablePackages = packageManager.queryIntentActivities(
         android.content.Intent(android.content.Intent.ACTION_MAIN)
             .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
         PackageManager.MATCH_ALL,
     ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+    // A hidden app may be absent from the launcher query on some
+    // Android versions; it must still appear in Manul's own catalog
+    // (default Launcher filter included), marked hidden, so it can
+    // be unhidden from the same screen that hid it.
+    launchablePackages += hiddenPackages
     // MATCH_ALL keeps Device-Owner-hidden packages in Manul's own recovery list.
     // Hidden apps must remain discoverable here so the user can unhide them.
     val installed = packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
-    installed.chunked(maxOf(1, (installed.size + 7) / 8))
+    installed.chunked(((installed.size + 7) / 8).coerceAtLeast(1))
         .map { chunk ->
             async(Dispatchers.IO) {
                 chunk.mapNotNull { info ->
@@ -1146,7 +1154,7 @@ private suspend fun loadManagedApps(
                         val packageName = info.packageName
                         val suspended = packageManager.isPackageSuspended(packageName)
                         val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
-                        val hidden = if (owner) dpm.isApplicationHidden(adminComponent, packageName) else false
+                        val hidden = packageName in hiddenPackages
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
                         val disabled = !info.enabled ||
                             enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||

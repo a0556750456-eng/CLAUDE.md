@@ -245,7 +245,7 @@ object GitHubUpdateManager {
         }
         val (leftNumbers, leftPreRelease) = parse(left)
         val (rightNumbers, rightPreRelease) = parse(right)
-        for (index in 0 until maxOf(leftNumbers.size, rightNumbers.size)) {
+        for (index in 0 until leftNumbers.size.coerceAtLeast(rightNumbers.size)) {
             val comparison = (leftNumbers.getOrElse(index) { 0 }).compareTo(rightNumbers.getOrElse(index) { 0 })
             if (comparison != 0) return comparison
         }
@@ -256,7 +256,7 @@ object GitHubUpdateManager {
             else -> {
                 val leftParts = requireNotNull(leftPreRelease)
                 val rightParts = requireNotNull(rightPreRelease)
-                for (index in 0 until maxOf(leftParts.size, rightParts.size)) {
+                for (index in 0 until leftParts.size.coerceAtLeast(rightParts.size)) {
                     if (index >= leftParts.size) return -1
                     if (index >= rightParts.size) return 1
                     val leftPart = leftParts[index]

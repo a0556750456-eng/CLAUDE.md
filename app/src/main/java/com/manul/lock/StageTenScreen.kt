@@ -746,6 +746,9 @@ private fun StageTenContent(
                             preset.userRestrictions.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (apps.any { it.hidden && it.packageName in preset.packageNames.parsePackageList() }) {
+                        HiddenAppBadge(hebrew)
+                    }
                 }
                 TextButton(onClick = {
                     val editor = preferences.edit()

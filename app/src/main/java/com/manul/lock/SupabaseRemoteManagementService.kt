@@ -362,8 +362,10 @@ class SupabaseRemoteManagementService : Service() {
                         .put("apps", packages))
                 }
                 val deviceOwner = dpm.isDeviceOwnerApp(packageName)
+                val profileOwner = dpm.isProfileOwnerApp(packageName)
                 val capabilitiesSnapshot = JSONObject()
                     .put("device_owner", deviceOwner)
+                    .put("profile_owner", profileOwner)
                     .put("settings_accessibility", isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
                     .put("whatsapp_accessibility", isManulAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
                     .put("media_accessibility", isManulAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
@@ -385,6 +387,7 @@ class SupabaseRemoteManagementService : Service() {
                     .put("android_api", Build.VERSION.SDK_INT)
                     .put("app_version", BuildConfig.VERSION_NAME)
                     .put("device_owner", deviceOwner)
+                    .put("profile_owner", profileOwner)
                     .put("capabilities", capabilitiesSnapshot)
                     .put("settings", settingsSnapshot)
                     .put("weekly_schedules", schedulesSnapshot)
@@ -392,7 +395,7 @@ class SupabaseRemoteManagementService : Service() {
                 val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
                 val localVersion = preferences.getLong("supabase_remote_state_version", 0L)
                 val serverVersion = repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
-                val previousVersion = maxOf(localVersion, serverVersion)
+                val previousVersion = localVersion.coerceAtLeast(serverVersion)
                 val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
                     previousVersion
                 } else {
@@ -409,6 +412,7 @@ class SupabaseRemoteManagementService : Service() {
                         .put("app_version", BuildConfig.VERSION_NAME)
                         .put("battery_percent", battery.takeIf { it in 0..100 } ?: JSONObject.NULL)
                         .put("device_owner", deviceOwner)
+                        .put("profile_owner", profileOwner)
                         .put("capabilities", capabilitiesSnapshot)
                         .put("settings", settingsSnapshot)
                         .put("weekly_schedules", schedulesSnapshot)

@@ -14,6 +14,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.location.LocationManager
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiConfiguration
@@ -65,32 +67,135 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
     val wifi = remember(context) { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
+    var scanCompleted by remember { mutableStateOf(false) }
+    var retryPending by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<ScanResult?>(null) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        revision++
-        if (!granted) message = if (hebrew) "נדרשת הרשאת מיקום לסריקת רשתות." else "Location permission is required for Wi-Fi scans."
+    // Wi-Fi scan access: fine location (all versions) or, on Android 13+,
+    // NEARBY_WIFI_DEVICES. With Device/Profile Owner Manul grants these
+    // itself silently; without ownership it asks in context here instead
+    // of sending the user to Android Settings.
+    fun canScan(): Boolean = context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.hasPermission(Manifest.permission.NEARBY_WIFI_DEVICES))
+    fun locationServicesOn(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (context.getSystemService(Context.LOCATION_SERVICE) as LocationManager).isLocationEnabled
+        } else {
+            @Suppress("DEPRECATION")
+            Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE) !=
+                Settings.Secure.LOCATION_MODE_OFF
+        }
+    }.getOrDefault(false)
+    fun ensureScanAccess(): Boolean {
+        if (!canScan()) {
+            // Owner: silent grant of the declared runtime permissions.
+            runCatching { grantRuntimePermissionsIfOwner(context) }
+        }
+        if (canScan() && !locationServicesOn() &&
+            !context.hasPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+        ) {
+            // Location services off hides scan results on most builds.
+            // Owner can turn them on; without ownership the button below
+            // opens the exact location screen (Android has no in-app API).
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as? DevicePolicyManager
+            if (dpm != null && (dpm.isDeviceOwnerApp(context.packageName) ||
+                    dpm.isProfileOwnerApp(context.packageName))
+            ) {
+                runCatching { dpm.setLocationEnabled(manulAdminComponent(context), true) }
+            }
+        }
+        return canScan()
     }
-    LaunchedEffect(Unit) {
-        if (!context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            requestPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    val requestPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        revision++
+        if (!canScan()) {
+            message = if (hebrew) {
+                "בלי הרשאת מיקום/מכשירי Wi-Fi קרובים Android מסתירה את הרשתות. אפשר לאשר שוב בלחיצה על סרוק שוב."
+            } else {
+                "Without location/nearby-Wi-Fi permission Android hides networks. Tap Scan again to approve."
+            }
         }
     }
-    fun scan() {
-        if (!context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            requestPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-        } else {
-            try {
-                if (!wifi.startScan()) message = if (hebrew) "הסריקה נדחתה; יוצגו תוצאות קודמות." else "Scan rejected; showing cached results."
-            } catch (error: SecurityException) {
-                message = error.localizedMessage ?: "Wi-Fi scan denied"
+    fun requestScanPermissions() {
+        val wanted = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.NEARBY_WIFI_DEVICES)
             }
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }.filterNot(context::hasPermission).toTypedArray()
+        if (wanted.isNotEmpty()) requestPermissions.launch(wanted)
+    }
+    LaunchedEffect(Unit) {
+        if (!ensureScanAccess()) requestScanPermissions()
+        revision++
+    }
+    fun scan() {
+        if (!ensureScanAccess()) {
+            requestScanPermissions()
+            return
+        }
+        if (!wifi.isWifiEnabled) {
+            message = if (hebrew) "Wi-Fi כבוי; הדליקו אותו למעלה והסריקה תתחיל לבד." else "Wi-Fi is off; turn it on above and scanning starts automatically."
+            return
+        }
+        try {
+            scanning = true
+            @Suppress("DEPRECATION")
+            if (!wifi.startScan()) {
+                scanning = false
+                // Usually Android scan throttling (foreground: 4 scans /
+                // 2 minutes). Cached results stay visible; retry once
+                // automatically after a short wait instead of dead-ending.
+                retryPending = true
+                message = if (hebrew) {
+                    "Android הגבילה זמנית את תדירות הסריקה; מוצגות תוצאות קודמות ומנעול תנסה שוב בעוד כ־20 שניות."
+                } else {
+                    "Android temporarily throttled scanning; showing previous results and retrying in about 20 seconds."
+                }
+            } else {
+                message = ""
+            }
+        } catch (error: SecurityException) {
+            scanning = false
+            message = error.localizedMessage ?: "Wi-Fi scan denied"
+        }
+    }
+    // One automatic retry after a throttled/failed scan with no results.
+    LaunchedEffect(retryPending) {
+        if (retryPending) {
+            kotlinx.coroutines.delay(20_000L)
+            retryPending = false
+            if (wifi.isWifiEnabled && canScan()) scan()
         }
     }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { revision++ }
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) {
+                    scanning = false
+                    scanCompleted = true
+                    @Suppress("DEPRECATION")
+                    val updated = intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false)
+                    if (!updated) {
+                        retryPending = true
+                        message = if (hebrew) {
+                            "הסריקה לא הושלמה (ייתכן שהוגבלה בידי Android); מוצגות תוצאות קודמות ומנעול תנסה שוב."
+                        } else {
+                            "Scan did not complete (Android may have throttled it); showing previous results and retrying."
+                        }
+                    } else {
+                        message = ""
+                    }
+                }
+                revision++
+            }
         }
         val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION).apply {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
@@ -100,13 +205,13 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
         onDispose { context.unregisterReceiver(receiver) }
     }
     val enabled = remember(revision) { wifi.isWifiEnabled }
-    val locationGranted = context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+    val locationGranted = canScan()
     LaunchedEffect(enabled, locationGranted) {
         if (enabled && locationGranted) scan()
     }
     val info = remember(revision) { wifi.connectionInfo }
     val networks = remember(revision, enabled) {
-        if (!enabled || !context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) emptyList()
+        if (!enabled || !canScan()) emptyList()
         else try {
             wifi.scanResults.filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }.distinctBy { it.SSID }
         } catch (error: SecurityException) {
@@ -150,8 +255,43 @@ internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolea
                 if (wifiPolicy.error != null) {
                     Text(if (hebrew) "לא ניתן לקרוא את מדיניות ה-Wi-Fi; הרשתות הוסתרו." else "Wi-Fi policy could not be read; networks are hidden.", color = MaterialTheme.colorScheme.error)
                 }
-                if (enabled && networks.isEmpty()) {
-                    Text(if (hebrew) "לא נמצאו רשתות. ודאו שהרשאת ושירותי המיקום פעילים." else "No networks found. Check location permission and services.")
+                if (enabled && scanning) {
+                    Text(if (hebrew) "סורק רשתות…" else "Scanning for networks…")
+                }
+                if (enabled && !locationServicesOn() &&
+                    !context.hasPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+                ) {
+                    Text(
+                        if (hebrew) {
+                            "שירותי המיקום כבויים, ולכן Android מסתירה תוצאות סריקה."
+                        } else {
+                            "Location services are off, so Android hides scan results."
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (ManulHomeLauncher.currentMode(preferences) == null) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (hebrew) "הפעלת שירותי מיקום" else "Turn on location services")
+                        }
+                    }
+                }
+                if (enabled && !scanning && scanCompleted && networks.isEmpty()) {
+                    Text(
+                        if (hebrew) {
+                            "לא נמצאו רשתות בסריקה האחרונה. לחצו סרוק שוב; אם זה חוזר, בדקו ש־Wi-Fi ושירותי המיקום פעילים."
+                        } else {
+                            "No networks in the last scan. Tap Scan again; if it repeats, check Wi-Fi and location services."
+                        },
+                    )
                 }
                 networks.filter { wifiPolicy.allows(it.SSID) }.forEach { network ->
                     OutlinedButton(onClick = { selected = network; password = ""; showPassword = false }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
@@ -324,18 +464,47 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
     var nearby by remember { mutableStateOf<Map<String, Pair<BluetoothDevice, Int>>>(emptyMap()) }
     var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var profileProxies by remember { mutableStateOf<Map<Int, BluetoothProfile>>(emptyMap()) }
+    // Android 12+: BLUETOOTH_SCAN (neverForLocation) + BLUETOOTH_CONNECT,
+    // no location permission. Older Android needs fine location only for
+    // discovery; turning Bluetooth on/off itself needs no runtime grant.
+    // With Device/Profile Owner Manul grants these itself silently;
+    // without ownership it asks in context here.
     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-    val hasPermission = permissions.all(context::hasPermission)
-    val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+    fun canToggle(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        context.hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    var permissionRevision by remember { mutableIntStateOf(0) }
+    val hasPermission = remember(permissionRevision, revision) {
+        permissions.all(context::hasPermission)
+    }
+    val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        permissionRevision++
         revision++
-        if (result.values.any { !it }) message = if (hebrew) "נדרשות הרשאות Bluetooth ומיקום." else "Bluetooth and location permissions are required."
+        if (!permissions.all(context::hasPermission)) {
+            message = if (hebrew) {
+                "בלי הרשאות Bluetooth Android מסתירה מכשירים. אפשר לאשר שוב בלחיצה על חפש מכשירים."
+            } else {
+                "Without Bluetooth permissions Android hides devices. Tap Find devices to approve again."
+            }
+        } else {
+            message = ""
+        }
+    }
+    fun ensureBluetoothAccess(): Boolean {
+        if (!permissions.all(context::hasPermission)) {
+            runCatching { grantRuntimePermissionsIfOwner(context) }
+            permissionRevision++
+        }
+        return permissions.all(context::hasPermission)
+    }
+    fun requestMissingPermissions() {
+        val requested = permissions.filterNot(context::hasPermission).toTypedArray()
+        if (requested.isNotEmpty()) requestPermissions.launch(requested)
     }
     LaunchedEffect(Unit) {
-        val requested = (permissions.toList() + Manifest.permission.ACCESS_FINE_LOCATION)
-            .distinct().filterNot(context::hasPermission).toTypedArray()
-        if (requested.isNotEmpty()) requestPermissions.launch(requested)
+        if (!ensureBluetoothAccess()) requestMissingPermissions()
+        revision++
     }
     DisposableEffect(context, hasPermission) {
         val receiver = object : BroadcastReceiver() {
@@ -402,7 +571,9 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
         }
 
     }
-    val enabled = remember(adapter, revision, hasPermission) { adapter != null && hasPermission && adapter.isEnabled }
+    val enabled = remember(adapter, revision, permissionRevision) {
+        adapter != null && runCatching { adapter.isEnabled }.getOrDefault(false)
+    }
     val bonded = remember(adapter, revision, hasPermission) {
         if (adapter == null || !hasPermission || !enabled) emptyList() else try {
             adapter.bondedDevices.sortedBy { it.name.orEmpty() }
@@ -420,19 +591,31 @@ internal fun ManulBluetoothPopupDialog(hebrew: Boolean, onClose: () -> Unit) {
                 if (adapter == null) {
                     Text(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
                 } else {
-                    if (!hasPermission) Text(if (hebrew) "נדרשת הרשאה להצגת מצב Bluetooth." else "Permission is required to show Bluetooth status.")
+                    if (!hasPermission) Text(if (hebrew) "מבקש הרשאות Bluetooth כדי להציג מכשירים…" else "Requesting Bluetooth permissions to show devices…")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Bluetooth")
                         Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
-                            if (!hasPermission) requestPermissions.launch(permissions) else try {
+                            ensureBluetoothAccess()
+                            if (!canToggle()) {
+                                requestMissingPermissions()
+                            } else try {
                                 @Suppress("DEPRECATION")
                                 val changed = if (desired) adapter.enable() else adapter.disable()
-                                if (!changed) message = if (hebrew) "Android לא אפשר לשנות Bluetooth." else "Android denied the Bluetooth change."
+                                if (!changed && adapter.isEnabled != desired) {
+                                    message = if (hebrew) {
+                                        "Android דחתה את שינוי ה־Bluetooth. נסו שוב; אם זה חוזר, בדקו שאין מדיניות שחוסמת Bluetooth."
+                                    } else {
+                                        "Android denied the Bluetooth change. Retry; if it repeats, check for a policy blocking Bluetooth."
+                                    }
+                                } else {
+                                    message = ""
+                                }
                             } catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth change denied" }
+                            revision++
                         })
                     }
                     OutlinedButton(onClick = {
-                        if (!hasPermission) requestPermissions.launch(permissions) else try {
+                        if (!ensureBluetoothAccess()) requestMissingPermissions() else try {
                             nearby = emptyMap()
                             if (!adapter.startDiscovery()) message = if (hebrew) "חיפוש Bluetooth נכשל." else "Bluetooth discovery failed."
                         } catch (error: SecurityException) { message = error.localizedMessage ?: "Bluetooth scan denied" }

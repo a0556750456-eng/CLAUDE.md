@@ -1519,7 +1519,7 @@ internal object TrafficPacketCodec {
         }
 
         // Reassembled handshake message (type + 3-byte length + body).
-        var handshake = ByteArray(minOf(maxOf(length, 256), 16_384))
+        var handshake = ByteArray(length.coerceIn(256, 16_384))
         var handshakeSize = 0
         var handshakeTotal = -1 // Known once the 4-byte handshake header arrived.
 

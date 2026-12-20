@@ -745,8 +745,8 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE appearance preference $key updated.")
         }
         "app_control" -> {
-            check(dpm.isDeviceOwnerApp(context.packageName)) {
-                "App commands require Device Owner."
+            check(dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)) {
+                "App commands require Device/Profile Owner."
             }
             val packageName = payload.reqString("package_name")
             require(
@@ -775,9 +775,11 @@ private suspend fun applyManagedCommandInternal(
                     }
                     true
                 } else {
-                    (AppStateMemory.originalValue(preferences, packageName, "hidden")
-                        ?: error("No original visibility was saved for this app; not changing it."))
-                        .toBooleanStrict()
+                    // Explicit remote unhide always shows the app,
+                    // even if no original-visibility ledger entry
+                    // exists (e.g. hidden locally or by parental rules).
+                    AppStateMemory.originalValue(preferences, packageName, "hidden")
+                        ?.toBooleanStrictOrNull() ?: false
                 }
                 try {
                     check(dpm.setApplicationHidden(admin, packageName, targetHidden)) {
@@ -935,7 +937,10 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE schedules ${if (pause) "paused" else "resumed"}.")
         }
         "mode" -> {
-            check(dpm.isDeviceOwnerApp(context.packageName)) { "Kiosk commands require Device Owner." }
+            check(
+                dpm.isDeviceOwnerApp(context.packageName) ||
+                    dpm.isProfileOwnerApp(context.packageName),
+            ) { "Kiosk commands require Device/Profile Owner." }
             when (payload.reqString("value")) {
                 "console" -> {
                     check(preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().isNotEmpty()) {

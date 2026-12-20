@@ -267,9 +267,43 @@ internal object StageTenAutomation {
                 check(preferences.edit().putString(ManulHomeLauncher.SCHEDULED_HOME_MODE, newHome).commit()) {
                     "Could not save scheduled Home mode."
                 }
-                val active = ManulHomeLauncher.reconcile(app, preferences)
-                if (!MainActivity.settingsVisible) {
-                    app.startActivity(if (active) ManulHomeLauncher.launcherIntent(app) else ManulHomeLauncher.stockHomeIntent(app))
+            }
+            // Reconcile on every refresh, not only on a stored-mode change:
+            // after boot the stored mode may already match while the Home
+            // role itself was lost/never granted, and at window end the
+            // normal Home must be restored even if a manual mode remains.
+            val active = ManulHomeLauncher.reconcile(app, preferences)
+            val homeValidUntil = when {
+                // Geofence/preset home can change outside the weekly
+                // boundary; do not claim the boot cache lasts until then.
+                activeZones.isNotEmpty() || manualPresetHome != null -> 0L
+                else -> schedule.nextBoundary?.toEpochMilli() ?: Long.MAX_VALUE
+            }
+            ManulHomeLauncher.cacheBootState(app, preferences, homeValidUntil)
+            if (oldHome != newHome) {
+                when {
+                    active -> {
+                        // Window start: owner was set silently in reconcile.
+                        // Without ownership and Manul not default, open the
+                        // launcher foreground so it issues the valid
+                        // ROLE_HOME request / shows the refusal banner,
+                        // even if Settings happened to be in front.
+                        if (!ManulHomeLauncher.isDefaultHome(app) ||
+                            !MainActivity.settingsVisible
+                        ) {
+                            app.startActivity(ManulHomeLauncher.launcherIntent(app))
+                        }
+                    }
+                    ManulHomeLauncher.isDefaultHome(app) -> {
+                        // Window end, no manual mode underneath: owner
+                        // restore already ran; without ownership open the
+                        // exact Home selection instead of leaving Manul
+                        // default behind the stock launcher.
+                        ManulHomeLauncher.goHomeAfterExit(app)
+                    }
+                    !MainActivity.settingsVisible -> {
+                        app.startActivity(ManulHomeLauncher.stockHomeIntent(app))
+                    }
                 }
             }
         }
@@ -331,6 +365,7 @@ internal object StageTenAutomation {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
             PackageManager.MATCH_ALL,
         ).mapNotNullTo(mutableSetOf()) { it.activityInfo?.packageName }
+            .apply { addAll(manulHiddenPackages(context)) }
             .filterNotTo(mutableSetOf()) { it == context.packageName || isEssentialPackage(context, it) }
 }
 

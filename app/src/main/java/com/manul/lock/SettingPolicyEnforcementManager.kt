@@ -99,7 +99,9 @@ internal object SettingPolicyEnforcementManager {
         // No source contained it (legacy application): reconcile once so
         // the adopted ownership is actually cleared in Android.
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (dpm.isDeviceOwnerApp(context.packageName)) {
+        if (dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName)
+        ) {
             reconcile(context, preferences)
         }
     }
@@ -110,7 +112,7 @@ internal object SettingPolicyEnforcementManager {
         restriction: String,
     ) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        if (!dpm.isDeviceOwnerApp(context.packageName) && !dpm.isProfileOwnerApp(context.packageName)) return
         val enforced = runCatching {
             dpm.getUserRestrictions(manulAdminComponent(context))
                 .getBoolean(restriction, false)
@@ -127,6 +129,14 @@ internal object SettingPolicyEnforcementManager {
         }
     }
 
+    /** True when any Manul policy source (manual/preset/remote) requests it. */
+    fun isRestrictionRequested(context: Context, restriction: String): Boolean {
+        val app = context.applicationContext as ManulApplication
+        return SettingRestrictionSource.values().any { source ->
+            restriction in sourceRestrictions(app.securePreferences, source)
+        }
+    }
+
     /** True only when a Manul policy source requests the restriction and Android confirms it is enforced. */
     fun isRestrictionEnabled(context: Context, restriction: String): Boolean {
         require(restriction.isNotBlank())
@@ -137,7 +147,7 @@ internal object SettingPolicyEnforcementManager {
         if (!requestedByManul) return false
 
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return false
+        if (!dpm.isDeviceOwnerApp(context.packageName) && !dpm.isProfileOwnerApp(context.packageName)) return false
         return try {
             dpm.getUserRestrictions(manulAdminComponent(context)).getBoolean(restriction, false)
         } catch (error: SecurityException) {
@@ -153,7 +163,7 @@ internal object SettingPolicyEnforcementManager {
         if (!selected) return false
 
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val isOwner = dpm.isDeviceOwnerApp(context.packageName)
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
         if (!isOwner) return isManualRestrictionApplied(selected, false, false)
 
         val enforced = try {
@@ -192,7 +202,7 @@ internal object SettingPolicyEnforcementManager {
         val preferences = app.securePreferences
         if (preferences.getBoolean(migrationKey, false)) return
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        if (!dpm.isDeviceOwnerApp(context.packageName) && !dpm.isProfileOwnerApp(context.packageName)) return
         initialize(context, preferences)
         val admin = manulAdminComponent(context)
         val currentlyEnabled = enabledRestrictions(dpm.getUserRestrictions(admin))
@@ -220,7 +230,7 @@ internal object SettingPolicyEnforcementManager {
         initialize(context, preferences)
         val previous = sourceRestrictions(preferences, source)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val isOwner = dpm.isDeviceOwnerApp(context.packageName)
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
         val admin = if (isOwner) manulAdminComponent(context) else null
         val previousDesired = resolveMostRestrictiveRestrictions(
             SettingRestrictionSource.values().map { sourceRestrictions(preferences, it) },
@@ -287,7 +297,7 @@ internal object SettingPolicyEnforcementManager {
     @Synchronized
     private fun reconcile(context: Context, preferences: android.content.SharedPreferences) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        if (!dpm.isDeviceOwnerApp(context.packageName) && !dpm.isProfileOwnerApp(context.packageName)) return
         val admin = manulAdminComponent(context)
         initialize(context, preferences)
         val desired = resolveMostRestrictiveRestrictions(
@@ -344,7 +354,7 @@ internal object SettingPolicyEnforcementManager {
     private fun initialize(context: Context, preferences: android.content.SharedPreferences) {
         if (preferences.getBoolean(INITIALIZED_KEY, false)) return
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        if (!dpm.isDeviceOwnerApp(context.packageName) && !dpm.isProfileOwnerApp(context.packageName)) return
         check(preferences.edit().putBoolean(INITIALIZED_KEY, true).commit()) {
             "Could not initialize setting restriction ownership."
         }

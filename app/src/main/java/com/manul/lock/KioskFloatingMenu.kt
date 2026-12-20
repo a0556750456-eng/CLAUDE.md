@@ -679,6 +679,14 @@ private fun QuickSettingsShade(
 
     // Live state: refresh on the same system broadcasts the radio panels use.
     var revision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        // Device/Profile Owner: silently grant the declared runtime
+        // permissions the tiles need (Bluetooth, location, camera,
+        // nearby Wi-Fi, phone state) so tiles work without a prompt.
+        if (runCatching { grantRuntimePermissionsIfOwner(context) }.getOrNull()?.owner == true) {
+            revision++
+        }
+    }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) { revision++ }
@@ -796,16 +804,35 @@ private fun QuickSettingsShade(
                 // Tap = on/off right here in the popup. The small
                 // secondary link opens the Wi-Fi-only panel (networks).
                 onClick = {
+                    val target = !wifiOn
                     try {
-                        if (!wifi.setWifiEnabled(!wifiOn)) {
-                            toast(
-                                if (hebrew) "Android לא אפשר לשנות Wi-Fi."
-                                else "Android denied the Wi-Fi change.",
-                            )
-                        }
+                        @Suppress("DEPRECATION")
+                        wifi.setWifiEnabled(target)
                     } catch (security: SecurityException) {
                         toast(security.localizedMessage ?: "Wi-Fi change denied")
                     }
+                    // Wi-Fi state changes asynchronously; only report
+                    // failure after polling the real state.
+                    Thread {
+                        val deadline = System.currentTimeMillis() + 5_000L
+                        while (System.currentTimeMillis() < deadline &&
+                            wifi.isWifiEnabled != target
+                        ) {
+                            Thread.sleep(250L)
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            if (wifi.isWifiEnabled != target) {
+                                toast(
+                                    if (hebrew) {
+                                        "Android לא אפשר לשנות Wi-Fi מכאן. בלי בעלות מכשיר Android 10+ חוסמת הדלקה/כיבוי מאפליקציה."
+                                    } else {
+                                        "Android denied the Wi-Fi change. Without ownership Android 10+ blocks app toggles."
+                                    },
+                                )
+                            }
+                            revision++
+                        }
+                    }.apply { isDaemon = true }.start()
                     revision++
                 },
                 secondaryLabel = if (hebrew) "רשתות ›" else "Networks ›",
@@ -830,19 +857,41 @@ private fun QuickSettingsShade(
                     when {
                         bluetoothAdapter == null ->
                             toast(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
-                        !bluetoothGranted -> onBluetooth()
-                        else -> try {
-                            @Suppress("DEPRECATION")
-                            val changed = if (bluetoothOn) bluetoothAdapter.disable()
-                            else bluetoothAdapter.enable()
-                            if (!changed) {
-                                toast(
-                                    if (hebrew) "Android לא אפשר לשנות Bluetooth."
-                                    else "Android denied the Bluetooth change.",
-                                )
+                        !bluetoothGranted && run {
+                            // Owner grants BLUETOOTH_CONNECT silently first;
+                            // only if still missing does the panel open to
+                            // request it in context.
+                            runCatching { grantRuntimePermissionsIfOwner(context) }
+                            ContextCompat.checkSelfPermission(
+                                context, bluetoothPermission,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        } -> onBluetooth()
+                        else -> {
+                            val target = !bluetoothOn
+                            try {
+                                @Suppress("DEPRECATION")
+                                if (target) bluetoothAdapter.enable()
+                                else bluetoothAdapter.disable()
+                            } catch (security: SecurityException) {
+                                toast(security.localizedMessage ?: "Bluetooth change denied")
                             }
-                        } catch (security: SecurityException) {
-                            toast(security.localizedMessage ?: "Bluetooth change denied")
+                            Thread {
+                                val deadline = System.currentTimeMillis() + 5_000L
+                                while (System.currentTimeMillis() < deadline &&
+                                    runCatching { bluetoothAdapter.isEnabled }.getOrDefault(!target) != target
+                                ) {
+                                    Thread.sleep(250L)
+                                }
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    if (runCatching { bluetoothAdapter.isEnabled }.getOrDefault(!target) != target) {
+                                        toast(
+                                            if (hebrew) "Android דחתה את שינוי ה־Bluetooth. בדקו שאין מדיניות שחוסמת Bluetooth."
+                                            else "Android denied the Bluetooth change. Check for a policy blocking Bluetooth.",
+                                        )
+                                    }
+                                    revision++
+                                }
+                            }.apply { isDaemon = true }.start()
                         }
                     }
                     revision++
@@ -943,6 +992,16 @@ private fun QuickSettingsShade(
                     ) {
                         try {
                             dpm.setLocationEnabled(manulAdminComponent(context), !locationOn)
+                            val nowOn = runCatching {
+                                (context.getSystemService(Context.LOCATION_SERVICE)
+                                    as LocationManager).isLocationEnabled
+                            }.getOrDefault(locationOn)
+                            if (nowOn == locationOn) {
+                                toast(
+                                    if (hebrew) "Android לא אישרה את שינוי המיקום."
+                                    else "Android did not apply the location change.",
+                                )
+                            }
                         } catch (security: SecurityException) {
                             toast(security.localizedMessage ?: "Location change denied")
                         }
@@ -1058,6 +1117,22 @@ private fun QuickSettingsShade(
                             },
                         )
                     } else {
+                        if (!Settings.System.canWrite(context)) {
+                            runCatching {
+                                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                                    as DevicePolicyManager
+                                if (dpm.isDeviceOwnerApp(context.packageName) ||
+                                    dpm.isProfileOwnerApp(context.packageName)
+                                ) {
+                                    dpm.setPermissionGrantState(
+                                        manulAdminComponent(context),
+                                        context.packageName,
+                                        Manifest.permission.WRITE_SETTINGS,
+                                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
+                                    )
+                                }
+                            }
+                        }
                         val changed = Settings.System.canWrite(context) && runCatching {
                             Settings.System.putInt(
                                 context.contentResolver,
@@ -1569,7 +1644,26 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
             }.getOrDefault(50f),
         )
     }
-    val canWrite = Settings.System.canWrite(context)
+    var canWrite by remember { mutableStateOf(Settings.System.canWrite(context)) }
+    LaunchedEffect(Unit) {
+        if (!canWrite) {
+            runCatching {
+                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                    as DevicePolicyManager
+                if (dpm.isDeviceOwnerApp(context.packageName) ||
+                    dpm.isProfileOwnerApp(context.packageName)
+                ) {
+                    dpm.setPermissionGrantState(
+                        manulAdminComponent(context),
+                        context.packageName,
+                        Manifest.permission.WRITE_SETTINGS,
+                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
+                    )
+                }
+            }
+            canWrite = Settings.System.canWrite(context)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         QsSliderRow(
             icon = Icons.Default.BrightnessMedium,

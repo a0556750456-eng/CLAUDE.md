@@ -1174,6 +1174,10 @@ internal fun StageNineScreen(
                                 )
                                 Text(
                                     when {
+                                        homeIsManul && resolvedMode == null && hebrew ->
+                                            "מנעול עדיין אפליקציית הבית אבל שום מצב לא פעיל. בחרו את מסך הבית הרגיל כדי לבטל את ברירת המחדל."
+                                        homeIsManul && resolvedMode == null ->
+                                            "Manul is still the Home app but no mode is on. Choose the normal Home app to undo the default."
                                         homeIsManul && hebrew -> "מנעול היא אפליקציית הבית. לחיצה על בית פותחת את המצב הפעיל."
                                         homeIsManul -> "Manul is the Home app. Pressing Home opens the active mode."
                                         hebrew -> "מנעול עדיין לא אפליקציית הבית, ולכן לחיצה על בית חוזרת למסך הבית הרגיל. " +
@@ -1184,18 +1188,29 @@ internal fun StageNineScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (!homeIsManul) {
+                                if (!homeIsManul || resolvedMode == null) {
                                     Button(
                                         onClick = {
                                             try {
-                                                ManulHomeLauncher.requestHomeRole(context)
+                                                if (homeIsManul) {
+                                                    ManulHomeLauncher.openNormalHomeSelection(context)
+                                                } else {
+                                                    ManulHomeLauncher.requestHomeRole(context)
+                                                }
                                             } catch (failure: IllegalStateException) {
                                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                                        Text(
+                                            when {
+                                                homeIsManul && hebrew -> "בחירת מסך הבית הרגיל"
+                                                homeIsManul -> "Choose the normal Home app"
+                                                hebrew -> "בחירת מנעול כמסך בית"
+                                                else -> "Choose Manul as Home app"
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -3182,7 +3197,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
         context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
     }
     val hiddenPackages = manulHiddenPackages(context)
-    return resolved.mapNotNull { info ->
+    val resolvedApps = resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
         LauncherApp(
@@ -3192,7 +3207,28 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
             hidden = packageName in hiddenPackages,
         )
-    }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+    }
+    // Hidden apps can be missing from the launcher query on some
+    // Android versions; union them from the MATCH_ALL installed list
+    // so launcher/kiosk settings still show them marked hidden.
+    // Actual Home/console/kiosk surfaces filter hidden apps out.
+    val hiddenApps = if (hiddenPackages.isEmpty()) emptyList() else runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
+            .filter { it.packageName in hiddenPackages && it.packageName != context.packageName }
+            .map { info ->
+                LauncherApp(
+                    context.packageManager.getApplicationLabel(info).toString(),
+                    info.packageName,
+                    info.category,
+                    info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                    hidden = true,
+                )
+            }
+    }.getOrDefault(emptyList())
+    return (resolvedApps + hiddenApps)
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
 }
 
 private fun stopKioskLock(
@@ -3243,9 +3279,18 @@ internal fun launchApp(
         ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
         ?: context.packageManager.getLaunchIntentForPackage(packageName)
     if (launchIntent == null) { unavailable(); return }
-    launchIntent.addFlags(
-        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
-    )
+    if (context is Activity) {
+        // Approved app opened from the launcher/settings foreground joins
+        // that task where Android allows, so Back at its root returns to
+        // Manul instead of escaping to the stock Home. Single-task apps
+        // still get their own task; there the verified default-Home role
+        // is what brings Home/gesture back to Manul.
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    } else {
+        launchIntent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+        )
+    }
     try {
         context.startActivity(launchIntent)
     } catch (missing: android.content.ActivityNotFoundException) {
@@ -3281,6 +3326,14 @@ private fun openSystemSettings(context: Context, intent: Intent, strings: StageN
  * the flashlight as unavailable.
  */
 internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
+    if (enabled && androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.CAMERA,
+        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) {
+        // Device/Profile Owner grants CAMERA silently; without ownership
+        // the host screen requests it in context before calling here.
+        runCatching { grantRuntimePermissionsIfOwner(context) }
+    }
     val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
     // Prefer the rear flash; a front camera with a flash unit must not win
     // just because it is listed first.
@@ -3427,14 +3480,25 @@ private fun loadWallpaperBitmap(context: Context, assetName: String): android.gr
 internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
     val normalized = Math.floorMod(index, MANUL_WALLPAPER_COUNT)
     val context = LocalContext.current
-    val bitmap = if (normalized < wallpaperAssetNames.size) {
-        remember(normalized) { loadWallpaperBitmap(context, wallpaperAssetNames[normalized]) }
-    } else {
-        null
+    // Decode off the main thread: synchronous Base64/JPEG decode in
+    // composition delayed the first launcher frame after boot. The
+    // gradient below is the immediate placeholder.
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        normalized,
+    ) {
+        value = if (normalized < wallpaperAssetNames.size) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadWallpaperBitmap(context, wallpaperAssetNames[normalized])
+            }
+        } else {
+            null
+        }
     }
-    if (bitmap != null) {
+    val currentBitmap = bitmap
+    if (currentBitmap != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = currentBitmap.asImageBitmap(),
             contentDescription = null,
             modifier = modifier,
             contentScale = ContentScale.Crop,
