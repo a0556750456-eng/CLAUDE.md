@@ -1272,7 +1272,10 @@ class ManulVpnService : VpnService() {
                 // focused apps are not throttled as if on a metered
                 // VPN, and keep LAN/private destinations off the
                 // userspace proxy entirely (API 33+ split tunneling).
-                builder.setMetered(false)
+                // setMetered is API 29+; minSdk is 26.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
+                }
                 if (Build.VERSION.SDK_INT >= 33) {
                     listOf(
                         "10.0.0.0" to 8, "172.16.0.0" to 12,
