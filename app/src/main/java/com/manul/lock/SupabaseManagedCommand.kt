@@ -345,21 +345,22 @@ private suspend fun applyManagedCommandInternal(
                 return
             }
             if (key == "incoming_calls") {
-                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "Call screening requires Android 10 or later."
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
+                    val roleHeld = roleManager?.isRoleHeld(
+                        android.app.role.RoleManager.ROLE_CALL_SCREENING,
+                    ) == true
+                    check(!enabled || roleHeld) {
+                        "The call-screening role must be approved locally on the managed device."
+                    }
+                    check(preferences.edit().putBoolean(key, enabled).commit()) {
+                        "Could not save the call-screening state."
+                    }
+                    app.recordLog("INFO", "SUPABASE incoming-call block updated.")
+                    return
+                } else {
+                    error("Call screening requires Android 10 or later.")
                 }
-                val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
-                val roleHeld = roleManager?.isRoleHeld(
-                    android.app.role.RoleManager.ROLE_CALL_SCREENING,
-                ) == true
-                check(!enabled || roleHeld) {
-                    "The call-screening role must be approved locally on the managed device."
-                }
-                check(preferences.edit().putBoolean(key, enabled).commit()) {
-                    "Could not save the call-screening state."
-                }
-                app.recordLog("INFO", "SUPABASE incoming-call block updated.")
-                return
             }
             if (key == FactoryResetBlockSync.PROTECTION_KEY) {
                 applyFactoryResetBlockRemote(context, preferences, dpm, enabled)
@@ -564,8 +565,10 @@ private suspend fun applyManagedCommandInternal(
                         } else {
                             dpm.setAutoTimeRequired(admin, true)
                         }
-                    } else {
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         dpm.setAutoTimeZoneEnabled(admin, true)
+                    } else {
+                        error("Automatic timezone requires Android 11 or later.")
                     }
                     check(
                         android.provider.Settings.Global.getInt(

@@ -219,11 +219,14 @@ internal object FullRestore {
             UserManager.DISALLOW_CONFIG_BLUETOOTH,
             UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
             UserManager.DISALLOW_OUTGOING_BEAM,
-            UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO,
             UserManager.DISALLOW_CONFIG_DATE_TIME,
             UserManager.DISALLOW_APPS_CONTROL,
             UserManager.DISALLOW_CONFIG_TETHERING,
-        )
+        ) + if (Build.VERSION.SDK_INT >= 35) {
+            listOf(UserManager.DISALLOW_NEAR_FIELD_COMMUNICATION_RADIO)
+        } else {
+            emptyList()
+        }
         ).distinct()
 
     private fun suspensionSources(): List<RestrictionSource> = listOf(

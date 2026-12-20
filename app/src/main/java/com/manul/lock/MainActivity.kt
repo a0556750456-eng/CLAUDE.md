@@ -1798,55 +1798,58 @@ private fun ManulApp(
                         }
                     }
                     "wifi_allowlist" -> {
-                        if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            throw UnsupportedOperationException(strings.wifiAllowlistUnsupported)
-                        }
-                        if (enabled && allowedSsids.isEmpty()) {
-                            throw IllegalStateException(
-                                if (hebrew) {
-                                    "יש להוסיף לפחות רשת Wi-Fi מותרת אחת לפני הפעלה."
-                                } else {
-                                    "Add at least one allowed Wi-Fi network before enabling."
-                                },
-                            )
-                        }
                         if (enabled) {
-                            if (!preferences.contains("wifi_ssid_snapshot_present")) {
-                                val snapshotSsids = previousSsidPolicy?.ssids.orEmpty()
-                                    .mapTo(mutableSetOf()) { ssid ->
-                                        android.util.Base64.encodeToString(
-                                            ssid.bytes, android.util.Base64.NO_WRAP,
-                                        )
-                                    }
-                                preferences.edit()
-                                    .putBoolean("wifi_ssid_snapshot_present", true)
-                                    .putInt(
-                                        "wifi_ssid_snapshot_type",
-                                        previousSsidPolicy?.policyType ?: 0,
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                if (allowedSsids.isEmpty()) {
+                                    throw IllegalStateException(
+                                        if (hebrew) {
+                                            "יש להוסיף לפחות רשת Wi-Fi מותרת אחת לפני הפעלה."
+                                        } else {
+                                            "Add at least one allowed Wi-Fi network before enabling."
+                                        },
                                     )
-                                    .putStringSet("wifi_ssid_snapshot_ssids", snapshotSsids)
-                                    .commitChecked("Could not snapshot the Wi-Fi SSID policy.")
-                            }
-                            devicePolicyManager.setWifiSsidPolicy(
-                                WifiSsidPolicy(
-                                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST,
-                                    allowedSsids.mapTo(mutableSetOf()) {
-                                        android.net.wifi.WifiSsid.fromBytes(
-                                            it.toByteArray(Charsets.UTF_8),
+                                }
+                                if (!preferences.contains("wifi_ssid_snapshot_present")) {
+                                    val snapshotSsids = previousSsidPolicy?.ssids.orEmpty()
+                                        .mapTo(mutableSetOf()) { ssid ->
+                                            android.util.Base64.encodeToString(
+                                                ssid.bytes, android.util.Base64.NO_WRAP,
+                                            )
+                                        }
+                                    preferences.edit()
+                                        .putBoolean("wifi_ssid_snapshot_present", true)
+                                        .putInt(
+                                            "wifi_ssid_snapshot_type",
+                                            previousSsidPolicy?.policyType ?: 0,
                                         )
-                                    },
-                                ),
-                            )
-                            val applied = devicePolicyManager.wifiSsidPolicy
-                            check(
-                                applied?.policyType ==
-                                    WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST &&
-                                    applied.ssids.map {
-                                        String(it.bytes, Charsets.UTF_8)
-                                    }.toSet() == allowedSsids,
-                            ) { strings.protectionApplyFailed }
-                            preferences.edit().putBoolean("wifi_allowlist", true)
-                                .commitChecked("Could not save the Wi-Fi allowlist state.")
+                                        .putStringSet("wifi_ssid_snapshot_ssids", snapshotSsids)
+                                        .commitChecked("Could not snapshot the Wi-Fi SSID policy.")
+                                }
+                                devicePolicyManager.setWifiSsidPolicy(
+                                    WifiSsidPolicy(
+                                        WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST,
+                                        allowedSsids.mapTo(mutableSetOf()) {
+                                            android.net.wifi.WifiSsid.fromBytes(
+                                                it.toByteArray(Charsets.UTF_8),
+                                            )
+                                        },
+                                    ),
+                                )
+                                val applied = devicePolicyManager.wifiSsidPolicy
+                                check(
+                                    applied?.policyType ==
+                                        WifiSsidPolicy.WIFI_SSID_POLICY_TYPE_ALLOWLIST &&
+                                        applied.ssids.map {
+                                            String(it.bytes, Charsets.UTF_8)
+                                        }.toSet() == allowedSsids,
+                                ) { strings.protectionApplyFailed }
+                                preferences.edit().putBoolean("wifi_allowlist", true)
+                                    .commitChecked("Could not save the Wi-Fi allowlist state.")
+                            } else {
+                                throw UnsupportedOperationException(
+                                    strings.wifiAllowlistUnsupported,
+                                )
+                            }
                         } else if (isDeviceOwner &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                         ) {
@@ -2322,40 +2325,41 @@ private fun ManulApp(
                         }
                     }
                     "auto_timezone" -> {
-                        if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                            throw UnsupportedOperationException(
-                                if (hebrew) {
-                                    "נעילת אזור זמן אוטומטי דורשת Android 11 ומעלה."
-                                } else {
-                                    "Requiring automatic timezone needs Android 11 or later."
-                                },
-                            )
-                        }
                         val otherDesired = preferences.getBoolean("auto_time", false)
                         if (enabled) {
-                            if (!preferences.contains("auto_timezone_restore_enabled")) {
-                                preferences.edit()
-                                    .putBoolean(
-                                        "auto_timezone_restore_enabled", previousAutoTimezone,
-                                    )
-                                    .commitChecked("Could not snapshot the timezone state.")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                if (!preferences.contains("auto_timezone_restore_enabled")) {
+                                    preferences.edit()
+                                        .putBoolean(
+                                            "auto_timezone_restore_enabled", previousAutoTimezone,
+                                        )
+                                        .commitChecked("Could not snapshot the timezone state.")
+                                }
+                                devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
+                                check(
+                                    Settings.Global.getInt(
+                                        context.contentResolver,
+                                        Settings.Global.AUTO_TIME_ZONE, 0,
+                                    ) == 1,
+                                ) { strings.protectionApplyFailed }
+                                setRestriction(
+                                    context, devicePolicyManager, adminComponent,
+                                    UserManager.DISALLOW_CONFIG_DATE_TIME, true,
+                                )
+                                check(manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
+                                    strings.protectionApplyFailed
+                                }
+                                preferences.edit().putBoolean("auto_timezone", true)
+                                    .commitChecked("Could not save the timezone state.")
+                            } else {
+                                throw UnsupportedOperationException(
+                                    if (hebrew) {
+                                        "נעילת אזור זמן אוטומטי דורשת Android 11 ומעלה."
+                                    } else {
+                                        "Requiring automatic timezone needs Android 11 or later."
+                                    },
+                                )
                             }
-                            devicePolicyManager.setAutoTimeZoneEnabled(adminComponent, true)
-                            check(
-                                Settings.Global.getInt(
-                                    context.contentResolver,
-                                    Settings.Global.AUTO_TIME_ZONE, 0,
-                                ) == 1,
-                            ) { strings.protectionApplyFailed }
-                            setRestriction(
-                                context, devicePolicyManager, adminComponent,
-                                UserManager.DISALLOW_CONFIG_DATE_TIME, true,
-                            )
-                            check(manualRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
-                                strings.protectionApplyFailed
-                            }
-                            preferences.edit().putBoolean("auto_timezone", true)
-                                .commitChecked("Could not save the timezone state.")
                         } else {
                             val hadSnapshot =
                                 preferences.contains("auto_timezone_restore_enabled")
@@ -2550,7 +2554,28 @@ private fun ManulApp(
                     }
                     "frp" -> {
                         if (enabled) {
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                // Snapshot the pre-existing policy before the
+                                // FRP screen can change it, so turning the
+                                // switch off later restores exactly this.
+                                if (!preferences.contains("frp_snapshot_present")) {
+                                    preferences.edit()
+                                        .putBoolean("frp_snapshot_present", true)
+                                        .putBoolean(
+                                            "frp_snapshot_enabled",
+                                            previousFrpPolicy
+                                                ?.isFactoryResetProtectionEnabled == true,
+                                        )
+                                        .putStringSet(
+                                            "frp_snapshot_accounts",
+                                            previousFrpPolicy
+                                                ?.factoryResetProtectionAccounts
+                                                .orEmpty().toSet(),
+                                        )
+                                        .commitChecked("Could not snapshot the FRP policy.")
+                                }
+                                navigateToFrp = true
+                            } else {
                                 throw UnsupportedOperationException(
                                     if (hebrew) {
                                         "מדיניות FRP מותאמת דורשת Android 11 ומעלה."
@@ -2559,26 +2584,6 @@ private fun ManulApp(
                                     },
                                 )
                             }
-                            // Snapshot the pre-existing policy before the
-                            // FRP screen can change it, so turning the
-                            // switch off later restores exactly this.
-                            if (!preferences.contains("frp_snapshot_present")) {
-                                preferences.edit()
-                                    .putBoolean("frp_snapshot_present", true)
-                                    .putBoolean(
-                                        "frp_snapshot_enabled",
-                                        previousFrpPolicy
-                                            ?.isFactoryResetProtectionEnabled == true,
-                                    )
-                                    .putStringSet(
-                                        "frp_snapshot_accounts",
-                                        previousFrpPolicy
-                                            ?.factoryResetProtectionAccounts
-                                            .orEmpty().toSet(),
-                                    )
-                                    .commitChecked("Could not snapshot the FRP policy.")
-                            }
-                            navigateToFrp = true
                         } else if (isDeviceOwner &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         ) {
@@ -2678,9 +2683,15 @@ private fun ManulApp(
                         } else {
                             null
                         }
-                        val roleHeld = roleManager?.isRoleHeld(
-                            android.app.role.RoleManager.ROLE_CALL_SCREENING,
-                        ) == true
+                        val roleHeld = if (Build.VERSION.SDK_INT >=
+                            Build.VERSION_CODES.Q
+                        ) {
+                            roleManager?.isRoleHeld(
+                                android.app.role.RoleManager.ROLE_CALL_SCREENING,
+                            ) == true
+                        } else {
+                            false
+                        }
                         if (enabled) {
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                                 throw UnsupportedOperationException(

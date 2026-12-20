@@ -449,6 +449,7 @@ internal fun SupabaseRemoteManagementScreen(
         return selectedDeviceId
     }
 
+
     suspend fun refreshAdmin() {
         isRootAdmin = runCatching { repository.isRootAdmin() }.getOrDefault(false)
         if (isRootAdmin) {
@@ -2558,7 +2559,7 @@ internal fun SupabaseRemoteManagementScreen(
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
                     val rawMessage = item.optString("message")
-                    val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
+                        val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
                         "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
                     } else rawMessage
                     Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
