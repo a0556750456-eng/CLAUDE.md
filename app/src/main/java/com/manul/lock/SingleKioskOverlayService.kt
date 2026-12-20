@@ -356,7 +356,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
                                 if (!expanded) closePanel()
                             },
                         )
-                        LauncherPairingPrompt(hebrew)
+                        ManulPairingPrompt(hebrew)
                     }
                 }
             }

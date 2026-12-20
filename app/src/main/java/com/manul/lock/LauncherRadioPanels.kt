@@ -64,11 +64,17 @@ private fun Context.hasPermission(permission: String) =
 
 @SuppressLint("MissingPermission")
 @Composable
-internal fun ManulWifiPopupDialog(preferences: SharedPreferences, hebrew: Boolean, onClose: () -> Unit) {
+internal fun ManulWifiPopupDialog(
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+    onClose: () -> Unit,
+    onSafeExit: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val wifi = remember(context) { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    var messageIsError by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanCompleted by remember { mutableStateOf(false) }
     var retryPending by remember { mutableStateOf(false) }
@@ -542,6 +548,16 @@ internal fun ManulBluetoothPopupDialog(
             )
         }
     }
+    fun bluetoothDenied(actionHe: String, actionEn: String) {
+        showMessage(
+            if (hebrew) {
+                "Android דחתה את $actionHe. בדקו שההרשאות מאושרות ונסו שוב."
+            } else {
+                "Android denied $actionEn. Check the permissions and try again."
+            },
+            isError = true,
+        )
+    }
     fun requestBluetoothOn() {
         if (adapter == null) {
             showMessage(
@@ -598,16 +614,6 @@ internal fun ManulBluetoothPopupDialog(
             android.util.Log.w("ManulBluetooth", "Bluetooth enable denied", error)
             bluetoothDenied("הפעלת ה־Bluetooth", "turning Bluetooth on")
         }
-    }
-    fun bluetoothDenied(actionHe: String, actionEn: String) {
-        showMessage(
-            if (hebrew) {
-                "Android דחתה את $actionHe. בדקו שההרשאות מאושרות ונסו שוב."
-            } else {
-                "Android denied $actionEn. Check the permissions and try again."
-            },
-            isError = true,
-        )
     }
     val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         permissionRevision++

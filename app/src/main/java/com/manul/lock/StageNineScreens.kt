@@ -1377,14 +1377,14 @@ internal fun StageNineScreen(
             )
         }
         when (radioPanel) {
-            "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
+            "wifi" -> ManulWifiPopupDialog(preferences, hebrew, onClose = { radioPanel = null }, onSafeExit = { radioPanel = null; floatingExitRequest++ })
             "bluetooth" -> ManulBluetoothPopupDialog(
                 hebrew,
                 onClose = { radioPanel = null },
                 onSafeExit = { radioPanel = null; floatingExitRequest++ },
             )
         }
-        LauncherPairingPrompt(hebrew)
+        ManulPairingPrompt(hebrew)
         error?.let { message ->
             AlertDialog(
                 onDismissRequest = { error = null },

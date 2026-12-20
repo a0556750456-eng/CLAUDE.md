@@ -276,8 +276,11 @@ internal object BluetoothPairingApprovalCenter {
         }
         // Cancelling also covers entry variants and a confirmation
         // Android refused; rejection must never leave pairing hanging.
-        val cancelled = runCatching { device.cancelBondProcess() }
-            .getOrDefault(false)
+        val cancelled = runCatching<Boolean> {
+            // cancelBondProcess is a hidden API; reflection keeps the
+            // rejection path working without a compile-time reference.
+            device.javaClass.getMethod("cancelBondProcess").invoke(device) as Boolean
+        }.getOrDefault(false)
         return answered || cancelled
     }
 }
@@ -296,9 +299,10 @@ class BluetoothPairingReceiver : BroadcastReceiver() {
  * the single-kiosk overlay window above the locked app.
  */
 @Composable
-internal fun LauncherPairingPrompt(hebrew: Boolean) {
+internal fun ManulPairingPrompt(hebrew: Boolean) {
     val request by BluetoothPairingApprovalCenter.request.collectAsState()
-    if (request == null) {
+    val currentRequest = request
+    if (currentRequest == null) {
         // Still register as a host so a request arriving here is not
         // treated as needing the launcher brought forward.
         val context = LocalContext.current
@@ -312,11 +316,11 @@ internal fun LauncherPairingPrompt(hebrew: Boolean) {
     // A stale pairing request must never trap the admin behind a
     // full-screen scrim: it expires by itself and the card always
     // has Reject/Close. Menus behind it become reachable again.
-    LaunchedEffect(request.receivedAtMillis) {
-        val age = System.currentTimeMillis() - request.receivedAtMillis
+    LaunchedEffect(currentRequest.receivedAtMillis) {
+        val age = System.currentTimeMillis() - currentRequest.receivedAtMillis
         kotlinx.coroutines.delay((60_000L - age).coerceAtLeast(0L))
-        BluetoothPairingApprovalCenter.reject(request)
-        BluetoothPairingApprovalCenter.clear(request)
+        BluetoothPairingApprovalCenter.reject(currentRequest)
+        BluetoothPairingApprovalCenter.clear(currentRequest)
     }
     Box(
         Modifier.fillMaxSize().background(ManulPalette.scrim).clickable(

@@ -102,14 +102,14 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                         showFloatingPill = false,
                     )
                     when (radioPanel) {
-                        "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
+                        "wifi" -> ManulWifiPopupDialog(preferences, hebrew, onClose = { radioPanel = null }, onSafeExit = { radioPanel = null; exitRequest++ })
                         "bluetooth" -> ManulBluetoothPopupDialog(
                             hebrew,
                             onClose = { radioPanel = null },
                             onSafeExit = { radioPanel = null; exitRequest++ },
                         )
                     }
-                    LauncherPairingPrompt(hebrew)
+                    ManulPairingPrompt(hebrew)
                 }
             }
         }
