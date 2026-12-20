@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -172,7 +171,7 @@ internal fun ManulHomeScreen(
 
 
     Box(
-        Modifier.fillMaxSize().background(ManulPalette.navyDeep).statusBarsPadding()
+        Modifier.fillMaxSize().background(ManulPalette.navyDeep)
             .onPreviewKeyEvent { event ->
                 if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_MODE

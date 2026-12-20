@@ -1174,6 +1174,10 @@ internal fun StageNineScreen(
                                 )
                                 Text(
                                     when {
+                                        homeIsManul && resolvedMode == null && hebrew ->
+                                            "מנעול עדיין אפליקציית הבית אבל שום מצב לא פעיל. בחרו את מסך הבית הרגיל כדי לבטל את ברירת המחדל."
+                                        homeIsManul && resolvedMode == null ->
+                                            "Manul is still the Home app but no mode is on. Choose the normal Home app to undo the default."
                                         homeIsManul && hebrew -> "מנעול היא אפליקציית הבית. לחיצה על בית פותחת את המצב הפעיל."
                                         homeIsManul -> "Manul is the Home app. Pressing Home opens the active mode."
                                         hebrew -> "מנעול עדיין לא אפליקציית הבית, ולכן לחיצה על בית חוזרת למסך הבית הרגיל. " +
@@ -1184,18 +1188,29 @@ internal fun StageNineScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (!homeIsManul) {
+                                if (!homeIsManul || resolvedMode == null) {
                                     Button(
                                         onClick = {
                                             try {
-                                                ManulHomeLauncher.requestHomeRole(context)
+                                                if (homeIsManul) {
+                                                    ManulHomeLauncher.openNormalHomeSelection(context)
+                                                } else {
+                                                    ManulHomeLauncher.requestHomeRole(context)
+                                                }
                                             } catch (failure: IllegalStateException) {
                                                 error = strings.policyFailed(failure.localizedMessage.orEmpty())
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                                        Text(
+                                            when {
+                                                homeIsManul && hebrew -> "בחירת מסך הבית הרגיל"
+                                                homeIsManul -> "Choose the normal Home app"
+                                                hebrew -> "בחירת מנעול כמסך בית"
+                                                else -> "Choose Manul as Home app"
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -3243,9 +3258,18 @@ internal fun launchApp(
         ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
         ?: context.packageManager.getLaunchIntentForPackage(packageName)
     if (launchIntent == null) { unavailable(); return }
-    launchIntent.addFlags(
-        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
-    )
+    if (context is Activity) {
+        // Approved app opened from the launcher/settings foreground joins
+        // that task where Android allows, so Back at its root returns to
+        // Manul instead of escaping to the stock Home. Single-task apps
+        // still get their own task; there the verified default-Home role
+        // is what brings Home/gesture back to Manul.
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    } else {
+        launchIntent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+        )
+    }
     try {
         context.startActivity(launchIntent)
     } catch (missing: android.content.ActivityNotFoundException) {
@@ -3427,10 +3451,20 @@ private fun loadWallpaperBitmap(context: Context, assetName: String): android.gr
 internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
     val normalized = Math.floorMod(index, MANUL_WALLPAPER_COUNT)
     val context = LocalContext.current
-    val bitmap = if (normalized < wallpaperAssetNames.size) {
-        remember(normalized) { loadWallpaperBitmap(context, wallpaperAssetNames[normalized]) }
-    } else {
-        null
+    // Decode off the main thread: synchronous Base64/JPEG decode in
+    // composition delayed the first launcher frame after boot. The
+    // gradient below is the immediate placeholder.
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        normalized,
+    ) {
+        value = if (normalized < wallpaperAssetNames.size) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadWallpaperBitmap(context, wallpaperAssetNames[normalized])
+            }
+        } else {
+            null
+        }
     }
     if (bitmap != null) {
         Image(

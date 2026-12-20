@@ -3,6 +3,7 @@ package com.manul.lock
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.UserManager
 import android.util.Log
 import android.widget.Toast
 import android.net.VpnService
@@ -20,13 +21,32 @@ class BootCompletedReceiver : BroadcastReceiver() {
             }
             return
         }
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_USER_UNLOCKED
+        ) return
+        val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
+        if (userManager?.isUserUnlocked != true) return
+        // First frame first: correct screen immediately from the
+        // device-protected boot cache, before encrypted preferences,
+        // schedules, VPN/watchdog/remote restarts or any sync. Schedule
+        // refresh then corrects a window that changed while off.
+        BootLaunch.launchOnBoot(context)
+        ScheduleBoundaryReceiver.requestRefresh(context)
+        val pending = goAsync()
+        Thread {
+            try {
+                restartBootServices(context)
+            } finally {
+                pending.finish()
+            }
+        }.start()
+    }
+
+    private fun restartBootServices(context: Context) {
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
         try {
-            if (ManulHomeLauncher.reconcile(context, preferences)) {
-                context.startActivity(ManulHomeLauncher.launcherIntent(context))
-            }
+            ManulHomeLauncher.reconcile(context, preferences)
         } catch (error: SecurityException) {
             Log.e("ManulBoot", "Could not restore the Manul Home launcher", error)
             app.recordLog("ERROR", "שחזור מפעיל מנעול לאחר אתחול נכשל: ${error.message}")

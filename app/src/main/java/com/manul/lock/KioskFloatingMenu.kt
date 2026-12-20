@@ -830,7 +830,15 @@ private fun QuickSettingsShade(
                     when {
                         bluetoothAdapter == null ->
                             toast(if (hebrew) "Bluetooth אינו זמין במכשיר." else "Bluetooth is unavailable.")
-                        !bluetoothGranted -> onBluetooth()
+                        !bluetoothGranted && run {
+                            // Owner grants BLUETOOTH_CONNECT silently first;
+                            // only if still missing does the panel open to
+                            // request it in context.
+                            runCatching { grantRuntimePermissionsIfOwner(context) }
+                            ContextCompat.checkSelfPermission(
+                                context, bluetoothPermission,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        } -> onBluetooth()
                         else -> try {
                             @Suppress("DEPRECATION")
                             val changed = if (bluetoothOn) bluetoothAdapter.disable()

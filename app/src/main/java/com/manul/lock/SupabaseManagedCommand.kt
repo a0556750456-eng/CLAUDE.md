@@ -935,7 +935,10 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE schedules ${if (pause) "paused" else "resumed"}.")
         }
         "mode" -> {
-            check(dpm.isDeviceOwnerApp(context.packageName)) { "Kiosk commands require Device Owner." }
+            check(
+                dpm.isDeviceOwnerApp(context.packageName) ||
+                    dpm.isProfileOwnerApp(context.packageName),
+            ) { "Kiosk commands require Device/Profile Owner." }
             when (payload.reqString("value")) {
                 "console" -> {
                     check(preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty().isNotEmpty()) {

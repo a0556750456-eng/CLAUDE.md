@@ -127,6 +127,14 @@ internal object SettingPolicyEnforcementManager {
         }
     }
 
+    /** True when any Manul policy source (manual/preset/remote) requests it. */
+    fun isRestrictionRequested(context: Context, restriction: String): Boolean {
+        val app = context.applicationContext as ManulApplication
+        return SettingRestrictionSource.values().any { source ->
+            restriction in sourceRestrictions(app.securePreferences, source)
+        }
+    }
+
     /** True only when a Manul policy source requests the restriction and Android confirms it is enforced. */
     fun isRestrictionEnabled(context: Context, restriction: String): Boolean {
         require(restriction.isNotBlank())

@@ -752,10 +752,19 @@ internal object FullRestore {
             check(!ManulHomeLauncher.isActive(preferences)) {
                 t("מצב לאונצ'ר של מנעול עדיין פעיל.", "A Manul Home mode is still active.")
             }
+            if (ManulHomeLauncher.isDefaultHome(appContext)) {
+                // Without ownership Android cannot hand Home back silently.
+                // Open the exact selection screen now (plus the full-screen
+                // prompt if background start is blocked), then fail this
+                // step honestly until the user picks the normal Home and
+                // retries; never report restore success while Manul is
+                // still the default.
+                runCatching { ManulHomeLauncher.openNormalHomeSelection(context) }
+            }
             check(!ManulHomeLauncher.isDefaultHome(appContext)) {
                 t(
-                    "מנעול עדיין מוגדרת כמסך הבית. יש לבחור מסך בית אחר בהגדרות Android ולנסות שוב.",
-                    "Manul is still the default Home app. Choose another Home app in Android Settings and retry.",
+                    "מנעול עדיין מוגדרת כמסך הבית. נפתח מסך בחירת מסך הבית של Android; בחרו את מסך הבית הרגיל ונסו שוב.",
+                    "Manul is still the default Home app. Android Home selection was opened; choose the normal Home app and retry.",
                 )
             }
             val lockTaskState = (appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
@@ -2312,7 +2321,7 @@ internal fun FullRestoreSection(
                     }
                     deactivation != null -> {
                         TextButton(onClick = {
-                            runCatching { context.startActivity(ManulHomeLauncher.stockHomeIntent(context)) }
+                            runCatching { ManulHomeLauncher.goHomeAfterExit(context) }
                             report = null
                         }) {
                             Text(if (hebrew) "מעבר למסך הבית" else "Go to Home")

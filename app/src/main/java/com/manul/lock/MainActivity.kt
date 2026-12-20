@@ -477,6 +477,29 @@ class MainActivity : ComponentActivity() {
         intent?.removeExtra(EXTRA_QR_PIN)
         intent?.removeExtra(EXTRA_NFC_PIN)
         visibleActivities.add(this)
+        if (intent?.getBooleanExtra(BootLaunch.EXTRA_BOOT_FAST, false) == true) {
+            // Boot first frame before encrypted preferences/database:
+            // plain Manul shell, real app on the next frame.
+            setContent {
+                Box(
+                    Modifier.fillMaxSize().background(ManulPalette.navyDeep).padding(24.dp),
+                ) {
+                    androidx.compose.material3.Text(
+                        "מנעול",
+                        color = ManulPalette.text,
+                        style = androidx.compose.material3.MaterialTheme.typography.headlineLarge,
+                    )
+                }
+            }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) loadMainContent()
+            }
+            return
+        }
+        loadMainContent()
+    }
+
+    private fun loadMainContent() {
         val app = application as ManulApplication
         val preferences = app.securePreferences
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager

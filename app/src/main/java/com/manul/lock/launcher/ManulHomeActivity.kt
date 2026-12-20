@@ -11,6 +11,8 @@ import androidx.activity.ComponentActivity
 import com.manul.lock.BootLaunch
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +22,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
@@ -33,6 +41,10 @@ import com.manul.lock.manulHomeTheme
 class ManulHomeActivity : ComponentActivity() {
     companion object {
         const val ACTION_STOP_LOCK_TASK = "com.manul.lock.action.STOP_HOME_LOCK_TASK"
+        // Fast-boot shell only: show a Manul screen immediately, then load
+        // encrypted preferences/reconcile on the next frame. This extra
+        // grants nothing; the real mode is always re-read from preferences.
+        const val EXTRA_BOOT_FAST = "com.manul.lock.extra.BOOT_FAST"
 
         // Same keys as the top-level gate extras in QrGateUi.kt. This
         // activity is exported (launcher), so a QR/NFC pin arriving as
@@ -65,11 +77,15 @@ class ManulHomeActivity : ComponentActivity() {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
                 if (!ManulHomeLauncher.isActive(preferences)) {
-                    // Exit finished: go straight to the normal Home
-                    // app, no mode-off question screen. Only when the
-                    // device has no other Home app does the fallback
-                    // screen appear.
-                    if (!forwardToNormalHome()) recreate()
+                    // Exit finished: owner restores normal Home silently;
+                    // without ownership, if Manul is still default the
+                    // exact Home selection screen opens instead of leaving
+                    // Manul as default behind the stock launcher.
+                    if (ManulHomeLauncher.goHomeAfterExit(this@ManulHomeActivity)) {
+                        finish()
+                    } else {
+                        recreate()
+                    }
                 }
             }
         }
@@ -78,11 +94,14 @@ class ManulHomeActivity : ComponentActivity() {
     private var activeMode: String? = null
     private var activeLaunchConfig: String? = null
     private var homeRolePrompted = false
+    private var homeRoleRefused by mutableStateOf(false)
+    private var realContentLoaded = false
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         stripGatePinExtras(intent)
         setIntent(intent)
+        applyImmersiveIfActive()
         refreshModeIfChanged()
     }
 
@@ -91,8 +110,39 @@ class ManulHomeActivity : ComponentActivity() {
         intent?.removeExtra(EXTRA_NFC_PIN)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Returning from an approved app, the system shade or a role dialog
+        // can restore the bars; re-hide them whenever this launcher regains
+        // focus while a mode is active.
+        if (hasFocus) applyImmersiveIfActive()
+    }
+
+    /**
+     * Full immersive launcher: status bar and navigation buttons hidden.
+     * A swipe from the edge shows them only transiently (Android behavior),
+     * and the floating menu/password gate remain the intentional exit.
+     * This is window-local and does not change the regular/launcher
+     * status-bar guard settings.
+     */
+    private fun applyImmersiveIfActive() {
+        val cachedActive = activeMode != null ||
+            ManulHomeLauncher.bootCachedMode(this) != null
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (cachedActive) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveIfActive()
         // The mode can change while Settings (or a scheduled/remote change)
         // is in front of this activity, and returning with Back delivers no
         // new intent. Without this recheck the previous launcher stayed on
@@ -111,10 +161,18 @@ class ManulHomeActivity : ComponentActivity() {
      * unapproved rolls the mode back instead of leaving it half-on.
      */
     private fun ensureDefaultHome() {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || !realContentLoaded) return
         val preferences = (application as ManulApplication).securePreferences
         if (!ManulHomeLauncher.isActive(preferences)) return
+        if (ManulHomeLauncher.isOwner(this)) {
+            // Re-enforce on every return to the launcher: persistent
+            // preferred Home + app-control/uninstall lock, in case
+            // anything changed it outside Manul.
+            runCatching { ManulHomeLauncher.applyOwnerHomeState(this, active = true) }
+        }
         if (ManulHomeLauncher.isDefaultHome(this)) {
+            homeRoleRefused = false
+            homeRolePrompted = false
             if (ManulHomeLauncher.hasPendingHome(preferences)) {
                 runCatching { ManulHomeLauncher.resolvePendingHome(this, preferences) }
             }
@@ -125,20 +183,33 @@ class ManulHomeActivity : ComponentActivity() {
                 ManulHomeLauncher.resolvePendingHome(this, preferences)
             }.getOrDefault(false)
             if (rolledBack && !ManulHomeLauncher.isActive(preferences)) {
-                if (!forwardToNormalHome()) recreate()
+                if (ManulHomeLauncher.goHomeAfterExit(this)) finish() else recreate()
+            } else {
+                // Still active (scheduled/remote or a mode underneath):
+                // never leave it half-on silently. The persistent banner
+                // in the launcher explains and offers the request again.
+                homeRoleRefused = true
             }
             return
         }
-        if (homeRolePrompted) return
+        if (homeRolePrompted) {
+            // We already showed the system dialog/settings once and came
+            // back still not default: refusal is now visible in-launcher.
+            homeRoleRefused = true
+            return
+        }
         homeRolePrompted = true
         runCatching { ManulHomeLauncher.requestHomeRole(this) }
+            .onSuccess { granted -> if (granted) homeRoleRefused = false }
             .onFailure {
+                homeRoleRefused = true
                 android.util.Log.e("ManulHome", "Could not request Home role", it)
             }
     }
 
     /** True when this instance is being recreated/finished. */
     private fun refreshModeIfChanged(): Boolean {
+        if (!realContentLoaded) return false
         val preferences = (application as ManulApplication).securePreferences
         val mode = ManulHomeLauncher.currentMode(preferences)
         if (activeMode == null) {
@@ -151,9 +222,10 @@ class ManulHomeActivity : ComponentActivity() {
             return false
         }
         if (mode == null) {
-            // The mode was turned off while this activity was behind
-            // Settings: return to the normal Home automatically.
-            if (!forwardToNormalHome()) recreate()
+            // Turned off behind Settings/schedule/remote: owner restores
+            // normal Home silently; without ownership and Manul still
+            // default, open the exact Home selection screen.
+            if (ManulHomeLauncher.goHomeAfterExit(this)) finish() else recreate()
             return true
         }
         if (mode != activeMode || launchConfig(mode, preferences) != activeLaunchConfig) {
@@ -167,22 +239,56 @@ class ManulHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         BootLaunch.cancelFallback(this)
         stripGatePinExtras(intent)
+        applyImmersiveIfActive()
+        if (intent?.getBooleanExtra(EXTRA_BOOT_FAST, false) == true) {
+            // First frame first: a plain Manul shell from the
+            // device-protected boot cache, before encrypted preferences,
+            // reconcile, schedule/database work or app scanning. The real
+            // launcher loads on the next frame and corrects the mode if a
+            // schedule window changed while the device was off.
+            val hebrew = ManulHomeLauncher.bootCachedHebrew(this)
+            setContent {
+                manulHomeTheme(darkMode = true, hebrew = hebrew) {
+                    Box(Modifier.fillMaxSize().padding(24.dp)) {
+                        Text(
+                            if (hebrew) "מנעול" else "Manul",
+                            style = MaterialTheme.typography.headlineLarge,
+                        )
+                    }
+                }
+            }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) loadRealContent()
+            }
+            return
+        }
+        loadRealContent()
+    }
+
+    private fun loadRealContent() {
+        if (realContentLoaded) return
+        realContentLoaded = true
         val app = application as ManulApplication
         val preferences = app.securePreferences
         ManulHomeLauncher.reconcile(this, preferences)
         val mode = ManulHomeLauncher.currentMode(preferences) ?: run {
-            // No launcher mode is on (kiosk/console was exited, or
-            // Home was pressed afterwards while Manul is still the
-            // default Home app): go straight to the normal Home app
-            // automatically, without asking. The explicit off screen
-            // is only a fallback for a device with no other Home app.
-            if (!forwardToNormalHome()) {
+            // No mode on: owner restore already ran in reconcile. If Manul
+            // is still default without ownership, open the exact Home
+            // selection screen and keep the explanation behind it; only
+            // when normal Home really is default do we forward silently.
+            activeMode = null
+            applyImmersiveIfActive()
+            if (ManulHomeLauncher.isDefaultHome(this)) {
+                runCatching { ManulHomeLauncher.openNormalHomeSelection(this) }
+                showModeOffScreen(preferences.getBoolean("hebrew", true))
+            } else if (!forwardToNormalHome()) {
                 showModeOffScreen(preferences.getBoolean("hebrew", true))
             }
             return
         }
         activeMode = mode
         activeLaunchConfig = launchConfig(mode, preferences)
+        applyImmersiveIfActive()
         if (mode == "single" &&
             !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
             !android.provider.Settings.canDrawOverlays(this)
@@ -219,6 +325,7 @@ class ManulHomeActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
+                    Box(Modifier.fillMaxSize()) {
                     ManulHomeScreen(
                         preferences = preferences,
                         hebrew = hebrew,
@@ -255,9 +362,38 @@ class ManulHomeActivity : ComponentActivity() {
                             )
                         },
                     )
+                    if (homeRoleRefused) {
+                        Column(
+                            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (hebrew) {
+                                    "מנעול עדיין לא מסך הבית, ולכן בית/חזרה עלולים לצאת למסך הבית הרגיל. " +
+                                        "אשרו את מנעול כמסך בית כדי שהמצב יעבוד באמת."
+                                } else {
+                                    "Manul is not the Home app yet, so Home/Back may leave to the stock launcher. " +
+                                        "Approve Manul as Home so this mode really works."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Button(
+                                onClick = {
+                                    homeRolePrompted = true
+                                    runCatching { ManulHomeLauncher.requestHomeRole(this@ManulHomeActivity) }
+                                        .onFailure { homeRoleRefused = true }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                            }
+                        }
+                    }
+                    }
                 }
             }
         }
+        ensureDefaultHome()
     }
 
     /**

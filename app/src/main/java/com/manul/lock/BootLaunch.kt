@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -13,37 +12,56 @@ import androidx.core.app.NotificationCompat
 import com.manul.lock.launcher.ManulHomeActivity
 
 /**
- * Opens Manul immediately when the device finishes booting.
+ * Fast boot entry point.
  *
- * A launcher/kiosk mode opens the Manul Home screen (never the regular
- * settings UI, which would break the kiosk); otherwise the main app
- * opens. Android 10+ restricts background activity starts, so when the
- * direct start may be blocked (no overlay permission) a full-screen
- * intent notification is posted as the entry point and cancelled as
- * soon as either Manul screen actually opens.
+ * The first screen is chosen only from the device-protected boot cache
+ * (resolved/manual Home mode + validity), never from encrypted
+ * preferences, the schedule database, network/sync or an app scan. Those
+ * run after the screen is already up: ScheduleBoundaryReceiver refreshes
+ * automation asynchronously and switches the screen if a schedule window
+ * started or ended while the device was off.
+ *
+ * Android limits background activity starts on Android 10+. Without an
+ * exemption (overlay permission, Device Owner, default-Home status on
+ * some builds) the direct start can be blocked, so a full-screen-intent
+ * notification is posted as the entry point and cancelled as soon as a
+ * Manul screen opens. Before the first unlock no activity can open at
+ * all; LOCKED_BOOT_COMPLETED only aligns the silent owner Home policy.
  */
 object BootLaunch {
     private const val TAG = "ManulBootLaunch"
     private const val CHANNEL_ID = "manul_boot_launch"
     const val NOTIFICATION_ID = 0xB007
+    const val EXTRA_BOOT_FAST = "com.manul.lock.extra.BOOT_FAST"
 
-    fun launchOnBoot(context: Context, preferences: SharedPreferences) {
+    fun launchOnBoot(context: Context) {
         runCatching {
-            val modeActive = ManulHomeLauncher.currentMode(preferences) != null
-            val target = if (modeActive) ManulHomeActivity::class.java else MainActivity::class.java
-            val intent = Intent(context, target).addFlags(
+            val mode = ManulHomeLauncher.bootCachedMode(context)
+            if (ManulHomeLauncher.isOwner(context)) {
+                ManulHomeLauncher.applyOwnerHomeState(context, active = mode != null)
+            }
+            val intent = when {
+                mode != null -> Intent(context, ManulHomeActivity::class.java)
+                    .putExtra(ManulHomeActivity.EXTRA_BOOT_FAST, true)
+                ManulHomeLauncher.isDefaultHome(context) -> {
+                    // Leftover default, no mode, no ownership: do not
+                    // silently keep the regular Home taken over.
+                    Intent(Settings.ACTION_HOME_SETTINGS)
+                }
+                else -> Intent(context, MainActivity::class.java)
+                    .putExtra(EXTRA_BOOT_FAST, true)
+            }.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,
             )
             val directStartAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
-                Settings.canDrawOverlays(context)
+                Settings.canDrawOverlays(context) ||
+                ManulHomeLauncher.isOwner(context) ||
+                (mode != null && ManulHomeLauncher.isDefaultHome(context))
             if (!directStartAllowed) {
                 postFullScreenFallback(context, intent)
             }
-            // Best effort: with an exemption (overlay permission, older
-            // Android, some OEM/device-owner builds) this opens Manul
-            // immediately; otherwise the full-screen notification does.
             context.startActivity(intent)
         }.onFailure { Log.w(TAG, "Could not open Manul on boot", it) }
     }
