@@ -3,6 +3,9 @@
 versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בנייה.
 
 ## מה בפנים
+- אפליקציות מערכת חיוניות אינן נחסמות (2026-12-20): בוטלה האפשרות להסתיר/להשעות/להשבית אפליקציות חיוניות (הגדרות, SystemUI, שירותי Google, לאונצ׳ר/חייגן/הודעות/מקלדת נוכחיים, אפליקציות persistent, מנעול עצמה). השער מרכזי (`isEssentialPackage`): ניהול אפליקציות, השעיה ידנית, ניטור נגישות, תזמון/מכסה/אזור מיקום/פריסט ופקודת ניהול מרחוק אינם יכולים להכניס חיונית לחסימה, והשעיה ישנה של חיונית משוחררת ב-reconcile. שחרור חסימה קיימת (הצגה/הפעלה/המשך) תמיד אפשרי. מתגי חנות Play הייעודיים נשארו כפי שהיו. לא נבנה/לא נבדק במכשיר — לבדוק ניסיון הסתרה/השעיה/השבתה של הגדרות/SystemUI/לאונצ׳ר נוכחי מקומית ומרחוק, ותזמון שכולל חיונית.
+- פתיחה בהדלקת מכשיר (2026-12-20): מנעול נפתחת מיד ב-BOOT_COMPLETED — מסך הבית של מנעול כשמצב לאונצ׳ר/קיוסק פעיל, אחרת האפליקציה הראשית. בלי הרשאת שכבת־על (חסימת פתיחה מרקע ב-Android 10+) נשלחת התראת מסך־מלא שנעלמת כשהמסך נפתח. לא נבנה/לא נבדק במכשיר.
+- הפעלת מכשיר אחר בלי מחשב פושטה (2026-12-20): שלושה שלבים בלבד — אותו Wi-Fi, פתיחת צימוד ניפוי אלחוטי בטלפון השני, והזנת קוד בן 6 ספרות. כתובת ה-IP ויציאות הצימוד/החיבור נמצאות אוטומטית בגילוי mDNS (עם סינון נקודות הקצה של הטלפון הנוכחי), בלי שדות IP/יציאה ובלי בחירת מצב במסך הראשי; IP/יציאות ידניים, מצב 5555 ישן ואבחון עברו למתג „מתקדם”, ואפשר להדביק IP:יציאה שמתפצל לבד. אפשרות USB-OTG הלא־נתמכת הוסרה מהמסך. לא נבנה/לא נבדק במכשיר.
 - design-132: פלטת כחול-סגול, גרדיאנט, זכוכית, פינות גדולות, מתגים זוהרים, בלי סמל סוני/PS5 בממשק.
 - fix-132/netfree: הסרה והתקנת תעודות NetFree אוטומטית אחת אחרי השנייה.
 - תעודות NetFree (2026-12-19): לפי ויקי נטפרי הרשמי יש 10 תעודות אחידות בשני סטים של 5 — X2 לגרסה החדשה ו־united ללקוחות RL שטרם עברו — ועוד תעודה יחידה ישנה (netfree-ca.crt) ללקוחות בודדים בגרסה הישנה לגמרי. העדכון מוריד את כל 10 האחידות (RSA/Ed25519/P-256/P-384/RSA-2037 בכל סט) כדי לכסות את שני סוגי הלקוחות, מתקין ומאמת אחת־אחת כ־Device/Profile Owner ורק אז מסיר ישנות; בלי בעלות תור ידני במתקין Android אחת־אחת. הורדה חלקית נכשלת כולה בלי התקנה. לא נבנה/לא נבדק במכשיר.
@@ -11,9 +14,10 @@ versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בני�
 - פעולות שקטות במנהל מערכת עמוק (Device/Profile Owner): התקנת APK/ארכיון, עדכון אפליקציות ממרכז העדכונים, עדכון עצמי של מנעול והסרת אפליקציות מתבצעים בשקט דרך PackageInstaller (INSTALL_REASON_POLICY + USER_ACTION_NOT_REQUIRED) בלי בקשת אישור. בלי בעלות עמוקה: נפילה חיננית לאישור Android רגיל.
 
 ## ארגון מדויק
-- בית: למעלה־שמאל כמו 1.3.2 — סמל מנעול אדום (סיסמאות) ליד גלגל ההגדרות, ואחריו מידע. מצב ההגנות פעיל/לא פעיל ראשון, מתחתיו הגדרות (כל הניהול בלבד), מתחתיו מועדפים, מתחתיו מרכז עדכונים, ולמטה חירום (2026-12-19).
-- הפרדת תפריטים (2026-12-19): הגדרות למטה בבית, מעל מועדפים/עדכונים, מכילות רק ניהול — כל הקטגוריות (כולל לאונצ׳ר/קיוסק ברשימה הרגילה), הקמה והרשאות, כל ההרשאות והגדרות החובה, ניהול והרשאות של מנעול (מניעת הסרה + שחזור מלא) ותקינות המכשיר. סיסמאות נמצאות מאחורי סמל המנעול למעלה, והדברים שלא רלוונטיים לניהול (מראה/שפה: AMOLED, תיבות סימון, עברית, צד פקדים, סגירה אוטומטית, הודעה לאחר אתחול) עברו לתוך תפריט הסיסמאות; הם נשארים גם בתפריט גלגל השיניים למעלה־שמאל, שנשאר כמו ב־1.3.2. שום דבר לא נמחק. מועדפים בבית מיד מעל מרכז העדכונים, חירום בבית מתחת לעדכונים ובלי שער סיסמת מנהל. לא נבנה/לא נבדק במכשיר.
+- בית: למעלה־שמאל כמו 1.3.2 — סמל מנעול אדום (סיסמאות) ליד גלגל ההגדרות, ואחריו מידע. מצב ההגנות פעיל/לא פעיל ראשון, מתחתיו הגדרות (כל הניהול בלבד), מתחתיו מועדפים, מתחתיו מרכז עדכונים (2026-12-19).
+- הפרדת תפריטים (2026-12-19): הגדרות למטה בבית, מעל מועדפים/עדכונים, מכילות רק ניהול — כל הקטגוריות (כולל לאונצ׳ר/קיוסק ברשימה הרגילה), הקמה והרשאות, כל ההרשאות והגדרות החובה (ניהול והרשאות של מנעול — מניעת הסרה + שחזור מלא — נמצאים רק בתוכו, לא ככרטיס נפרד בהגדרות; 2026-12-20) ותקינות המכשיר. סיסמאות נמצאות מאחורי סמל המנעול למעלה, והדברים שלא רלוונטיים לניהול (מראה/שפה: AMOLED, תיבות סימון, עברית, צד פקדים, סגירה אוטומטית, הודעה לאחר אתחול) עברו לתוך תפריט הסיסמאות; הם נשארים גם בתפריט גלגל השיניים למעלה־שמאל, שנשאר כמו ב־1.3.2. שום דבר לא נמחק. מועדפים בבית מיד מעל מרכז העדכונים. תפריט החירום הוסר מהבית (2026-12-20). לא נבנה/לא נבדק במכשיר.
 - קטגוריות ההגדרות שהיו בתוך תפריט ההגנות ירדו לתוך הגדרות, במדור נפרד למעלה.
+- הקטגוריה שהייתה „הגנה עצמית ושליטה מרחוק” נקראת עכשיו „מכסת זמן לאפליקציות” ונפתחת ישירות לתוכן המכסות, בלי כרטיס או מדור מתקפל באמצע. המכסות הועברו לשם מלוחות הזמנים (בלי כפילות), ונעילת אפליקציות עברה לניהול וחסימת אפליקציות ותוכן כדי שלא תימחק. ניהול מרחוק נשאר רק בתפריט שמאל למעלה. לא נבנה/לא נבדק במכשיר.
 - כל הגדרות הקיוסק מרוכזות בהגדרות > לאונצ'ר וקיוסק, לא בתפריטים בחוץ. הכניסה אליהן רק מהרשימה הרגילה של הקטגוריות בהגדרות: הוסרו כרטיס הלאונצ׳ר מהבית והמדור הנפרד בתחתית ההגדרות (2026-12-19).
 
 ## איחוד חפיפות
@@ -31,6 +35,8 @@ versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בני�
 - תפריט צף (KioskFloatingMenu.kt) הוא תריס הגדרות מהירות עצמאי, לא מעבר מצבים: כפתור זכוכית כחול-סגול "הגדרות מהירות" מעל כל הלאונצ׳רים פותח תריס מלמעלה עם הבקרות שהופעלו בהגדרות הקיוסק בלבד (הדלקה/כיבוי Wi-Fi ו-Bluetooth עם פאנלי הרשתות/המכשירים הקיימים, סלולר, מיקום, נא לא להפריע, פנס, מדיה, מחווני בהירות ושמע, סגירת אפליקציה וכיבוי/אתחול), בלי סיסמה כמו בהגדרות המהירות של המערכת. מעבר בין מצבים נעשה רק בהגדרות הקיוסק. הגדרות ויציאה בטוחה בתחתית התריס נשארות בשער סיסמה ואין נתיב ישיר: מנהל — יציאה בטוחה ובחירה בין הגדרות קיוסק להגדרות ראשיות בחוץ; קיוסק — הגדרות קיוסק בלבד במושב מוגבל, ולא יכול לצאת החוצה. אם אותה סיסמה הוגדרה לשני התפקידים, מנהל גובר. הזכויות עוברות ל-MainActivity בטוקן חד-פעמי בזיכרון (60 שניות). אם לא הוגדרה שום סיסמה, הגדרות/יציאה מסורבות בלי לפתוח הגדרות.
 
 - תפריט צף: בהגדרות קיוסק לחצן "הוספת אייקונים לתפריט הצף" (Wi-Fi, Bluetooth, סלולר, מיקום, נא לא להפריע, פנס, בהירות, שמע, מדיה, סגירת אפליקציה, כיבוי/אתחול; stage9_qs_tile_*). רק אייקון שהופעל מופיע אוטומטית בתריס בתוך מצב קונסולה/קיוסק; ברירת מחדל כבוי ומה שלא הופעל לא מופיע. לחיצה על בקרה מופעלת מותרת בלי סיסמה; הגדרות ויציאה נשארות בשער סיסמת קיוסק/מנהל.
+- פנס בתפריט המהיר של הלאונצ'ר: כיבוי מחזיר מצב "כבוי" באמת (setFlashlight מחזיר את המצב שנוצר, לא הצלחה בוליאנית), כך שהדלקה חוזרת מיד אחרי כיבוי עובדת; אין כיבוי מיותר מ-onDispose אחרי כיבוי ידני, כשל חולף CAMERA_IN_USE מנוסה שוב פעם אחת, ומועדף פלאש אחורי. לא נבנה/נבדק במכשיר — לבדוק הדלקה/כיבוי/הדלקה מהירה בקונסולה, בקיוסק ובשכבת קיוסק יחיד.
+- חיסכון סוללה, מצב טיסה ונקודה חמה בתפריט המהיר: שלושתם בלי API ציבורי, ולכן כל אריח מנסה את כל הנתיבים ברקע ומדווח הצלחה רק אחרי בדיקת מצב אמיתי (עם "מפעיל…" בינתיים). חיסכון סוללה דרך הגדרת low_power הגלובלית שהמערכת עוקבת אחריה (WRITE_SECURE_SETTINGS מהמתקין), כולל ניקוי low_power_sticky בכיבוי, ולא רק הרפלקציה החסומה של PowerManager. מצב טיסה דרך DevicePolicyManager.setGlobalSetting כבעל מכשיר/פרופיל, אחרת כתיבת AIRPLANE_MODE_ON עם WRITE_SECURE_SETTINGS; נעילת מצב טיסה פעילה מדווחת במפורש ולא נעקפת. נקודה חמה דרך HotspotToggle הקיים (TetheringManager ב-Android 16, WifiManager נסתר, wifi_ap_on, ניסיון חוזר עם Wi-Fi כבוי). לא נבנה/נבדק במכשיר — לבדוק הדלקה/כיבוי של שלושתם בקונסולה ובקיוסק, עם ובלי בעלות מכשיר.
 - ניהול זמנים (StageTenScreen): כשנבחר מצב קונסולה/קיוסק מרובה/קיוסק יחיד (לא רגיל ולא ללא שינוי) בלוח שבועי/מצב אישי המאוחד או באזור מיקום, מופיע גם שם לחצן "הוספת אייקונים לתפריט הצף" כמו בהגדרות קיוסק — אותו קטלוג ואותם מפתחות stage9_qs_tile_*, כך ששני המקומות תמיד מסכימים.
 - אייקון הגדרות (גלגל שיניים זכוכית) למעלה בתוך כל מצבי קיוסק/קונסולה (קונסולה, אפליקציה אחת, כמה אפליקציות): לא פותח הגדרות ישירות, אלא דרך אותו שער סיסמה — מנהל בוחר הגדרות קיוסק או ראשיות, קיוסק רק הגדרות קיוסק מוגבלות, ובלי סיסמה מוגדרת מסרב.
 
@@ -114,7 +120,7 @@ versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בני�
 
 ## App lock (נעילת אפליקציות)
 
-New category card next to remote control in Self-Protection settings:
+App-lock card in App & Content Management settings:
 selected apps open only with a separate app-lock password (independent
 of master/kiosk, same PBKDF2 + attempt lockout) or a verified NFC tap
 (NTAG 424 DNA SUN, scope `app_lock`, fail-closed until the verifier
@@ -341,6 +347,21 @@ shade. Android Settings never opens from the shade; denied toggles
 (hotspot hidden API, Wi-Fi/Bluetooth on newer Android, location
 without ownership) report honestly in a toast. Not built — PR build,
 then device test every tile on/off in console + multi-app kiosk.
+
+Hotspot tile fix: starting an AP is asynchronous, but the tile read the
+state back immediately and reported accepted requests as "Android
+denied toggling the hotspot from here", and the shade never listened
+for the AP-state broadcast. HotspotToggle now tries the API 36
+TetheringManager (reflectively), the hidden WifiManager call, and the
+legacy wifi_ap_on global setting when WRITE_SECURE_SETTINGS is held;
+retries once with station Wi-Fi off on radios that cannot do both
+(restoring Wi-Fi on failure); polls the real AP state for up to 8s
+before reporting failure; and reports DISALLOW_CONFIG_TETHERING
+(Manul's hotspot guard / lock-hotspot-settings) as its own message
+instead of a generic denial — that protection is never bypassed. The
+tile shows "מפעיל…" while working and refreshes on the AP broadcast.
+Not built — PR build, then device test hotspot on/off from console +
+floating shade, with Wi-Fi on, and with the hotspot guard on.
 
 Floating-menu catalog gained four more opt-in icons (off by default,
 chosen in kiosk settings / time management like the rest, never
@@ -583,3 +604,337 @@ enrolled server-side. Not built/device tested.
   where app lock remains. Back from remote management returns home.
 - Remote-management foreground notification now says the device is syncing
   with Manul (מנעול), not Supabase.
+- Weekly automatic cache cleanup (local only, next update): a WorkManager
+  job runs once a week while the device is idle and battery is not low,
+  deleting Manul's own stale cache files (internal + external cache,
+  e.g. downloaded update APKs) older than one day. Recent files are kept
+  so an in-progress download/install is never disturbed. Toggle in
+  Device health ("ניקוי מטמון אוטומטי שבועי", on by default); turning it
+  off cancels the job. Android does not allow clearing other apps'
+  caches, so only Manul's cache is cleaned. Not built/device-tested yet.
+- NFC plain-card registration fix (local only, next update): a Rav-Kav /
+  payment card that exposes an Ndef technology with an empty, unreadable
+  or static (no-SUN) message no longer fails registration with "no
+  readable NDEF"; the reader falls back to the card UID and registers it
+  as an ordinary card (master verification + cloneability warning still
+  required, kiosk/app-lock gates only, SHA-256 of UID only). The same
+  fallback applies at gates, so a registered card opens there too. A URI
+  carrying malformed SUN parameters is still rejected outright and never
+  downgraded to UID. Not built/device-tested yet — verify on the phone
+  with the same Rav-Kav and payment card that failed before.
+- Remote management sections are collapsible locally (not pushed/built):
+  every card and subsection starts collapsed, including notifications,
+  managed-device details, approved administrators/requests, unlock request,
+  chats, Root Admin approval, pairing, approved devices, draft changes,
+  command status, device protections and their groups, all mirrored
+  settings and their catalog subsections, pending unlock requests, mirrored
+  device-state subsections, apps, and remote-control panels. Tapping a
+  section header expands/collapses only that section; counts remain visible
+  in collapsed titles. A pending/live remote-control session force-expands
+  its panel so disconnect is never hidden. Device check still required.
+- Finish-management approval and per-device chat locally (not
+  pushed/built): a prominent finish button for the selected device asks
+  for confirmation and sends the whole pending draft in one batch (or
+  closes the device when nothing is pending). Switching devices is
+  blocked while a draft/ACK is outstanding so changes cannot be silently
+  discarded. The chat tab/title name the selected device, opening chat
+  reloads and marks that device's messages read, switching devices while
+  chat is open switches the conversation (and clears the unsent draft),
+  and late chat responses cannot overwrite another device's conversation.
+  Device check still required.
+- Delete a specific managed device (local only, next update): every device
+  in "Devices that approved you" now has its own red "מחיקת המכשיר" action.
+  It opens a confirmation naming that exact device; confirming revokes only
+  this manager's approved-admin link through the existing server RPC, which
+  also cancels this manager's pending/processing commands and approved
+  manager-access request for that device, then refreshes the list. If the
+  deleted device was selected, its selection, unsaved draft and loaded
+  panels are cleared. It does not erase the managed phone, delete the
+  device record, or revoke other managers; managing it again requires new
+  approval and pairing. Not pushed/built/device-tested yet.
+- Automatic return to normal Home on kiosk exit (local only, next
+  update): leaving any kiosk/console mode (floating-menu safe exit,
+  turning the mode off in Settings, remote "off", or a scheduled
+  window ending) now goes straight to the normal Home app with no
+  question/chooser in between. Manul remembers the Home app that was
+  default before it took over (`rememberNormalHome`, for every
+  ownership level, not only Device Owner) and opens that launcher by
+  explicit component (`stockHomeIntent(context)`), so it works even
+  while Manul is still the default Home app without Device Owner.
+  Pressing Home afterwards reaches ManulHomeActivity with no mode on
+  and forwards to the same normal Home automatically; the mode-off
+  screen with "choose another Home app" remains only as a fallback
+  when the device has no other Home app. Not pushed/built/device-
+  tested yet — verify exit from single/multi/console with and
+  without Device Owner, then Home press.
+- Cancelling Manul's uninstall block under the global block (local only,
+  next update): turning off "מניעת הסרת מנעול" now really clears
+  Manul's own per-package uninstall block even while the global
+  "חסימת הסרת אפליקציות" (`DISALLOW_UNINSTALL_APPS`) restriction is
+  active. Root cause: `isUninstallBlocked()` reports the effective
+  state (true because of the global restriction), the old
+  snapshot/restore captured that effective `true` and "restored" it on
+  turn-off, and verification then failed — so the switch was trapped
+  on. Now on = block, off = clear unconditionally, verification accepts
+  the still-effective global block as a separate switch, legacy
+  snapshots are dropped, and both status lines (Settings and the
+  required-permissions center) say Manul's block is cancelled while
+  the global block remains. The permissions-center switch now follows
+  Manul's consent instead of the effective state and can always be
+  turned off. The same fix applies to per-app uninstall-block switches
+  (picker and app catalog). Not pushed/built/device-tested yet —
+  verify: global block on + self-protection on, turn self-protection
+  off (switch stays off, no error), then turn the global block off and
+  confirm Manul's own block did not come back.
+- Separate launcher settings profile (local only, next update):
+  protections/guards changed while a launcher/kiosk mode is active are
+  saved as launcher-only overrides (`stage9_profile_*`, see
+  `LauncherSettingsProfile.kt`) and never overwrite the regular
+  setting. Entering a mode applies the overrides; leaving every mode
+  restores the regular settings. Covered: generic user-restriction
+  protections (e.g. Block Autofill, Block Assist content sharing),
+  preference-only protections/guards, and the status-bar shade
+  (launcher switch applies only inside the mode; the regular guard
+  governs outside). Protections with platform side effects (Wi-Fi,
+  camera, capture, rotation, time, keyguard, backup, FRP, watermark,
+  calls, microphone, NFC, app-stop) remain regular settings. Full
+  restore clears the profile. Not pushed/built/device-tested yet —
+  verify: enable Block Autofill inside console, exit (regular setting
+  unchanged, autofill back), re-enter (blocked again); launcher shade
+  switch on, exit (shade back), regular guard on outside (shade off
+  in regular use).
+- Resume same screen: leaving Manul mid-settings and returning lands on
+  the exact same screen (screen/category/return targets are saveable, so
+  even process death with the task in recents restores them). The admin
+  session still ends on backgrounding: a locked screen returns behind a
+  fresh master-password gate, and dismissing it falls back home. Closing
+  the app (task removed) or auto-close UI starts fresh as before.
+  Not pushed/built/device-tested yet.
+- Private DNS lock fixed (local only, next update): "נעילת Private DNS"
+  could never turn on because the code used the invented restriction
+  key `no_config_private_dns`; Android's real key is
+  `disallow_config_private_dns` (`DISALLOW_CONFIG_PRIVATE_DNS`, API 29,
+  written as the exact literal to avoid NewApi lint at minSdk 26), so
+  `addUserRestriction` rejected it and the toggle rolled back. Fixed in
+  the local list, the remote protection map and the remote
+  connectivity-rescue clear. Same sweep: airplane/VPN/system-errors/
+  remove-work-profile now use their `UserManager` constants instead of
+  hand-typed keys; `auto_rotate` and `lockscreen_notifications` had
+  invented keys too (`no_rotate`, `no_lock_screen_notifications` — no
+  such restrictions), so locally they are now plain protections driven
+  by their existing special mechanisms (rotation setting / keyguard
+  flags), and remotely they got dedicated branches mirroring the local
+  toggles instead of the generic restriction map. Stale invalid keys
+  are filtered out of every restriction source/ownership ledger in
+  `SettingPolicyEnforcementManager` so an old entry cannot poison
+  reconcile. Not pushed/built/device-tested yet — verify: Private DNS
+  lock on (switch stays on, Android Settings Private DNS greyed out),
+  off again; remote auto-rotate and lockscreen-notifications on/off.
+- Default Private DNS in DNS settings (local only, next update): the
+  Private DNS host field is now pre-filled with Manul's default,
+  `family.cloudflare-dns.com` (Cloudflare Family, filtered — chosen
+  because system Private DNS bypasses the local VPN filter), when no
+  host was saved yet; a saved host always wins. Preset chips save
+  their choice and wrap in a FlowRow instead of overflowing
+  off-screen in one Row, with the bypass warning unchanged.
+- DNS screen huge empty gap fixed (local only, next update): the
+  per-app list used `heightIn(max = 560.dp)`, so the LazyColumn
+  claimed the full 560dp even with zero/few apps after search
+  filtering, leaving a huge blank area. Its height now follows the
+  filtered app count (capped at 560dp for internal scrolling), an
+  empty result shows "לא נמצאו אפליקציות" instead of blank space,
+  and the Private DNS preset chips got vertical spacing so wrapped
+  rows do not touch. Not pushed/built/device-tested yet — verify:
+  search filtering to 0/1 apps shows no large gap, full list still
+  scrolls inside its capped area.
+- Private DNS default activation fixed (local only, next update):
+  activation could not succeed. Root causes: (1) the default button
+  only selected/saved the host and pointed at the switch, so pressing
+  it looked like a failed activation — it now activates immediately
+  ("הפעלת DNS ברירת המחדל של מנעול"); (2) Android's
+  `setGlobalPrivateDnsModeSpecifiedHost` is `@WorkerThread`/blocking
+  with a live connectivity check, but was called from the switch's UI
+  callback — enable/restore now run on IO with a busy state; (3) that
+  connectivity check runs in Manul's process through Manul's own VPN,
+  where the anti-bypass category, strict DoH list, Strict NetFree
+  and the strict port-853 block refused exactly the chosen host
+  (`family.cloudflare-dns.com`) — the selected host is now exempt
+  (exact host only) while an activation marker is fresh and while
+  Private DNS is enabled, in `evaluate()`, the policy-snapshot
+  refresh (now also triggered by `private_dns_` keys) and the
+  full-traffic engine's 853 block, with one retry on
+  HOST_NOT_SERVING; (4) without Device Owner activation dead-ended
+  with an error — it now snapshots, copies the host, opens the system
+  Private DNS settings page (fallbacks: wireless/settings) and
+  confirms or discards on resume. FAILURE_SETTING now explains
+  unaffiliated secondary users/profiles. Not pushed/built/
+  device-tested yet — verify: default button activates with VPN
+  filtering/Strict on (switch stays on, actual state shows the host),
+  switch activation of a preset/custom host, turning off restores,
+  and the no-Device-Owner manual flow (paste, save, return, switch
+  on; return without saving leaves it off).
+- Incoming-call blocking could not turn on (local only, next update):
+  the call-screening role was requested with a plain startActivity +
+  FLAG_ACTIVITY_NEW_TASK, which is not a valid RoleManager request, so
+  the role was never granted and the switch always rolled back. New
+  shared `requestCallScreeningRole()` launches for a result from the
+  foreground Activity (same contract as the Home role), falls back to
+  default-apps settings when the role is unavailable, and is used by
+  both the protection switch and the permissions-center row. Enabling
+  now records a pending request; returning from the system dialog
+  settles it on resume — approved turns blocking on automatically,
+  refused leaves it off with a clear message. Turning off clears any
+  pending request. Not pushed/built/device-tested yet — verify:
+  enable switch -> approve role -> switch on and incoming call
+  blocked; refuse -> stays off with message; permissions-center row
+  grants the role; turn off/on again.
+- Call screening in permissions center + owner auto-grant (local only,
+  next update): the call-screening row did nothing on the phone. The
+  screening service component is now re-enabled before requesting the
+  role (a disabled service does not qualify and never appears in
+  default-apps settings — same root cause as the Home role), the
+  request is launched through an ActivityResultLauncher from the
+  permissions center (whole row clickable, not only "פתיחה"), the
+  shared helper unwraps the Activity from a wrapped Compose context,
+  and the default-apps fallback now tells the user to choose Manul
+  under Caller ID & spam. When Manul is Device/Profile Owner, all
+  declared dangerous runtime permissions are granted automatically
+  via `setPermissionGrantState` on app startup and when the
+  permissions center opens, with a counted note on screen. Honest
+  limit: Android has no silent-grant API for special access
+  (accessibility, overlay, usage, notification access, VPN consent,
+  exact alarms, install-unknown-apps, battery exemption) or roles
+  (Home, call screening), so those still need their system screens.
+  Not pushed/built/device-tested yet — verify: permissions-center
+  call-screening row opens the role dialog / default-apps with Manul
+  listed; with Device Owner, location/notifications/camera etc. show
+  granted without dialogs.
+- Single-app kiosk floating menu overlay (local only, next update):
+  the shade previously lived only inside Manul Home, so pulling it
+  while the locked app was in front could leave/restart that app and
+  the menu vanished. New `SingleKioskOverlayService` shows only a
+  small top handle over the locked app; pulling it down (or tapping)
+  adds the existing floating shade as a true overlay window, and
+  closing/back/scrim removes only that window, revealing the same app
+  exactly where it was — no Home launch, no relaunch, no close. The
+  password gate and master/power choices render inline in overlay
+  mode (no Activity dialog token), settings stop the overlay before
+  opening, exit/mode-off/full-restore stop the service, and Manul
+  Home resume no longer relaunches the locked app while its in-app
+  shade is open. Requires display-over-apps permission; without it
+  Manul Home says so explicitly. Not pushed/built/device-tested yet —
+  verify in single-app kiosk with overlay permission: pull handle
+  down over the app, use tiles, cancel/confirm password gate, close
+  shade and confirm the same app screen/state remains; repeat with
+  Device Owner Lock Task and without it.
+- Factory-reset block stuck on after turn-off fixed (local only, next
+  update): generic restriction rows now report the real Android state
+  (`UserManager.hasUserRestriction`) instead of the manual ledger, so a
+  restriction that stayed enforced is shown honestly as "switch off,
+  still active from another source" with its turn-off action. Turning
+  the manual switch off adopts ownership of an enforced restriction
+  when no other Manul source wants it, so reconcile actually calls
+  `clearUserRestriction` even for a legacy application from before the
+  ownership ledger; the already-off turn-off action releases the
+  restriction from every Manul source. A clear Android still reports
+  (another administrator holds it) is logged instead of failing
+  reconcile, and removal-only source changes are never rolled back —
+  previously that rollback resurrected the manual source and trapped
+  the switch on. Not pushed/built/device-tested yet — verify: factory
+  reset block on, off (label "לא מופעל", Android reset options
+  reachable again); repeat for another generic restriction.
+- Factory-reset block and Accessibility reset guard are now one switch
+  (local only, next update): "חסימת איפוס להגדרות יצרן" and
+  "חסימת מסכי אפשרויות איפוס" write both preference keys together in
+  regular settings, favorites, the launcher profile and remote
+  management (both remote rows stage/preview together and the device
+  snapshot reports one unified value). Enabling uses whichever layer
+  is available — Device Owner restriction, Accessibility guard, or
+  both — and fails only when neither is available, with a partial-
+  layer warning otherwise. Turning either switch off clears both
+  keys and every Manul restriction source. Legacy divergent keys
+  align to the stronger "on" until the next toggle. Not
+  pushed/built/device-tested yet — verify: enable from each switch
+  and confirm the other follows, disable from each and confirm reset
+  options are reachable, repeat in favorites, launcher mode and
+  remote management, and with only Device Owner / only Accessibility.
+- Password-free entry and updates, protected settings (local only, next
+  update): entering Manul/home and checking or installing updates no
+  longer ask for the master password. The Updates Center always opens
+  immediately; a legacy fully-locked App Center value now reads as
+  updates-only, and the password settings no longer offer full lock —
+  only App Center management (Google account, ignored apps, block &
+  uninstall) can stay behind the master-password unlock. Check/install
+  from the top-left Info sheet are direct too, while update channel and
+  disabling updates remain protected settings. Returning from the
+  background to home or updates is password-free; returning to a
+  protected settings screen still re-gates when settings lock is on,
+  and dismissing that gate falls back home. Not pushed/built/
+  device-tested yet — verify with settings lock on and App Center set
+  to updates-only (or a legacy locked value): cold entry opens home,
+  Updates Center and Info check/install work without a password,
+  management inside the center and Settings still ask, and background
+  return to updates asks nothing while return to Settings does.
+- Hidden apps stay in Manul's menus, marked (local only, next update):
+  hiding an app no longer removes it from Manul itself. App
+  management (every filter, including Launcher/User/System), parental
+  controls, app lock, DNS per-app policy, schedules/quotas/location
+  app picker, launcher/kiosk settings (console assignments, console
+  Home editor, single-app and multi-app approved lists), remote
+  management inventory, and the Updates Center all load hidden
+  packages with MATCH_ALL and show a "מוסתרת"/"Hidden" badge, so the
+  app can be found, managed and unhidden from the same place. Actual
+  Home surfaces still exclude hidden apps: console row/drawer/search,
+  multi-app kiosk home and folders. Not pushed/built/device-tested
+  yet — verify: hide an app, confirm it stays visible with the badge
+  in app management and the other menus above, confirm it is absent
+  from console/kiosk Home, then unhide it from Manul.
+- Scheduled hide/release ledger audit: each source (schedule, preset,
+  quota, geofence, manual, remote, watchdog) persists its desired set
+  separately and the coordinator persists ownership intent before
+  suspending, so a crash mid-apply cannot strand a suspended app with
+  no ledger entry to release at the boundary. Android refusing a
+  suspend/release is now an error (automation retries in minutes)
+  instead of a silent log line that waited for the next boundary.
+  Enforcement also works for a Profile Owner, not only Device Owner,
+  and hidden apps still classify via MATCH_ALL so a scheduled app that
+  is also hidden stays in the ledger. PolicyEnforcementManager.kt and
+  PolicyOwnershipRules.kt were brought in from main for this fix.
+  Not pushed/built/device-tested yet — verify: schedule blocks an app
+  at start and releases it exactly at end (also overnight, after
+  reboot mid-window, and with the app also manually hidden/suspended
+  by another source, which must keep it blocked after the window).
+- Multi-app kiosk Back/default Home fix: Back in the multi-app kiosk
+  (and single-app home) no longer finishes Manul Home to the stock
+  launcher; it opens the floating menu password gate like the console,
+  and Back first closes an open multi-kiosk search. Home-role requests
+  unwrap Compose ContextWrappers to the foreground Activity (a wrapped
+  context previously fell back to an invalid NEW_TASK role request, so
+  the mode could stay on without Manul becoming default Home), default
+  status also checks ROLE_HOME held, a launched pending request is
+  settled on MainActivity/ManulHomeActivity resume (auto-close UI could
+  otherwise strand it), and reaching an active mode that is not default
+  Home prompts once from ManulHomeActivity (scheduled/remote entry).
+  Not pushed/built/device-tested yet — verify: enable multi-app kiosk
+  without Manul as Home, approve the system dialog, press Home and Back
+  (must stay in Manul/gate, not stock Home); refuse the dialog (mode
+  rolls back); repeat via schedule/remote entry.
+- Auto-rotate block clarified and made continuous (local only, next
+  update): the switch is now "חסימת סיבוב אוטומטי" / "Block
+  auto-rotate" and explains that Manul keeps rotation off, turns it
+  back off if another surface re-enables it, and restores the previous
+  state when the switch is turned off. `AutoRotateBlock.kt` centralizes
+  local/remote enable-disable, snapshots the exact pre-block value
+  (refreshing a stale snapshot when rotation is currently on), keeps
+  the snapshot until restore is read back, and registers one
+  event-driven ContentObserver at app startup (no polling). Active
+  status now requires Manul's desired block plus Android's setting
+  really being off, so manually turning rotation off no longer looks
+  like Manul protection. The floating-menu rotation tile shows
+  "חסום במנעול" and explains the block instead of silently fighting
+  it. Legacy desired state with no snapshot restores rotation to on
+  when disabled instead of leaving it off. Not pushed/built/device-
+  tested yet — verify: enable block, try Quick Settings/Android
+  Settings/floating tile (rotation returns off / tile says blocked),
+  disable block (previous on/off state returns), and repeat remotely
+  and after reboot/app restart.

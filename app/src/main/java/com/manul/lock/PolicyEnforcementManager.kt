@@ -3,7 +3,6 @@ package com.manul.lock
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.Log
 
@@ -33,14 +32,23 @@ internal object PolicyEnforcementManager {
     @Synchronized
     fun setSourcePackages(context: Context, source: RestrictionSource, packages: Set<String>) {
         require(packages.none(String::isBlank))
+        // Essential apps can never enter a suspension source — manual,
+        // remote, schedule, quota, location, preset or watchdog alike.
+        val safePackages = packages.filterTo(mutableSetOf()) {
+            !isEssentialPackage(context, it)
+        }
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
-        check(preferences.edit().putStringSet(source.preferenceKey, packages.toSet()).commit()) {
+        check(preferences.edit().putStringSet(source.preferenceKey, safePackages).commit()) {
             "Could not persist ${source.name} restrictions."
         }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) {
-            if (packages.isNotEmpty()) app.recordLog("ERROR", "הפעלת חסימות אפליקציות דורשת הרשאת Device Owner.")
+        if (!isOwner(dpm, context)) {
+            // The source ledger above is already persisted, so the
+            // schedule still knows exactly which apps it must hide and
+            // release later once ownership exists; nothing is applied
+            // (or lost) in the meantime.
+            if (safePackages.isNotEmpty()) app.recordLog("ERROR", "הפעלת חסימות אפליקציות דורשת הרשאת Device Owner.")
             return
         }
         reconcile(context, preferences)
@@ -49,67 +57,74 @@ internal object PolicyEnforcementManager {
     @Synchronized
     fun reconcile(context: Context, preferences: SharedPreferences = (context.applicationContext as ManulApplication).securePreferences) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
+        if (!isOwner(dpm, context)) return
         val admin = manulAdminComponent(context)
         val sourceSets = RestrictionSource.values().map { sourcePackages(preferences, it) }
         val allDesired = sourceSets.flatten().toSet()
+        // Essential apps are never suspended, even if an older version
+        // or a restored selection put them in a source: they drop out of
+        // desired here, so an owned legacy suspension is released below.
         val desired = allDesired.filterTo(mutableSetOf()) {
-            isUserAppPackage(context, it) && !isEssentialPackage(context, it) && it != context.packageName
+            !isEssentialPackage(context, it) && isInstalledPackage(context, it)
         }
         val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
         val currentlySuspended = (desired + owned).filterTo(mutableSetOf()) { isSuspended(dpm, admin, it) }
         val plan = resolvePolicyOwnership(listOf(desired), owned, currentlySuspended)
 
+        val rejectedPackages = mutableListOf<String>()
         for (packageName in plan.release) {
             if (packageName in currentlySuspended) {
                 val rejected = dpm.setPackagesSuspended(admin, arrayOf(packageName), false)
                 if (rejected.isNotEmpty()) {
+                    // Keep the ledger entry: the app is still suspended
+                    // by us, so a later refresh must retry the release
+                    // instead of forgetting it forever.
                     Log.e(TAG, "Android refused to release coordinator-owned suspension: $packageName")
+                    rejectedPackages += packageName
                     continue
                 }
             }
             owned.remove(packageName)
         }
+        // Persist ownership intent BEFORE suspending. If the process
+        // dies between Android applying a suspension and the final
+        // commit, the ledger already knows the app is ours to release
+        // at the schedule boundary; recording only afterwards could
+        // leave it suspended with no source remembering why.
+        val toSuspend = plan.suspend.filter { it !in owned }
+        if (toSuspend.isNotEmpty()) {
+            owned += toSuspend
+            check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
+                "Could not persist coordinator-owned suspensions."
+            }
+        }
         for (packageName in plan.suspend) {
             val rejected = dpm.setPackagesSuspended(admin, arrayOf(packageName), true)
-            if (rejected.isEmpty()) {
-                owned += packageName
-            } else {
+            if (rejected.isNotEmpty()) {
                 Log.e(TAG, "Android refused to suspend $packageName")
+                rejectedPackages += packageName
+                // Not actually suspended: drop the intent entry so the
+                // ledger never claims an app Android refused. The
+                // source set still wants it, so the retry below (the
+                // automation refresh re-arms in minutes on failure)
+                // tries again instead of waiting for the next boundary.
+                owned.remove(packageName)
             }
         }
         check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
             "Could not persist coordinator-owned suspensions."
+        }
+        check(rejectedPackages.isEmpty()) {
+            "Android refused suspension change for: ${rejectedPackages.joinToString()}"
         }
     }
 
-    @Synchronized
-    fun releaseOwnedSystemSuspensions(context: Context) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        val admin = manulAdminComponent(context)
-        val preferences = (context.applicationContext as ManulApplication).securePreferences
-        val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
-        val systemPackages = owned.filter { packageName ->
-            try {
-                context.packageManager.getApplicationInfo(packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
-            } catch (error: PackageManager.NameNotFoundException) {
-                Log.w(TAG, "Cannot classify previously suspended package: $packageName", error)
-                false
-            }
-        }
-        systemPackages.forEach { packageName ->
-            if (isSuspended(dpm, admin, packageName)) {
-                check(dpm.setPackagesSuspended(admin, arrayOf(packageName), false).isEmpty()) {
-                    "Android refused to release system-app suspension: $packageName"
-                }
-            }
-            owned.remove(packageName)
-        }
-        check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
-            "Could not persist coordinator-owned suspensions."
-        }
-    }
+    // setPackagesSuspended is available to a Device Owner and to the
+    // Profile Owner of a managed profile; gating on Device Owner only
+    // silently disabled every scheduled hide/release on profile-owner
+    // devices even though the source ledger was recorded.
+    private fun isOwner(dpm: DevicePolicyManager, context: Context): Boolean =
+        dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
 
     private fun isSuspended(dpm: DevicePolicyManager, admin: android.content.ComponentName, packageName: String): Boolean =
         try {

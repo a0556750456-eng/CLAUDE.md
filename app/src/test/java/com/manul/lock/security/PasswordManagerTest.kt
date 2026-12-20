@@ -40,7 +40,9 @@ class PasswordManagerTest {
         manager.setSettingsLocked(true)
         manager.setAppCenterAccess(AppCenterAccess.LOCKED)
         assertTrue(PasswordManager(store).settingsLocked)
-        assertEquals(AppCenterAccess.LOCKED, PasswordManager(store).appCenterAccess)
+        // Updates are never password-gated: legacy LOCKED is stored and
+        // read back as UPDATES_ONLY (only management stays protected).
+        assertEquals(AppCenterAccess.UPDATES_ONLY, PasswordManager(store).appCenterAccess)
     }
 
     @Test fun kioskPinIsSeparateAndMustBeAtLeastFourDigits() {

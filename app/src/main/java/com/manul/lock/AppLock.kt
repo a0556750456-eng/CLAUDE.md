@@ -167,21 +167,25 @@ internal object AppLockStore {
     }
 }
 
-private data class LockableApp(val packageName: String, val label: String)
+private data class LockableApp(val packageName: String, val label: String, val hidden: Boolean = false)
 
 private fun lockableApps(context: Context): List<LockableApp> {
     val pm = context.packageManager
     val probe = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val resolved = try {
-        pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+        pm.queryIntentActivities(
+            probe,
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+        )
     } catch (_: Exception) {
-        @Suppress("DEPRECATION") pm.queryIntentActivities(probe, 0)
+        @Suppress("DEPRECATION") pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
     }
+    val hiddenPackages = manulHiddenPackages(context)
     return resolved
         .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
         .filter { it.first != context.packageName }
         .distinctBy { it.first }
-        .map { LockableApp(it.first, it.second) }
+        .map { LockableApp(it.first, it.second, hidden = it.first in hiddenPackages) }
         .sortedBy { it.label.lowercase() }
 }
 
@@ -388,7 +392,10 @@ internal fun AppLockScreen(
                         },
                     )
                     Column(Modifier.weight(1f)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyLarge)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge)
+                            if (app.hidden) HiddenAppBadge(hebrew)
+                        }
                         Text(app.packageName, style = MaterialTheme.typography.bodySmall)
                     }
                     if (isLocked) {

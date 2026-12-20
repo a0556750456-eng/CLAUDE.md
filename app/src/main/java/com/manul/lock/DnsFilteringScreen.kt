@@ -1,8 +1,13 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.manul.lock
 
 import android.app.admin.DevicePolicyManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
 import android.net.VpnService
@@ -11,10 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +46,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,7 +76,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class DnsAppInfo(val packageName: String, val label: String)
+private data class DnsAppInfo(val packageName: String, val label: String, val hidden: Boolean = false)
 
 @Composable
 internal fun DnsFilteringScreen(
@@ -99,8 +108,22 @@ internal fun DnsFilteringScreen(
     var privateDnsEnabled by remember {
         mutableStateOf(preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false))
     }
+    // Activation/restore run off the UI thread (Android's Private DNS
+    // setter is blocking with a live connectivity check); the switch,
+    // field and buttons are disabled while busy instead of freezing.
+    var privateDnsBusy by remember { mutableStateOf(false) }
+    // Host awaiting manual confirmation in system Settings (no Device
+    // Owner): checked again on resume.
+    var pendingManualPrivateDnsHost by rememberSaveable { mutableStateOf("") }
     var privateDnsHost by rememberSaveable {
-        mutableStateOf(preferences.getString(PrivateDnsManager.PREF_HOST, "") ?: "")
+        // Pre-fill Manul's default DNS when no host was saved yet, so
+        // the user can activate it as-is instead of having to know and
+        // type a hostname first. A saved host always wins.
+        mutableStateOf(
+            preferences.getString(PrivateDnsManager.PREF_HOST, "")
+                ?.takeIf { it.isNotBlank() }
+                ?: PrivateDnsManager.DEFAULT_HOST,
+        )
     }
     var categoryStates by remember {
         mutableStateOf(DnsFilterPolicy.categories.associate {
@@ -151,12 +174,26 @@ internal fun DnsFilteringScreen(
             try {
                 installedApps = withContext(Dispatchers.IO) {
                     @Suppress("DEPRECATION")
-                    context.packageManager.getInstalledApplications(0)
+                    val hiddenPackages = manulHiddenPackages(context)
+                    val launchablePackages = context.packageManager.queryIntentActivities(
+                        android.content.Intent(android.content.Intent.ACTION_MAIN)
+                            .addCategory(android.content.Intent.CATEGORY_LAUNCHER),
+                        android.content.pm.PackageManager.MATCH_ALL,
+                    ).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+                    context.packageManager.getInstalledApplications(
+                        android.content.pm.PackageManager.MATCH_ALL,
+                    )
                         .filter { info ->
                             info.packageName != context.packageName &&
-                                context.packageManager.getLaunchIntentForPackage(info.packageName) != null
+                                info.packageName in launchablePackages
                         }
-                        .map { info -> DnsAppInfo(info.packageName, appLabel(context, info)) }
+                        .map { info ->
+                            DnsAppInfo(
+                                info.packageName,
+                                appLabel(context, info),
+                                hidden = info.packageName in hiddenPackages,
+                            )
+                        }
                         .sortedBy { it.label.lowercase() }
                 }
                 appsLoaded = true
@@ -234,6 +271,193 @@ internal fun DnsFilteringScreen(
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // ---- Private DNS activation ------------------------------------
+    // One path for the switch and the default-DNS button: the button
+    // used to only select the default and tell the user to flip the
+    // switch, so pressing it appeared to do nothing. Now it activates.
+    // With Device Owner the host is set silently; without it Android
+    // only allows the user to set Private DNS in system Settings, so
+    // the host is copied to the clipboard, the settings page opens,
+    // and the result is confirmed on resume instead of dead-ending
+    // with "Device Owner required".
+    fun activatePrivateDns(hostToActivate: String) {
+        if (privateDnsBusy || privateDnsEnabled) return
+        privateDnsBusy = true
+        status = if (hebrew) "מפעיל DNS פרטי: $hostToActivate…"
+        else "Activating Private DNS: $hostToActivate…"
+        scope.launch {
+            try {
+                val owner = withContext(Dispatchers.IO) {
+                    PrivateDnsManager.isOwner(context)
+                }
+                if (owner) {
+                    val error = withContext(Dispatchers.IO) {
+                        PrivateDnsManager.enable(
+                            context, adminComponent, preferences, hostToActivate, hebrew,
+                        )
+                    }
+                    if (error != null) {
+                        // A failed enable can still leave the host
+                        // active (recorded in prefs); show that
+                        // truthfully instead of a stale off switch.
+                        privateDnsEnabled = preferences.getBoolean(
+                            PrivateDnsManager.PREF_ENABLED, false,
+                        )
+                        status = error
+                    } else {
+                        privateDnsEnabled = true
+                        privateDnsHost = preferences.getString(
+                            PrivateDnsManager.PREF_HOST, hostToActivate,
+                        ) ?: hostToActivate
+                        status = if (hebrew) "DNS פרטי פעיל: $privateDnsHost"
+                        else "Private DNS active: $privateDnsHost"
+                        app.recordLog(
+                            "INFO",
+                            "DNS פרטי הופעל כמנהל מערכת: $privateDnsHost",
+                        )
+                    }
+                } else {
+                    val error = withContext(Dispatchers.IO) {
+                        PrivateDnsManager.prepareManualActivation(
+                            context, adminComponent, preferences, hostToActivate, hebrew,
+                        )
+                    }
+                    if (error != null) {
+                        status = error
+                    } else {
+                        val host = PrivateDnsManager.normalizeHost(hostToActivate)
+                            ?: hostToActivate
+                        pendingManualPrivateDnsHost = host
+                        privateDnsHost = host
+                        runCatching {
+                            val clipboard = context.getSystemService(
+                                Context.CLIPBOARD_SERVICE,
+                            ) as ClipboardManager
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText("Private DNS", host),
+                            )
+                        }
+                        val opened = listOf(
+                            Intent("android.settings.PRIVATE_DNS_SETTINGS"),
+                            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                            Intent(Settings.ACTION_SETTINGS),
+                        ).any { intent ->
+                            runCatching {
+                                context.startActivity(intent)
+                                true
+                            }.getOrDefault(false)
+                        }
+                        status = if (hebrew) {
+                            "בלי מנהל מערכת (Device Owner) Android מאפשר לקבוע DNS פרטי רק בהגדרות המערכת. " +
+                                "המארח $host הועתק; בחרו \"שם מארח של ספק DNS פרטי\", הדביקו ושמרו, ואז חזרו לכאן לאישור." +
+                                if (opened) "" else " פתחו ידנית: הגדרות > רשת ואינטרנט > DNS פרטי."
+                        } else {
+                            "Without Device Owner, Android only allows setting Private DNS in system Settings. " +
+                                "Host $host was copied; choose \"Private DNS provider hostname\", paste, save, then return here to confirm." +
+                                if (opened) "" else " Open manually: Settings > Network & internet > Private DNS."
+                        }
+                    }
+                }
+            } finally {
+                privateDnsBusy = false
+            }
+        }
+    }
+
+    fun deactivatePrivateDns() {
+        if (privateDnsBusy) return
+        privateDnsBusy = true
+        status = if (hebrew) "מכבה DNS פרטי…" else "Turning Private DNS off…"
+        scope.launch {
+            try {
+                // Turning off is always allowed to attempt, even
+                // without Device Owner. The switch then shows the
+                // recorded state: on a failed restore while Manul's
+                // host is still active it stays on instead of claiming
+                // off, and the message says how to finish manually.
+                val restored = withContext(Dispatchers.IO) {
+                    PrivateDnsManager.restoreDetailed(
+                        context, adminComponent, preferences,
+                    )
+                }
+                privateDnsEnabled = preferences.getBoolean(
+                    PrivateDnsManager.PREF_ENABLED, false,
+                )
+                status = when (restored.outcome) {
+                    PrivateDnsManager.RestoreOutcome.RESTORED_EXACT ->
+                        if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר בדיוק."
+                        else "Private DNS off; the previous state was restored exactly."
+                    PrivateDnsManager.RestoreOutcome.RESTORED_CLOSEST ->
+                        if (hebrew) {
+                            "המארח של מנעול אינו פעיל עוד וה־DNS הפרטי הוחזר למצב הקרוב ביותר ש־Android מאפשר (אוטומטי במקום כבוי או במקום מארח קודם שכבר לא זמין, או בלי בעלות אי אפשר לקבוע את המצב הקודם בדיוק)."
+                        } else {
+                            "Manul's host is no longer active and Private DNS was returned to the closest state Android allows (automatic instead of off or instead of a previous host that is no longer available, or the exact previous state cannot be set without ownership)."
+                        }
+                    PrivateDnsManager.RestoreOutcome.NOTHING_TO_RESTORE ->
+                        if (restored.manualHostPreserved) {
+                            if (hebrew) "לא היה מארח של מנעול להסיר; מארח שנקבע ידנית לא נדרס."
+                            else "There was no Manul host to remove; a manually set host was not overridden."
+                        } else {
+                            if (hebrew) "DNS פרטי של מנעול אינו פעיל."
+                            else "Manul's Private DNS is not active."
+                        }
+                    PrivateDnsManager.RestoreOutcome.FAILED ->
+                        if (hebrew) {
+                            "השחזור נכשל והמארח עדיין פעיל, ולכן המתג נשאר דלוק. כבו או שנו Private DNS בהגדרות Android (רשת ואינטרנט > DNS פרטי) ואז כבו את המתג שוב."
+                        } else {
+                            "Restore failed and the host is still active, so the switch stays on. Turn Private DNS off or change it in Android Settings (Network & internet > Private DNS), then turn this switch off again."
+                        }
+                }
+            } finally {
+                privateDnsBusy = false
+            }
+        }
+    }
+
+    // Returning from the manual system-Settings flow: record the host
+    // only if it really became active; otherwise discard the prepared
+    // snapshot so it cannot override a later manual change.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, pendingManualPrivateDnsHost) {
+        val pendingHost = pendingManualPrivateDnsHost
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingHost.isNotBlank()) {
+                scope.launch {
+                    val confirmed = withContext(Dispatchers.IO) {
+                        PrivateDnsManager.confirmManualActivation(
+                            context, adminComponent, preferences, pendingHost,
+                        )
+                    }
+                    if (confirmed) {
+                        privateDnsEnabled = true
+                        privateDnsHost = pendingHost
+                        status = if (hebrew) "DNS פרטי פעיל: $pendingHost"
+                        else "Private DNS active: $pendingHost"
+                        app.recordLog(
+                            "INFO",
+                            "DNS פרטי הופעל ידנית בהגדרות המערכת: $pendingHost",
+                        )
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            PrivateDnsManager.cancelManualActivation(preferences)
+                        }
+                        privateDnsEnabled = preferences.getBoolean(
+                            PrivateDnsManager.PREF_ENABLED, false,
+                        )
+                        status = if (hebrew) {
+                            "ה-DNS הפרטי $pendingHost עדיין לא פעיל. אפשר לנסות שוב מהמתג."
+                        } else {
+                            "Private DNS $pendingHost is not active yet. You can retry from the switch."
+                        }
+                    }
+                    pendingManualPrivateDnsHost = ""
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun startVpn(reconfigure: Boolean = false): Boolean {
@@ -1252,12 +1476,12 @@ internal fun DnsFilteringScreen(
                 Text(
                     if (hebrew) {
                         "הוסף שם מארח DNS פרטי (DoT) והפעל אותו כמנהל מערכת (Device Owner). " +
-                            "המצב הקודם נשמר, וכיבוי מחזיר אליו; אם המצב הקודם היה כבוי, Android מאפשר למנהל מערכת להחזיר רק למצב אוטומטי. בלי Device Owner אי אפשר לקבוע אותו."
+                            "המצב הקודם נשמר, וכיבוי מחזיר אליו; אם המצב הקודם היה כבוי, Android מאפשר למנהל מערכת להחזיר רק למצב אוטומטי. בלי Device Owner ההפעלה פותחת את הגדרות המערכת עם המארח מועתק, והאישור נבדק בחזרה לכאן."
                     } else {
                         "Add a Private DNS (DoT) hostname and activate it as system manager " +
                             "(Device Owner). The previous state is snapshotted and turning this " +
                             "off restores it; if the previous state was off, Android lets a " +
-                            "Device Owner return only to automatic. Without Device Owner it cannot be set."
+                            "Device Owner return only to automatic. Without Device Owner, activation opens system Settings with the host copied and is confirmed on return."
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1274,89 +1498,92 @@ internal fun DnsFilteringScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+                Text(
+                    if (hebrew) {
+                        "ברירת המחדל של מנעול: ${PrivateDnsManager.DEFAULT_HOST} " +
+                            "(Cloudflare Family, עם סינון). היא כבר ממולאת בשדה; " +
+                            "הכפתור שלמטה מפעיל אותה מיד, או בחרו DNS אחר / רשמו מארח משלכם והפעילו במתג."
+                    } else {
+                        "Manul's default: ${PrivateDnsManager.DEFAULT_HOST} " +
+                            "(Cloudflare Family, filtered). It is already filled in below; " +
+                            "the button activates it immediately, or pick another DNS / type your own host and use the switch."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 OutlinedTextField(
                     value = privateDnsHost,
                     onValueChange = { privateDnsHost = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    enabled = !privateDnsEnabled,
+                    enabled = !privateDnsEnabled && !privateDnsBusy,
                     label = {
                         Text(if (hebrew) "שם מארח DNS, למשל one.one.one.one" else "DNS hostname, e.g. one.one.one.one")
                     },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        // Activate, not just select: this button used to
+                        // only save the choice and point at the switch,
+                        // so pressing it looked like activation failed.
+                        privateDnsHost = PrivateDnsManager.DEFAULT_HOST
+                        activatePrivateDns(PrivateDnsManager.DEFAULT_HOST)
+                    },
+                    enabled = !privateDnsEnabled && !privateDnsBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (hebrew) "הפעלת DNS ברירת המחדל של מנעול"
+                        else "Activate Manul's default DNS",
+                    )
+                }
+                // FlowRow, not Row: the preset hostnames are long and
+                // overflowed off-screen in a single row, so some
+                // options could not be reached at all.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PrivateDnsManager.presets.forEach { preset ->
                         FilterChip(
                             selected = privateDnsHost == preset,
-                            enabled = !privateDnsEnabled,
-                            onClick = { privateDnsHost = preset },
-                            label = { Text(preset) },
+                            enabled = !privateDnsEnabled && !privateDnsBusy,
+                            onClick = {
+                                privateDnsHost = preset
+                                commitOrStatus(
+                                    preferences.edit()
+                                        .putString(PrivateDnsManager.PREF_HOST, preset),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (preset == PrivateDnsManager.DEFAULT_HOST) {
+                                        if (hebrew) "ברירת מחדל · $preset"
+                                        else "Default · $preset"
+                                    } else {
+                                        preset
+                                    },
+                                )
+                            },
                         )
                     }
                 }
                 DnsSwitchRow(
                     if (hebrew) "הפעלת DNS פרטי כמנהל מערכת" else "Activate Private DNS as system manager",
                     privateDnsEnabled,
+                    enabled = !privateDnsBusy,
                 ) { enabled ->
                     if (enabled) {
-                        val error = PrivateDnsManager.enable(
-                            context, adminComponent, preferences, privateDnsHost, hebrew,
-                        )
-                        if (error != null) {
-                            // A failed enable can still leave the host
-                            // active (recorded in prefs); show that
-                            // truthfully instead of a stale off switch.
-                            privateDnsEnabled = preferences.getBoolean(
-                                PrivateDnsManager.PREF_ENABLED, false,
-                            )
-                            status = error
-                        } else {
-                            privateDnsEnabled = true
-                            privateDnsHost =
-                                preferences.getString(PrivateDnsManager.PREF_HOST, privateDnsHost) ?: privateDnsHost
-                            status = if (hebrew) "DNS פרטי פעיל: $privateDnsHost"
-                            else "Private DNS active: $privateDnsHost"
-                            app.recordLog("INFO", "DNS פרטי הופעל כמנהל מערכת: $privateDnsHost")
-                        }
+                        activatePrivateDns(privateDnsHost)
                     } else {
-                        // Turning off is always allowed to attempt, even
-                        // without Device Owner. The switch then shows
-                        // the recorded state: on a failed restore while
-                        // Manul's host is still active it stays on
-                        // instead of claiming off, and the message says
-                        // how to finish manually and retry.
-                        val restored = PrivateDnsManager.restoreDetailed(
-                            context, adminComponent, preferences,
-                        )
-                        privateDnsEnabled = preferences.getBoolean(
-                            PrivateDnsManager.PREF_ENABLED, false,
-                        )
-                        status = when (restored.outcome) {
-                            PrivateDnsManager.RestoreOutcome.RESTORED_EXACT ->
-                                if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר בדיוק."
-                                else "Private DNS off; the previous state was restored exactly."
-                            PrivateDnsManager.RestoreOutcome.RESTORED_CLOSEST ->
-                                if (hebrew) {
-                                    "המארח של מנעול אינו פעיל עוד וה־DNS הפרטי הוחזר למצב הקרוב ביותר ש־Android מאפשר (אוטומטי במקום כבוי או במקום מארח קודם שכבר לא זמין, או בלי בעלות אי אפשר לקבוע את המצב הקודם בדיוק)."
-                                } else {
-                                    "Manul's host is no longer active and Private DNS was returned to the closest state Android allows (automatic instead of off or instead of a previous host that is no longer available, or the exact previous state cannot be set without ownership)."
-                                }
-                            PrivateDnsManager.RestoreOutcome.NOTHING_TO_RESTORE ->
-                                if (restored.manualHostPreserved) {
-                                    if (hebrew) "לא היה מארח של מנעול להסיר; מארח שנקבע ידנית לא נדרס."
-                                    else "There was no Manul host to remove; a manually set host was not overridden."
-                                } else {
-                                    if (hebrew) "DNS פרטי של מנעול אינו פעיל."
-                                    else "Manul's Private DNS is not active."
-                                }
-                            PrivateDnsManager.RestoreOutcome.FAILED ->
-                                if (hebrew) {
-                                    "השחזור נכשל והמארח עדיין פעיל, ולכן המתג נשאר דלוק. כבו או שנו Private DNS בהגדרות Android (רשת ואינטרנט > DNS פרטי) ואז כבו את המתג שוב."
-                                } else {
-                                    "Restore failed and the host is still active, so the switch stays on. Turn Private DNS off or change it in Android Settings (Network & internet > Private DNS), then turn this switch off again."
-                                }
-                        }
+                        deactivatePrivateDns()
                     }
+                }
+                if (privateDnsBusy) {
+                    Text(
+                        if (hebrew) "בודק חיבור למארח ומפעיל… זה יכול לקחת כמה שניות."
+                        else "Checking the host connection and activating… this can take a few seconds.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 val privateDnsNow = remember(preferencesRevision, privateDnsEnabled) {
                     PrivateDnsManager.current(context, adminComponent)
@@ -1398,8 +1625,24 @@ internal fun DnsFilteringScreen(
                         appSearchQuery.isBlank() || info.label.contains(appSearchQuery, ignoreCase = true) ||
                             info.packageName.contains(appSearchQuery, ignoreCase = true)
                     }
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            if (hebrew) "לא נמצאו אפליקציות." else "No applications found.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Height follows the content, capped for internal
+                    // scrolling: a fixed heightIn(max = 560.dp) made
+                    // the LazyColumn claim the full 560dp even with
+                    // zero/few apps (e.g. after search filtering),
+                    // leaving a huge empty gap in the DNS screen.
+                    // ~196dp per card incl. spacing; taller cards
+                    // (Strict/blocked notes) simply scroll inside.
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                        modifier = Modifier.fillMaxWidth().height(
+                            (filteredApps.size * 196).coerceAtMost(560).dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(filteredApps, key = { it.packageName }) { info ->
@@ -1502,7 +1745,10 @@ private fun DnsAppPolicyCard(
                 Text(app.label.take(1).uppercase(), modifier = Modifier.size(40.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(app.label, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(app.label, style = MaterialTheme.typography.titleMedium)
+                    if (app.hidden) HiddenAppBadge(hebrew)
+                }
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall)
                 listOf(
                     DnsAppMode.BLOCKED to if (hebrew) "חסום — בלי אינטרנט" else "Blocked — no internet",

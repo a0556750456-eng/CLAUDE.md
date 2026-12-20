@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import com.manul.lock.BootLaunch
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,8 +28,6 @@ import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
-import com.manul.lock.SettingsAndShadeAccessibilityService
-import com.manul.lock.isManulAccessibilityServiceEnabled
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
@@ -66,16 +65,11 @@ class ManulHomeActivity : ComponentActivity() {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
                 if (!ManulHomeLauncher.isActive(preferences)) {
-                    if (ManulHomeLauncher.isDefaultHome(this@ManulHomeActivity)) {
-                        // Manul is still the Home app: show the mode-off
-                        // screen instead of resolving Home to ourselves.
-                        recreate()
-                    } else {
-                        if (!MainActivity.settingsVisible) {
-                            startActivity(ManulHomeLauncher.stockHomeIntent())
-                        }
-                        finish()
-                    }
+                    // Exit finished: go straight to the normal Home
+                    // app, no mode-off question screen. Only when the
+                    // device has no other Home app does the fallback
+                    // screen appear.
+                    if (!forwardToNormalHome()) recreate()
                 }
             }
         }
@@ -83,6 +77,7 @@ class ManulHomeActivity : ComponentActivity() {
     private var stopReceiverRegistered = false
     private var activeMode: String? = null
     private var activeLaunchConfig: String? = null
+    private var homeRolePrompted = false
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -104,51 +99,85 @@ class ManulHomeActivity : ComponentActivity() {
         // screen: after enabling single-app mode and then the kiosk/console
         // (or the reverse) the old screen -- usually the single kiosk app --
         // kept coming back and switching appeared impossible.
-        refreshModeIfChanged()
+        if (!refreshModeIfChanged()) ensureDefaultHome()
     }
 
-    private fun refreshModeIfChanged() {
+    /**
+     * A mode can reach this screen without Manul being the default Home
+     * app: scheduled/remote activation starts this activity directly,
+     * and a missed role dialog left the mode on with Home still going to
+     * the stock launcher. Prompt once from here (foreground Activity, as
+     * RoleManager requires); a launched pending request that returns
+     * unapproved rolls the mode back instead of leaving it half-on.
+     */
+    private fun ensureDefaultHome() {
+        if (isFinishing || isDestroyed) return
+        val preferences = (application as ManulApplication).securePreferences
+        if (!ManulHomeLauncher.isActive(preferences)) return
+        if (ManulHomeLauncher.isDefaultHome(this)) {
+            if (ManulHomeLauncher.hasPendingHome(preferences)) {
+                runCatching { ManulHomeLauncher.resolvePendingHome(this, preferences) }
+            }
+            return
+        }
+        if (ManulHomeLauncher.hasLaunchedPendingHome(preferences)) {
+            val rolledBack = runCatching {
+                ManulHomeLauncher.resolvePendingHome(this, preferences)
+            }.getOrDefault(false)
+            if (rolledBack && !ManulHomeLauncher.isActive(preferences)) {
+                if (!forwardToNormalHome()) recreate()
+            }
+            return
+        }
+        if (homeRolePrompted) return
+        homeRolePrompted = true
+        runCatching { ManulHomeLauncher.requestHomeRole(this) }
+            .onFailure {
+                android.util.Log.e("ManulHome", "Could not request Home role", it)
+            }
+    }
+
+    /** True when this instance is being recreated/finished. */
+    private fun refreshModeIfChanged(): Boolean {
         val preferences = (application as ManulApplication).securePreferences
         val mode = ManulHomeLauncher.currentMode(preferences)
         if (activeMode == null) {
             // Mode-off screen is showing; a mode turned on meanwhile
             // (Settings / schedule / remote) replaces it.
-            if (mode != null) recreate()
-            return
+            if (mode != null) {
+                recreate()
+                return true
+            }
+            return false
         }
         if (mode == null) {
-            if (ManulHomeLauncher.isDefaultHome(this)) {
-                recreate()
-            } else {
-                if (!MainActivity.settingsVisible) {
-                    startActivity(ManulHomeLauncher.stockHomeIntent())
-                }
-                finish()
-            }
-            return
+            // The mode was turned off while this activity was behind
+            // Settings: return to the normal Home automatically.
+            if (!forwardToNormalHome()) recreate()
+            return true
         }
         if (mode != activeMode || launchConfig(mode, preferences) != activeLaunchConfig) {
             recreate()
+            return true
         }
+        return false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BootLaunch.cancelFallback(this)
         stripGatePinExtras(intent)
         val app = application as ManulApplication
         val preferences = app.securePreferences
         ManulHomeLauncher.reconcile(this, preferences)
         val mode = ManulHomeLauncher.currentMode(preferences) ?: run {
-            if (ManulHomeLauncher.isDefaultHome(this)) {
-                // Manul is the Home app but no launcher mode is on.
-                // The stock-Home intent would resolve back to this
-                // activity forever, so show an explicit off screen:
-                // open Manul settings to turn a mode on, or choose a
-                // different Home app. Never a trap.
+            // No launcher mode is on (kiosk/console was exited, or
+            // Home was pressed afterwards while Manul is still the
+            // default Home app): go straight to the normal Home app
+            // automatically, without asking. The explicit off screen
+            // is only a fallback for a device with no other Home app.
+            if (!forwardToNormalHome()) {
                 showModeOffScreen(preferences.getBoolean("hebrew", true))
-            } else {
-                if (!MainActivity.settingsVisible) startActivity(ManulHomeLauncher.stockHomeIntent())
-                finish()
             }
             return
         }
@@ -156,14 +185,14 @@ class ManulHomeActivity : ComponentActivity() {
         activeLaunchConfig = launchConfig(mode, preferences)
         if (mode == "single" &&
             !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
-            !isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java)
+            !android.provider.Settings.canDrawOverlays(this)
         ) {
             android.widget.Toast.makeText(
                 this,
                 if (preferences.getBoolean("hebrew", true)) {
-                    "למחוות קצה מעל אפליקציית הקיוסק יש להפעיל את שירות הנגישות של מנעול."
+                    "לתפריט צף מעל אפליקציית הקיוסק יש לאשר למנעול הצגה מעל אפליקציות במרכז ההרשאות."
                 } else {
-                    "Enable Manul's Settings accessibility service for edge gestures over the kiosk app."
+                    "Allow Manul to display over other apps in the permissions center for the floating menu over the kiosk app."
                 },
                 android.widget.Toast.LENGTH_LONG,
             ).show()
@@ -228,6 +257,28 @@ class ManulHomeActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Opens the normal Home app directly and finishes. False only
+     * when there is no other Home app to open (or it refused), so the
+     * caller can show the fallback screen instead of looping.
+     */
+    private fun forwardToNormalHome(): Boolean {
+        if (ManulHomeLauncher.normalHomeComponent(this) == null &&
+            ManulHomeLauncher.isDefaultHome(this)
+        ) {
+            return false
+        }
+        return try {
+            startActivity(ManulHomeLauncher.stockHomeIntent(this))
+            finish()
+            true
+        } catch (_: android.content.ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 

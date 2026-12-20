@@ -284,6 +284,20 @@ internal class SupabaseRemoteRepository(
             .put("_admin_uid", adminUid))
     }
 
+    /**
+     * Deletes one managed device from this manager's list by revoking only
+     * this manager's approved-admin link. The server RPC also cancels this
+     * manager's pending/processing commands for that device and cancels the
+     * approved manager-access request, so re-adding the device needs a fresh
+     * approval/pairing flow. It does not erase the managed phone, delete the
+     * device record, or revoke any other manager.
+     */
+    suspend fun deleteManagedDevice(deviceId: String) {
+        require(deviceId.isNotBlank()) { "Missing managed device id" }
+        require(userId.isNotBlank()) { "Authentication required" }
+        removeApprovedAdmin(deviceId, userId)
+    }
+
     suspend fun device(deviceId: String): JSONArray =
         getArray("/rest/v1/devices?device_id=eq.${enc(deviceId)}&select=*")
 

@@ -87,12 +87,14 @@ import androidx.compose.material.icons.filled.PortableWifiOff
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -214,12 +216,17 @@ internal fun KioskFloatingMenu(
     // Hosts that already have their own chrome (StageNine settings) can
     // hide the pill and open the shade only via expandRequest.
     showFloatingPill: Boolean = true,
+    // True when hosted in the single-kiosk overlay window above the
+    // locked app: no Activity-backed dialogs/back dispatcher there.
+    overlayMode: Boolean = false,
+    initiallyExpanded: Boolean = false,
+    onExpandedChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val passwordManager = remember(preferences) {
         PasswordManager(EncryptedPasswordStore(preferences))
     }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     var pendingAction by remember { mutableStateOf<KioskGatedAction?>(null) }
     var masterSettingsChoice by remember { mutableStateOf(false) }
     var powerChoice by remember { mutableStateOf(false) }
@@ -251,7 +258,11 @@ fun exitKiosk() {
     }
 
     fun requestAction(action: KioskGatedAction) {
-        expanded = false
+        // In the overlay window, collapsing here would remove the whole
+        // panel before the password gate can appear. Keep the shade
+        // composed behind the inline gate; closing the gate returns to
+        // the shade, and closing the shade returns to the locked app.
+        if (!overlayMode) expanded = false
         if (!passwordManager.hasKioskPin && !passwordManager.hasMasterPassword) {
             // No credential exists to verify against: never trap the
             // user. New activations require a password first (guard in
@@ -316,7 +327,10 @@ fun exitKiosk() {
             }
         }
 
-    BackHandler(enabled = expanded) { expanded = false }
+    LaunchedEffect(expanded) { onExpandedChanged(expanded) }
+    if (!overlayMode) {
+        BackHandler(enabled = expanded) { expanded = false }
+    }
 
     Box(modifier.fillMaxSize()) {
         if (expanded) {
@@ -342,8 +356,8 @@ fun exitKiosk() {
                 tileEnabled = tileEnabled,
                 flashlightOn = flashlightOn,
                 onToggleFlashlight = onToggleFlashlight,
-                onWifi = { expanded = false; onWifi() },
-                onBluetooth = { expanded = false; onBluetooth() },
+                onWifi = { if (!overlayMode) expanded = false; onWifi() },
+                onBluetooth = { if (!overlayMode) expanded = false; onBluetooth() },
                 onPower = { powerChoice = true },
                 onSettings = { requestAction(KioskGatedAction.SETTINGS) },
                 onExit = { requestAction(KioskGatedAction.EXIT) },
@@ -432,7 +446,9 @@ fun exitKiosk() {
                     if (hebrew) "הגדרות — סיסמת קיוסק או מנהל" else "Settings — kiosk or master password"
             },
             hebrew = hebrew,
-            gateAlternatives = {
+            inline = overlayMode,
+            gateAlternatives = if (overlayMode) null else {
+                {
                 GateAlternatives(
                     preferences = preferences,
                     hebrew = hebrew,
@@ -448,6 +464,7 @@ fun exitKiosk() {
                     },
                     onCredential = { credential -> onGateCredential(credential, action) },
                 )
+                }
             },
             onDismiss = { pendingAction = null },
             onSubmit = { secret, _ ->
@@ -472,7 +489,22 @@ fun exitKiosk() {
         )
     }
 
-    if (masterSettingsChoice) {
+    if (masterSettingsChoice && overlayMode) {
+        OverlayChoiceCard(
+            title = if (hebrew) "לאן לעבור?" else "Where to?",
+            text = if (hebrew) {
+                "סיסמת מנהל מאפשרת לעבור להגדרות הקיוסק או להגדרות הראשיות בחוץ."
+            } else {
+                "The master password can open kiosk settings or the main settings outside."
+            },
+            primaryLabel = if (hebrew) "הגדרות ראשיות" else "Main settings",
+            onPrimary = { masterSettingsChoice = false; onOpenMainSettings() },
+            secondaryLabel = if (hebrew) "הגדרות קיוסק" else "Kiosk settings",
+            onSecondary = { masterSettingsChoice = false; onOpenKioskSettings(false) },
+            onDismiss = { masterSettingsChoice = false },
+        )
+    }
+    if (masterSettingsChoice && !overlayMode) {
         AlertDialog(
             onDismissRequest = { masterSettingsChoice = false },
             icon = { Icon(Icons.Default.Settings, contentDescription = null) },
@@ -496,7 +528,26 @@ fun exitKiosk() {
         )
     }
 
-    if (powerChoice) {
+    if (powerChoice && overlayMode) {
+        OverlayChoiceCard(
+            title = if (hebrew) "כיבוי / אתחול" else "Power / reboot",
+            text = if (hebrew) {
+                "אתחול אפשרי רק כשמנעול הוא מנהל המכשיר (Device Owner). כיבוי מלא נשלט על ידי Android ויצרן המכשיר — לחיצה ארוכה על כפתור ההפעלה."
+            } else {
+                "Reboot is only possible when Manul is Device Owner. Full power-off is controlled by Android and the device maker — long-press the power button."
+            },
+            primaryLabel = if (hebrew) "אתחול" else "Reboot",
+            onPrimary = {
+                powerChoice = false
+                expanded = false
+                rebootDevice(context, hebrew)
+            },
+            secondaryLabel = if (hebrew) "ביטול" else "Cancel",
+            onSecondary = { powerChoice = false },
+            onDismiss = { powerChoice = false },
+        )
+    }
+    if (powerChoice && !overlayMode) {
         AlertDialog(
             onDismissRequest = { powerChoice = false },
             icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
@@ -526,6 +577,38 @@ fun exitKiosk() {
                 }
             },
         )
+    }
+}
+
+
+@Composable
+private fun OverlayChoiceCard(
+    title: String,
+    text: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String,
+    onSecondary: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(ManulPalette.scrim.copy(alpha = 0.72f))
+            .clickable { onDismiss() }.padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(Modifier.fillMaxWidth().clickable { }) {
+            Column(
+                Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(text)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onSecondary) { Text(secondaryLabel) }
+                    TextButton(onClick = onPrimary) { Text(primaryLabel) }
+                }
+            }
+        }
     }
 }
 
@@ -603,6 +686,8 @@ private fun QuickSettingsShade(
         val filter = IntentFilter().apply {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+            // Hotspot AP up/down (hidden WifiManager action string).
+            addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
             addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
@@ -669,14 +754,8 @@ private fun QuickSettingsShade(
 
     // Null = unknown. A failed probe must not be shown as "off", and a
     // tap then tries to turn it on and verifies by read-back.
-    val hotspotOn: Boolean? = remember(revision) {
-        runCatching {
-            wifi.javaClass.getMethod("isWifiApEnabled").invoke(wifi) as? Boolean
-        }.getOrNull()
-    }
-    fun readHotspot(): Boolean? = runCatching {
-        wifi.javaClass.getMethod("isWifiApEnabled").invoke(wifi) as? Boolean
-    }.getOrNull()
+    val hotspotOn: Boolean? = remember(revision) { HotspotToggle.read(context) }
+    var hotspotBusy by remember { mutableStateOf(false) }
     val mobileDataOn = remember(revision) {
         runCatching {
             (context.getSystemService(Context.TELEPHONY_SERVICE)
@@ -685,12 +764,9 @@ private fun QuickSettingsShade(
     }
 
     val airplaneOn: Boolean? = remember(revision) {
-        runCatching {
-            Settings.Global.getInt(
-                context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, -1,
-            ).takeIf { it >= 0 }?.let { it != 0 }
-        }.getOrNull()
+        SystemQuickToggles.readAirplane(context)
     }
+    var airplaneBusy by remember { mutableStateOf(false) }
     val rotationOn = remember(revision) {
         runCatching {
             Settings.System.getInt(
@@ -698,12 +774,17 @@ private fun QuickSettingsShade(
             ) != 0
         }.getOrDefault(true)
     }
-    val powerManager = remember(context) {
-        context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val rotationBlocked = remember(revision) {
+        runCatching {
+            AutoRotateBlock.desired(
+                (context.applicationContext as ManulApplication).securePreferences,
+            )
+        }.getOrDefault(false)
     }
     val batterySaverOn: Boolean? = remember(revision) {
-        runCatching { powerManager.isPowerSaveMode }.getOrNull()
+        SystemQuickToggles.readBatterySaver(context)
     }
+    var batterySaverBusy by remember { mutableStateOf(false) }
 
     val tiles = buildList {
         if (tileEnabled["wifi"] == true) add(
@@ -808,33 +889,39 @@ private fun QuickSettingsShade(
             QsTile(
                 icon = if (hotspotOn == true) Icons.Default.WifiTethering else Icons.Default.PortableWifiOff,
                 title = if (hebrew) "נקודה חמה" else "Hotspot",
-                detail = onOffUnknown(hotspotOn),
+                detail = if (hotspotBusy) {
+                    if (hebrew) "מפעיל…" else "Working…"
+                } else {
+                    onOffUnknown(hotspotOn)
+                },
                 active = hotspotOn == true,
-                // Tap = hotspot on/off right here. Android exposes no
-                // public tethering toggle, so this uses the same hidden
-                // WifiManager call OEM panels use; when Android denies
-                // it, say so honestly instead of opening Settings.
+                // Tap = hotspot on/off right here. Starting an AP is
+                // asynchronous, so HotspotToggle tries every request
+                // path Android/OEMs expose and only reports failure
+                // after polling the real AP state; the old immediate
+                // read-back reported accepted requests as denied.
                 onClick = {
-                    val target = hotspotOn != true
-                    val accepted = runCatching {
-                        wifi.javaClass
-                            .getMethod(
-                                "setWifiApEnabled",
-                                android.net.wifi.WifiConfiguration::class.java,
-                                Boolean::class.javaPrimitiveType,
-                            )
-                            .invoke(wifi, null, target) as? Boolean
-                    }.getOrNull() == true
-                    // Read-back: the hidden call returning true is not
-                    // proof the AP state actually changed.
-                    val changed = accepted && readHotspot() == target
-                    if (!changed) {
-                        toast(
-                            if (hebrew) "Android לא אפשר להדליק/לכבות נקודה חמה מכאן."
-                            else "Android denied toggling the hotspot from here.",
-                        )
+                    if (!hotspotBusy) {
+                        hotspotBusy = true
+                        HotspotToggle.toggle(context, hotspotOn != true) { result ->
+                            hotspotBusy = false
+                            when (result) {
+                                HotspotToggleResult.SUCCESS -> Unit
+                                HotspotToggleResult.BLOCKED_BY_RESTRICTION -> toast(
+                                    if (hebrew) {
+                                        "נקודה חמה חסומה בהגנה פעילה (נעילת הגדרות נקודה חמה / חסימת נקודה חמה). כבו אותה בהגדרות כדי להפעיל."
+                                    } else {
+                                        "Hotspot is blocked by an active protection (lock hotspot settings / block hotspot). Turn it off in settings to enable."
+                                    },
+                                )
+                                HotspotToggleResult.DENIED -> toast(
+                                    if (hebrew) "Android לא אפשר להדליק/לכבות נקודה חמה מכאן."
+                                    else "Android denied toggling the hotspot from here.",
+                                )
+                            }
+                            revision++
+                        }
                     }
-                    revision++
                 },
             ),
         )
@@ -903,38 +990,41 @@ private fun QuickSettingsShade(
             QsTile(
                 icon = Icons.Default.Flight,
                 title = if (hebrew) "מצב טיסה" else "Airplane mode",
-                detail = onOffUnknown(airplaneOn),
+                detail = if (airplaneBusy) {
+                    if (hebrew) "מפעיל…" else "Working…"
+                } else {
+                    onOffUnknown(airplaneOn)
+                },
                 active = airplaneOn == true,
-                // Tap = airplane mode on/off right here. Android guards
-                // this behind a system permission; verify by read-back
-                // and say so honestly when denied, never open Settings.
+                // Tap = airplane mode on/off right here. Owner
+                // setGlobalSetting first, then the WRITE_SECURE_SETTINGS
+                // write; success only after polling the real state.
+                // Manul's own airplane lock is reported, never bypassed,
+                // and Android Settings never opens from the kiosk.
                 onClick = {
-                    val target = if (airplaneOn == true) 0 else 1
-                    val changed = runCatching {
-                        Settings.Global.putInt(
-                            context.contentResolver,
-                            Settings.Global.AIRPLANE_MODE_ON,
-                            target,
-                        ) && Settings.Global.getInt(
-                            context.contentResolver,
-                            Settings.Global.AIRPLANE_MODE_ON,
-                            -1,
-                        ) == target
-                    }.getOrDefault(false)
-                    if (changed) {
-                        runCatching {
-                            context.sendBroadcast(
-                                Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED)
-                                    .putExtra("state", target == 1),
-                            )
+                    if (!airplaneBusy) {
+                        airplaneBusy = true
+                        SystemQuickToggles.toggleAirplane(
+                            context, airplaneOn != true,
+                        ) { result ->
+                            airplaneBusy = false
+                            when (result) {
+                                QuickToggleResult.SUCCESS -> Unit
+                                QuickToggleResult.BLOCKED_BY_RESTRICTION -> toast(
+                                    if (hebrew) {
+                                        "מצב טיסה חסום בהגנה פעילה (נעילת מצב טיסה). כבו אותה בהגדרות כדי לשנות."
+                                    } else {
+                                        "Airplane mode is blocked by an active protection (lock airplane mode). Turn it off in settings to change."
+                                    },
+                                )
+                                QuickToggleResult.DENIED -> toast(
+                                    if (hebrew) "Android לא אפשר לשנות מצב טיסה מכאן."
+                                    else "Android denied toggling airplane mode from here.",
+                                )
+                            }
+                            revision++
                         }
-                    } else {
-                        toast(
-                            if (hebrew) "Android לא אפשר לשנות מצב טיסה מכאן."
-                            else "Android denied toggling airplane mode from here.",
-                        )
                     }
-                    revision++
                 },
             ),
         )
@@ -942,23 +1032,48 @@ private fun QuickSettingsShade(
             QsTile(
                 icon = Icons.Default.ScreenRotation,
                 title = if (hebrew) "סיבוב מסך" else "Auto-rotate",
-                detail = onOff(rotationOn),
+                detail = if (rotationBlocked) {
+                    if (hebrew) "חסום במנעול" else "Blocked by Manul"
+                } else {
+                    onOff(rotationOn)
+                },
                 active = rotationOn,
-                // Tap = auto-rotate on/off right here, when Manul may
-                // write system settings; otherwise honest message.
+                // Tap = auto-rotate on/off right here, unless the
+                // auto-rotate protection is on; that block wins and the
+                // tile explains why instead of appearing broken.
                 onClick = {
-                    val changed = Settings.System.canWrite(context) && runCatching {
-                        Settings.System.putInt(
-                            context.contentResolver,
-                            Settings.System.ACCELEROMETER_ROTATION,
-                            if (rotationOn) 0 else 1,
-                        )
-                    }.getOrDefault(false)
-                    if (!changed) {
+                    if (rotationBlocked) {
+                        runCatching {
+                            AutoRotateBlock.enforce(
+                                context,
+                                (context.applicationContext as ManulApplication)
+                                    .securePreferences,
+                            )
+                        }
                         toast(
-                            if (hebrew) "אין למנעול הרשאה לשנות סיבוב מסך."
-                            else "Manul has no permission to change auto-rotate.",
+                            if (hebrew) {
+                                "סיבוב אוטומטי חסום במנעול. כבו את חסימת הסיבוב בהגדרות כדי להדליק אותו."
+                            } else {
+                                "Auto-rotate is blocked by Manul. Turn off the auto-rotate block in Settings to enable it."
+                            },
                         )
+                    } else {
+                        val changed = Settings.System.canWrite(context) && runCatching {
+                            Settings.System.putInt(
+                                context.contentResolver,
+                                Settings.System.ACCELEROMETER_ROTATION,
+                                if (rotationOn) 0 else 1,
+                            ) && Settings.System.getInt(
+                                context.contentResolver,
+                                Settings.System.ACCELEROMETER_ROTATION, -1,
+                            ) == if (rotationOn) 0 else 1
+                        }.getOrDefault(false)
+                        if (!changed) {
+                            toast(
+                                if (hebrew) "אין למנעול הרשאה לשנות סיבוב מסך."
+                                else "Manul has no permission to change auto-rotate.",
+                            )
+                        }
                     }
                     revision++
                 },
@@ -968,30 +1083,33 @@ private fun QuickSettingsShade(
             QsTile(
                 icon = Icons.Default.BatterySaver,
                 title = if (hebrew) "חיסכון סוללה" else "Battery saver",
-                detail = onOffUnknown(batterySaverOn),
+                detail = if (batterySaverBusy) {
+                    if (hebrew) "מפעיל…" else "Working…"
+                } else {
+                    onOffUnknown(batterySaverOn)
+                },
                 active = batterySaverOn == true,
-                // Tap = battery saver on/off right here. No public API,
-                // so try the hidden PowerManager call and verify.
+                // Tap = battery saver on/off right here. The hidden
+                // PowerManager call alone always failed (signature
+                // permission + hidden-API block); the low_power global
+                // setting the system observes is the working path, with
+                // success only after polling isPowerSaveMode.
                 onClick = {
-                    val target = batterySaverOn != true
-                    val changed = runCatching {
-                        powerManager.javaClass
-                            .getMethod(
-                                "setPowerSaveModeEnabled",
-                                Boolean::class.javaPrimitiveType,
-                            )
-                            .invoke(powerManager, target)
-                        // Read-back against the requested target, also
-                        // when the previous state was unknown.
-                        powerManager.isPowerSaveMode == target
-                    }.getOrDefault(false)
-                    if (!changed) {
-                        toast(
-                            if (hebrew) "Android לא אפשר לשנות חיסכון סוללה מכאן."
-                            else "Android denied toggling battery saver from here.",
-                        )
+                    if (!batterySaverBusy) {
+                        batterySaverBusy = true
+                        SystemQuickToggles.toggleBatterySaver(
+                            context, batterySaverOn != true,
+                        ) { result ->
+                            batterySaverBusy = false
+                            if (result != QuickToggleResult.SUCCESS) {
+                                toast(
+                                    if (hebrew) "Android לא אפשר לשנות חיסכון סוללה מכאן."
+                                    else "Android denied toggling battery saver from here.",
+                                )
+                            }
+                            revision++
+                        }
                     }
-                    revision++
                 },
             ),
         )

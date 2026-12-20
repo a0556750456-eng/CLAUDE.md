@@ -83,6 +83,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -222,6 +223,7 @@ internal data class LauncherApp(
     val packageName: String,
     val category: Int,
     val system: Boolean = false,
+    val hidden: Boolean = false,
 )
 internal const val MANUL_WALLPAPER_COUNT = 8
 private val wallpaperBaseColors = listOf(
@@ -386,9 +388,14 @@ internal fun StageNineScreen(
         }
     }
 
-    DisposableEffect(flashlightOn) {
+    // Keyed on Unit, not flashlightOn: keying on the state re-ran onDispose
+    // with the old "on" value right after the user switched the flashlight
+    // off, issuing a redundant torch-off that some devices reject with an
+    // error. Only leaving the screen turns a still-lit flashlight off.
+    val flashlightOnNow by rememberUpdatedState(flashlightOn)
+    DisposableEffect(Unit) {
         onDispose {
-            if (flashlightOn) setFlashlight(context, false, strings)
+            if (flashlightOnNow) setFlashlight(context, false, strings)
         }
     }
 
@@ -726,7 +733,7 @@ internal fun StageNineScreen(
                             // All/Games menu (never "none") and pinned
                             // to the console Home selection. Empty pinned
                             // shows nothing, not everything.
-                            launcherCategoryMatches(assignment, filter) &&
+                            !app.hidden && launcherCategoryMatches(assignment, filter) &&
                                 app.packageName in pinnedApps &&
                                 (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
                         }
@@ -941,7 +948,7 @@ internal fun StageNineScreen(
                         // and console assignments never hide an approved
                         // app from this list.
                         val approvedAppRows = apps.filter {
-                            it.packageName in multiApps
+                            !it.hidden && it.packageName in multiApps
                         }
                             .let { approved -> if (multiGrid) approved.chunked(multiColumns) else approved.map { listOf(it) } }
                         approvedAppRows.forEach { rowApps ->
@@ -974,7 +981,7 @@ internal fun StageNineScreen(
                         }
                         kioskFolders.toSortedMap().forEach { (folderName, members) ->
                             val folderApps = apps.filter {
-                                it.packageName in members && it.packageName in multiApps
+                                !it.hidden && it.packageName in members && it.packageName in multiApps
                             }
                             if (folderApps.isEmpty()) return@forEach
                             Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1126,6 +1133,7 @@ internal fun StageNineScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(app.label, Modifier.weight(1f))
+                                if (app.hidden) HiddenAppBadge(hebrew)
                                 Checkbox(
                                     checked = app.packageName in pinnedApps,
                                     onCheckedChange = { checked ->
@@ -1614,7 +1622,9 @@ private fun LauncherAppAssignmentsPanel(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (app.hidden) HiddenAppBadge(hebrew)
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1983,6 +1993,10 @@ private fun SingleKioskPanel(
                         if (app.packageName == selectedPackage) "✓ ${app.label}" else app.label,
                         maxLines = 1,
                     )
+                    if (app.hidden) {
+                        Spacer(Modifier.width(6.dp))
+                        HiddenAppBadge(hebrew)
+                    }
                 }
             }
         }
@@ -2119,6 +2133,7 @@ private fun MultiKioskPanel(
                                 checked = app.packageName in selectedApps,
                                 checkboxMode = checkboxMode,
                                 modifier = Modifier.fillMaxWidth(),
+                                hebrew = hebrew,
                                 onCheckedChange = { checked ->
                                     onSelectedApps(
                                         if (checked) selectedApps + app.packageName
@@ -2322,6 +2337,7 @@ private fun MultiKioskPanel(
                     checked = checked,
                     checkboxMode = checkboxMode,
                     modifier = Modifier.fillMaxWidth(),
+                    hebrew = hebrew,
                     onCheckedChange = { enabled ->
                         val updatedMembers = if (enabled) members + app.packageName else members - app.packageName
                         onFolders(folders + (folderName to updatedMembers))
@@ -2496,6 +2512,7 @@ private fun MultiAppChoice(
     checked: Boolean,
     checkboxMode: Boolean,
     modifier: Modifier,
+    hebrew: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Column(
@@ -2519,7 +2536,10 @@ private fun MultiAppChoice(
                 )
             }
         }
-        Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            if (app.hidden) HiddenAppBadge(hebrew)
+        }
     }
 }
 
@@ -2819,18 +2839,21 @@ private fun KioskSettingsPanel(
                     }
                 } else {
                     try {
-                        val applied = devicePolicyManager.setStatusBarDisabled(
-                            adminComponent, statusBarDisabled(preferences, STATUS_BAR_DISABLED, enabled),
+                        // Launcher-only switch: save it, and apply it
+                        // only while a launcher mode is active. Outside
+                        // the launcher the regular status-bar guard
+                        // governs, so this never disables the shade in
+                        // regular use.
+                        check(
+                            preferences.edit()
+                                .putBoolean(STATUS_BAR_DISABLED, enabled)
+                                .commit(),
+                        ) { "Could not save the status bar setting." }
+                        statusDisabled = enabled
+                        LauncherSettingsProfile.applyStatusBar(
+                            context, preferences,
+                            ManulHomeLauncher.isActive(preferences),
                         )
-                        if (applied) {
-                            statusDisabled = enabled
-                            check(
-                                preferences.edit()
-                                    .putBoolean(STATUS_BAR_DISABLED, enabled)
-                                    .commit(),
-                            ) { "Could not save the status bar setting." }
-                        }
-                        if (!applied) onError(strings.policyNotApplied)
                     } catch (security: SecurityException) {
                         onError(strings.policyFailed(security.localizedMessage.orEmpty()))
                     } catch (failure: IllegalStateException) {
@@ -3147,12 +3170,18 @@ private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String
 
 internal fun launcherApps(context: Context): List<LauncherApp> {
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    // MATCH_ALL keeps Device-Owner-hidden apps in Manul's own settings
+    // catalog (marked hidden); actual Home/kiosk surfaces filter them out.
     val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        context.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        context.packageManager.queryIntentActivities(
+            intent,
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+        )
     } else {
         @Suppress("DEPRECATION")
-        context.packageManager.queryIntentActivities(intent, 0)
+        context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
     }
+    val hiddenPackages = manulHiddenPackages(context)
     return resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
@@ -3161,6 +3190,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
             packageName,
             info.activityInfo.applicationInfo.category,
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+            hidden = packageName in hiddenPackages,
         )
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.getDefault()) }
 }
@@ -3242,22 +3272,72 @@ private fun openSystemSettings(context: Context, intent: Intent, strings: StageN
     }
 }
 
+/**
+ * Sets the torch and returns the resulting flashlight state, so callers can
+ * assign the result directly: [enabled] on success, the previous state
+ * (![enabled]) on failure. Returning plain `true` on success previously left
+ * the UI state stuck "on" after switching the flashlight off, so the next tap
+ * tried to switch it off again instead of on and some devices then reported
+ * the flashlight as unavailable.
+ */
 internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNineStrings): Boolean {
     val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
-    return try {
-        val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
-            cameraManager.getCameraCharacteristics(id)
-                .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        } ?: return false
-        cameraManager.setTorchMode(cameraId, enabled)
-        true
-    } catch (security: SecurityException) {
-        android.widget.Toast.makeText(context, security.localizedMessage ?: strings.flashlightUnavailable, android.widget.Toast.LENGTH_LONG).show()
-        false
-    } catch (cameraFailure: android.hardware.camera2.CameraAccessException) {
-        android.widget.Toast.makeText(context, cameraFailure.localizedMessage ?: strings.flashlightUnavailable, android.widget.Toast.LENGTH_LONG).show()
-        false
+    // Prefer the rear flash; a front camera with a flash unit must not win
+    // just because it is listed first.
+    val flashCameraIds = cameraManager.cameraIdList.filter { id ->
+        cameraManager.getCameraCharacteristics(id)
+            .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
     }
+    val cameraId = flashCameraIds.firstOrNull { id ->
+        cameraManager.getCameraCharacteristics(id)
+            .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+            android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+    } ?: flashCameraIds.firstOrNull() ?: run {
+        if (enabled) {
+            android.widget.Toast.makeText(context, strings.flashlightUnavailable, android.widget.Toast.LENGTH_LONG).show()
+        }
+        return !enabled
+    }
+    // A quick on/off/on can transiently fail with CAMERA_IN_USE while the
+    // camera service releases the torch; retry once after a short pause
+    // instead of reporting the flashlight as unavailable.
+    var lastFailure: Exception? = null
+    for (attempt in 0..1) {
+        try {
+            cameraManager.setTorchMode(cameraId, enabled)
+            return enabled
+        } catch (security: SecurityException) {
+            lastFailure = security
+            break
+        } catch (cameraFailure: android.hardware.camera2.CameraAccessException) {
+            lastFailure = cameraFailure
+            val transient = cameraFailure.reason ==
+                android.hardware.camera2.CameraAccessException.CAMERA_IN_USE ||
+                cameraFailure.reason ==
+                android.hardware.camera2.CameraAccessException.MAX_CAMERAS_IN_USE
+            if (transient && attempt == 0) {
+                try {
+                    Thread.sleep(250)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            } else {
+                break
+            }
+        } catch (invalid: IllegalArgumentException) {
+            lastFailure = invalid
+            break
+        }
+    }
+    if (enabled) {
+        android.widget.Toast.makeText(
+            context,
+            lastFailure?.localizedMessage ?: strings.flashlightUnavailable,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
+    return !enabled
 }
 
 private fun restoreGlobalLandscape(

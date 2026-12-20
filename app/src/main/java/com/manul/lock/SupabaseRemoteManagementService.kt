@@ -27,7 +27,8 @@ internal fun collectInstalledAppsSnapshot(
 ): JSONArray {
     val packageManager = context.packageManager
     val flags = android.content.pm.PackageManager.GET_META_DATA or
-        android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS
+        android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
+        android.content.pm.PackageManager.MATCH_ALL
     return JSONArray().also { rows ->
         packageManager.getInstalledApplications(flags)
             .asSequence()
@@ -224,9 +225,21 @@ class SupabaseRemoteManagementService : Service() {
 
                 val batteryManager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 val battery = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                // Factory-reset block and its Accessibility guard are
+                // one switch: report the same unified value in both
+                // places so the manager never sees them disagree.
+                val factoryResetDesired =
+                    FactoryResetBlockSync.desired(this, preferences)
                 val guardRules = JSONObject()
                 stageFiveGuardRules.forEach { rule ->
-                    guardRules.put(rule.preferenceKey, preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled))
+                    guardRules.put(
+                        rule.preferenceKey,
+                        if (rule.id == "reset_options") {
+                            factoryResetDesired
+                        } else {
+                            preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled)
+                        },
+                    )
                 }
                 // Report the same effective protection values used by Manul's native settings screens.
                 // The administrator UI renders this target-device snapshot, never local admin preferences.
@@ -237,6 +250,9 @@ class SupabaseRemoteManagementService : Service() {
                         runCatching { protectionIsActive(this, dpm, protection) }.getOrDefault(false),
                     )
                 }
+                protections.put(
+                    FactoryResetBlockSync.PROTECTION_KEY, factoryResetDesired,
+                )
                 val userManager = getSystemService(Context.USER_SERVICE) as android.os.UserManager
                 protections.put("wifi_lock", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_WIFI))
                 protections.put("safe_boot", userManager.hasUserRestriction(android.os.UserManager.DISALLOW_SAFE_BOOT))

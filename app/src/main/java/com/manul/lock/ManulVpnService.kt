@@ -473,7 +473,25 @@ internal object DnsFilterPolicy {
         val fallbackBlocklistIndex: BlocklistIndex,
         val appModes: Map<String, DnsAppMode>,
         val appBlockedDomains: Map<String, Set<String>>,
+        // Selected system Private DNS host. Exempt from every VPN
+        // rule while enabled or while an activation attempt is in
+        // flight: Android's connectivity check for the host runs in
+        // this app's process through this tunnel, and the anti-bypass
+        // category / strict DoH list / Strict NetFree / port-853
+        // block otherwise refuse exactly this hostname, so activation
+        // could never succeed with filtering on. Exact host only —
+        // subdomains and other DoT/DoH endpoints stay blocked.
+        val privateDnsHost: String? = null,
+        val privateDnsEnabled: Boolean = false,
+        val privateDnsActivatingUntilMillis: Long = 0L,
     ) {
+        fun privateDnsExemptionActive(): Boolean =
+            privateDnsHost != null &&
+                (privateDnsEnabled ||
+                    privateDnsActivatingUntilMillis > System.currentTimeMillis())
+
+        fun isPrivateDnsExempt(domain: String): Boolean =
+            privateDnsExemptionActive() && domain == privateDnsHost
         // Computed once per snapshot, not scanned per query/flow.
         val hasPerAppRules: Boolean =
             appBlockedDomains.values.any { it.isNotEmpty() } ||
@@ -500,8 +518,18 @@ internal object DnsFilterPolicy {
             val fallback = mutableMapOf<String, Any?>()
             listOf(
                 PREF_MASTER, PREF_FULL_TRAFFIC, PREF_STRICT_NETFREE,
-                "dns_filter_safe_search",
+                "dns_filter_safe_search", PrivateDnsManager.PREF_ENABLED,
             ).forEach { key -> fallback[key] = preferences.getBoolean(key, false) }
+            fallback[PrivateDnsManager.PREF_HOST] =
+                preferences.getString(PrivateDnsManager.PREF_HOST, null)
+            // A store/proxy that does not implement getAll() may not
+            // implement getLong() either; treat that as "no activation
+            // in flight" instead of crashing the query.
+            fallback[PrivateDnsManager.PREF_ACTIVATING_UNTIL] = try {
+                preferences.getLong(PrivateDnsManager.PREF_ACTIVATING_UNTIL, 0L)
+            } catch (e: Exception) {
+                0L
+            }
             listOf(PREF_BLACKLIST, PREF_WHITELIST, PREF_KEYWORDS).forEach { key ->
                 fallback[key] = preferences.getStringSet(key, null)
             }
@@ -560,6 +588,12 @@ internal object DnsFilterPolicy {
             ),
             appModes = appModes,
             appBlockedDomains = appBlocked,
+            privateDnsHost = (all[PrivateDnsManager.PREF_HOST] as? String)
+                ?.let { PrivateDnsManager.normalizeHost(it) },
+            privateDnsEnabled = bool(PrivateDnsManager.PREF_ENABLED),
+            privateDnsActivatingUntilMillis =
+                (all[PrivateDnsManager.PREF_ACTIVATING_UNTIL] as? Number)
+                    ?.toLong() ?: 0L,
         )
     }
 
@@ -586,6 +620,12 @@ internal object DnsFilterPolicy {
         val normalized = normalizeDomain(domain)
         if (isPermanentAllowed(normalized)) {
             return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub לעולם לא נחסמים")
+        }
+        if (policy.isPrivateDnsExempt(normalized)) {
+            return DnsDecision(
+                false, normalized, "מותר",
+                "מארח ה-DNS הפרטי הנבחר מוחרג מהסינון כדי שההפעלה והמערכת יוכלו להגיע אליו",
+            )
         }
         val blockedApp = packageNames.firstOrNull { policy.appModes[it] == DnsAppMode.BLOCKED }
         if (blockedApp != null) {
@@ -957,7 +997,9 @@ class ManulVpnService : VpnService() {
             // Event-driven refresh: mark dirty and schedule one debounced
             // background reload. No polling loop and nothing synchronous
             // here, so toggling switches never blocks on a list reload.
-            if (key == null || key.startsWith("dns_filter_")) {
+            if (key == null || key.startsWith("dns_filter_") ||
+                key.startsWith("private_dns_")
+            ) {
                 policyDirty.set(true)
                 if (key == null || key.startsWith("dns_filter_category_") ||
                     key.startsWith("dns_filter_list_")
@@ -1230,7 +1272,10 @@ class ManulVpnService : VpnService() {
                 // focused apps are not throttled as if on a metered
                 // VPN, and keep LAN/private destinations off the
                 // userspace proxy entirely (API 33+ split tunneling).
-                builder.setMetered(false)
+                // setMetered is API 29+; minSdk is 26.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
+                }
                 if (Build.VERSION.SDK_INT >= 33) {
                     listOf(
                         "10.0.0.0" to 8, "172.16.0.0" to 12,
@@ -1353,6 +1398,23 @@ class ManulVpnService : VpnService() {
                     newSession.scope.launch { logDns(newSession, pkg, domain, action) }
                 },
                 isActive = { newSession.active.get() },
+                // The selected Private DNS host must stay reachable on
+                // 853 through the tunnel while it is being activated
+                // (Android's connectivity check runs in this process)
+                // and while it is the system resolver. A flow whose
+                // domain is not learned yet is allowed only during the
+                // activation window; afterwards the exact host must
+                // match, so other DoT servers stay blocked in Strict.
+                allowDnsOverTls = { domain ->
+                    val policy = policySnapshot
+                    policy != null && if (domain != null) {
+                        policy.isPrivateDnsExempt(domain)
+                    } else {
+                        policy.privateDnsHost != null &&
+                            policy.privateDnsActivatingUntilMillis >
+                            System.currentTimeMillis()
+                    }
+                },
             )
         }
         synchronized(networkLock) { session = newSession }

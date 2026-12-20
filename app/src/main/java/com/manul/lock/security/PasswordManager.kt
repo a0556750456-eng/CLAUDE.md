@@ -55,11 +55,20 @@ class PasswordManager(
     val hasKioskPin: Boolean get() = store.getString("kiosk_salt") != null && store.getString("kiosk_hash") != null
     val hasAppLockPassword: Boolean get() = store.getString("applock_salt") != null && store.getString("applock_hash") != null
     val settingsLocked: Boolean get() = store.getBoolean("settings_locked")
+
+    /**
+     * Updates are never password-gated: entering Manul and checking or
+     * installing updates must work without the master password. Only
+     * App Center management (Google account, ignored apps, block &
+     * uninstall) may stay protected, which is what UPDATES_ONLY means.
+     * A legacy stored LOCKED value therefore reads as UPDATES_ONLY, so
+     * devices configured before this rule are not trapped out of updates.
+     */
     val appCenterAccess: AppCenterAccess
         get() = when (store.getString("app_center_access")) {
-            null, AppCenterAccess.OPEN.name -> AppCenterAccess.OPEN
-            AppCenterAccess.UPDATES_ONLY.name -> AppCenterAccess.UPDATES_ONLY
-            else -> AppCenterAccess.LOCKED
+            AppCenterAccess.UPDATES_ONLY.name, AppCenterAccess.LOCKED.name ->
+                AppCenterAccess.UPDATES_ONLY
+            else -> AppCenterAccess.OPEN
         }
 
     fun setMasterPassword(password: String, confirmation: String) {
@@ -208,7 +217,14 @@ class PasswordManager(
 
     fun setAppCenterAccess(access: AppCenterAccess) {
         require(access == AppCenterAccess.OPEN || hasMasterPassword) { "Set a master password first." }
-        store.putStrings(mapOf("app_center_access" to access.name))
+        // LOCKED is legacy only; updates themselves stay open (see
+        // appCenterAccess), so it is stored as UPDATES_ONLY.
+        val effective = if (access == AppCenterAccess.LOCKED) {
+            AppCenterAccess.UPDATES_ONLY
+        } else {
+            access
+        }
+        store.putStrings(mapOf("app_center_access" to effective.name))
     }
 
     private fun save(prefix: String, secret: String) {

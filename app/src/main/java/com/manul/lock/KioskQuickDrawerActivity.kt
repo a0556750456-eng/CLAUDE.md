@@ -15,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -65,8 +66,12 @@ class KioskQuickDrawerActivity : ComponentActivity() {
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 if (granted) flashlightOn = setFlashlight(this, true, strings)
             }
-            DisposableEffect(flashlightOn) {
-                onDispose { if (flashlightOn) setFlashlight(this@KioskQuickDrawerActivity, false, strings) }
+            // Keyed on Unit, not flashlightOn, so switching the flashlight
+            // off does not re-run onDispose with the old "on" value and issue
+            // a redundant torch-off that some devices reject with an error.
+            val flashlightOnNow by rememberUpdatedState(flashlightOn)
+            DisposableEffect(Unit) {
+                onDispose { if (flashlightOnNow) setFlashlight(this@KioskQuickDrawerActivity, false, strings) }
             }
             BackHandler { if (radioPanel != null) radioPanel = null else finish() }
             manulHomeTheme(darkMode = true, hebrew = hebrew) {

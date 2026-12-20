@@ -3,7 +3,11 @@ package com.manul.lock
 import android.content.SharedPreferences
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +18,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -115,6 +120,9 @@ internal fun PasswordModal(
     // Optional QR/NFC alternatives rendered inside the dialog; the caller
     // wires them to the same success path as a correct password.
     gateAlternatives: (@Composable () -> Unit)? = null,
+    // Overlay windows have no Activity token for a Dialog. Inline mode
+    // renders the same gate as a card inside the caller's window.
+    inline: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (String, String) -> String?,
 ) {
@@ -160,11 +168,8 @@ internal fun PasswordModal(
         onDispose { modalLifecycleOwner.lifecycle.removeObserver(observer) }
     }
     CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            icon = { Icon(Icons.Default.Lock, contentDescription = null) },
-            title = { Text(title) },
-            text = {
+        @Composable
+        fun gateContent() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = secret,
@@ -213,16 +218,53 @@ internal fun PasswordModal(
                     if (!setup) gateAlternatives?.invoke()
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { submit() }) {
-                    Text(if (hebrew) "אישור" else "Confirm")
+        }
+        if (inline) {
+            Box(
+                Modifier.fillMaxSize().background(ManulPalette.scrim.copy(alpha = 0.72f))
+                    .clickable { onDismiss() }.padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Card(Modifier.fillMaxWidth().clickable { }) {
+                    Column(
+                        Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Lock, contentDescription = null)
+                            Text(title, Modifier.padding(start = 8.dp))
+                        }
+                        gateContent()
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = onDismiss) {
+                                Text(if (hebrew) "ביטול" else "Cancel")
+                            }
+                            TextButton(onClick = { submit() }) {
+                                Text(if (hebrew) "אישור" else "Confirm")
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") }
-            },
-        )
+            }
+        } else {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                title = { Text(title) },
+                text = { gateContent() },
+                confirmButton = {
+                    TextButton(onClick = { submit() }) {
+                        Text(if (hebrew) "אישור" else "Confirm")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") }
+                },
+            )
+        }
     }
 }
 
@@ -413,7 +455,20 @@ internal fun PasswordSettings(
             )
         }
         Text(if (hebrew) "גישה למרכז האפליקציות" else "App Center access")
-        AppCenterAccess.entries.forEach { mode ->
+        Text(
+            if (hebrew) {
+                "כניסה למנעול ובדיקה והתקנה של עדכונים תמיד בלי סיסמה. " +
+                    "אפשר להגן רק על ניהול מרכז האפליקציות."
+            } else {
+                "Entering Manul and checking or installing updates never " +
+                    "asks for a password. Only App Center management can be protected."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // No fully-locked option: updates must stay reachable without a
+        // password. A legacy LOCKED value reads as UPDATES_ONLY.
+        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY).forEach { mode ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
                     selected = access == mode,
@@ -430,9 +485,10 @@ internal fun PasswordSettings(
                     },
                 )
                 Text(when (mode) {
-                    AppCenterAccess.OPEN -> if (hebrew) "פתוח" else "Open"
-                    AppCenterAccess.UPDATES_ONLY -> if (hebrew) "עדכונים בלבד ללא סיסמה" else "Updates only without password"
-                    AppCenterAccess.LOCKED -> if (hebrew) "נעול בסיסמת מנהל" else "Fully locked with master password"
+                    AppCenterAccess.OPEN -> if (hebrew) "פתוח, כולל ניהול" else "Open, including management"
+                    AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED ->
+                        if (hebrew) "עדכונים בלי סיסמה, ניהול מוגן בסיסמת מנהל"
+                        else "Updates without password, management protected"
                 })
             }
         }

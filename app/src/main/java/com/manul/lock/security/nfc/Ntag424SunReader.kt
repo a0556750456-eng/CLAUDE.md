@@ -18,11 +18,16 @@ import java.nio.charset.Charset
  *
  * The dynamic SUN parameters mirrored
  * into the NDEF URI are forwarded, and only the server can verify them.
- * Static NDEF content (text, fixed URL/code) is rejected here, before any
- * network call. A card with no NDEF application at all (payment card,
- * Rav-Kav, other ISO14443 cards — most of them IsoDep) is reported as an
- * ordinary card by UID; whether that UID opens anything is the caller's
- * decision (registered cards only, kiosk/app-lock gates only).
+ * A card with no SUN payload is reported as an ordinary card by UID:
+ * payment cards and Rav-Kav are IsoDep with no NDEF application, but
+ * some cards/phones still expose an Ndef technology whose message is
+ * empty, unreadable, or static (no SUN parameters) — those must reach
+ * the ordinary-card path too, or registration by UID can never happen
+ * (the "no readable NDEF" failure seen on a real Rav-Kav/payment card).
+ * Whether that UID opens anything is the caller's decision (registered
+ * cards only, kiosk/app-lock gates only). A URI that DOES carry SUN
+ * parameters but malformed ones is a broken secure tag and is rejected
+ * outright, never downgraded to its UID.
  */
 internal class Ntag424SunReader(private val activity: Activity) {
 
@@ -76,18 +81,24 @@ internal class Ntag424SunReader(private val activity: Activity) {
     }
 
     private fun readTag(tag: Tag): TapResult {
-        // The dividing line is the NDEF application, not IsoDep: payment
-        // cards and Rav-Kav are IsoDep (ISO 14443-4) with no NDEF, and
-        // they must reach the ordinary-card path by UID. An NTAG 424 DNA
-        // SUN tag always carries NDEF, so a tag WITH Ndef whose SUN
-        // content cannot be read or parsed is rejected outright below:
-        // falling back to its plain UID would downgrade a secure tag
-        // (or a crafted look-alike) to the cloneable-card path.
+        // The dividing line is a SUN payload, not the Ndef technology:
+        // payment cards and Rav-Kav are IsoDep (ISO 14443-4) and must
+        // reach the ordinary-card path by UID. Most expose no Ndef at
+        // all, but some cards/phones list Ndef with an empty, unreadable
+        // or static message — rejecting those as "no NDEF" made plain
+        // registration impossible on a real device, so every no-SUN
+        // outcome below falls back to the UID. That fallback can only
+        // ever open kiosk/app-lock gates for a UID the owner explicitly
+        // registered after master verification + cloneability warning;
+        // it never opens a master gate. The one hard rejection is a
+        // URI carrying SUN parameters that are malformed: that is a
+        // secure tag (or a crafted look-alike) and must not be
+        // downgraded to its cloneable UID.
         val techs = tag.techList.orEmpty().toSet()
         if (Ndef::class.java.name !in techs) {
             return plainCardOrReject(tag)
         }
-        val ndef = Ndef.get(tag) ?: return TapResult.Rejected(NfcRejection.NO_NDEF)
+        val ndef = Ndef.get(tag) ?: return plainCardOrReject(tag)
         // Live read only. The cached NDEF message is a stale copy from a
         // previous tap; accepting it would replay an old SUN payload (and
         // could resurrect a revoked tag's last mirror). No cache fallback.
@@ -100,17 +111,24 @@ internal class Ntag424SunReader(private val activity: Activity) {
             }
         }.getOrNull()
         val records = message?.records.orEmpty()
-        if (records.isEmpty()) return TapResult.Rejected(NfcRejection.NO_NDEF)
+        if (records.isEmpty()) return plainCardOrReject(tag)
 
         val uris = records.mapNotNull { decodeUriRecord(it) }
-        if (uris.isEmpty()) return TapResult.Rejected(NfcRejection.STATIC_CONTENT)
+        if (uris.isEmpty()) return plainCardOrReject(tag)
         // More than one URI record is ambiguous: refuse rather than pick
         // whichever parses (a static decoy next to a SUN mirror, or two
         // SUN mirrors, must never be guessed between).
         if (uris.size > 1) return TapResult.Rejected(NfcRejection.MALFORMED_SUN)
         return when (val parsed = NfcSunParser.parseMirroredUri(uris.single())) {
             is NfcSunParseResult.Ok -> TapResult.Sun(parsed.payload)
-            is NfcSunParseResult.Rejected -> TapResult.Rejected(parsed.reason)
+            // Static URI with no SUN parameters at all: an ordinary
+            // card/tag, recognised by UID only (registered cards only).
+            is NfcSunParseResult.Rejected ->
+                if (parsed.reason == NfcRejection.STATIC_CONTENT) {
+                    plainCardOrReject(tag)
+                } else {
+                    TapResult.Rejected(parsed.reason)
+                }
         }
     }
 

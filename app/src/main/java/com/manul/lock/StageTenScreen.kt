@@ -104,14 +104,24 @@ private data class ZonePlaceDraft(
 )
 
 @Composable
-internal fun StageTenScreen(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
+internal fun StageTenScreen(
+    app: ManulApplication,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+    quotaOnly: Boolean = false,
+) {
     // Inherit the caller's theme (Dark/Light + RTL) instead of forcing
     // Dark: this screen is only shown inside MainActivity's theme.
-    StageTenContent(app, hebrew, onBack)
+    StageTenContent(app, hebrew, onBack, quotaOnly)
 }
 
 @Composable
-private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -> Unit) {
+private fun StageTenContent(
+    app: ManulApplication,
+    hebrew: Boolean,
+    onBack: () -> Unit,
+    quotaOnly: Boolean,
+) {
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
     val scope = rememberCoroutineScope()
@@ -122,7 +132,10 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
-            context.packageManager.getInstalledApplications(0)
+            val hiddenPackages = manulHiddenPackages(context)
+            context.packageManager.getInstalledApplications(
+                android.content.pm.PackageManager.MATCH_ALL,
+            )
                 .filter { it.packageName != context.packageName }
                 .map {
                     LauncherApp(
@@ -130,18 +143,23 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                         it.packageName,
                         it.category,
                         it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                        hidden = it.packageName in hiddenPackages,
                     )
                 }.sortedBy { it.label.lowercase() }
         }
     }
-    val title = if (hebrew) "לוחות זמנים" else "Schedules"
+    val title = when {
+        quotaOnly && hebrew -> "מכסת זמן לאפליקציות"
+        quotaOnly -> "App time quotas"
+        hebrew -> "לוחות זמנים"
+        else -> "Schedules"
+    }
     var status by rememberSaveable { mutableStateOf("") }
     var activePresetId by remember {
         mutableStateOf(preferences.getLong(StageTenAutomation.PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE })
     }
     // Null until actually requested; "weekly" here opened the warning
     // dialog on entry.
-    var protectedSystemPackage by remember { mutableStateOf<String?>(null) }
     var editingScheduleId by remember { mutableStateOf<Long?>(null) }
     var preservedLegacyPresetId by remember { mutableStateOf<Long?>(null) }
     var editingScheduleEnabled by remember { mutableStateOf(false) }
@@ -182,7 +200,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
     // Range index + isStart for the active-hours clock wheel.
     var zoneTimePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    var expandedSection by rememberSaveable { mutableStateOf<String?>("weekly") }
+    var expandedSection by rememberSaveable {
+        mutableStateOf<String?>(if (quotaOnly) "quotas" else "weekly")
+    }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     // Set only by the explicit "Permissions" button in the location-zones
     // section: approving precise location there must continue into the
@@ -356,15 +376,19 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
         // Persistent automation failures (quota/geofence/enum/enforcement)
         // recorded by StageTenAutomation, shown where they were configured.
-        listOf(
-            StageTenAutomation.PREF_AUTOMATION_ERROR,
-            StageTenAutomation.PREF_QUOTA_ERROR,
-            StageTenAutomation.PREF_GEOFENCE_ERROR,
-        ).mapNotNull { preferences.getString(it, null)?.takeIf(String::isNotBlank) }
+        (if (quotaOnly) {
+            listOf(StageTenAutomation.PREF_QUOTA_ERROR)
+        } else {
+            listOf(
+                StageTenAutomation.PREF_AUTOMATION_ERROR,
+                StageTenAutomation.PREF_GEOFENCE_ERROR,
+            )
+        }).mapNotNull { preferences.getString(it, null)?.takeIf(String::isNotBlank) }
             .distinct()
             .forEach { message ->
                 Text(message, color = MaterialTheme.colorScheme.error)
             }
+        if (!quotaOnly) {
         ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
         Button(onClick = {
             editingScheduleId = null
@@ -440,12 +464,7 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                     Checkbox(
                         checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onCheckedChange = {
-                            val protected = if (!it) apps.firstOrNull { app -> app.system && app.packageName in selectedPackages } else null
-                            if (protected != null) {
-                                protectedSystemPackage = protected.packageName
-                            } else {
-                                appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                            }
+                            appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
                         },
                     )
                     Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
@@ -503,13 +522,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
                 Button(modifier = Modifier.weight(1f), onClick = {
                     try {
-                        val protected = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
-                            apps.firstOrNull { it.system && it.packageName in selectedPackages }
-                        } else null
-                        if (protected != null) {
-                            protectedSystemPackage = protected.packageName
-                            return@Button
-                        }
                         require(days.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
                         require(ranges.all { it.first.isNotBlank() && it.second.isNotBlank() }) {
                             if (hebrew) "יש למלא שעת התחלה ושעת סיום בכל טווח." else "Enter both a start and end time for every range."
@@ -783,7 +795,17 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
         }
         }
         }
-        ScheduleSection(if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas", quotas.size, expandedSection == "quotas", { expandedSection = if (expandedSection == "quotas") null else "quotas" }) {
+        }
+        if (quotaOnly) {
+        // Direct content, not another collapsible category: the quota
+        // controls are visible as soon as the category opens.
+        ScheduleSection(
+            title = if (hebrew) "מכסת זמן יומית" else "Daily screen-time quotas",
+            count = quotas.size,
+            expanded = true,
+            onClick = {},
+            showHeader = false,
+        ) {
         Text(
             if (hebrew) "כדי למדוד זמן שימוש באפליקציות ולהפעיל מכסה, מנעול צריך הרשאת גישה לנתוני שימוש. לחצו על הכפתור, בחרו את מנעול ברשימה ואשרו."
             else "To measure app usage and enforce quotas, Manul needs Usage Access. Tap the button, choose Manul in the list and allow it.",
@@ -930,7 +952,9 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         }
+        }
 
+        if (!quotaOnly) {
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values.toList()
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zoneGroups.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1276,10 +1300,20 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
         }
         }
+        }
         TextButton(onClick = {
             refreshAutomation()
             usagePermission = hasUsageAccess(context)
-        }) { Text(if (hebrew) "רענון לוחות, מכסות ואזעקות" else "Refresh schedules, quotas and alarms") }
+        }) {
+            Text(
+                when {
+                    quotaOnly && hebrew -> "רענון מכסות ואזעקות"
+                    quotaOnly -> "Refresh quotas and alarms"
+                    hebrew -> "רענון לוחות ואזעקות"
+                    else -> "Refresh schedules and alarms"
+                },
+            )
+        }
     
         }
     }
@@ -1318,26 +1352,6 @@ private fun StageTenContent(app: ManulApplication, hebrew: Boolean, onBack: () -
             }
             picker = null
         }
-    }
-    protectedSystemPackage?.let { packageName ->
-        SystemAppWarningDialog(
-            onDismiss = { protectedSystemPackage = null },
-            onHide = {
-                protectedSystemPackage = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { hideSystemApp(context, packageName) }
-                        status = if (hebrew) "האפליקציה הוסתרה." else "App hidden."
-                    } catch (failure: SecurityException) {
-                        status = failure.localizedMessage ?: "Android denied hiding the app."
-                    } catch (failure: IllegalStateException) {
-                        status = failure.localizedMessage ?: "Android did not hide the app."
-                    } catch (failure: IllegalArgumentException) {
-                        status = failure.localizedMessage ?: "Invalid app."
-                    }
-                }
-            },
-        )
     }
 }
 
@@ -1423,16 +1437,19 @@ private fun ScheduleSection(
     count: Int,
     expanded: Boolean,
     onClick: () -> Unit,
+    showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
+            if (showHeader) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
+                }
             }
             if (expanded) content()
         }
@@ -1475,7 +1492,10 @@ private fun AppPickerDialog(
                         ) {
                             LauncherAppIcon(item, Modifier.size(40.dp))
                             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Text(item.label)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(item.label)
+                                    if (item.hidden) HiddenAppBadge(hebrew)
+                                }
                                 Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }
                             Checkbox(item.packageName in checked, onCheckedChange = null)
