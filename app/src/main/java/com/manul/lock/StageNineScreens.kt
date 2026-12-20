@@ -3474,9 +3474,10 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
             null
         }
     }
-    if (bitmap != null) {
+    val currentBitmap = bitmap
+    if (currentBitmap != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = currentBitmap.asImageBitmap(),
             contentDescription = null,
             modifier = modifier,
             contentScale = ContentScale.Crop,
