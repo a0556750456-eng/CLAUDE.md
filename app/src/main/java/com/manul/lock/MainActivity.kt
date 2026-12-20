@@ -3818,8 +3818,12 @@ private fun ManulApp(
                     LogsScreen(
                         strings = strings,
                         entries = entries,
+                        hebrew = hebrew,
+                        checkboxMode = checkboxMode,
+                        controlsOnRight = controlsOnRight,
                         onBack = { screen = "home" },
                         onClear = {
+                            ErrorReporting.clearQueue(app)
                             scope.launch(Dispatchers.IO) { app.database.logDao().clear() }
                         },
                     )
@@ -7204,12 +7208,32 @@ private fun SelfUpdateAction(
 private fun LogsScreen(
     strings: UiStrings,
     entries: List<LogEntity>,
+    hebrew: Boolean,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
     onBack: () -> Unit,
     onClear: () -> Unit,
 ) {
     val context = LocalContext.current
+    var errorReportsConsent by remember { mutableStateOf(ErrorReporting.consent(context)) }
+    var pendingErrorReports by remember { mutableStateOf(ErrorReporting.pendingCount(context)) }
     PageShell(strings.logsTitle, strings.back, onBack) {
         Text(strings.logsDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ToggleRow(
+            if (hebrew) "שליחת לוג שגיאות אוטומטית" else "Automatic error log sending",
+            if (hebrew) {
+                "כל שגיאה וקריסה תישלח אוטומטית ל־GitHub דרך שרת מנעול, בלי סיסמאות, טוקנים, מספרי טלפון, תוכן צ׳אט או מיקום מדויק. " +
+                    "בלי אינטרנט הדיווחים מחכים בתור ($pendingErrorReports ממתינים) ונשלחים כשחוזר חיבור. כיבוי מוחק את התור."
+            } else {
+                "Every error and crash is sent automatically to GitHub through the Manul server, without passwords, tokens, phone numbers, chat content or precise location. " +
+                    "Offline reports wait in a queue ($pendingErrorReports pending) and are sent when connectivity returns. Turning this off deletes the queue."
+            },
+            errorReportsConsent, checkboxMode, controlsOnRight,
+        ) { enabled ->
+            errorReportsConsent = enabled
+            ErrorReporting.setConsent(context, enabled)
+            pendingErrorReports = ErrorReporting.pendingCount(context)
+        }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(strings.logActionsTitle, fontWeight = FontWeight.SemiBold)
             Text(strings.logActionsDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

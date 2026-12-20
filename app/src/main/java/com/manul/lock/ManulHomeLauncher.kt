@@ -297,21 +297,39 @@ internal object ManulHomeLauncher {
             cancelHomeSelectionPrompt(context)
             return true
         }
-        // Device/Profile Owner: Android allows a silent persistent
-        // preferred Home activity. Verify the result instead of assuming
-        // the policy call took effect; if it did not, fall through to the
-        // explicit system approval below rather than leaving a half-on mode.
-        if (isOwner(context) && applyOwnerHomeState(context, active = true)) {
-            cancelHomeSelectionPrompt(context)
-            return true
+        // Device/Profile Owner: set persistent preferred HOME silently
+        // and verify it. Never show a Home chooser to an owner device;
+        // if Android rejects the policy, report pending/failure so the
+        // caller keeps the gate instead of asking the user to pick.
+        if (isOwner(context)) {
+            val applied = applyOwnerHomeState(context, active = true)
+            if (applied) cancelHomeSelectionPrompt(context)
+            return applied
         }
-        val prompt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Without ownership on Android 10+, ask only for Manul's own
+        // ROLE_HOME approval. Never fall back to the general Home-app
+        // chooser: the user tapped a Manul launcher, so the only system
+        // question allowed is approving Manul itself. If Manul already
+        // holds the role, isDefaultHome() above returned true and no
+        // request is shown again.
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = context.getSystemService(Context.ROLE_SERVICE) as RoleManager
-            if (roles.isRoleAvailable(RoleManager.ROLE_HOME) &&
-                !roles.isRoleHeld(RoleManager.ROLE_HOME)
-            ) roles.createRequestRoleIntent(RoleManager.ROLE_HOME) else null
-        } else null
-        val intent = prompt ?: Intent(Settings.ACTION_HOME_SETTINGS)
+            if (!roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                throw IllegalStateException(
+                    "Android does not provide the Home role on this device; Manul cannot become the default launcher.",
+                )
+            }
+            if (roles.isRoleHeld(RoleManager.ROLE_HOME)) {
+                cancelHomeSelectionPrompt(context)
+                return true
+            }
+            roles.createRequestRoleIntent(RoleManager.ROLE_HOME)
+        } else {
+            // Android 8/9 has no ROLE_HOME request API at all; the
+            // system Home settings screen is the only way an ordinary
+            // app can become default there.
+            Intent(Settings.ACTION_HOME_SETTINGS)
+        }
         val activity = foregroundActivity(context)
         if (activity == null) {
             // A ROLE_HOME request is only valid for-result from a foreground
@@ -326,18 +344,14 @@ internal object ManulHomeLauncher {
         try {
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST_HOME_ROLE)
-        } catch (_: ActivityNotFoundException) {
-            try {
-                @Suppress("DEPRECATION")
-                activity.startActivityForResult(
-                    Intent(Settings.ACTION_HOME_SETTINGS), REQUEST_HOME_ROLE,
-                )
-            } catch (fallback: ActivityNotFoundException) {
-                throw IllegalStateException(
-                    "Android does not provide a Home app selection screen; Manul cannot become the default launcher.",
-                    fallback,
-                )
-            }
+        } catch (failure: ActivityNotFoundException) {
+            // Do not fall back to the general Home chooser on Android
+            // 10+: that asks the user to pick a launcher again instead
+            // of approving Manul directly.
+            throw IllegalStateException(
+                "Android could not show Manul's Home approval; Manul cannot become the default launcher yet.",
+                failure,
+            )
         }
         // The system screen really was shown for a pending mode change:
         // the next resume may confirm it or roll it back on refusal.
@@ -455,13 +469,23 @@ internal object ManulHomeLauncher {
             PackageManager.MATCH_DEFAULT_ONLY,
         )
         val resolvesToManul = resolved?.activityInfo?.packageName == context.packageName
+        // Owner persistent-preferred HOME is the authority on a managed
+        // device: it can make Manul the resolved default even when the
+        // ROLE_HOME holder record still names the previous launcher.
+        // Requiring both made owner activation fall through to a
+        // chooser dialog that should never appear.
+        if (runCatching { isOwner(context) }.getOrDefault(false)) {
+            return resolvesToManul
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
             if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
-                // Strict: persistent-preferred resolving to Manul while
-                // another launcher holds ROLE_HOME still sends the Home
-                // button/gesture to that launcher. Both must agree.
-                return resolvesToManul && roles.isRoleHeld(RoleManager.ROLE_HOME)
+                // The role holder is where Home actually goes. A stale
+                // persistent preference resolving elsewhere does not
+                // undo an approval the user already gave Manul, and a
+                // preference resolving to Manul without the role does
+                // not make Manul default either.
+                return roles.isRoleHeld(RoleManager.ROLE_HOME)
             }
         }
         return resolvesToManul
@@ -823,9 +847,32 @@ internal object ManulHomeLauncher {
         return runCatching {
             if (active) {
                 rememberNormalHome(context)
-                dpm.addPersistentPreferredActivity(manulAdminComponent(context), homeFilter(), home)
+                val admin = manulAdminComponent(context)
+                // Clear competing persistent HOME preferences first so
+                // no earlier launcher keeps winning, then set Manul.
+                runCatching {
+                    context.packageManager.queryIntentActivities(
+                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                        PackageManager.MATCH_ALL,
+                    ).map { it.activityInfo.packageName }.distinct()
+                        .filter { it != context.packageName }
+                        .forEach { packageName ->
+                            runCatching {
+                                dpm.clearPackagePersistentPreferredActivities(admin, packageName)
+                            }
+                        }
+                }
+                runCatching {
+                    dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
+                }
+                dpm.addPersistentPreferredActivity(admin, homeFilter(), home)
                 enforceOwnerLauncherLock(context, dpm)
-                isDefaultHome(context)
+                val resolved = context.packageManager.resolveActivity(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    PackageManager.MATCH_DEFAULT_ONLY,
+                )
+                resolved?.activityInfo?.packageName == context.packageName &&
+                    resolved.activityInfo.name == home.className
             } else {
                 releaseOwnerLauncherLock(context, dpm)
                 dpm.clearPackagePersistentPreferredActivities(

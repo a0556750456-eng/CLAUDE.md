@@ -370,7 +370,7 @@ class ManulHomeActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                                Text(if (hebrew) "אישור מנעול כמסך בית" else "Approve Manul as Home app")
                             }
                             OutlinedButton(
                                 onClick = {
@@ -442,7 +442,7 @@ class ManulHomeActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home app")
+                                Text(if (hebrew) "אישור מנעול כמסך בית" else "Approve Manul as Home app")
                             }
                         }
                     }

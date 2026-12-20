@@ -299,6 +299,7 @@ internal fun StageNineScreen(
         )
     }
     var floatingExpandRequest by remember { mutableIntStateOf(0) }
+    var floatingExitRequest by remember { mutableIntStateOf(0) }
     // Persistent notice after a refused Home-role request: a toast
     // alone left the user outside with no idea where the setting is.
     var homeRoleNotice by remember { mutableStateOf(false) }
@@ -1207,8 +1208,8 @@ internal fun StageNineScreen(
                                             when {
                                                 homeIsManul && hebrew -> "בחירת מסך הבית הרגיל"
                                                 homeIsManul -> "Choose the normal Home app"
-                                                hebrew -> "בחירת מנעול כמסך בית"
-                                                else -> "Choose Manul as Home app"
+                                                hebrew -> "אישור מנעול כמסך בית"
+                                                else -> "Approve Manul as Home app"
                                             },
                                         )
                                     }
@@ -1344,10 +1345,11 @@ internal fun StageNineScreen(
                         )
                     },
             )
-            // The only shade here: settings/exit inside it are
-            // password-gated (master chooses kiosk/main and may exit;
-            // kiosk PIN reaches kiosk settings only). No pill/gear over
-            // these settings pages -- gestures/MODE open it.
+        }
+        if (!kioskSettingsOnly) {
+            // Admin menu is ALWAYS composed here, even if every edge
+            // gesture is off: gestures are shortcuts, never the only
+            // way for an admin to reach Settings/Safe-exit.
             KioskFloatingMenu(
                 preferences = preferences,
                 hebrew = hebrew,
@@ -1368,15 +1370,21 @@ internal fun StageNineScreen(
                 onBluetooth = { radioPanel = "bluetooth" },
                 onOpenKioskSettings = { page = "settings" },
                 onOpenMainSettings = onOpenSettings,
-                showTopSettingsGear = false,
-                showFloatingPill = false,
+                showTopSettingsGear = true,
+                showFloatingPill = true,
                 expandRequest = floatingExpandRequest,
+                exitRequest = floatingExitRequest,
             )
         }
         when (radioPanel) {
             "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
-            "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
+            "bluetooth" -> ManulBluetoothPopupDialog(
+                hebrew,
+                onClose = { radioPanel = null },
+                onSafeExit = { radioPanel = null; floatingExitRequest++ },
+            )
         }
+        LauncherPairingPrompt(hebrew)
         error?.let { message ->
             AlertDialog(
                 onDismissRequest = { error = null },
@@ -1410,7 +1418,7 @@ internal fun StageNineScreen(
                         } catch (failure: IllegalStateException) {
                             error = strings.policyFailed(failure.localizedMessage.orEmpty())
                         }
-                    }) { Text(if (hebrew) "בחירת מנעול כמסך בית" else "Choose Manul as Home") }
+                    }) { Text(if (hebrew) "אישור מנעול כמסך בית" else "Approve Manul as Home") }
                 },
                 dismissButton = {
                     TextButton(onClick = { homeRoleNotice = false }) { Text(strings.close) }

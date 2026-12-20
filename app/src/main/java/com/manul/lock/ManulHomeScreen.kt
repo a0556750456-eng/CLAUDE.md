@@ -107,6 +107,7 @@ internal fun ManulHomeScreen(
     var floatingExpandRequest by remember { mutableIntStateOf(0) }
     var floatingExpanded by remember { mutableStateOf(false) }
     var settingsRequest by remember { mutableIntStateOf(0) }
+    var exitRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
     var flashlightOn by remember { mutableStateOf(false) }
     val androidTv = preferences.getBoolean("stage9_android_tv_mode", false)
@@ -327,12 +328,17 @@ internal fun ManulHomeScreen(
             // to this same password gate, so no extra floating gear there.
             showTopSettingsGear = mode != "console",
             settingsRequest = settingsRequest,
+            exitRequest = exitRequest,
             expandRequest = floatingExpandRequest,
             onExpandedChanged = { floatingExpanded = it },
         )
         when (radioPanel) {
             "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
-            "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
+            "bluetooth" -> ManulBluetoothPopupDialog(
+                hebrew,
+                onClose = { radioPanel = null },
+                onSafeExit = { radioPanel = null; exitRequest++ },
+            )
         }
         flashlightError?.let { message ->
             androidx.compose.material3.AlertDialog(

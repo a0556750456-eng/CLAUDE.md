@@ -166,6 +166,9 @@ class ManulApplication : Application() {
         val handlingCrash = AtomicBoolean(false)
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             if (handlingCrash.compareAndSet(false, true)) {
+                // Queue a sanitized report first (consent-gated, local
+                // only); it is sent on a later start with connectivity.
+                ErrorReporting.enqueueCrash(this, error)
                 try {
                     val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
                     openFileOutput(CRASH_FILE, MODE_PRIVATE).bufferedWriter().use { writer ->
@@ -188,6 +191,13 @@ class ManulApplication : Application() {
             kotlin.system.exitProcess(10)
         }
         if (!(getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
+
+        // Bluetooth pairing approval inside the launcher: Lock Task
+        // hides Android's pairing notification, so Manul intercepts
+        // the request only while a launcher mode is active and shows
+        // its own approval card there. Other notifications stay off.
+        runCatching { BluetoothPairingApprovalCenter.start(this) }
+            .onFailure { Log.w("ManulBluetooth", "Could not start pairing receiver", it) }
 
         // Event-driven auto-rotate block: if another surface turns
         // rotation back on while Manul's protection is desired, turn it
@@ -246,8 +256,22 @@ class ManulApplication : Application() {
                 check(crashPreferences.edit().putLong("imported_trace_at", modifiedAt).commit()) {
                     "Could not save crash log import marker"
                 }
+                runCatching {
+                    ErrorReporting.enqueueCrashTrace(this@ManulApplication, traceFile.readText())
+                }
+            }
+            // Send anything queued while offline / before a crash.
+            if (ErrorReporting.consent(this@ManulApplication) &&
+                ErrorReporting.pendingCount(this@ManulApplication) > 0
+            ) {
+                ErrorReportWorker.schedule(this@ManulApplication)
             }
         }
+    }
+
+    /** Queues a handled error for automatic reporting (consent-gated). */
+    fun reportError(screen: String, action: String, error: Throwable) {
+        runCatching { ErrorReporting.enqueue(this, screen, action, error) }
     }
 
     val database: ManulDatabase by lazy {
@@ -280,6 +304,9 @@ class ManulApplication : Application() {
     }
 
     fun recordLog(severity: String, description: String) {
+        if (severity == "ERROR") {
+            runCatching { ErrorReporting.enqueueLog(this, description) }
+        }
         loggingScope.launch {
             database.logDao().insert(
                 LogEntity(

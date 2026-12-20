@@ -74,6 +74,18 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
             if (!shouldRun(this, preferences)) stopSelf()
         }
 
+    // Bluetooth pairing approval pops inside this overlay panel, above
+    // the locked app, instead of Android's notification that Lock Task
+    // hides. Opening the panel never leaves the locked app.
+    private val pairingPresenter: () -> Boolean = {
+        if (shouldRun(this, preferences)) {
+            openPanel()
+            panelView != null
+        } else {
+            false
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         savedStateController.performRestore(null)
@@ -82,6 +94,8 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         windowManager = getSystemService(WindowManager::class.java)
         startForegroundNotification()
         preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
+        BluetoothPairingApprovalCenter.start(this)
+        BluetoothPairingApprovalCenter.overlayPresenter = pairingPresenter
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
     }
@@ -98,6 +112,9 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (BluetoothPairingApprovalCenter.overlayPresenter === pairingPresenter) {
+            BluetoothPairingApprovalCenter.overlayPresenter = null
+        }
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         closePanel()
         statusReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
@@ -156,7 +173,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
             textSize = 11f
             maxLines = 1
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(3), dp(18), dp(5))
+            setPadding(dp(22), dp(8), dp(22), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
                 setColor(Color.argb(205, 35, 55, 140))
@@ -164,6 +181,10 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
             }
             var downY = 0f
             var openedByDrag = false
+            // Fallbacks independent of the drag gesture: tap opens,
+            // long-press opens a fresh panel (admin recovery).
+            setOnClickListener { openPanelFresh() }
+            setOnLongClickListener { openPanelFresh(); true }
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -174,13 +195,13 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
                     MotionEvent.ACTION_MOVE -> {
                         if (!openedByDrag && event.rawY - downY >= dp(24)) {
                             openedByDrag = true
-                            openPanel()
+                            openPanelFresh()
                         }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
                         if (!openedByDrag && abs(event.rawY - downY) < dp(10)) {
-                            openPanel()
+                            openPanelFresh()
                         }
                         true
                     }
@@ -191,7 +212,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         }
         val params = LayoutParams(
             LayoutParams.WRAP_CONTENT,
-            dp(34),
+            dp(52),
             LayoutParams.TYPE_APPLICATION_OVERLAY,
             LayoutParams.FLAG_NOT_FOCUSABLE or
                 LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -199,7 +220,9 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 0
+            // Below the very top edge/cutout so immersive + gesture
+            // navigation cannot swallow the only admin handle.
+            y = dp(10)
         }
         try {
             windowManager.addView(handle, params)
@@ -229,13 +252,45 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
             Toast.makeText(
                 this,
                 if (hebrew) {
-                    "לא ניתן להציג את התפריט הצף מעל האפליקציה. בדקו הרשאת הצגה מעל אפליקציות."
+                    "הידית הצפה נכשלה; פותח את תפריט המנהל בחלון חלופי."
                 } else {
-                    "The floating menu cannot be shown over the app. Check display-over-apps permission."
+                    "The floating handle failed; opening the admin menu in a fallback window."
                 },
                 Toast.LENGTH_LONG,
             ).show()
+            // Never trap the admin: the drawer activity hosts the same
+            // shade + password gate over the locked app.
+            openDrawerFallback()
             stopSelf()
+        }
+    }
+
+    /**
+     * Recovery open: a stale/invisible panel window must never make
+     * the handle dead. Remove any existing panel and compose fresh.
+     */
+    private fun openPanelFresh() {
+        closePanel()
+        openPanel()
+        if (panelView == null) openDrawerFallback()
+    }
+
+    private fun openDrawerFallback() {
+        try {
+            startActivity(
+                Intent(this, KioskQuickDrawerActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (failure: RuntimeException) {
+            Toast.makeText(
+                this,
+                if (preferences.getBoolean("hebrew", true)) {
+                    "לא ניתן לפתוח את תפריט המנהל כרגע. נסו שוב מהידית."
+                } else {
+                    "The admin menu cannot open right now. Try the handle again."
+                },
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
@@ -301,6 +356,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
                                 if (!expanded) closePanel()
                             },
                         )
+                        LauncherPairingPrompt(hebrew)
                     }
                 }
             }
@@ -322,10 +378,11 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         } catch (failure: RuntimeException) {
             Toast.makeText(
                 this,
-                if (hebrew) "לא ניתן לפתוח את התפריט הצף מעל האפליקציה."
-                else "The floating menu cannot open over the app.",
+                if (hebrew) "התפריט הצף נכשל; פותח חלון מנהל חלופי."
+                else "The floating menu failed; opening a fallback admin window.",
                 Toast.LENGTH_LONG,
             ).show()
+            openDrawerFallback()
         }
     }
 

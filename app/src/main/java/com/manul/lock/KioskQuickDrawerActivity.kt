@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -62,6 +63,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         val hebrew = preferences.getBoolean("hebrew", true)
         val strings = StageNineStrings(hebrew)
         setContent {
+            var exitRequest by remember { mutableIntStateOf(0) }
             var radioPanel by remember {
                 mutableStateOf(intent?.getStringExtra(EXTRA_RADIO_PANEL))
             }
@@ -96,11 +98,16 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                         onOpenMainSettings = { openMainSettings() },
                         showTopSettingsGear = false,
                         expandRequest = 1,
+                        exitRequest = exitRequest,
                         showFloatingPill = false,
                     )
                     when (radioPanel) {
                         "wifi" -> ManulWifiPopupDialog(preferences, hebrew) { radioPanel = null }
-                        "bluetooth" -> ManulBluetoothPopupDialog(hebrew) { radioPanel = null }
+                        "bluetooth" -> ManulBluetoothPopupDialog(
+                            hebrew,
+                            onClose = { radioPanel = null },
+                            onSafeExit = { radioPanel = null; exitRequest++ },
+                        )
                     }
                     LauncherPairingPrompt(hebrew)
                 }
