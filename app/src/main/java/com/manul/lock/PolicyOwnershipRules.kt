@@ -1,12 +1,10 @@
 package com.manul.lock
 
-import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.provider.Telephony
@@ -89,17 +87,6 @@ private fun essentialDefaultPackages(context: Context): Set<String> {
                 context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD,
             )?.let { ComponentName.unflattenFromString(it)?.packageName }
         }.getOrNull()?.let(::add)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val roles = context.getSystemService(RoleManager::class.java)
-                listOf(
-                    RoleManager.ROLE_HOME,
-                    RoleManager.ROLE_DIALER,
-                    RoleManager.ROLE_SMS,
-                    RoleManager.ROLE_EMERGENCY,
-                ).forEach { role -> roles?.getRoleHolders(role)?.forEach { add(it) } }
-            }
-        }
     }
     essentialDefaultsCache = now to defaults
     return defaults

@@ -448,6 +448,7 @@ fun exitKiosk() {
             hebrew = hebrew,
             inline = overlayMode,
             gateAlternatives = if (overlayMode) null else {
+                {
                 GateAlternatives(
                     preferences = preferences,
                     hebrew = hebrew,
@@ -463,6 +464,7 @@ fun exitKiosk() {
                     },
                     onCredential = { credential -> onGateCredential(credential, action) },
                 )
+                }
             },
             onDismiss = { pendingAction = null },
             onSubmit = { secret, _ ->
