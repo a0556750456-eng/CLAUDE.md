@@ -290,7 +290,7 @@ object NetFreeCertificateManager {
                     (attempts[it.sha256] ?: 0) < MAX_REMOVAL_ATTEMPTS
             }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
             attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
-            onProgress(removed + 1, maxOf(total, removed + 1))
+            onProgress(removed + 1, total.coerceAtLeast(removed + 1))
             // uninstallCaCert returns Unit; success is decided by the
             // fresh-scan verification below: a throwing call whose
             // certificate is nevertheless gone counts as removed, and
@@ -485,7 +485,7 @@ object NetFreeCertificateManager {
             ) { current, _ ->
                 onProgress(
                     certificates.size + current,
-                    maxOf(totalSteps, certificates.size + current),
+                    totalSteps.coerceAtLeast(certificates.size + current),
                 )
             }
         }

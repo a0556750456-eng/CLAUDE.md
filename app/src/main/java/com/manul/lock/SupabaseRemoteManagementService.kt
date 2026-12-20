@@ -395,7 +395,7 @@ class SupabaseRemoteManagementService : Service() {
                 val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
                 val localVersion = preferences.getLong("supabase_remote_state_version", 0L)
                 val serverVersion = repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
-                val previousVersion = maxOf(localVersion, serverVersion)
+                val previousVersion = localVersion.coerceAtLeast(serverVersion)
                 val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
                     previousVersion
                 } else {
