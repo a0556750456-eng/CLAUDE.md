@@ -3854,7 +3854,14 @@ private fun ManulApp(
                     strings.back,
                     onBack = { screen = "preferences"; selectedCategory = null },
                 ) {
-                    ManulButton(strings.manageApps, onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" }, modifier = Modifier.fillMaxWidth())
+                    ManulCard(
+                        title = strings.manageApps,
+                        subtitle = if (hebrew) "פתיחת הקטלוג לצפייה ולניהול האפליקציות במכשיר."
+                            else "Open the catalog to view and manage apps on this device.",
+                        icon = "▦",
+                        vectorIcon = Icons.Default.Apps,
+                        onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" },
+                    )
                     ManulCard(
                         title = strings.parentalControls,
                         subtitle = strings.parentalControlsDescription,
@@ -3874,14 +3881,17 @@ private fun ManulApp(
                             screen = "app_lock"
                         },
                     )
-                    ManulButton(
-                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                    ManulCard(
+                        title = if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                        subtitle = if (hebrew) "ניהול חסימות התקנה והסרה והגנות על אפליקציות."
+                            else "Manage installation and uninstall restrictions and app protections.",
+                        icon = "⬇",
+                        vectorIcon = Icons.Default.Shield,
                         onClick = {
                             selectedCategory = categories.first { it.id == "apps" }
                             categoryReturnScreen = "app_management"
                             screen = "category"
                         },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
