@@ -403,7 +403,7 @@ private val categories = listOf(
 
 private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "network" -> Icons.Default.Wifi
-    "dns" -> Icons.Default.FilterAlt
+    "dns" -> Icons.Default.Settings
     "system" -> Icons.Default.Shield
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
