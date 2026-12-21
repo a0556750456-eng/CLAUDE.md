@@ -372,3 +372,12 @@
 - Supabase מריץ ניקוי מתוזמן כל 15 דקות, ובנוסף מסלולי הוספה וניקוי לפי מכשיר מוחקים הודעות שפג תוקפן. לכן המחיקה מתבצעת לכל המאוחר בריצת הניקוי הראשונה לאחר תום 48 השעות.
 - אין לשמור תוכן הודעה או קובץ מצורף כארכיון. ניתן לשמור בנפרד סטטוס תפעולי/ביקורת מינימלי הנדרש לאבטחה, ללא העתקת תוכן ההודעות.
 - תיקון זה גובר על סעיפים קודמים שאפשרו להשאיר הודעה נעוצה מעבר ל-48 שעות.
+
+
+---
+
+## User-reported device verification — baseline v1.3.8 (2026-12-21)
+
+The user clarified that, in the previous Manul audit checklist, **every item they left unchecked had already been tested by them and was working on installed version 1.3.8**. Record those unchecked items as **USER-TESTED / WORKING on v1.3.8**. Items the user checked remain **OPEN / NOT CONFIRMED** and must not be marked as working. This is a user-reported real-device verification, not an independent automated test result. Do not transfer these pass statuses to any later build or code revision without retesting. The user is unsure whether later changes affected behavior; therefore v1.3.8 is the only confirmed baseline for this status record.
+
+**Change boundary:** this entry documents the user's test report only. It does not authorize code changes, feature removal, PR merges, branch deletion, or a new release. Preserve all existing functions and behavior; future work should be additive or corrective only unless the user explicitly approves otherwise.
