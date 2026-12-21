@@ -31,10 +31,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.lifecycleScope
+import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Explicit, per-session consent for remote control. Two separate approvals
@@ -212,13 +214,35 @@ class RemoteControlConsentActivity : ComponentActivity() {
         }
         decided = true
         val preferences = (application as ManulApplication).securePreferences
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                RemoteControlSignaling(preferences).updateSessionStatus(sessionId, "CONSENTED")
+        // Do not open Android's screen-capture consent until Supabase has
+        // accepted this session's CONSENTED state. Previously this write
+        // ran fire-and-forget, so the capture flow could start while the
+        // administrator still saw REQUESTED and never received an offer.
+        lifecycleScope.launch {
+            val consentUpdate = runCatching {
+                withContext(Dispatchers.IO) {
+                    RemoteControlSignaling(preferences)
+                        .updateSessionStatus(sessionId, "CONSENTED")
+                }
             }
+            if (consentUpdate.isFailure) {
+                RemoteControlManager.clear(sessionId)
+                val hebrew = preferences.getBoolean("hebrew", true)
+                Toast.makeText(
+                    this@RemoteControlConsentActivity,
+                    if (hebrew) {
+                        "לא ניתן לאשר את החיבור לשרת. לא התחילה שליטה מרחוק."
+                    } else {
+                        "Could not confirm the session with the server. Remote control was not started."
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+                finish()
+                return@launch
+            }
+            val projectionManager = getSystemService(MediaProjectionManager::class.java)
+            projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
         }
-        val projectionManager = getSystemService(MediaProjectionManager::class.java)
-        projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
     }
 
     private fun startSessionService(projectionIntent: Intent) {
