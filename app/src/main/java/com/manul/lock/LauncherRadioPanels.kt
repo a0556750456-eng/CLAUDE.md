@@ -927,7 +927,9 @@ internal fun ManulBluetoothPopupDialog(
         }
     }
     DisposableEffect(adapter, hasPermission) {
-        val proxies = mutableMapOf<Int, BluetoothProfile>()
+        // Android Bluetooth profile callbacks may arrive while this effect is being disposed.
+        // A concurrent map keeps callback removals and disposal iteration safe.
+        val proxies = java.util.concurrent.ConcurrentHashMap<Int, BluetoothProfile>()
         profileProxies = emptyMap()
         var disposed = false
         val listener = object : BluetoothProfile.ServiceListener {
