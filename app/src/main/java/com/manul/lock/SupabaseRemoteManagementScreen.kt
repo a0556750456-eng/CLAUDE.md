@@ -473,19 +473,32 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
         }
-        if (selectedDeviceId.isNotBlank()) {
-            messages = repository.messages(selectedDeviceId)
+        val refreshDeviceId = selectedDeviceId
+        if (refreshDeviceId.isNotBlank()) {
+            val refreshedMessages = repository.messages(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            messages = refreshedMessages
             // Only mark read while the chat is actually open; the periodic
             // refresh must not silently mark unseen messages as read.
-            if (adminPanel == "chat") repository.markMessagesRead(selectedDeviceId)
-            val stateRows = repository.state(selectedDeviceId)
+            if (adminPanel == "chat") {
+                repository.markMessagesRead(refreshDeviceId)
+                if (selectedDeviceId != refreshDeviceId) return
+            }
+            val stateRows = repository.state(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             if (pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
                 mirrorSession.acknowledge(selectedState)
             }
-            selectedApps = repository.installedApps(selectedDeviceId)
-            unlockRequests = repository.unlockRequests(selectedDeviceId)
-            commandHistory = repository.recentCommands(selectedDeviceId)
+            val refreshedApps = repository.installedApps(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            selectedApps = refreshedApps
+            val refreshedUnlocks = repository.unlockRequests(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            unlockRequests = refreshedUnlocks
+            val refreshedHistory = repository.recentCommands(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            commandHistory = refreshedHistory
         }
     }
 
