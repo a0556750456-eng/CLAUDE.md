@@ -15,7 +15,7 @@ Deno.serve(async(req)=>{
     !/^[0-9A-Fa-f]{64}$/.test(b.nonce??'')||b.enc||!['admin_settings','kiosk_exit','app_lock'].includes(b.scope)||!b.device_id)return deny();
  const {data:device}=await db.from('devices').select('owner_uid').eq('device_id',b.device_id).maybeSingle();
  let allowed=device?.owner_uid===user.id;
- if(!allowed){const {data:a}=await db.from('approved_admins').select('admin_uid').eq('device_id',b.device_id).eq('admin_uid',user.id).maybeSingle();allowed=!!a}
+ if(!allowed){const {data:a}=await db.from('approved_admins').select('admin_uid').eq('device_id',b.device_id).eq('admin_uid',user.id).gt('expires_at',new Date().toISOString()).maybeSingle();allowed=!!a}
  if(!allowed)return deny();
  const metaHex=Deno.env.get('NFC_META_READ_KEY_HEX')??'';
  if(!/^[0-9a-fA-F]{32}$/.test(metaHex))return Response.json({error:'not configured'},{status:503});
