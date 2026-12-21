@@ -59,6 +59,7 @@ internal fun InstallationManagementScreen(
     protectionError: String?,
     onSelfProtectionChange: (Boolean) -> Unit,
     onOpenWizard: () -> Unit,
+    onUninstallPicker: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -327,6 +328,15 @@ internal fun InstallationManagementScreen(
                     )
                 }
                 protectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(
+                    onClick = onUninstallPicker,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה"
+                        else "Choose apps to protect from uninstall",
+                    )
+                }
             }
         }
 
