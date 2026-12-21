@@ -187,6 +187,12 @@ internal fun setManulApplicationHidden(
     val (dpm, owner) = hiddenOwner(context)
         ?: error("Device policy is unavailable.")
     check(owner) { "Device/Profile Owner is required to hide or unhide apps." }
+    // Manul must remain launchable from Android's app drawer. Hiding the
+    // management app itself can make its launcher icon disappear and leave
+    // the user without a normal way to reopen the app.
+    check(!hidden || packageName != context.packageName) {
+        "Manul cannot hide itself; remove only its Home-screen shortcut instead."
+    }
     val admin = manulAdminComponent(context)
     if (hidden) {
         recordHiddenApp(context, packageName, label ?: packageLabel(context, packageName), source)
