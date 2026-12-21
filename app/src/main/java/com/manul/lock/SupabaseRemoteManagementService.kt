@@ -6,6 +6,9 @@ import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -70,6 +73,7 @@ internal fun collectInstalledAppsSnapshot(
 /** Keeps the managed device registered and processes signed-in Supabase commands while in background. */
 class SupabaseRemoteManagementService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     /** The first start command belongs to creation, whose initial sync in
      * onCreate already covers it; every later start (app open, role switch,
@@ -82,6 +86,7 @@ class SupabaseRemoteManagementService : Service() {
         val preferences = (application as ManulApplication).securePreferences
         val hebrew = preferences.getBoolean("hebrew", true)
         RemoteManagementNotifications.createChannels(this, hebrew)
+        registerNetworkRecoveryCallback()
         startForeground(
             NOTIFICATION_ID,
             NotificationCompat.Builder(this, RemoteManagementNotifications.SERVICE_CHANNEL_ID)
@@ -118,8 +123,43 @@ class SupabaseRemoteManagementService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        networkCallback?.let { callback ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                    .unregisterNetworkCallback(callback)
+            }
+        }
+        networkCallback = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Retry queued protection/settings changes when Android reports that
+     * connectivity has returned. This is event-driven and does not poll.
+     */
+    private fun registerNetworkRecoveryCallback() {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                RemotePushWakeup.requestSync()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    RemotePushWakeup.requestSync()
+                }
+            }
+        }
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }.onFailure {
+            Log.w("ManulSupabaseRemote", "Could not register network recovery callback", it)
+        }
     }
 
     /** One full sync pass. Returns false when the service should stop. */
