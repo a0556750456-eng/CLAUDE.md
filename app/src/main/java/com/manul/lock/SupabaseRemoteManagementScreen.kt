@@ -1385,6 +1385,16 @@ internal fun SupabaseRemoteManagementScreen(
                                         return@launch
                                     }
                                     if (previousRequest?.optString("status")?.uppercase() == "APPROVED" &&
+                                        !isManagerAccessExpired(previousRequest)
+                                    ) {
+                                        managerAccessStatus =
+                                            (if (hebrew) "אישור המנהל הראשי עדיין בתוקף. " else "Root Admin approval is still active. ") +
+                                                (managerExpiryLabel(previousRequest, hebrew)
+                                                    ?: if (hebrew) "אין צורך בבקשת חידוש." else "No renewal request is needed.")
+                                        expiredManagerDeviceId = ""
+                                        return@launch
+                                    }
+                                    if (previousRequest?.optString("status")?.uppercase() == "APPROVED" &&
                                         isManagerAccessExpired(previousRequest)
                                     ) {
                                         managerAccessStatus = if (hebrew) {
