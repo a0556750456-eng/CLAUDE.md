@@ -261,15 +261,21 @@ internal class RemoteControlSignaling(private val preferences: SharedPreferences
         path: String,
         body: JSONObject?,
         prefer: String? = null,
+        retryAfterRefresh: Boolean = true,
     ): Any = withContext(Dispatchers.IO) {
-        check(accessToken.isNotBlank()) { "צריך להתחבר לחשבון Supabase לפני שליטה מרחוק." }
+        // Use the same serialized refresh path as the rest of remote
+        // management. Access tokens expire independently of the settings
+        // service, so WebRTC signaling must refresh before declaring a
+        // healthy, paired device unreachable.
+        val tokenUsed = accessToken
+        check(tokenUsed.isNotBlank()) { "צריך להתחבר לחשבון Supabase לפני שליטה מרחוק." }
         val connection = (URL(BuildConfig.SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 10_000
             readTimeout = 15_000
             setRequestProperty("apikey", publishableKey)
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Authorization", "Bearer $tokenUsed")
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
@@ -281,6 +287,17 @@ internal class RemoteControlSignaling(private val preferences: SharedPreferences
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code == 401 && retryAfterRefresh &&
+                SupabaseRemoteRepository(preferences).refreshSession(staleAccessToken = tokenUsed)
+            ) {
+                return@withContext request(
+                    method = method,
+                    path = path,
+                    body = body,
+                    prefer = prefer,
+                    retryAfterRefresh = false,
+                )
+            }
             if (code !in 200..299) {
                 val detail = runCatching { JSONObject(raw).optString("message") }.getOrDefault("")
                 throw IllegalStateException(detail.ifBlank { "Supabase HTTP $code" })
