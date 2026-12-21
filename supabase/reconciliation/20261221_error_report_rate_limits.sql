@@ -11,6 +11,9 @@ create table if not exists public.error_report_rate_limits (
   primary key (rate_key, day)
 );
 
+create index if not exists error_report_rate_limits_day_idx
+  on public.error_report_rate_limits(day);
+
 alter table public.error_report_rate_limits enable row level security;
 revoke all on public.error_report_rate_limits from public, anon, authenticated;
 
@@ -36,6 +39,10 @@ begin
      or _max_fingerprint_per_day < 1 or _max_fingerprint_per_day > 1000 then
     return false;
   end if;
+
+  -- Keep the private limiter table bounded; older daily counters are no longer needed.
+  delete from public.error_report_rate_limits
+   where day < current_date - 30;
 
   for v_key in
     select key_value
