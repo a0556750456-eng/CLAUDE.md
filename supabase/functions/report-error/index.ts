@@ -67,7 +67,6 @@ async function hashClientIp(req: Request): Promise<string | null> {
   const ip = (
     req.headers.get("cf-connecting-ip") ??
     req.headers.get("x-real-ip") ??
-    req.headers.get("x-forwarded-for")?.split(",")[0] ??
     ""
   ).trim();
   // Never store raw IPs. Fail closed if the edge proxy supplies no address.
