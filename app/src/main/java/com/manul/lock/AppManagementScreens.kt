@@ -209,8 +209,33 @@ internal fun UninstallProtectionScreen(
             )
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         }
+        val eligibleApps = apps.filter { app ->
+            // The picker is only for packages that Manul can individually
+            // protect. System packages are already protected by Android and
+            // must not be presented as user-selectable targets. Manul itself
+            // is also excluded because its uninstall protection is managed
+            // through the dedicated app/device-owner controls.
+            !app.system &&
+                app.packageName != context.packageName &&
+                (app.label.contains(query, true) || app.packageName.contains(query, true))
+        }
+        if (eligibleApps.isEmpty()) {
+            item {
+                Text(
+                    if (hebrew) {
+                        if (query.isBlank()) "לא נמצאו אפליקציות שניתן לבחור להגנת הסרה."
+                        else "לא נמצאו אפליקציות מתאימות לחיפוש."
+                    } else {
+                        if (query.isBlank()) "No apps are eligible for individual uninstall protection."
+                        else "No eligible apps match your search."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                )
+            }
+        }
         items(
-            apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) },
+            eligibleApps,
             key = { it.packageName },
         ) { app ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
