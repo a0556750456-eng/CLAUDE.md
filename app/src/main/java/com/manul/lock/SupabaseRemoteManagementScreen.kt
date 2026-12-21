@@ -1640,25 +1640,51 @@ internal fun SupabaseRemoteManagementScreen(
                                 }
                             } else if (selectedDeviceId != id) {
                                 selectedDeviceId = id
-                                // Keep the current panel: if chat is open it
-                                // immediately becomes this device's chat.
+                                // Switch the entire management context atomically from the UI's
+                                // perspective. Clear every device-scoped value first so the
+                                // previous device's chat, app list, unlock requests, and command
+                                // history can never appear under the newly selected device.
                                 selectedState = JSONObject()
                                 selectedApps = JSONArray()
                                 messages = JSONArray()
                                 messageDraft = ""
                                 unlockRequests = JSONArray()
+                                commandHistory = JSONArray()
                                 pendingChanges = JSONObject()
+                                pendingBatchId = java.util.UUID.randomUUID().toString()
                                 awaitingAcknowledgementIds = emptySet()
+                                mirrorRevision += 1
                                 scope.launch {
                                     try {
                                         val rows = repository.state(id)
                                         if (selectedDeviceId != id) return@launch
                                         selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
-                                        selectedApps = repository.installedApps(id)
-                                        unlockRequests = repository.unlockRequests(id)
-                                        messages = repository.messages(id)
-                                        if (adminPanel == "chat") repository.markMessagesRead(id)
-                                        commandHistory = repository.recentCommands(id)
+
+                                        val apps = repository.installedApps(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        selectedApps = apps
+
+                                        val unlocks = repository.unlockRequests(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        unlockRequests = unlocks
+
+                                        val chat = repository.messages(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        messages = chat
+                                        if (adminPanel == "chat") {
+                                            repository.markMessagesRead(id)
+                                            if (selectedDeviceId != id) return@launch
+                                        }
+
+                                        val history = repository.recentCommands(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        commandHistory = history
+                                        mirrorSession.acknowledge(selectedState)
+                                        status = if (hebrew) {
+                                            "המכשיר, ההגדרות, האפליקציות והצ׳אט עודכנו למכשיר שנבחר."
+                                        } else {
+                                            "Device, settings, apps, and chat are now loaded for the selected device."
+                                        }
                                     } catch (error: Exception) {
                                         if (selectedDeviceId == id) reportError(error)
                                     }
