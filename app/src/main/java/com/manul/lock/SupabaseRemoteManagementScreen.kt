@@ -573,7 +573,6 @@ internal fun SupabaseRemoteManagementScreen(
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
             }
             "sign_out" -> {
-                RemoteControlManager.requestEnd()
                 scope.launch {
                     repository.signOut()
                     signedIn = false
@@ -1077,7 +1076,6 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
-            RemoteControlManagedCard(hebrew = hebrew)
             RemoteCollapsibleCard(
                 title = "${if (hebrew) "מנהלים שאושרו" else "Approved administrators"} · ${approvedAdmins.length()}",
                 hebrew = hebrew,
@@ -1665,9 +1663,6 @@ internal fun SupabaseRemoteManagementScreen(
                     }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "chat") "✓ " else "") + if (hebrew) "צ׳אט · ${selectedDeviceName()} (${messages.length()})" else "Chat · ${selectedDeviceName()} (${messages.length()})")
                     }
-                    Button(onClick = { adminPanel = "remote" }, modifier = Modifier.weight(1f)) {
-                        Text((if (adminPanel == "remote") "✓ " else "") + if (hebrew) "שליטה" else "Control")
-                    }
                 }
                 Button(
                     enabled = !busy && awaitingAcknowledgementIds.isEmpty(),
@@ -1732,18 +1727,6 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(if (hebrew) "חזרה לניהול" else "Back to management")
                             }
                         },
-                    )
-                }
-                if (adminPanel == "remote") {
-                    // On-demand only: capture/control start after explicit
-                    // approval on the managed device, never from this tap.
-                    RemoteControlAdminPanel(
-                        preferences = preferences,
-                        repository = repository,
-                        selectedDeviceId = selectedDeviceId,
-                        adminDisplayName = adminName.trim(),
-                        hebrew = hebrew,
-                        onStatus = { status = it },
                     )
                 }
                 if (adminPanel == "settings") {
