@@ -391,6 +391,7 @@ private val categories = listOf(
     Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
     Category("dns", "Content Filtering & DNS Rules", "DNS filtering and content controls", "⌁", "1", "סינון תוכן וכללי DNS", "סינון תוכן וכללי DNS"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
+    Category("accessibility", "Accessibility & Settings Guards", "Accessibility and Settings protections", "◉", "2", "בקרות נגישות והגדרות", "בקרות נגישות והגדרות"),
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
     Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
     Category("kiosk", "Launcher & Kiosk Modes", "Console and kiosk modes", "⌂", "5", "לאונצ'ר ומצבי קיוסק", "מצבי קונסולה וקיוסק"),
@@ -405,6 +406,7 @@ private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "network" -> Icons.Default.Wifi
     "dns" -> Icons.Default.Settings
     "system" -> Icons.Default.Shield
+    "accessibility" -> Icons.Default.Settings
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
     "kiosk" -> Icons.Default.Home
@@ -3734,6 +3736,7 @@ private fun ManulApp(
                             selectedCategory = category
                             screen = when (category.id) {
                                 "dns" -> { selectedCategory = null; "dns_filtering" }
+                                "accessibility" -> "stage_five"
                                 "kiosk" -> "stage_nine"
                                 "protection" -> "category"
                                 "apps" -> "app_management"
@@ -5108,12 +5111,7 @@ private fun DevicePolicyScreen(
         )
         Text(strings.protectionCount(protections.count { protectionStates[it.id] == true }, protections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-        if (onAccessibility != null) {
-            ManulButton(if (hebrew) "בקרות נגישות והגדרות" else "Accessibility and Settings guards", onAccessibility)
-            if (onFrpSettings != null) {
-                ManulButton(if (hebrew) "הגדרת FRP מותאם" else "Configure custom FRP", onFrpSettings)
-            }
-        } else {
+        if (onAccessibility == null) {
             Text(
                 if (hebrew) "חסימת שיחות נכנסות אינה נתמכת במדיניות בעל מכשיר רגילה." else
                     "Blocking incoming calls is not supported by standard Device Owner policy.",
@@ -5135,6 +5133,7 @@ private fun DevicePolicyScreen(
                 onToggle = { onToggle(protection, it) },
                 onFavorite = { onFavorite(protection, !favorite) },
                 onManageAllowlist = null,
+                onConfigure = if (protection.id == "frp") onFrpSettings else null,
             )
             if (protection.id == "nfc" && protectionDesiredStates[protection.id] == true &&
                 Build.VERSION.SDK_INT < 35
@@ -5294,6 +5293,7 @@ private fun ProtectionSettingRow(
     onToggle: (Boolean) -> Unit,
     onFavorite: () -> Unit,
     onManageAllowlist: (() -> Unit)?,
+    onConfigure: (() -> Unit)? = null,
 ) {
     val title = if (hebrew) protection.titleHe else protection.title
     val description = if (hebrew) protection.descriptionHe else protection.description
@@ -5349,6 +5349,13 @@ private fun ProtectionSettingRow(
                     )
                 }
                 if (!controlAtStart) control()
+            }
+            if (protection.id == "frp" && onConfigure != null) {
+                ManulButton(
+                    if (hebrew) "הגדרת חשבונות FRP מורשים" else "Configure authorized FRP accounts",
+                    onClick = onConfigure,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Text(
                 when {
