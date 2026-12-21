@@ -37,9 +37,6 @@
     <!-- NFC unlock (NTAG 424 DNA SUN, foreground reader mode only). -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
-    <!-- On-demand remote control: consented screen capture + consent alert. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:name=".ManulApplication"
@@ -355,35 +352,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/app_lock_accessibility" />
-        </service>
-
-        <!-- On-demand remote control (explicit consent every session). -->
-        <activity
-            android:name=".RemoteControlConsentActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-
-        <service
-            android:name=".RemoteControlService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
-        <service
-            android:name=".RemoteControlAccessibilityService"
-            android:description="@string/remote_control_accessibility_description"
-            android:exported="true"
-            android:label="@string/remote_control_accessibility_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/remote_control_accessibility_service" />
         </service>
 
         <!-- FCM data-only wake-up for remote management (no polling). -->
