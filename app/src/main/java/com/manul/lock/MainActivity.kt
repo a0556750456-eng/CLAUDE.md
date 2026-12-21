@@ -5528,7 +5528,7 @@ private fun PreferencesScreen(
         }
         SettingsSectionHeader(
             title = if (hebrew) "הקמה" else "Setup",
-            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
+            subtitle = "",
         )
         ManulCard(
             title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
@@ -5539,30 +5539,26 @@ private fun PreferencesScreen(
         )
         SettingsSectionHeader(
             title = if (hebrew) "הרשאות" else "Permissions",
-            subtitle = if (hebrew) "כל ההרשאות והגדרות החובה, כולל ניהול מנעול ושחזור מלא בפנים." else "All required permissions & settings, including Manul administration and full restore inside.",
+            subtitle = "",
         )
-        Card(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
+        ManulCard(
+            title = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
+            subtitle = if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
+            icon = "⌁",
+            vectorIcon = Icons.Default.Build,
+            onClick = onInstallationManagement,
+        )
         SettingsSectionHeader(
             title = if (hebrew) "תקינות" else "Health",
-            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
+            subtitle = "",
         )
-        ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
+        ManulCard(
+            title = if (hebrew) "תקינות המכשיר" else "Device health",
+            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
+            icon = "✓",
+            vectorIcon = Icons.Default.Shield,
+            onClick = onDeviceHealth,
+        )
     }
 }
 
