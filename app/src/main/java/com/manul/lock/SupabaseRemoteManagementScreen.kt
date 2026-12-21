@@ -1631,14 +1631,22 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (selectedDeviceId == id && !accessExpired) (if (hebrew) "נבחר" else "Selected") else "")
                         Button(enabled = !accessExpired && !busy, onClick = {
                             if (selectedDeviceId.isNotBlank() && selectedDeviceId != id &&
-                                (pendingChanges.length() > 0 || awaitingAcknowledgementIds.isNotEmpty())
+                                pendingChanges.length() > 0
                             ) {
                                 status = if (hebrew) {
-                                    "יש שינויים שטרם נשלחו למכשיר הנוכחי. יש לסיים ניהול ולאשר שליחה, או לבטל את הטיוטה, לפני מעבר למכשיר אחר."
+                                    "יש טיוטה שלא נשלחה במכשיר הנוכחי. אפשר לשמור ולשלוח אותה או לבטל אותה לפני מעבר למכשיר אחר."
                                 } else {
-                                    "The current device has unsent changes. Finish management and approve sending, or discard the draft, before switching devices."
+                                    "The current device has an unsent draft. Save and send it, or discard it, before switching devices."
                                 }
                             } else if (selectedDeviceId != id) {
+                                val wasWaitingForAck = awaitingAcknowledgementIds.isNotEmpty()
+                                if (wasWaitingForAck) {
+                                    status = if (hebrew) {
+                                        "המעבר בוצע. פקודות שכבר נשלחו למכשיר הקודם ממשיכות בתור; אפשר לבדוק את מצבן בהיסטוריית הפקודות."
+                                    } else {
+                                        "Switched devices. Commands already sent to the previous device remain queued; check their status in command history."
+                                    }
+                                }
                                 selectedDeviceId = id
                                 // Switch the entire management context atomically from the UI's
                                 // perspective. Clear every device-scoped value first so the
