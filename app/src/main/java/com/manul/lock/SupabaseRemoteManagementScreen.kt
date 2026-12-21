@@ -304,11 +304,17 @@ internal fun SupabaseRemoteManagementScreen(
     var adminPanel by remember { mutableStateOf("settings") }
     var managedPanel by remember { mutableStateOf("management") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
-    val mirrorSession = remember(selectedDeviceId) {
-        RemoteSettingsMirrorSession(
-            deviceId = selectedDeviceId,
-            baseStateVersion = selectedState.optLong("state_version", 0L),
-            snapshot = selectedState,
+    // Keep the session holder stable across recompositions and replace its
+    // contents explicitly when a device is selected/loaded. A remember(key)
+    // value captured by an in-flight switch coroutine can otherwise point at
+    // the previous device's mirror session.
+    var mirrorSession by remember {
+        mutableStateOf(
+            RemoteSettingsMirrorSession(
+                deviceId = selectedDeviceId,
+                baseStateVersion = selectedState.optLong("state_version", 0L),
+                snapshot = selectedState,
+            ),
         )
     }
     var mirrorRevision by remember { mutableStateOf(0) }
@@ -475,6 +481,13 @@ internal fun SupabaseRemoteManagementScreen(
         }
         val refreshDeviceId = selectedDeviceId
         if (refreshDeviceId.isNotBlank()) {
+            if (mirrorSession.deviceId != refreshDeviceId && pendingChanges.length() == 0) {
+                mirrorSession = RemoteSettingsMirrorSession(
+                    deviceId = refreshDeviceId,
+                    baseStateVersion = 0L,
+                    snapshot = JSONObject(),
+                )
+            }
             val refreshedMessages = repository.messages(refreshDeviceId)
             if (selectedDeviceId != refreshDeviceId) return
             messages = refreshedMessages
@@ -1666,6 +1679,11 @@ internal fun SupabaseRemoteManagementScreen(
                                 // previous device's chat, app list, unlock requests, and command
                                 // history can never appear under the newly selected device.
                                 selectedState = JSONObject()
+                                mirrorSession = RemoteSettingsMirrorSession(
+                                    deviceId = id,
+                                    baseStateVersion = 0L,
+                                    snapshot = JSONObject(),
+                                )
                                 selectedApps = JSONArray()
                                 messages = JSONArray()
                                 messageDraft = ""
@@ -1680,6 +1698,11 @@ internal fun SupabaseRemoteManagementScreen(
                                         val rows = repository.state(id)
                                         if (selectedDeviceId != id) return@launch
                                         selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
+                                        mirrorSession = RemoteSettingsMirrorSession(
+                                            deviceId = id,
+                                            baseStateVersion = selectedState.optLong("state_version", 0L),
+                                            snapshot = selectedState,
+                                        )
 
                                         val apps = repository.installedApps(id)
                                         if (selectedDeviceId != id) return@launch
