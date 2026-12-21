@@ -3781,7 +3781,6 @@ private fun ManulApp(
                     protectionError = protectionError,
                     onSelfProtectionChange = { enabled -> setProtectionConsent(enabled) },
                     onOpenWizard = { screen = "wizard" },
-                    onUninstallPicker = { screen = "uninstall_picker" },
                     onBack = { screen = "preferences" },
                 )
 
@@ -3929,6 +3928,7 @@ private fun ManulApp(
                             onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
+                            onUninstallPicker = { screen = "uninstall_picker" },
                             onToggle = { protection, enabled -> toggleProtection(protection, enabled) },
                             onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                         )
@@ -5179,12 +5179,19 @@ private fun AppInstallRestrictionsScreen(
     onBack: () -> Unit,
     onBrowser: () -> Unit,
     onBrowserSites: () -> Unit,
+    onUninstallPicker: () -> Unit,
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
 ) {
     PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
-        ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth(), icon = Icons.Default.Home)
+        ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth(), icon = Icons.Default.Shield)
+        ManulButton(
+            if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose apps to protect from uninstall",
+            onUninstallPicker,
+            Modifier.fillMaxWidth(),
+            icon = Icons.Default.Lock,
+        )
         val context = LocalContext.current
         Text(
             if (hebrew) "החסימות תלויות בשירותי הנגישות של WhatsApp ומדיה. הזיהוי מקומי ולפי המידע שהאפליקציות חושפות; הוא אינו מובטח."
@@ -6970,6 +6977,7 @@ private fun ManulButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     Button(
         onClick = onClick,
@@ -6978,6 +6986,10 @@ private fun ManulButton(
         shape = ManulShapes.small,
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
     ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
         Text(label, fontWeight = FontWeight.Bold)
     }
 }
