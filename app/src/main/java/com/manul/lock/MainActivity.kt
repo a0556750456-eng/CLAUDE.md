@@ -5060,11 +5060,6 @@ private fun CategoryOneScreen(
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error)
         }
-        ManulButton(
-            if (hebrew) "סינון תוכן וכללי DNS" else "Content filtering and DNS rules",
-            onClick = onDnsFiltering,
-            modifier = Modifier.fillMaxWidth(),
-        )
         protections.forEach { protection ->
             val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
