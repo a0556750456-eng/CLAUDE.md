@@ -389,6 +389,7 @@ internal val devicePolicyProtections =
 
 private val categories = listOf(
     Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
+    Category("dns", "Content Filtering & DNS Rules", "DNS filtering and content controls", "⌁", "1", "סינון תוכן וכללי DNS", "סינון תוכן וכללי DNS"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
     Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
@@ -402,6 +403,7 @@ private val categories = listOf(
 
 private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "network" -> Icons.Default.Wifi
+    "dns" -> Icons.Default.FilterAlt
     "system" -> Icons.Default.Shield
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
@@ -3731,6 +3733,7 @@ private fun ManulApp(
                             stageNineReturnScreen = "preferences"
                             selectedCategory = category
                             screen = when (category.id) {
+                                "dns" -> { selectedCategory = null; "dns_filtering" }
                                 "kiosk" -> "stage_nine"
                                 "protection" -> "category"
                                 "apps" -> "app_management"
