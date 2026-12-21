@@ -5500,13 +5500,6 @@ private fun PreferencesScreen(
             )
         }
         ManulCard(
-            title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
-            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
-            icon = "⌁",
-            vectorIcon = Icons.Default.Build,
-            onClick = onSetup,
-        )
-        ManulCard(
             title = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
             subtitle = if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
             icon = "⌁",
