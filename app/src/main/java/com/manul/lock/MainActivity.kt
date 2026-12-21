@@ -5487,17 +5487,9 @@ private fun PreferencesScreen(
     onInstallationManagement: () -> Unit,
     onBack: () -> Unit,
 ) {
-    // Bottom home Settings = management only: protection categories
-    // (launcher/kiosk included, once, in the regular list), setup,
-    // required permissions (Manul administration/full restore live
-    // only inside that screen), and device health. Passwords and the
-    // non-management appearance/
-    // language items live behind the top lock icon; nothing is deleted.
+    // Compact, continuous settings list: no standalone section labels or
+    // empty vertical gaps between groups.
     PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
-        SettingsSectionHeader(
-            title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
-            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
-        )
         categories.filterNot { it.id == "updates" }.forEach { category ->
             ManulCard(
                 title = category.title,
@@ -5507,35 +5499,23 @@ private fun PreferencesScreen(
                 onClick = { onCategory(category) },
             )
         }
-        SettingsSectionHeader(
-            title = if (hebrew) "הקמה" else "Setup",
-            subtitle = "",
-        )
         ManulCard(
             title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
-            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
+            subtitle = "",
             icon = "⌁",
             vectorIcon = Icons.Default.Build,
             onClick = onSetup,
         )
-        SettingsSectionHeader(
-            title = if (hebrew) "הרשאות" else "Permissions",
-            subtitle = "",
-        )
         ManulCard(
             title = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
-            subtitle = if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
+            subtitle = "",
             icon = "⌁",
             vectorIcon = Icons.Default.Build,
             onClick = onInstallationManagement,
         )
-        SettingsSectionHeader(
-            title = if (hebrew) "תקינות" else "Health",
-            subtitle = "",
-        )
         ManulCard(
             title = if (hebrew) "תקינות המכשיר" else "Device health",
-            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
+            subtitle = "",
             icon = "✓",
             vectorIcon = Icons.Default.Shield,
             onClick = onDeviceHealth,
