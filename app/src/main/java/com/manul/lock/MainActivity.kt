@@ -3781,6 +3781,7 @@ private fun ManulApp(
                     protectionError = protectionError,
                     onSelfProtectionChange = { enabled -> setProtectionConsent(enabled) },
                     onOpenWizard = { screen = "wizard" },
+                    onUninstallPicker = { screen = "uninstall_picker" },
                     onBack = { screen = "preferences" },
                 )
 
@@ -3928,7 +3929,6 @@ private fun ManulApp(
                             onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
-                            onUninstallPicker = { screen = "uninstall_picker" },
                             onToggle = { protection, enabled -> toggleProtection(protection, enabled) },
                             onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                         )
@@ -4094,7 +4094,10 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = { backToCategory() },
+                    onBack = {
+                        if (selectedCategory == null) screen = "installation_management"
+                        else backToCategory()
+                    },
                 )
 
                 "frp" -> FrpAccountsScreen(
@@ -4807,15 +4810,36 @@ private fun HomeScreen(
                 // above Updates opens all management settings.
                 IconButton(
                     onClick = onPasswords,
-                    modifier = Modifier.controllerActivation(onPasswords).focusRing().focusable(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(15.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(15.dp))
+                        .controllerActivation(onPasswords)
+                        .focusRing()
+                        .focusable(),
                 ) {
-                    Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.danger)
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = if (hebrew) "סיסמאות" else "Passwords",
+                        tint = ManulPalette.danger,
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
                 IconButton(
                     onClick = { },
-                    modifier = Modifier.focusRing().focusable(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(15.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(15.dp))
+                        .focusRing()
+                        .focusable(),
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = if (hebrew) "העדפות" else "Preferences", tint = ManulPalette.text)
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = if (hebrew) "העדפות" else "Preferences",
+                        tint = ManulPalette.text,
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
                 IconButton(
                     onClick = onInfo,
@@ -5155,14 +5179,12 @@ private fun AppInstallRestrictionsScreen(
     onBack: () -> Unit,
     onBrowser: () -> Unit,
     onBrowserSites: () -> Unit,
-    onUninstallPicker: () -> Unit,
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
 ) {
     PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
         ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth())
         ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose uninstall protections", onUninstallPicker, Modifier.fillMaxWidth())
         val context = LocalContext.current
         Text(
             if (hebrew) "החסימות תלויות בשירותי הנגישות של WhatsApp ומדיה. הזיהוי מקומי ולפי המידע שהאפליקציות חושפות; הוא אינו מובטח."
