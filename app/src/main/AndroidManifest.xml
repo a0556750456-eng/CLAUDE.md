@@ -37,6 +37,8 @@
     <!-- NFC unlock (NTAG 424 DNA SUN, foreground reader mode only). -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <!-- Used by boot/launcher recovery notifications; not remote screen control. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:name=".ManulApplication"
