@@ -3698,30 +3698,11 @@ private fun ManulApp(
                     },
                 )
 
-                                "quick_preferences" -> QuickPreferencesScreen(
-                    strings = strings,
-                    darkMode = darkMode,
-                    checkboxMode = checkboxMode,
-                    hebrew = hebrew,
-                    controlsOnRight = controlsOnRight,
-                    onControlsOnRight = {
-                        controlsOnRight = it
-                        preferences.edit().putBoolean("controls_on_right", it).apply()
-                    },
-                    onDarkMode = {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark_mode", it).apply()
-                    },
-                    onCheckboxMode = {
-                        checkboxMode = it
-                        preferences.edit().putBoolean("checkbox_mode", it).apply()
-                    },
-                    onHebrew = {
-                        hebrew = it
-                        preferences.edit().putBoolean("hebrew", it).apply()
-                    },
+                                "quick_preferences" -> PageShell(
+                    if (hebrew) "הגדרות" else "Settings",
+                    strings.back,
                     onBack = { screen = "home" },
-                )
+                ) { }
 
                 "preferences" -> PreferencesScreen(
                     strings = strings,
@@ -3766,7 +3747,6 @@ private fun ManulApp(
                         title = if (hebrew) "מראה ושפה" else "Appearance and language",
                         subtitle = if (hebrew) "ערכת נושא, שפה ונגישות ממשק." else "Theme, language, and interface accessibility.",
                     )
-                    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
                     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
                     ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight) {
                         darkMode = it
@@ -3791,14 +3771,6 @@ private fun ManulApp(
                     ) {
                         autoCloseUi = it
                         preferences.edit().putBoolean("auto_close_ui", it).apply()
-                    }
-                    ToggleRow(
-                        if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
-                        if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
-                        bootMessage, checkboxMode, controlsOnRight,
-                    ) {
-                        bootMessage = it
-                        preferences.edit().putBoolean("boot_message", it).apply()
                     }
                     Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -4281,6 +4253,10 @@ private fun ManulApp(
                         checkboxMode = checkboxMode,
                         controlsOnRight = controlsOnRight,
                         darkMode = darkMode,
+                        bootMessage = preferences.getBoolean("boot_message", false),
+                        onBootMessage = {
+                            preferences.edit().putBoolean("boot_message", it).apply()
+                        },
                         updateChannel = updateChannel,
                         updatesDisabled = updatesDisabled,
                         updateBusy = updateBusy,
@@ -4836,8 +4812,8 @@ private fun HomeScreen(
                     Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.danger)
                 }
                 IconButton(
-                    onClick = onQuickPreferences,
-                    modifier = Modifier.controllerActivation(onQuickPreferences).focusRing().focusable(),
+                    onClick = { },
+                    modifier = Modifier.focusRing().focusable(),
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = if (hebrew) "העדפות" else "Preferences", tint = ManulPalette.text)
                 }
@@ -7041,6 +7017,8 @@ private fun InfoSheet(
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
     darkMode: Boolean,
+    bootMessage: Boolean,
+    onBootMessage: (Boolean) -> Unit,
     updateChannel: UpdateChannel,
     updatesDisabled: Boolean,
     updateBusy: Boolean,
@@ -7171,6 +7149,14 @@ private fun InfoSheet(
         checkboxMode,
         controlsOnRight,
         onCheckboxMode,
+    )
+    ToggleRow(
+        if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
+        if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
+        bootMessage,
+        checkboxMode,
+        controlsOnRight,
+        onBootMessage,
     )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.logsTitle, fontWeight = FontWeight.SemiBold)
