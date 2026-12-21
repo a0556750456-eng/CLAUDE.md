@@ -1351,6 +1351,49 @@ internal fun SupabaseRemoteManagementScreen(
                                         }
                                         return@launch
                                     }
+
+                                    // Never ask for approval again while this manager's grant is active.
+                                    val currentGrants = repository.approvedDevices()
+                                    var activeGrant: JSONObject? = null
+                                    for (index in 0 until currentGrants.length()) {
+                                        val grant = currentGrants.optJSONObject(index) ?: continue
+                                        if (grant.optString("device_id") == adminDeviceId &&
+                                            !isManagerAccessExpired(grant)
+                                        ) {
+                                            activeGrant = grant
+                                            break
+                                        }
+                                    }
+                                    if (activeGrant != null) {
+                                        managerAccessStatus =
+                                            (if (hebrew) "כבר קיימת לך הרשאת ניהול פעילה. " else "You already have active manager access. ") +
+                                                (managerExpiryLabel(activeGrant!!, hebrew)
+                                                    ?: if (hebrew) "אין צורך לשלוח בקשה נוספת." else "No new request is needed.")
+                                        expiredManagerDeviceId = ""
+                                        return@launch
+                                    }
+
+                                    // A pending request must be reused/checked, not duplicated.
+                                    val previousRequests = repository.myManagerAccessRequest(adminDeviceId)
+                                    val previousRequest = previousRequests.optJSONObject(0)
+                                    if (previousRequest?.optString("status")?.uppercase() == "PENDING") {
+                                        managerAccessStatus = if (hebrew) {
+                                            "כבר קיימת בקשת מנהל שממתינה לאישור. אין צורך לשלוח בקשה נוספת."
+                                        } else {
+                                            "A manager request is already awaiting approval. No duplicate request was sent."
+                                        }
+                                        return@launch
+                                    }
+                                    if (previousRequest?.optString("status")?.uppercase() == "APPROVED" &&
+                                        isManagerAccessExpired(previousRequest)
+                                    ) {
+                                        managerAccessStatus = if (hebrew) {
+                                            "ההרשאה הקודמת פגה. נשלחת כעת בקשת חידוש לאישור המנהל הראשי."
+                                        } else {
+                                            "The previous grant expired. A renewal request is now being sent to the Root Admin."
+                                        }
+                                    }
+
                                     preferences.edit().putString(PREF_REMOTE_CUSTOM_ADMIN_NAME, adminName.trim()).apply()
                                     val row = repository.createManagerAccessRequest(adminDeviceId, adminName.trim())
                                     expiredManagerDeviceId =
