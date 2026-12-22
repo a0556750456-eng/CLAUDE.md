@@ -3,6 +3,7 @@ package com.manul.lock
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.bluetooth.BluetoothAdapter
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -193,6 +195,7 @@ internal val kioskFloatingIcons = listOf(
     KioskFloatingIcon("brightness", "בהירות", "Brightness"),
     KioskFloatingIcon("volume", "עוצמת שמע", "Volume"),
     KioskFloatingIcon("media", "מדיה", "Media"),
+    KioskFloatingIcon("notifications", "התראות", "Notifications"),
     KioskFloatingIcon("close_app", "סגירת אפליקציה", "Close app"),
     KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
 )
@@ -683,6 +686,8 @@ private fun QuickSettingsShade(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    var showNotificationCenter by remember { mutableStateOf(false) }
+    var notificationRevision by remember { mutableIntStateOf(0) }
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     // Cellular/location/DND can only be changed in Android Settings, and
     // opening Android Settings from the kiosk without an admin is an
@@ -1369,6 +1374,32 @@ private fun QuickSettingsShade(
             QsMediaCard(hebrew)
         }
 
+        if (tileEnabled["notifications"] == true) {
+            QsActionRow(
+                icon = Icons.Default.NotificationsActive,
+                title = if (hebrew) "מרכז התראות" else "Notification center",
+                detail = if (ManulMediaNotificationListener.hasAccess(context)) {
+                    val count = ManulMediaNotificationListener.activeSnapshot().size
+                    if (hebrew) "$count התראות פעילות" else "$count active notifications"
+                } else {
+                    if (hebrew) "נדרשת הרשאת גישה להתראות" else "Notification access required"
+                },
+                danger = false,
+                locked = false,
+                onClick = {
+                    if (ManulMediaNotificationListener.hasAccess(context)) {
+                        notificationRevision++
+                        showNotificationCenter = true
+                    } else {
+                        toast(
+                            if (hebrew) "יש לאשר למנעול גישה להתראות בהגדרות Android מחוץ לקיוסק."
+                            else "Allow Manul notification access in Android Settings outside kiosk mode.",
+                        )
+                    }
+                },
+            )
+        }
+
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
             tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
             tileEnabled["power"] != true
@@ -1423,6 +1454,59 @@ private fun QuickSettingsShade(
             )
         }
 
+    }
+
+    if (showNotificationCenter) {
+        val active = remember(notificationRevision) {
+            ManulMediaNotificationListener.activeSnapshot()
+                .filter { it.packageName != context.packageName }
+                .sortedByDescending { it.postTime }
+        }
+        AlertDialog(
+            onDismissRequest = { showNotificationCenter = false },
+            title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (active.isEmpty()) {
+                        Text(if (hebrew) "אין התראות פעילות." else "No active notifications.")
+                    } else active.forEach { item ->
+                        val extras = item.notification.extras
+                        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                            ?.takeIf { it.isNotBlank() } ?: item.packageName
+                        val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                        Column(
+                            Modifier.fillMaxWidth().clip(ManulShapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable {
+                                    runCatching { item.notification.contentIntent?.send() }
+                                    showNotificationCenter = false
+                                }.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, fontWeight = FontWeight.SemiBold)
+                            if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                runCatching {
+                                    context.packageManager.getApplicationLabel(
+                                        context.packageManager.getApplicationInfo(item.packageName, 0),
+                                    ).toString()
+                                }.getOrDefault(item.packageName),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNotificationCenter = false }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
     }
 }
 
