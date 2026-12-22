@@ -100,6 +100,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -1457,11 +1458,16 @@ private fun QuickSettingsShade(
     }
 
     if (showNotificationCenter) {
-        val active = remember(notificationRevision) {
+        val allActive = remember(notificationRevision) {
             ManulMediaNotificationListener.activeSnapshot()
                 .filter { it.packageName != context.packageName }
                 .sortedByDescending { it.postTime }
         }
+        var allowedPackages by remember(notificationRevision) {
+            mutableStateOf(preferences.getStringSet("stage9_notification_allowed_packages", emptySet()).orEmpty())
+        }
+        val knownPackages = allActive.map { it.packageName }.distinct()
+        val active = allActive.filter { allowedPackages.isEmpty() || it.packageName in allowedPackages }
         AlertDialog(
             onDismissRequest = { showNotificationCenter = false },
             title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
@@ -1470,8 +1476,32 @@ private fun QuickSettingsShade(
                     Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (knownPackages.isNotEmpty()) {
+                        Text(if (hebrew) "סינון לפי אפליקציה (רשימה ריקה = הצגת כולן)" else "Filter by app (empty selection = show all)")
+                        knownPackages.forEach { packageName ->
+                            val appLabel = runCatching {
+                                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(packageName, 0)).toString()
+                            }.getOrDefault(packageName)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(appLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = allowedPackages.isEmpty() || packageName in allowedPackages,
+                                    onCheckedChange = { enabled ->
+                                        val next = if (allowedPackages.isEmpty()) {
+                                            if (enabled) knownPackages.toSet() else knownPackages.filter { it != packageName }.toSet()
+                                        } else {
+                                            if (enabled) allowedPackages + packageName else allowedPackages - packageName
+                                        }
+                                        allowedPackages = next
+                                        preferences.edit().putStringSet("stage9_notification_allowed_packages", next).apply()
+                                    },
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
                     if (active.isEmpty()) {
-                        Text(if (hebrew) "אין התראות פעילות." else "No active notifications.")
+                        Text(if (hebrew) "אין התראות פעילות מהאפליקציות שנבחרו." else "No active notifications from selected apps.")
                     } else active.forEach { item ->
                         val extras = item.notification.extras
                         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
