@@ -496,6 +496,7 @@ private fun MultiHome(
     var settingsRevision by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
+    var openedFolder by remember { mutableStateOf<String?>(null) }
     var draggedPackage by remember { mutableStateOf<String?>(null) }
     var dragDistance by remember { mutableStateOf(0f) }
     var query by remember { mutableStateOf("") }
@@ -538,10 +539,14 @@ private fun MultiHome(
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
+    val folderMembers = folders.values.flatten().toSet()
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
-    // an approved app or web tile here.
-    val entries = (orderedApps.filter { it.packageName !in drawerOnly }.map { HomeEntry(it.label, it.packageName, null) } +
+    // an approved app or web tile here. Apps assigned to a folder are
+    // opened through that folder instead of being duplicated on Home.
+    val entries = (orderedApps.filter {
+        it.packageName !in drawerOnly && it.packageName !in folderMembers
+    }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
         })
@@ -650,6 +655,31 @@ private fun MultiHome(
             showDate = showDate,
             showBattery = showBattery,
         )
+        if (folders.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(folders.keys.sorted(), key = { it }) { folderName ->
+                    val count = folders[folderName].orEmpty().count { pkg -> apps.any { it.packageName == pkg } }
+                    Card(
+                        Modifier.stageNineFocusRing().clickable { openedFolder = folderName }.focusable(),
+                        shape = ManulShapes.medium,
+                        colors = manulCardColors(),
+                        border = BorderStroke(1.dp, ManulPalette.border),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("▣", color = ManulPalette.text, style = MaterialTheme.typography.titleLarge)
+                            Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.labelMedium)
+                            Text("$count", color = ManulPalette.secondaryText, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
         if (searchOpen) {
             OutlinedTextField(
                 value = query,
@@ -702,6 +732,48 @@ private fun MultiHome(
                 }
             }
         }
+    }
+    openedFolder?.let { folderName ->
+        val folderApps = orderedApps.filter { it.packageName in folders[folderName].orEmpty() }
+        AlertDialog(
+            onDismissRequest = { openedFolder = null },
+            title = { Text(folderName, color = ManulPalette.text) },
+            text = {
+                if (folderApps.isEmpty()) {
+                    Text(
+                        if (hebrew) "אין בתיקייה אפליקציות מאושרות. אפשר לערוך את התיקייה בהגדרות מנעול."
+                        else "This folder has no approved apps. Edit it in Manul settings.",
+                        color = ManulPalette.secondaryText,
+                    )
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        folderApps.forEach { app ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .stageNineFocusRing()
+                                    .clickable {
+                                        openedFolder = null
+                                        recordLastLaunched(preferences, app.packageName)
+                                        launchApp(context, app.packageName, androidTv, strings)
+                                    }
+                                    .focusable()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                LauncherAppIcon(app, Modifier.size(38.dp))
+                                Text(app.label, color = ManulPalette.text)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openedFolder = null }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
     }
     if (drawerOpen) {
         AlertDialog(
