@@ -61,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.CompositionLocalProvider
@@ -756,21 +757,70 @@ internal fun StageNineScreen(
                     // No category tabs in the drawer, but it searches
                     // only the current console menu's assigned apps.
                     if (page == "drawer") {
-                        OutlinedTextField(
-                            value = tileQuery,
-                            onValueChange = { tileQuery = it },
-                            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
-                            label = { Text(strings.searchApps) },
-                            singleLine = true,
-                        )
+                        Column(
+                            Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (hebrew) "אפליקציות" else "Apps",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ManulPalette.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(onClick = { page = "console"; tileQuery = "" }) {
+                                    Text(if (hebrew) "סגירה" else "Close")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = tileQuery,
+                                onValueChange = { tileQuery = it },
+                                modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+                                label = { Text(strings.searchApps) },
+                                singleLine = true,
+                            )
+                            val drawerApps = apps.filter { app ->
+                                val assignment = appAssignments[app.packageName] ?: "all"
+                                !app.hidden && launcherCategoryMatches(assignment, filter) &&
+                                    app.packageName in pinnedApps &&
+                                    (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
+                            }
+                            if (drawerApps.isEmpty()) {
+                                Text(strings.noApps, color = ManulPalette.secondary)
+                            } else {
+                                LazyColumn(
+                                    Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(drawerApps, key = { it.packageName }) { app ->
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clip(ManulShapes.medium)
+                                                .background(ManulPalette.navyDeep.copy(alpha = 0.72f))
+                                                .clickable { launchApp(context, app.packageName, preferences.getBoolean("stage9_android_tv_mode", false), strings) }
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            LauncherAppIcon(app, Modifier.size(40.dp))
+                                            Spacer(Modifier.width(14.dp))
+                                            Text(
+                                                app.label,
+                                                color = ManulPalette.text,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     val visibleApps = apps.filter { app ->
                             val assignment = appAssignments[app.packageName] ?: "all"
-                            // Console and its search drawer share the
-                            // same approved set: assigned to the current
-                            // All/Games menu (never "none") and pinned
-                            // to the console Home selection. Empty pinned
-                            // shows nothing, not everything.
                             !app.hidden && launcherCategoryMatches(assignment, filter) &&
                                 app.packageName in pinnedApps &&
                                 (tileQuery.isBlank() || app.label.contains(tileQuery, ignoreCase = true))
@@ -811,6 +861,7 @@ internal fun StageNineScreen(
                                 consoleSearchOpen = !consoleSearchOpen
                                 if (!consoleSearchOpen) tileQuery = ""
                             },
+                            onOpenDrawer = { page = "drawer"; tileQuery = "" },
                             onOpenLauncherSettings = { page = "settings" },
                             googleAccountEmail = preferences
                                 .getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, null)
@@ -1716,6 +1767,7 @@ private fun ConsoleLauncherLayout(
     searchQuery: String = "",
     onSearchQuery: (String) -> Unit = {},
     onToggleSearch: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
     onOpenLauncherSettings: () -> Unit = {},
     googleAccountEmail: String = "",
     onConnectGoogleAccount: () -> Unit = {},
@@ -1773,6 +1825,16 @@ private fun ConsoleLauncherLayout(
                     Spacer(Modifier.width(8.dp))
                 }
                 Spacer(Modifier.weight(1f))
+                // Standard app-drawer affordance; app ordering is managed
+                // only from the dedicated assignments list, never here.
+                Icon(
+                    Icons.Default.Menu,
+                    contentDescription = if (hebrew) "מגירת אפליקציות" else "App drawer",
+                    tint = ManulPalette.text.copy(alpha = 0.85f),
+                    modifier = Modifier.size(24.dp).clip(CircleShape)
+                        .clickable { onOpenDrawer() }.focusable(),
+                )
+                Spacer(Modifier.width(14.dp))
                 // Right, from the edge inward: Google, settings, search.
                 Icon(
                     Icons.Default.Search,
