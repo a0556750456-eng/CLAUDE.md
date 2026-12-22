@@ -880,7 +880,7 @@ internal fun StageNineScreen(
                             onSelect = selectConsoleApp,
                             strings = strings,
                         )
-                    } else {
+                    } else if (page != "drawer") {
                         BoxWithConstraintsForTiles(
                             apps = visibleApps,
                             selectedPackage = consoleSelectedPackage,
