@@ -527,6 +527,12 @@ private fun MultiHome(
     val drawerOnly = remember(settingsRevision) {
         preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty()
     }
+    val dockApps = remember(settingsRevision, apps) {
+        preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()
+            .filter { pkg -> apps.any { it.packageName == pkg } }
+            .mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+            .take(5)
+    }
     val savedOrder = remember(settingsRevision) {
         preferences.getString("stage9_multi_home_order", "").orEmpty().split("|").filter { it.isNotBlank() }
     }
@@ -545,7 +551,8 @@ private fun MultiHome(
     // an approved app or web tile here. Apps assigned to a folder are
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
-        it.packageName !in drawerOnly && it.packageName !in folderMembers
+        it.packageName !in drawerOnly && it.packageName !in folderMembers &&
+            dockApps.none { dock -> dock.packageName == it.packageName }
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
@@ -694,7 +701,7 @@ private fun MultiHome(
         } else if (grid) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),
-                Modifier.fillMaxSize(),
+                Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -719,7 +726,7 @@ private fun MultiHome(
                 }
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
                         Modifier.fillMaxWidth().clickable { open(entry) }.padding(10.dp).stageNineFocusRing().focusable(),
@@ -728,6 +735,33 @@ private fun MultiHome(
                     ) {
                         HomeEntryIcon(entry, Modifier.size(44.dp))
                         if (!hideNames) Text(entry.label, color = ManulPalette.text, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+        }
+        if (dockApps.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(dockApps, key = { "dock:" + it.packageName }) { app ->
+                    Column(
+                        Modifier.width(62.dp).stageNineFocusRing()
+                            .clickable {
+                                recordLastLaunched(preferences, app.packageName)
+                                launchApp(context, app.packageName, androidTv, strings)
+                            }
+                            .focusable(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        LauncherAppIcon(app, Modifier.size(42.dp))
+                        if (!hideNames) Text(
+                            app.label,
+                            color = ManulPalette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }
@@ -824,6 +858,15 @@ private fun MultiHome(
                             ) {
                                 LauncherAppIcon(app, Modifier.size(36.dp))
                                 Text(app.label, Modifier.weight(1f), color = ManulPalette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val currentDock = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()
+                                TextButton(onClick = {
+                                    val nextDock = currentDock.toMutableSet()
+                                    if (app.packageName in nextDock) nextDock.remove(app.packageName)
+                                    else if (nextDock.size < 5) nextDock.add(app.packageName)
+                                    preferences.edit().putStringSet("stage9_multi_dock_apps", nextDock).apply()
+                                }) {
+                                    Text(if (app.packageName in currentDock) "★" else "☆")
+                                }
                                 TextButton(onClick = {
                                     val next = drawerOnly.toMutableSet()
                                     if (isDrawerOnly) next.remove(app.packageName) else next.add(app.packageName)
