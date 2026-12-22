@@ -560,6 +560,9 @@ private fun MultiHome(
     val iconScale = remember(settingsRevision) {
         preferences.getInt("stage9_multi_icon_scale", 100).coerceIn(75, 125) / 100f
     }
+    val gridSpacing = remember(settingsRevision) {
+        preferences.getInt("stage9_multi_grid_spacing", 10).coerceIn(6, 20)
+    }
     val folderMembers = folders.values.flatten().toSet()
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
@@ -682,6 +685,15 @@ private fun MultiHome(
             showDate = showDate,
             showBattery = showBattery,
         )
+        if (editing) {
+            Text(
+                if (hebrew) "מצב עריכה פעיל · לחיצה על אפליקציה לפתיחת פעולות" else "Edit mode · select an app for actions",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                textAlign = TextAlign.Center,
+            )
+        }
         if (pageCount > 1) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -746,8 +758,8 @@ private fun MultiHome(
                         onDragCancel = { drag = 0f },
                     )
                 },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(gridSpacing.dp),
+                verticalArrangement = Arrangement.spacedBy((gridSpacing + 2).dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Card(
@@ -879,6 +891,11 @@ private fun MultiHome(
                         preferences.edit().putInt("stage9_multi_icon_scale", value).apply()
                         selectedEntry = null
                     }) { Text(if (hebrew) "שנה גודל סמלים" else "Change icon size") }
+                    TextButton(onClick = {
+                        val value = when (gridSpacing) { in 6..9 -> 12; in 10..13 -> 16; else -> 8 }
+                        preferences.edit().putInt("stage9_multi_grid_spacing", value).apply()
+                        selectedEntry = null
+                    }) { Text(if (hebrew) "שנה ריווח סמלים" else "Change icon spacing") }
                 }
             },
             confirmButton = {
