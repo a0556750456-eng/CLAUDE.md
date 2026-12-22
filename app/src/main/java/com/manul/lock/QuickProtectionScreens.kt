@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.provider.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -22,7 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -126,8 +130,10 @@ fun QuickProtectionScreen(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
-        TextButton(onClick = onProvisioner) {
-            Text(if (hebrew) "העברה לטלפון אחר" else "Transfer to another phone")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            TextButton(onClick = onProvisioner) {
+                Text(if (hebrew) "העברה לטלפון אחר" else "Transfer to another phone")
+            }
         }
         TextButton(onClick = onOpenWizard) {
             Text(if (hebrew) "אשף הגדרה ראשונית והפעלת בעל מכשיר" else "Initial setup & Device Owner wizard")
@@ -135,23 +141,67 @@ fun QuickProtectionScreen(
         TextButton(onClick = onFactoryQr) {
             Text(if (hebrew) "יצירת QR למכשיר מאופס" else "Create QR for a reset device")
         }
-        TextButton(onClick = {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
-            }
-            if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
-                status = if (hebrew) {
-                    "לא ניתן לפתוח את הגדרות ניפוי האלחוטי. פתחו ידנית: הגדרות > אפשרויות למפתחים > ניפוי אלחוטי."
-                } else {
-                    "Could not open Wireless debugging settings. Open Settings > Developer options > Wireless debugging manually."
+        if (Build.VERSION.SDK_INT in 28..29) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hebrew) "הגדרת בעל מכשיר – Android 9/10" else "Device Owner setup – Android 9/10",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (hebrew) {
+                            "בגרסאות האלה אין צימוד Wireless Debugging. התקינו את מנעול בטלפון, חברו אותו למחשב בכבל USB, הפעילו אפשרויות למפתחים וניפוי USB, ואשרו במכשיר את הודעת אמון במחשב. הסירו חשבונות Google/חשבונות עבודה מהמכשיר לפני הפקודה. אין צורך לאשר כאן נגישות, VPN, התראות או הרשאות של תכונות אחרות."
+                        } else {
+                            "These Android versions do not support Wireless Debugging pairing. Install Manul, connect the phone to a computer by USB, enable Developer options and USB debugging, and approve the computer trust prompt. Remove Google/work accounts before running the command. Accessibility, VPN, notifications, and other feature permissions are not part of this step."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            val command = "adb shell dpm set-device-owner com.manul.lock/.admin.ManulDeviceAdminReceiver"
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText("Manul Device Owner command", command),
+                            )
+                            status = if (hebrew) "פקודת הגדרת בעל המכשיר הועתקה. הדביקו אותה בחלון הפקודות במחשב." else "Device Owner command copied. Paste it into the computer's terminal."
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (hebrew) "העתקת פקודת הגדרת בעל מכשיר" else "Copy Device Owner command")
+                    }
+                    Text(
+                        if (hebrew) {
+                            "במחשב: הריצו תחילה adb devices כדי לוודא שהטלפון מזוהה, ואז הדביקו את הפקודה שהועתקה. אם Android דוחה אותה, אל תנסו פקודות אחרות באקראי — הציגו את הודעת השגיאה לבדיקה."
+                        } else {
+                            "On the computer, run adb devices to verify the phone is detected, then paste the copied command. If Android rejects it, do not try random commands; keep the error message for troubleshooting."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-        }) { Text(if (hebrew) "צימוד ADB אלחוטי" else "Wireless ADB pairing") }
+        } else {
+            TextButton(onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    WirelessAdbGuide.start(context, if (hebrew) "הזינו קוד צימוד" else "Enter pairing code")
+                }
+                if (!WirelessAdbGuide.openWirelessDebuggingSettings(context)) {
+                    status = if (hebrew) {
+                        "לא ניתן לפתוח את הגדרות ניפוי האלחוטי. פתחו ידנית: הגדרות > אפשרויות למפתחים > ניפוי אלחוטי."
+                    } else {
+                        "Could not open Wireless debugging settings. Open Settings > Developer options > Wireless debugging manually."
+                    }
+                }
+            }) { Text(if (hebrew) "צימוד ADB אלחוטי" else "Wireless ADB pairing") }
+        }
         Text(
             if (hebrew) {
                 "הפעילו הרשאות רגילות דרך מסכי Android. כל בקשה דורשת אישור מפורש; הרשאות אלה אינן מעניקות Device Owner."
