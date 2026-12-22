@@ -636,3 +636,17 @@ Before any release: save and maintain this file, audit every source file and TOD
 - Every chat message is deleted completely once it is older than 48 hours. Pinning never extends retention.
 - Supabase runs a scheduled cleanup every 15 minutes, and the insert/prune paths also remove expired rows. This bounds cleanup delay to approximately 15 minutes after the 48-hour expiry.
 - Do not retain message bodies or attachments as an archive. Keep only separate minimal operational/audit status where required; audit metadata must not copy message content.
+
+## ארכיון ענפים — לא לשימוש ולא להחזרה
+
+החלטת המשתמש מיום 22.12.2026: הענפים וה-PRs הבאים הוצאו מהתכנון הפעיל. הם מסומנים כארכיון בלבד ואין להשתמש בהם, למזג אותם, להעביר מהם commits/cherry-pick, להעתיק מהם קוד או להסתמך עליהם כבסיס לפיתוח:
+
+- `feature/flexible-schedule-rules` — PR #14.
+- `feature/launcher-console-kiosk-unified` — PR #19.
+- `fix/settings-sections-organization` — PR #22.
+- `fix/all-toggles` — PR #70.
+- `fix/design-cleanup` — PR #71.
+
+הסיבה: המשתמש מעדיף לשמור על הגרסה היציבה הקיימת ולא להכניס שינויים ישנים או הרחבות שאינן נדרשות. יש להתייחס לתוכן הענפים האלה כלא מאושר וכלא בשימוש. אין למחוק או לשחזר מהם דבר כחלק מעבודה שוטפת. אם תתגלה בעתיד תקלה אמיתית, יש לבדוק ולתקן אותה באופן ממוקד בענף העבודה הפעיל, בלי להסתמך על הענפים הארכיוניים.
+
+הענף הפעיל לבדיקות נשאר `test/ui-icons-uninstall-picker`; אין למזג ל-`main` או לפרסם עדכון ללא אישור מפורש של המשתמש.
