@@ -662,7 +662,7 @@ private fun MultiHome(
                             if (googleEmail.isNotBlank()) ManulPalette.steelLight
                             else ManulPalette.text.copy(alpha = 0.16f),
                         )
-                        .focusable(),
+                        .clickable { onSettingsRequest() }.focusable(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
