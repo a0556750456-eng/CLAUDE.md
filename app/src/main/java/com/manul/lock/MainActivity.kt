@@ -4821,16 +4821,10 @@ private fun HomeScreen(
                     Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
                     Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
-                // Top-left exactly as in 1.3.2: lock (passwords) beside
-                // the settings gear, then info. The gear opens the small
-                // appearance/language menu; the bottom Settings card
-                // above Updates opens all management settings.
+                // Password shortcut and info remain lightweight, without framed tiles.
                 IconButton(
                     onClick = onPasswords,
                     modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(15.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(15.dp))
                         .controllerActivation(onPasswords)
                         .focusRing()
                         .focusable(),
@@ -4839,23 +4833,6 @@ private fun HomeScreen(
                         Icons.Default.Lock,
                         contentDescription = if (hebrew) "סיסמאות" else "Passwords",
                         tint = ManulPalette.danger,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-                IconButton(
-                    onClick = { },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(15.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(15.dp))
-                        .focusRing()
-                        .focusable(),
-                ) {
-                    Icon(
-                        Icons.Default.Settings,
-                        contentDescription = if (hebrew) "העדפות" else "Preferences",
-                        tint = ManulPalette.text,
-                        modifier = Modifier.size(21.dp),
                     )
                 }
                 IconButton(
