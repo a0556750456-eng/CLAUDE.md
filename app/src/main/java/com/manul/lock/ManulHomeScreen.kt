@@ -764,6 +764,42 @@ private fun MultiHome(
                 items(entries, key = { it.key }) { entry ->
                     Card(
                         Modifier.fillMaxWidth().stageNineFocusRing()
+                            .pointerInput(entries, entry.key, homePage) {
+                                var dragX = 0f
+                                var dragY = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { draggedPackage = entry.packageName; dragX = 0f; dragY = 0f },
+                                    onDragEnd = { draggedPackage = null; dragX = 0f; dragY = 0f },
+                                    onDragCancel = { draggedPackage = null; dragX = 0f; dragY = 0f },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val pkg = entry.packageName ?: return@detectDragGesturesAfterLongPress
+                                        dragX += amount.x
+                                        dragY += amount.y
+                                        val threshold = 42.dp.toPx()
+                                        if (kotlin.math.abs(dragX) >= threshold || kotlin.math.abs(dragY) >= threshold) {
+                                            val currentIndex = entries.indexOfFirst { it.packageName == pkg }
+                                            val step = if (kotlin.math.abs(dragX) > kotlin.math.abs(dragY)) {
+                                                if (dragX > 0f) 1 else -1
+                                            } else if (dragY > 0f) columns else -columns
+                                            val targetIndex = (currentIndex + step).coerceIn(0, entries.lastIndex)
+                                            val targetPkg = entries.getOrNull(targetIndex)?.packageName
+                                            if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
+                                                val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                val from = reordered.indexOf(pkg)
+                                                val to = reordered.indexOf(targetPkg)
+                                                if (from >= 0 && to >= 0) {
+                                                    val moved = reordered.removeAt(from)
+                                                    reordered.add(to, moved)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                }
+                                            }
+                                            dragX = 0f
+                                            dragY = 0f
+                                        }
+                                    },
+                                )
+                            }
                             .combinedClickable(
                                 onClick = { if (editing) selectedEntry = entry else open(entry) },
                                 onLongClick = { selectedEntry = entry },
@@ -803,10 +839,42 @@ private fun MultiHome(
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
-                        Modifier.fillMaxWidth().combinedClickable(
-                            onClick = { if (editing) selectedEntry = entry else open(entry) },
-                            onLongClick = { selectedEntry = entry },
-                        ).padding(10.dp).stageNineFocusRing().focusable(),
+                        Modifier.fillMaxWidth()
+                            .pointerInput(entries, entry.key, homePage) {
+                                var dragDistance = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { draggedPackage = entry.packageName; dragDistance = 0f },
+                                    onDragEnd = { draggedPackage = null; dragDistance = 0f },
+                                    onDragCancel = { draggedPackage = null; dragDistance = 0f },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val pkg = entry.packageName ?: return@detectDragGesturesAfterLongPress
+                                        dragDistance += amount.y
+                                        val threshold = 48.dp.toPx()
+                                        if (kotlin.math.abs(dragDistance) >= threshold) {
+                                            val currentIndex = entries.indexOfFirst { it.packageName == pkg }
+                                            val targetIndex = (currentIndex + if (dragDistance > 0f) 1 else -1)
+                                                .coerceIn(0, entries.lastIndex)
+                                            val targetPkg = entries.getOrNull(targetIndex)?.packageName
+                                            if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
+                                                val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                val from = reordered.indexOf(pkg)
+                                                val to = reordered.indexOf(targetPkg)
+                                                if (from >= 0 && to >= 0) {
+                                                    val moved = reordered.removeAt(from)
+                                                    reordered.add(to, moved)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                }
+                                            }
+                                            dragDistance = 0f
+                                        }
+                                    },
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = { if (editing) selectedEntry = entry else open(entry) },
+                                onLongClick = { selectedEntry = entry },
+                            ).padding(10.dp).stageNineFocusRing().focusable(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
