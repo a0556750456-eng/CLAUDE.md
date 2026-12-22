@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -495,6 +496,8 @@ private fun MultiHome(
     var settingsRevision by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
+    var draggedPackage by remember { mutableStateOf<String?>(null) }
+    var dragDistance by remember { mutableStateOf(0f) }
     var query by remember { mutableStateOf("") }
     // Back closes an open search first; the parent handler then keeps
     // Back inside the kiosk (password gate) instead of escaping Home.
@@ -717,7 +720,33 @@ private fun MultiHome(
                             val isDrawerOnly = app.packageName in drawerOnly
                             val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
                             Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                    .pointerInput(orderedApps, app.packageName) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { draggedPackage = app.packageName; dragDistance = 0f },
+                                            onDragEnd = { draggedPackage = null; dragDistance = 0f },
+                                            onDragCancel = { draggedPackage = null; dragDistance = 0f },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                if (draggedPackage != app.packageName) return@detectDragGesturesAfterLongPress
+                                                dragDistance += amount.y
+                                                val threshold = 52.dp.toPx()
+                                                if (dragDistance >= threshold && index < orderedApps.lastIndex) {
+                                                    val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                    val item = reordered.removeAt(index)
+                                                    reordered.add(index + 1, item)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                    dragDistance = 0f
+                                                } else if (dragDistance <= -threshold && index > 0) {
+                                                    val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                    val item = reordered.removeAt(index)
+                                                    reordered.add(index - 1, item)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                    dragDistance = 0f
+                                                }
+                                            },
+                                        )
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -730,26 +759,7 @@ private fun MultiHome(
                                 }) {
                                     Text(if (isDrawerOnly) (if (hebrew) "הוסף לבית" else "Add home") else (if (hebrew) "רק במגירה" else "Drawer only"))
                                 }
-                                Column {
-                                    TextButton(
-                                        enabled = index > 0,
-                                        onClick = {
-                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                            val item = reordered.removeAt(index)
-                                            reordered.add(index - 1, item)
-                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                        },
-                                    ) { Text("↑") }
-                                    TextButton(
-                                        enabled = index < orderedApps.lastIndex,
-                                        onClick = {
-                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                            val item = reordered.removeAt(index)
-                                            reordered.add(index + 1, item)
-                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                        },
-                                    ) { Text("↓") }
-                                }
+                                Text("☰", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
