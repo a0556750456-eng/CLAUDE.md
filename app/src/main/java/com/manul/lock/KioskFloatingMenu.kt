@@ -1457,6 +1457,34 @@ private fun QuickSettingsShade(
 
     }
 
+/**
+ * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
+ * They must remain visible even when the user filters ordinary app alerts.
+ */
+private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
+    val pkg = packageName.lowercase()
+    val knownRadioPackages = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.bluetooth",
+        "com.android.settings",
+        "com.android.wifi.resources",
+        "com.android.networkstack",
+        "com.google.android.networkstack",
+        "com.google.android.bluetooth",
+    )
+    if (pkg in knownRadioPackages) return true
+    if (pkg.contains("bluetooth") || pkg.contains("wifi") || pkg.contains("networkstack")) {
+        val isSystemApp = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        }.getOrDefault(false)
+        return isSystemApp
+    }
+    return false
+}
+
     if (showNotificationCenter) {
         val allActive = remember(notificationRevision) {
             ManulMediaNotificationListener.activeSnapshot()
@@ -1469,8 +1497,21 @@ private fun QuickSettingsShade(
         var filterConfigured by remember(notificationRevision) {
             mutableStateOf(preferences.getBoolean("stage9_notification_filter_configured", false))
         }
-        val knownPackages = allActive.map { it.packageName }.distinct()
-        val active = allActive.filter { !filterConfigured || it.packageName in allowedPackages }
+        // Radio/system prompts bypass the app filter and are not offered as
+        // removable filter entries. This keeps pairing and Wi-Fi approval
+        // notices visible even when the selected-app list is empty.
+        val alwaysVisibleRadio = allActive.filter {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val filterableNotifications = allActive.filterNot {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val knownPackages = filterableNotifications.map { it.packageName }.distinct()
+        val active = alwaysVisibleRadio + filterableNotifications.filter {
+            !filterConfigured || it.packageName in allowedPackages
+        }.sortedByDescending { it.postTime }.let { filtered ->
+            (alwaysVisibleRadio + filtered).distinctBy { it.key }.sortedByDescending { it.postTime }
+        }
         AlertDialog(
             onDismissRequest = { showNotificationCenter = false },
             title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
