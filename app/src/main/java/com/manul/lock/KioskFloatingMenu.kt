@@ -1478,7 +1478,7 @@ private fun QuickSettingsShade(
                             ?.takeIf { it.isNotBlank() } ?: item.packageName
                         val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
                         Column(
-                            Modifier.fillMaxWidth().clip(ManulShapes.medium)
+                            Modifier.fillMaxWidth().clip(ManulShapes.small)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable {
                                     runCatching { item.notification.contentIntent?.send() }
