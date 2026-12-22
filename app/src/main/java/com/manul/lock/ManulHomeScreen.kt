@@ -501,6 +501,7 @@ private fun MultiHome(
     var openedFolder by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var selectedEntry by remember { mutableStateOf<HomeEntry?>(null) }
+    var pagePickerEntry by remember { mutableStateOf<HomeEntry?>(null) }
     var homePage by remember { mutableIntStateOf(0) }
     var draggedPackage by remember { mutableStateOf<String?>(null) }
     var dragDistance by remember { mutableStateOf(0f) }
@@ -860,24 +861,9 @@ private fun MultiHome(
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
                         } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
                         TextButton(onClick = {
-                            val nextPage = ((pageAssignments[entry.packageName] ?: 0) + 1).coerceAtMost(8)
-                            val next = pageAssignments.toMutableMap().apply { put(entry.packageName, nextPage) }
-                            preferences.edit().putString(
-                                "stage9_multi_home_pages",
-                                next.entries.joinToString("|") { it.key + ":" + it.value },
-                            ).apply()
-                            homePage = nextPage
+                            pagePickerEntry = entry
                             selectedEntry = null
-                        }) { Text(if (hebrew) "העבר למסך הבא" else "Move to next page") }
-                        TextButton(onClick = {
-                            val next = pageAssignments.toMutableMap().apply { put(entry.packageName, 0) }
-                            preferences.edit().putString(
-                                "stage9_multi_home_pages",
-                                next.entries.joinToString("|") { it.key + ":" + it.value },
-                            ).apply()
-                            homePage = 0
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "העבר למסך הראשון" else "Move to first page") }
+                        }) { Text(if (hebrew) "בחר מסך להעברה" else "Choose destination screen") }
                         TextButton(onClick = {
                             val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
                             preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
@@ -902,6 +888,40 @@ private fun MultiHome(
             },
         )
     }
+    pagePickerEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pagePickerEntry = null },
+            title = { Text(if (hebrew) "בחירת מסך להעברת ${entry.label}" else "Choose a screen for ${entry.label}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (0..8).forEach { destination ->
+                        TextButton(
+                            onClick = {
+                                val next = pageAssignments.toMutableMap().apply {
+                                    put(entry.packageName.orEmpty(), destination)
+                                }
+                                preferences.edit().putString(
+                                    "stage9_multi_home_pages",
+                                    next.entries.joinToString("|") { it.key + ":" + it.value },
+                                ).apply()
+                                homePage = destination
+                                pagePickerEntry = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (hebrew) "מסך ${destination + 1}" else "Screen ${destination + 1}",
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pagePickerEntry = null }) { Text(if (hebrew) "ביטול" else "Cancel") }
+            },
+        )
+    }
+
     openedFolder?.let { folderName ->
         val folderApps = orderedApps.filter { it.packageName in folders[folderName].orEmpty() }
         AlertDialog(
