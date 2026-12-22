@@ -388,7 +388,7 @@ internal val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
 private val categories = listOf(
-    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
+    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "הגדרות בסיס", "רשתות, סינון, VPN וחומת אש"),
     Category("dns", "Content Filtering & DNS Rules", "DNS filtering and content controls", "⌁", "1", "סינון תוכן וכללי DNS", "סינון תוכן וכללי DNS"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
     Category("accessibility", "Accessibility & Settings Guards", "Accessibility and Settings protections", "◉", "2", "בקרות נגישות והגדרות", "בקרות נגישות והגדרות"),
