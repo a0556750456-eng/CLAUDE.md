@@ -3502,9 +3502,11 @@ private fun ManulApp(
             screen == "device_health" || screen == "installation_management" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "factory_qr" -> screen = "initial_setup"
-            // Settings sub-screens return to Settings, not home.
-            screen == "initial_setup" || screen == "app_management" ||
-                screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
+            // Parental controls returns to its app-management parent.
+            screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
+            // Top-level settings screens return to Settings, not home.
+            screen == "initial_setup" || screen == "app_management" ->
+                { screen = "preferences"; selectedCategory = null }
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" -> screen = "home"
             screen == "wizard" -> screen = "home"
@@ -3563,9 +3565,14 @@ private fun ManulApp(
                             screen == "favorites" -> screen = "home"
                             screen == "provisioner" -> screen = "initial_setup"
                             screen == "factory_qr" -> screen = "initial_setup"
-                            // Settings sub-screens return to Settings.
-                            screen == "initial_setup" || screen == "app_management" ||
-                                screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
+                            // Parental controls returns to its app-management parent.
+                            screen == "parental_controls" -> {
+                                screen = "app_management"
+                                selectedCategory = null
+                            }
+                            // Top-level settings screens return to Settings.
+                            screen == "initial_setup" || screen == "app_management" ->
+                                { screen = "preferences"; selectedCategory = null }
                             screen == "category" -> {
                                 screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                                 selectedCategory = null
