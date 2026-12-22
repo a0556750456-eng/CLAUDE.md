@@ -671,6 +671,34 @@ private data class QsTile(
     val onSecondary: (() -> Unit)? = null,
 )
 
+/**
+ * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
+ * They must remain visible even when the user filters ordinary app alerts.
+ */
+private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
+    val pkg = packageName.lowercase()
+    val knownRadioPackages = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.bluetooth",
+        "com.android.settings",
+        "com.android.wifi.resources",
+        "com.android.networkstack",
+        "com.google.android.networkstack",
+        "com.google.android.bluetooth",
+    )
+    if (pkg in knownRadioPackages) return true
+    if (pkg.contains("bluetooth") || pkg.contains("wifi") || pkg.contains("networkstack")) {
+        val isSystemApp = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        }.getOrDefault(false)
+        return isSystemApp
+    }
+    return false
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 private fun QuickSettingsShade(
@@ -1456,34 +1484,6 @@ private fun QuickSettingsShade(
         }
 
     }
-
-/**
- * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
- * They must remain visible even when the user filters ordinary app alerts.
- */
-private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
-    val pkg = packageName.lowercase()
-    val knownRadioPackages = setOf(
-        "android",
-        "com.android.systemui",
-        "com.android.bluetooth",
-        "com.android.settings",
-        "com.android.wifi.resources",
-        "com.android.networkstack",
-        "com.google.android.networkstack",
-        "com.google.android.bluetooth",
-    )
-    if (pkg in knownRadioPackages) return true
-    if (pkg.contains("bluetooth") || pkg.contains("wifi") || pkg.contains("networkstack")) {
-        val isSystemApp = runCatching {
-            val info = context.packageManager.getApplicationInfo(packageName, 0)
-            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-        }.getOrDefault(false)
-        return isSystemApp
-    }
-    return false
-}
 
     if (showNotificationCenter) {
         val allActive = remember(notificationRevision) {
