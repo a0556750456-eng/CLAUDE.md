@@ -206,7 +206,7 @@ internal fun ManulHomeScreen(
                 }
             }
             .pointerInput(preferences, homeSettingsRevision) {
-                if (!preferences.getBoolean(TOP_EDGE_SHADE, true)) return@pointerInput
+                // The top-edge gesture is always available in launcher mode.
                 var downwardDistance = 0f
                 detectVerticalDragGestures(
                     onDragStart = { downwardDistance = 0f },
@@ -268,7 +268,7 @@ internal fun ManulHomeScreen(
                 color = ManulPalette.text,
             )
         }
-        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) Box(
+        Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .width(18.dp).fillMaxHeight()
                     .pointerInput(homeSettingsRevision) {
@@ -283,7 +283,7 @@ internal fun ManulHomeScreen(
                         )
                     },
         )
-        if (preferences.getBoolean(TOP_EDGE_SHADE, true)) Box(
+        Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
                 .pointerInput(homeSettingsRevision) {
                     var drag = 0f
