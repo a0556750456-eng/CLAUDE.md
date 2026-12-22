@@ -137,6 +137,8 @@ private const val CONSOLE_SELECTED_APP = "stage9_console_selected_package"
 private const val SINGLE_SELECTED_APP = "stage9_single_selected_package"
 private const val WEBSITE_URL = "stage9_website_url"
 private const val MULTI_APPS = "stage9_multi_apps"
+private const val MULTI_EDGE_APP_ENABLED = "stage9_multi_edge_app_enabled"
+private const val MULTI_EDGE_APP_PACKAGE = "stage9_multi_edge_app_package"
 private const val WEB_TILES = "stage9_web_tiles"
 private const val PINNED_APPS = "stage9_pinned_apps"
 private const val KIOSK_FOLDERS = "stage9_kiosk_folders"
@@ -338,6 +340,8 @@ internal fun StageNineScreen(
         preferences.getStringSet(MULTI_APPS, emptySet())?.toSet().orEmpty()
     }
     var multiApps by remember { mutableStateOf(savedMultiApps) }
+    var multiEdgeAppEnabled by remember { mutableStateOf(preferences.getBoolean(MULTI_EDGE_APP_ENABLED, false)) }
+    var multiEdgeAppPackage by remember { mutableStateOf(preferences.getString(MULTI_EDGE_APP_PACKAGE, "").orEmpty()) }
     var kioskFolders by remember(preferences) { mutableStateOf(loadKioskFolders(preferences)) }
     var newFolder by remember { mutableStateOf("") }
     var multiGrid by remember { mutableStateOf(preferences.getBoolean("stage9_multi_grid", true)) }
@@ -558,6 +562,39 @@ internal fun StageNineScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(preferences, page, kioskSettingsOnly, settingsRevision, homeLauncher, multiApps, multiEdgeAppEnabled, multiEdgeAppPackage) {
+                // Right-edge app shortcut exists only in the active multi-app Home launcher.
+                // A leftward swipe beginning at the physical right edge launches its selected approved app.
+                if (kioskSettingsOnly || !homeLauncher || page != "multi_home" ||
+                    !multiEdgeAppEnabled || multiEdgeAppPackage !in multiApps
+                ) return@pointerInput
+                var edgeStartX = 0f
+                var edgeDrag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { point ->
+                        edgeStartX = point.x
+                        edgeDrag = 0f
+                    },
+                    onHorizontalDrag = { change, amount ->
+                        val edgeWidth = 36.dp.toPx()
+                        if (edgeStartX >= size.width - edgeWidth) {
+                            edgeDrag += amount
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = {
+                        val edgeWidth = 36.dp.toPx()
+                        if (edgeStartX >= size.width - edgeWidth && edgeDrag <= -72.dp.toPx() &&
+                            multiEdgeAppPackage in multiApps
+                        ) {
+                            multiSelectedPackage = multiEdgeAppPackage
+                            recordLastLaunched(preferences, multiEdgeAppPackage)
+                            launchApp(context, multiEdgeAppPackage, preferences.getBoolean("stage9_android_tv_mode", false), strings)
+                        }
+                    },
+                    onDragCancel = { edgeDrag = 0f },
+                )
+            }
             .pointerInput(preferences, page, kioskSettingsOnly, settingsRevision) {
                 // Only install the tap detector when the triple-tap shade is on;
                 // an always-on detector on the root Box can swallow tile clicks.
@@ -1042,6 +1079,8 @@ internal fun StageNineScreen(
                         adminComponent = adminComponent,
                         context = context,
                         consoleEnabled = consoleEnabled,
+                        multiEdgeAppSettingsVisible = multiApps.isNotEmpty() && resolvedMode !in setOf(ManulHomeLauncher.MODE_SINGLE, ManulHomeLauncher.MODE_CONSOLE),
+                        approvedMultiApps = apps.filter { !it.hidden && it.packageName in multiApps },
                         restricted = kioskSettingsOnly,
                         onEditHomeApps = { page = "console_editor" },
                         onOpenAppAssignments = { page = "app_assignments" },
@@ -2576,6 +2615,8 @@ private fun KioskSettingsPanel(
     adminComponent: android.content.ComponentName,
     context: Context,
     consoleEnabled: Boolean,
+    multiEdgeAppSettingsVisible: Boolean = false,
+    approvedMultiApps: List<LauncherApp> = emptyList(),
     // Restricted kiosk-PIN session: mode switches are hidden entirely,
     // not merely disabled, so the PIN can never change the mode.
     restricted: Boolean = false,
@@ -2605,6 +2646,9 @@ private fun KioskSettingsPanel(
         }
     }
     var statusDisabled by remember { mutableStateOf(preferences.getBoolean(STATUS_BAR_DISABLED, false)) }
+    var showMultiEdgeAppPicker by remember { mutableStateOf(false) }
+    var multiEdgeAppEnabled by remember { mutableStateOf(preferences.getBoolean(MULTI_EDGE_APP_ENABLED, false)) }
+    var multiEdgeAppPackage by remember { mutableStateOf(preferences.getString(MULTI_EDGE_APP_PACKAGE, "").orEmpty()) }
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     val maxVolume = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     var volume by remember {
@@ -2615,6 +2659,78 @@ private fun KioskSettingsPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(strings.kioskSettings, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (multiEdgeAppSettingsVisible && !restricted) {
+            Text(
+                if (hebrew) "מחווה מהצד הימני" else "Right-edge gesture",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (hebrew) "החלקה פנימה מהקצה הימני במסך הקיוסק מרובה האפליקציות תפתח את האפליקציה שנבחרה." else "Swipe inward from the right edge in the multi-app kiosk to open the selected app.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (hebrew) "הפעלת מחווה" else "Enable gesture", Modifier.weight(1f))
+                StageNineToggleControl(multiEdgeAppEnabled, checkboxMode) { enabled ->
+                    multiEdgeAppEnabled = enabled
+                    preferences.edit().putBoolean(MULTI_EDGE_APP_ENABLED, enabled).apply()
+                    onFeatureChanged()
+                }
+            }
+            OutlinedButton(
+                onClick = { showMultiEdgeAppPicker = true },
+                enabled = approvedMultiApps.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val selectedLabel = approvedMultiApps.firstOrNull { it.packageName == multiEdgeAppPackage }?.label
+                Text(
+                    selectedLabel?.let { if (hebrew) "אפליקציה למחווה: $it" else "Gesture app: $it" }
+                        ?: if (hebrew) "בחירת אפליקציה למחווה" else "Choose gesture app",
+                )
+            }
+            if (showMultiEdgeAppPicker) {
+                AlertDialog(
+                    onDismissRequest = { showMultiEdgeAppPicker = false },
+                    title = { Text(if (hebrew) "בחירת אפליקציה למחווה" else "Choose gesture app") },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            approvedMultiApps.forEach { app ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable {
+                                            multiEdgeAppPackage = app.packageName
+                                            preferences.edit().putString(MULTI_EDGE_APP_PACKAGE, app.packageName).apply()
+                                            showMultiEdgeAppPicker = false
+                                            onFeatureChanged()
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    LauncherAppIcon(app, Modifier.size(32.dp))
+                                    Text(app.label, Modifier.weight(1f))
+                                    if (multiEdgeAppPackage == app.packageName) Text("✓", color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showMultiEdgeAppPicker = false }) {
+                            Text(if (hebrew) "סגירה" else "Close")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            multiEdgeAppPackage = ""
+                            preferences.edit().remove(MULTI_EDGE_APP_PACKAGE).apply()
+                            showMultiEdgeAppPicker = false
+                            onFeatureChanged()
+                        }) { Text(if (hebrew) "ביטול בחירה" else "Clear selection") }
+                    },
+                )
+            }
+        }
         // Console apps live here, inside the console/kiosk settings panel
         // (not duplicated in general Settings): assignment to the console
         // menus, and which apps are pinned to the console Home row.
