@@ -1509,7 +1509,6 @@ private fun AppPickerDialog(
     onConfirm: (Set<String>) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    var checked by remember { mutableStateOf(selected) }
     // Keep ordinary system apps (including Google apps) selectable.
     // Exclude only packages that the central policy guard identifies as
     // essential for the device to function.
@@ -1518,6 +1517,9 @@ private fun AppPickerDialog(
             .filter { isEssentialPackage(context, it.packageName) }
             .map { it.packageName }
             .toSet()
+    }
+    var checked by remember(selected, essentialPackages) {
+        mutableStateOf(selected - essentialPackages)
     }
     val matching = remember(apps, query, essentialPackages) {
         apps.filter { app ->
