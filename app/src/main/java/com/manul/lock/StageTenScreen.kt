@@ -1521,9 +1521,29 @@ private fun AppPickerDialog(
     var checked by remember(selected, essentialPackages) {
         mutableStateOf(selected - essentialPackages)
     }
-    val matching = remember(apps, query, essentialPackages) {
+    // Show only apps that have a real launcher icon, plus Android's
+    // system file picker. Keep already-selected non-launcher packages
+    // visible so an existing schedule can still be edited or cleared.
+    val eligiblePackages = remember(apps, selected, context) {
+        val fileManagerPackages = setOf(
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+        )
+        apps.asSequence()
+            .filter { app ->
+                app.packageName in selected ||
+                    app.packageName in fileManagerPackages ||
+                    runCatching {
+                        context.packageManager.getLaunchIntentForPackage(app.packageName) != null
+                    }.getOrDefault(false)
+            }
+            .map { it.packageName }
+            .toSet()
+    }
+    val matching = remember(apps, query, essentialPackages, eligiblePackages) {
         apps.filter { app ->
-            app.packageName !in essentialPackages &&
+            app.packageName in eligiblePackages &&
+                app.packageName !in essentialPackages &&
                 (app.label.contains(query, true) || app.packageName.contains(query, true))
         }
     }
