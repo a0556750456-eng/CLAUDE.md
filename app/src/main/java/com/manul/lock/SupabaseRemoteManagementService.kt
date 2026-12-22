@@ -6,6 +6,9 @@ import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -70,6 +73,7 @@ internal fun collectInstalledAppsSnapshot(
 /** Keeps the managed device registered and processes signed-in Supabase commands while in background. */
 class SupabaseRemoteManagementService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     /** The first start command belongs to creation, whose initial sync in
      * onCreate already covers it; every later start (app open, role switch,
@@ -82,6 +86,7 @@ class SupabaseRemoteManagementService : Service() {
         val preferences = (application as ManulApplication).securePreferences
         val hebrew = preferences.getBoolean("hebrew", true)
         RemoteManagementNotifications.createChannels(this, hebrew)
+        registerNetworkRecoveryCallback()
         startForeground(
             NOTIFICATION_ID,
             NotificationCompat.Builder(this, RemoteManagementNotifications.SERVICE_CHANNEL_ID)
@@ -118,10 +123,43 @@ class SupabaseRemoteManagementService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        // Remote control never outlives the management service.
-        RemoteControlManager.requestEnd()
+        networkCallback?.let { callback ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                    .unregisterNetworkCallback(callback)
+            }
+        }
+        networkCallback = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Retry queued protection/settings changes when Android reports that
+     * connectivity has returned. This is event-driven and does not poll.
+     */
+    private fun registerNetworkRecoveryCallback() {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                RemotePushWakeup.requestSync()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    RemotePushWakeup.requestSync()
+                }
+            }
+        }
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }.onFailure {
+            Log.w("ManulSupabaseRemote", "Could not register network recovery callback", it)
+        }
     }
 
     /** One full sync pass. Returns false when the service should stop. */
@@ -394,11 +432,6 @@ class SupabaseRemoteManagementService : Service() {
                     .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
-                    .put("remote_control_supported", true)
-                    .put(
-                        "remote_control_accessibility",
-                        isManulAccessibilityServiceEnabled(this, RemoteControlAccessibilityService::class.java),
-                    )
                 val stateFingerprint = JSONObject()
                     .put("device_model", Build.MODEL)
                     .put("android_api", Build.VERSION.SDK_INT)
@@ -501,45 +534,7 @@ class SupabaseRemoteManagementService : Service() {
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
                     val result = runCatching {
-                        if (command.optString("command_type") == RemoteControlLimits.COMMAND_TYPE) {
-                            // On-demand remote control: present an explicit consent
-                            // prompt and return immediately. Nothing is captured or
-                            // controlled here, settings mirroring is not blocked,
-                            // and ACK means only "request presented" — the session
-                            // itself starts solely after on-device approval plus
-                            // Android's MediaProjection dialog.
-                            val issuedAt = payload.optLong("issuedAt", 0L)
-                            require(
-                                issuedAt in (System.currentTimeMillis() - RemoteControlLimits.CONSENT_WINDOW_MS)..
-                                    (System.currentTimeMillis() + 30_000L),
-                            ) { "Expired or invalid remote control request." }
-                            val sessionId = payload.optString("session_id")
-                            require(sessionId.matches(Regex("[0-9a-fA-F-]{36}"))) {
-                                "Invalid remote control session ID."
-                            }
-                            val request = RemoteControlRequest(
-                                sessionId = sessionId,
-                                adminName = payload.optString("admin_name")
-                                    .ifBlank { if (preferences.getBoolean("hebrew", true)) "מנהל" else "Administrator" },
-                                durationSeconds = RemoteControlLimits.clampDurationSeconds(
-                                    payload.optInt("duration_seconds", RemoteControlLimits.MAX_SESSION_SECONDS),
-                                ),
-                                consentDeadlineMs = issuedAt + RemoteControlLimits.CONSENT_WINDOW_MS,
-                            )
-                            if (!RemoteControlManager.presentRequest(request)) {
-                                runCatching {
-                                    RemoteControlSignaling(preferences)
-                                        .updateSessionStatus(sessionId, "REJECTED")
-                                }
-                                error("A remote control session is already in progress.")
-                            }
-                            RemoteControlNotifications.showConsentRequest(
-                                this,
-                                request,
-                                preferences.getBoolean("hebrew", true),
-                            )
-                            app.recordLog("INFO", "SUPABASE remote control consent requested.")
-                        } else if (command.optString("command_type") == "inventory_refresh") {
+                        if (command.optString("command_type") == "inventory_refresh") {
                             val issuedAt = payload.optLong("issuedAt", 0L)
                             require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
                                 "Expired or invalid inventory refresh request."
