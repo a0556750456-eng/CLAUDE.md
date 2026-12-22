@@ -579,6 +579,10 @@ private fun MultiHome(
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
         } else emptyList()))
         .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
+    // Keep the drag coroutine alive while order preferences trigger recomposition.
+    // The latest lists are read on every pointer event without restarting the gesture.
+    val latestEntries by rememberUpdatedState(entries)
+    val latestOrderedApps by rememberUpdatedState(orderedApps)
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) {
             onOpenUrl(entry.url)
@@ -764,7 +768,7 @@ private fun MultiHome(
                 items(entries, key = { it.key }) { entry ->
                     Card(
                         Modifier.fillMaxWidth().stageNineFocusRing()
-                            .pointerInput(entries, entry.key, homePage) {
+                            .pointerInput(entry.key, homePage) {
                                 var dragX = 0f
                                 var dragY = 0f
                                 detectDragGesturesAfterLongPress(
@@ -778,14 +782,15 @@ private fun MultiHome(
                                         dragY += amount.y
                                         val threshold = 42.dp.toPx()
                                         if (kotlin.math.abs(dragX) >= threshold || kotlin.math.abs(dragY) >= threshold) {
-                                            val currentIndex = entries.indexOfFirst { it.packageName == pkg }
+                                            val currentEntries = latestEntries
+                                            val currentIndex = currentEntries.indexOfFirst { it.packageName == pkg }
                                             val step = if (kotlin.math.abs(dragX) > kotlin.math.abs(dragY)) {
                                                 if (dragX > 0f) 1 else -1
                                             } else if (dragY > 0f) columns else -columns
                                             val targetIndex = (currentIndex + step).coerceIn(0, entries.lastIndex)
-                                            val targetPkg = entries.getOrNull(targetIndex)?.packageName
+                                            val targetPkg = currentEntries.getOrNull(targetIndex)?.packageName
                                             if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
-                                                val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                val reordered = latestOrderedApps.map { it.packageName }.toMutableList()
                                                 val from = reordered.indexOf(pkg)
                                                 val to = reordered.indexOf(targetPkg)
                                                 if (from >= 0 && to >= 0) {
