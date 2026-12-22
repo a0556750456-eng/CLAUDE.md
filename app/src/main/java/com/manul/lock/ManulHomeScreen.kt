@@ -1033,8 +1033,6 @@ private fun HomeHudButton(label: String, onClick: () -> Unit) {
     }
 }
 
-}
-
 private data class HomeEntry(val label: String, val packageName: String?, val url: String?) {
     val key get() = packageName ?: url.orEmpty()
 }
