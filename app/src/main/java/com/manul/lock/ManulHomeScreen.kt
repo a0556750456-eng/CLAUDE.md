@@ -832,7 +832,6 @@ private fun MultiHome(
                             }
                             .combinedClickable(
                                 onClick = { if (editing) selectedEntry = entry else open(entry) },
-                                onLongClick = { selectedEntry = entry },
                             ).padding(10.dp).stageNineFocusRing().focusable(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
