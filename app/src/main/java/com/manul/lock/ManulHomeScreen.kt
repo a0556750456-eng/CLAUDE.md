@@ -501,8 +501,6 @@ private fun MultiHome(
     var openedFolder by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var selectedEntry by remember { mutableStateOf<HomeEntry?>(null) }
-    var pagePickerEntry by remember { mutableStateOf<HomeEntry?>(null) }
-    var homePage by remember { mutableIntStateOf(0) }
     var draggedPackage by remember { mutableStateOf<String?>(null) }
     var dragDistance by remember { mutableStateOf(0f) }
     var query by remember { mutableStateOf("") }
@@ -551,14 +549,6 @@ private fun MultiHome(
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
-    val pageAssignments = remember(settingsRevision, apps) {
-        preferences.getString("stage9_multi_home_pages", "").orEmpty()
-            .split("|").mapNotNull { token ->
-                val parts = token.split(":", limit = 2)
-                if (parts.size != 2) null else parts[0] to (parts[1].toIntOrNull()?.coerceIn(0, 8) ?: 0)
-            }.filter { (pkg, _) -> apps.any { it.packageName == pkg } }.toMap()
-    }
-    val pageCount = (pageAssignments.values.maxOrNull() ?: 0) + 1
     val iconScale = remember(settingsRevision) {
         preferences.getInt("stage9_multi_icon_scale", 100).coerceIn(75, 125) / 100f
     }
@@ -573,11 +563,10 @@ private fun MultiHome(
     val entries = (orderedApps.filter {
         it.packageName !in drawerOnly && it.packageName !in folderMembers &&
             dockApps.none { dock -> dock.packageName == it.packageName } &&
-            (pageAssignments[it.packageName] ?: 0) == homePage
     }.map { HomeEntry(it.label, it.packageName, null) } +
-        (if (homePage == 0) tiles.map {
+        tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
-        } else emptyList()))
+        })
         .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
     // Keep the drag coroutine alive while order preferences trigger recomposition.
     // The latest lists are read on every pointer event without restarting the gesture.
@@ -698,19 +687,6 @@ private fun MultiHome(
                 textAlign = TextAlign.Center,
             )
         }
-        if (pageCount > 1) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                repeat(pageCount) { index ->
-                    TextButton(onClick = { homePage = index }) {
-                        Text(if (homePage == index) "●" else "○", color = ManulPalette.text)
-                    }
-                }
-            }
-        }
         if (folders.isNotEmpty()) {
             LazyRow(
                 Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -750,25 +726,14 @@ private fun MultiHome(
         } else if (grid) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),
-                Modifier.weight(1f).fillMaxWidth().pointerInput(homePage, pageCount) {
-                    var drag = 0f
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, amount -> drag += amount },
-                        onDragEnd = {
-                            if (drag < -48f && homePage < pageCount - 1) homePage++
-                            else if (drag > 48f && homePage > 0) homePage--
-                            drag = 0f
-                        },
-                        onDragCancel = { drag = 0f },
-                    )
-                },
+                Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(gridSpacing.dp),
                 verticalArrangement = Arrangement.spacedBy((gridSpacing + 2).dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Card(
                         Modifier.fillMaxWidth().stageNineFocusRing()
-                            .pointerInput(entry.key, homePage) {
+                            .pointerInput(entry.key) {
                                 var dragX = 0f
                                 var dragY = 0f
                                 detectDragGesturesAfterLongPress(
@@ -787,7 +752,7 @@ private fun MultiHome(
                                             val step = if (kotlin.math.abs(dragX) > kotlin.math.abs(dragY)) {
                                                 if (dragX > 0f) 1 else -1
                                             } else if (dragY > 0f) columns else -columns
-                                            val targetIndex = (currentIndex + step).coerceIn(0, entries.lastIndex)
+                                            val targetIndex = (currentIndex + step).coerceIn(0, currentEntries.lastIndex)
                                             val targetPkg = currentEntries.getOrNull(targetIndex)?.packageName
                                             if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
                                                 val reordered = latestOrderedApps.map { it.packageName }.toMutableList()
@@ -807,7 +772,6 @@ private fun MultiHome(
                             }
                             .combinedClickable(
                                 onClick = { if (editing) selectedEntry = entry else open(entry) },
-                                onLongClick = { selectedEntry = entry },
                             ).focusable(),
                         shape = ManulShapes.medium,
                         border = BorderStroke(1.dp, ManulPalette.border),
@@ -828,24 +792,13 @@ private fun MultiHome(
             }
         } else {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().pointerInput(homePage, pageCount) {
-                    var drag = 0f
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, amount -> drag += amount },
-                        onDragEnd = {
-                            if (drag < -48f && homePage < pageCount - 1) homePage++
-                            else if (drag > 48f && homePage > 0) homePage--
-                            drag = 0f
-                        },
-                        onDragCancel = { drag = 0f },
-                    )
-                },
+                Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
                         Modifier.fillMaxWidth()
-                            .pointerInput(entries, entry.key, homePage) {
+                            .pointerInput(entry.key) {
                                 var dragDistance = 0f
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { draggedPackage = entry.packageName; dragDistance = 0f },
@@ -857,12 +810,13 @@ private fun MultiHome(
                                         dragDistance += amount.y
                                         val threshold = 48.dp.toPx()
                                         if (kotlin.math.abs(dragDistance) >= threshold) {
-                                            val currentIndex = entries.indexOfFirst { it.packageName == pkg }
+                                            val currentEntries = latestEntries
+                                            val currentIndex = currentEntries.indexOfFirst { it.packageName == pkg }
                                             val targetIndex = (currentIndex + if (dragDistance > 0f) 1 else -1)
-                                                .coerceIn(0, entries.lastIndex)
-                                            val targetPkg = entries.getOrNull(targetIndex)?.packageName
+                                                .coerceIn(0, currentEntries.lastIndex)
+                                            val targetPkg = currentEntries.getOrNull(targetIndex)?.packageName
                                             if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
-                                                val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                                val reordered = latestOrderedApps.map { it.packageName }.toMutableList()
                                                 val from = reordered.indexOf(pkg)
                                                 val to = reordered.indexOf(targetPkg)
                                                 if (from >= 0 && to >= 0) {
@@ -934,10 +888,6 @@ private fun MultiHome(
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
                         } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
                         TextButton(onClick = {
-                            pagePickerEntry = entry
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "בחר מסך להעברה" else "Choose destination screen") }
-                        TextButton(onClick = {
                             val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
                             preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
                             selectedEntry = null
@@ -961,40 +911,6 @@ private fun MultiHome(
             },
         )
     }
-    pagePickerEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { pagePickerEntry = null },
-            title = { Text(if (hebrew) "בחירת מסך להעברת ${entry.label}" else "Choose a screen for ${entry.label}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (0..8).forEach { destination ->
-                        TextButton(
-                            onClick = {
-                                val next = pageAssignments.toMutableMap().apply {
-                                    put(entry.packageName.orEmpty(), destination)
-                                }
-                                preferences.edit().putString(
-                                    "stage9_multi_home_pages",
-                                    next.entries.joinToString("|") { it.key + ":" + it.value },
-                                ).apply()
-                                homePage = destination
-                                pagePickerEntry = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (hebrew) "מסך ${destination + 1}" else "Screen ${destination + 1}",
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { pagePickerEntry = null }) { Text(if (hebrew) "ביטול" else "Cancel") }
-            },
-        )
-    }
-
     openedFolder?.let { folderName ->
         val folderApps = orderedApps.filter { it.packageName in folders[folderName].orEmpty() }
         AlertDialog(
@@ -1055,7 +971,7 @@ private fun MultiHome(
                             val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                    .pointerInput(orderedApps, app.packageName) {
+                                    .pointerInput(app.packageName) {
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = { draggedPackage = app.packageName; dragDistance = 0f },
                                             onDragEnd = { draggedPackage = null; dragDistance = 0f },
@@ -1064,17 +980,19 @@ private fun MultiHome(
                                                 change.consume()
                                                 if (draggedPackage != app.packageName) return@detectDragGesturesAfterLongPress
                                                 dragDistance += amount.y
+                                                val currentApps = latestOrderedApps
+                                                val currentIndex = currentApps.indexOfFirst { it.packageName == app.packageName }
                                                 val threshold = 52.dp.toPx()
-                                                if (dragDistance >= threshold && index < orderedApps.lastIndex) {
-                                                    val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                                    val item = reordered.removeAt(index)
-                                                    reordered.add(index + 1, item)
+                                                if (dragDistance >= threshold && currentIndex in 0 until currentApps.lastIndex) {
+                                                    val reordered = currentApps.map { it.packageName }.toMutableList()
+                                                    val item = reordered.removeAt(currentIndex)
+                                                    reordered.add(currentIndex + 1, item)
                                                     preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
                                                     dragDistance = 0f
-                                                } else if (dragDistance <= -threshold && index > 0) {
-                                                    val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                                    val item = reordered.removeAt(index)
-                                                    reordered.add(index - 1, item)
+                                                } else if (dragDistance <= -threshold && currentIndex > 0) {
+                                                    val reordered = currentApps.map { it.packageName }.toMutableList()
+                                                    val item = reordered.removeAt(currentIndex)
+                                                    reordered.add(currentIndex - 1, item)
                                                     preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
                                                     dragDistance = 0f
                                                 }
