@@ -38,6 +38,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -492,6 +494,7 @@ private fun MultiHome(
     val context = LocalContext.current
     var settingsRevision by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     // Back closes an open search first; the parent handler then keeps
     // Back inside the kiosk (password gate) instead of escaping Home.
@@ -517,13 +520,25 @@ private fun MultiHome(
     val tiles = remember(settingsRevision) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
     }
+    val drawerOnly = remember(settingsRevision) {
+        preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty()
+    }
+    val savedOrder = remember(settingsRevision) {
+        preferences.getString("stage9_multi_home_order", "").orEmpty().split("|").filter { it.isNotBlank() }
+    }
+    val orderedApps = remember(apps, savedOrder) {
+        apps.sortedWith(compareBy<LauncherApp> { app ->
+            val index = savedOrder.indexOf(app.packageName)
+            if (index < 0) Int.MAX_VALUE else index
+        }.thenBy { it.label.lowercase() })
+    }
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
     // an approved app or web tile here.
-    val entries = (apps.map { HomeEntry(it.label, it.packageName, null) } +
+    val entries = (orderedApps.filter { it.packageName !in drawerOnly }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
         })
@@ -555,6 +570,12 @@ private fun MultiHome(
                     )
                     Box(Modifier.width(14.dp))
                 }
+                Text(
+                    "▦",
+                    color = ManulPalette.text.copy(alpha = 0.82f),
+                    modifier = Modifier.padding(end = 12.dp).clickable { drawerOpen = true }.focusable(),
+                    style = MaterialTheme.typography.titleLarge,
+                )
                 Icon(
                     Icons.Default.Search,
                     contentDescription = strings.searchApps,
@@ -793,6 +814,70 @@ private fun HomeHudButton(label: String, onClick: () -> Unit) {
             .border(1.dp, ManulPalette.secondaryBorder, ManulShapes.small).stageNineFocusRing(),
     ) {
         Text(label, color = ManulPalette.text, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+    if (drawerOpen) {
+        AlertDialog(
+            onDismissRequest = { drawerOpen = false; query = "" },
+            title = { Text(if (hebrew) "מגירת אפליקציות" else "App drawer", color = ManulPalette.text) },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        if (hebrew) "בחר אילו אפליקציות יופיעו במסך הבית וסדר אותן. אפליקציה שמוסתרת תישאר במגירה."
+                        else "Choose which apps appear on Home and arrange their order. Hidden apps remain in the drawer.",
+                        color = ManulPalette.secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
+                        items(orderedApps, key = { it.packageName }) { app ->
+                            val isDrawerOnly = app.packageName in drawerOnly
+                            val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                LauncherAppIcon(app, Modifier.size(36.dp))
+                                Text(app.label, Modifier.weight(1f), color = ManulPalette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = {
+                                    val next = drawerOnly.toMutableSet()
+                                    if (isDrawerOnly) next.remove(app.packageName) else next.add(app.packageName)
+                                    preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
+                                }) {
+                                    Text(if (isDrawerOnly) (if (hebrew) "הוסף לבית" else "Add home") else (if (hebrew) "רק במגירה" else "Drawer only"))
+                                }
+                                Column {
+                                    TextButton(
+                                        enabled = index > 0,
+                                        onClick = {
+                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                            val item = reordered.removeAt(index)
+                                            reordered.add(index - 1, item)
+                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                        },
+                                    ) { Text("↑") }
+                                    TextButton(
+                                        enabled = index < orderedApps.lastIndex,
+                                        onClick = {
+                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                            val item = reordered.removeAt(index)
+                                            reordered.add(index + 1, item)
+                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                        },
+                                    ) { Text("↓") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { drawerOpen = false; query = "" }) {
+                    Text(if (hebrew) "סיום" else "Done")
+                }
+            },
+        )
     }
 }
 
