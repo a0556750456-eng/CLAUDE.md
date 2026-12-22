@@ -1402,8 +1402,8 @@ private fun QuickSettingsShade(
         }
 
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
-            tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
-            tileEnabled["power"] != true
+            tileEnabled["media"] != true && tileEnabled["notifications"] != true &&
+            tileEnabled["close_app"] != true && tileEnabled["power"] != true
         ) {
             Text(
                 if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
@@ -1466,8 +1466,11 @@ private fun QuickSettingsShade(
         var allowedPackages by remember(notificationRevision) {
             mutableStateOf(preferences.getStringSet("stage9_notification_allowed_packages", emptySet()).orEmpty())
         }
+        var filterConfigured by remember(notificationRevision) {
+            mutableStateOf(preferences.getBoolean("stage9_notification_filter_configured", false))
+        }
         val knownPackages = allActive.map { it.packageName }.distinct()
-        val active = allActive.filter { allowedPackages.isEmpty() || it.packageName in allowedPackages }
+        val active = allActive.filter { !filterConfigured || it.packageName in allowedPackages }
         AlertDialog(
             onDismissRequest = { showNotificationCenter = false },
             title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
@@ -1477,7 +1480,7 @@ private fun QuickSettingsShade(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (knownPackages.isNotEmpty()) {
-                        Text(if (hebrew) "סינון לפי אפליקציה (רשימה ריקה = הצגת כולן)" else "Filter by app (empty selection = show all)")
+                        Text(if (hebrew) "סינון לפי אפליקציה" else "Filter by app")
                         knownPackages.forEach { packageName ->
                             val appLabel = runCatching {
                                 context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(packageName, 0)).toString()
@@ -1485,15 +1488,16 @@ private fun QuickSettingsShade(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(appLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                                 Switch(
-                                    checked = allowedPackages.isEmpty() || packageName in allowedPackages,
+                                    checked = !filterConfigured || packageName in allowedPackages,
                                     onCheckedChange = { enabled ->
-                                        val next = if (allowedPackages.isEmpty()) {
-                                            if (enabled) knownPackages.toSet() else knownPackages.filter { it != packageName }.toSet()
-                                        } else {
-                                            if (enabled) allowedPackages + packageName else allowedPackages - packageName
-                                        }
+                                        val current = if (filterConfigured) allowedPackages else knownPackages.toSet()
+                                        val next = if (enabled) current + packageName else current - packageName
                                         allowedPackages = next
-                                        preferences.edit().putStringSet("stage9_notification_allowed_packages", next).apply()
+                                        filterConfigured = true
+                                        preferences.edit()
+                                            .putStringSet("stage9_notification_allowed_packages", next)
+                                            .putBoolean("stage9_notification_filter_configured", true)
+                                            .apply()
                                     },
                                 )
                             }
@@ -1510,10 +1514,7 @@ private fun QuickSettingsShade(
                         Column(
                             Modifier.fillMaxWidth().clip(ManulShapes.small)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable {
-                                    runCatching { item.notification.contentIntent?.send() }
-                                    showNotificationCenter = false
-                                }.padding(12.dp),
+                                .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(title, fontWeight = FontWeight.SemiBold)
