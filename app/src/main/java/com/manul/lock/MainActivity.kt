@@ -3504,7 +3504,7 @@ private fun ManulApp(
             screen == "factory_qr" -> screen = "initial_setup"
             // Settings sub-screens return to Settings, not home.
             screen == "initial_setup" || screen == "app_management" ||
-                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
+                screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" -> screen = "home"
             screen == "wizard" -> screen = "home"
@@ -3565,7 +3565,7 @@ private fun ManulApp(
                             screen == "factory_qr" -> screen = "initial_setup"
                             // Settings sub-screens return to Settings.
                             screen == "initial_setup" || screen == "app_management" ||
-                                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
+                                screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
                             screen == "category" -> {
                                 screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                                 selectedCategory = null
@@ -3867,7 +3867,10 @@ private fun ManulApp(
                         subtitle = strings.parentalControlsDescription,
                         icon = "▣",
                         vectorIcon = Icons.Default.Shield,
-                        onClick = { screen = "parental_controls" },
+                        onClick = {
+                            categoryReturnScreen = "app_management"
+                            screen = "parental_controls"
+                        },
                     )
                     ManulCard(
                         title = if (hebrew) "נעילת אפליקציות" else "App lock",
@@ -3887,7 +3890,10 @@ private fun ManulApp(
                             else "Choose which apps are protected from uninstall.",
                         icon = "▣",
                         vectorIcon = Icons.Default.Lock,
-                        onClick = { screen = "uninstall_picker" },
+                        onClick = {
+                            categoryReturnScreen = "app_management"
+                            screen = "uninstall_picker"
+                        },
                     )
                     ManulCard(
                         title = if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
@@ -4111,10 +4117,7 @@ private fun ManulApp(
                     devicePolicyManager = devicePolicyManager,
                     adminComponent = adminComponent,
                     hebrew = hebrew,
-                    onBack = {
-                        if (selectedCategory == null) screen = "installation_management"
-                        else backToCategory()
-                    },
+                    onBack = { backToCategory() },
                 )
 
                 "frp" -> FrpAccountsScreen(
