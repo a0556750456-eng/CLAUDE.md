@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -497,6 +498,9 @@ private fun MultiHome(
     var searchOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     var openedFolder by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var selectedEntry by remember { mutableStateOf<HomeEntry?>(null) }
+    var homePage by remember { mutableIntStateOf(0) }
     var draggedPackage by remember { mutableStateOf<String?>(null) }
     var dragDistance by remember { mutableStateOf(0f) }
     var query by remember { mutableStateOf("") }
@@ -545,6 +549,17 @@ private fun MultiHome(
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
+    val pageAssignments = remember(settingsRevision, apps) {
+        preferences.getString("stage9_multi_home_pages", "").orEmpty()
+            .split("|").mapNotNull { token ->
+                val parts = token.split(":", limit = 2)
+                if (parts.size != 2) null else parts[0] to (parts[1].toIntOrNull()?.coerceIn(0, 8) ?: 0)
+            }.filter { (pkg, _) -> apps.any { it.packageName == pkg } }.toMap()
+    }
+    val pageCount = (pageAssignments.values.maxOrNull() ?: 0) + 1
+    val iconScale = remember(settingsRevision) {
+        preferences.getInt("stage9_multi_icon_scale", 100).coerceIn(75, 125) / 100f
+    }
     val folderMembers = folders.values.flatten().toSet()
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
@@ -552,7 +567,8 @@ private fun MultiHome(
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
         it.packageName !in drawerOnly && it.packageName !in folderMembers &&
-            dockApps.none { dock -> dock.packageName == it.packageName }
+            dockApps.none { dock -> dock.packageName == it.packageName } &&
+            (pageAssignments[it.packageName] ?: 0) == homePage
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
@@ -606,6 +622,10 @@ private fun MultiHome(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f))
+                IconButton(
+                    onClick = { editing = !editing },
+                    modifier = Modifier.size(30.dp).stageNineFocusRing().focusable(),
+                ) { Text(if (editing) "✓" else "✎", color = ManulPalette.text) }
                 if (showClock) {
                     Text(
                         clockText(),
@@ -662,6 +682,19 @@ private fun MultiHome(
             showDate = showDate,
             showBattery = showBattery,
         )
+        if (pageCount > 1) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(pageCount) { index ->
+                    TextButton(onClick = { homePage = index }) {
+                        Text(if (homePage == index) "●" else "○", color = ManulPalette.text)
+                    }
+                }
+            }
+        }
         if (folders.isNotEmpty()) {
             LazyRow(
                 Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -701,19 +734,34 @@ private fun MultiHome(
         } else if (grid) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.weight(1f).fillMaxWidth().pointerInput(homePage, pageCount) {
+                    var drag = 0f
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, amount -> drag += amount },
+                        onDragEnd = {
+                            if (drag < -48f && homePage < pageCount - 1) homePage++
+                            else if (drag > 48f && homePage > 0) homePage--
+                            drag = 0f
+                        },
+                        onDragCancel = { drag = 0f },
+                    )
+                },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Card(
-                        Modifier.fillMaxWidth().stageNineFocusRing().clickable { open(entry) }.focusable(),
+                        Modifier.fillMaxWidth().stageNineFocusRing()
+                            .combinedClickable(
+                                onClick = { if (editing) selectedEntry = entry else open(entry) },
+                                onLongClick = { selectedEntry = entry },
+                            ).focusable(),
                         shape = ManulShapes.medium,
                         border = BorderStroke(1.dp, ManulPalette.border),
                         colors = manulCardColors(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            HomeEntryIcon(entry, Modifier.size(60.dp))
+                            HomeEntryIcon(entry, Modifier.size((60f * iconScale).dp))
                             if (!hideNames) {
                                 Text(entry.label, color = ManulPalette.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
@@ -729,7 +777,10 @@ private fun MultiHome(
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { open(entry) }.padding(10.dp).stageNineFocusRing().focusable(),
+                        Modifier.fillMaxWidth().combinedClickable(
+                            onClick = { if (editing) selectedEntry = entry else open(entry) },
+                            onLongClick = { selectedEntry = entry },
+                        ).padding(10.dp).stageNineFocusRing().focusable(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -766,6 +817,61 @@ private fun MultiHome(
                 }
             }
         }
+    }
+    selectedEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { selectedEntry = null },
+            title = { Text(entry.label, color = ManulPalette.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (entry.packageName != null) {
+                        TextButton(onClick = {
+                            val current = preferences.getString("stage9_multi_dock_apps", "").orEmpty()
+                                .split("|").filter { it.isNotBlank() }.toMutableSet()
+                            if (entry.packageName in current) current.remove(entry.packageName)
+                            else if (current.size < 5) current.add(entry.packageName)
+                            preferences.edit().putString("stage9_multi_dock_apps", current.joinToString("|")).apply()
+                            selectedEntry = null
+                        }) { Text(if (entry.packageName in preferences.getString("stage9_multi_dock_apps", "").orEmpty().split("|")) {
+                            if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
+                        } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
+                        TextButton(onClick = {
+                            val nextPage = ((pageAssignments[entry.packageName] ?: 0) + 1).coerceAtMost(8)
+                            val next = pageAssignments.toMutableMap().apply { put(entry.packageName, nextPage) }
+                            preferences.edit().putString(
+                                "stage9_multi_home_pages",
+                                next.entries.joinToString("|") { it.key + ":" + it.value },
+                            ).apply()
+                            homePage = nextPage
+                            selectedEntry = null
+                        }) { Text(if (hebrew) "העבר למסך הבא" else "Move to next page") }
+                        TextButton(onClick = {
+                            val next = pageAssignments.toMutableMap().apply { put(entry.packageName, 0) }
+                            preferences.edit().putString(
+                                "stage9_multi_home_pages",
+                                next.entries.joinToString("|") { it.key + ":" + it.value },
+                            ).apply()
+                            homePage = 0
+                            selectedEntry = null
+                        }) { Text(if (hebrew) "העבר למסך הראשון" else "Move to first page") }
+                        TextButton(onClick = {
+                            val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
+                            preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
+                            selectedEntry = null
+                        }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
+                    }
+                    TextButton(onClick = {
+                        val next = (iconScale * 100).toInt()
+                        val value = if (next >= 125) 75 else next + 25
+                        preferences.edit().putInt("stage9_multi_icon_scale", value).apply()
+                        selectedEntry = null
+                    }) { Text(if (hebrew) "שנה גודל סמלים" else "Change icon size") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedEntry = null }) { Text(if (hebrew) "סגירה" else "Close") }
+            },
+        )
     }
     openedFolder?.let { folderName ->
         val folderApps = orderedApps.filter { it.packageName in folders[folderName].orEmpty() }
