@@ -675,6 +675,32 @@ private data class QsTile(
  * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
  * They must remain visible even when the user filters ordinary app alerts.
  */
+private fun isBluetoothPairingNotification(item: android.service.notification.StatusBarNotification): Boolean {
+    val pkg = item.packageName.lowercase()
+    val bluetoothSystemPackage = pkg == "android" ||
+        pkg == "com.android.systemui" ||
+        pkg.contains("bluetooth")
+    if (!bluetoothSystemPackage) return false
+
+    val extras = item.notification.extras
+    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+    val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+    val content = "$title $text".lowercase()
+    val pairingTerms = listOf(
+        "pair", "pairing", "bluetooth", "connect", "connection request",
+        "צימוד", "התאמה", "בלוטות", "bluetooth", "אישור חיבור", "בקשת חיבור",
+    )
+    return pairingTerms.any { content.contains(it) }
+}
+
+private fun isBluetoothApprovalAction(title: CharSequence?): Boolean {
+    val label = title?.toString()?.lowercase().orEmpty()
+    return listOf(
+        "pair", "allow", "accept", "connect", "yes",
+        "צמד", "צימוד", "אישור", "אשר", "התחבר", "אפשר", "כן",
+    ).any { label.contains(it) }
+}
+
 private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
     val pkg = packageName.lowercase()
     val knownRadioPackages = setOf(
@@ -1550,9 +1576,19 @@ private fun QuickSettingsShade(
                         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
                             ?.takeIf { it.isNotBlank() } ?: item.packageName
                         val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                        val bluetoothApproval = isBluetoothPairingNotification(item)
+                        val approvalActions = item.notification.actions.orEmpty()
+                            .filter { isBluetoothApprovalAction(it.title) }
                         Column(
                             Modifier.fillMaxWidth().clip(ManulShapes.small)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(
+                                    if (bluetoothApproval && item.notification.contentIntent != null) {
+                                        Modifier.clickable {
+                                            runCatching { item.notification.contentIntent?.send() }
+                                        }
+                                    } else Modifier
+                                )
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1567,6 +1603,23 @@ private fun QuickSettingsShade(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall,
                             )
+                            if (bluetoothApproval && approvalActions.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    approvalActions.forEach { action ->
+                                        TextButton(onClick = {
+                                            runCatching { action.actionIntent.send() }
+                                        }) {
+                                            Text(action.title?.toString().orEmpty())
+                                        }
+                                    }
+                                }
+                            } else if (bluetoothApproval && item.notification.contentIntent != null) {
+                                Text(
+                                    if (hebrew) "לחץ לפתיחת אישור החיבור" else "Tap to open the connection approval",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
                         }
                     }
                 }
