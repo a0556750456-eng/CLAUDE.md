@@ -573,9 +573,9 @@ private fun MultiHome(
             dockApps.none { dock -> dock.packageName == it.packageName } &&
             (pageAssignments[it.packageName] ?: 0) == homePage
     }.map { HomeEntry(it.label, it.packageName, null) } +
-        tiles.map {
+        (if (homePage == 0) tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
-        })
+        } else emptyList()))
         .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) {
@@ -857,7 +857,7 @@ private fun MultiHome(
                             else if (current.size < 5) current.add(entry.packageName)
                             preferences.edit().putStringSet("stage9_multi_dock_apps", current).apply()
                             selectedEntry = null
-                        }) { Text(if (entry.packageName in preferences.getString("stage9_multi_dock_apps", "").orEmpty().split("|")) {
+                        }) { Text(if (entry.packageName in preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()) {
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
                         } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
                         TextButton(onClick = {
