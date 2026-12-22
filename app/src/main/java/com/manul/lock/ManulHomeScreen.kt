@@ -700,6 +700,68 @@ private fun MultiHome(
             }
         }
     }
+    if (drawerOpen) {
+        AlertDialog(
+            onDismissRequest = { drawerOpen = false; query = "" },
+            title = { Text(if (hebrew) "מגירת אפליקציות" else "App drawer", color = ManulPalette.text) },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        if (hebrew) "בחר אילו אפליקציות יופיעו במסך הבית וסדר אותן. אפליקציה שמוסתרת תישאר במגירה."
+                        else "Choose which apps appear on Home and arrange their order. Hidden apps remain in the drawer.",
+                        color = ManulPalette.secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
+                        items(orderedApps, key = { it.packageName }) { app ->
+                            val isDrawerOnly = app.packageName in drawerOnly
+                            val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                LauncherAppIcon(app, Modifier.size(36.dp))
+                                Text(app.label, Modifier.weight(1f), color = ManulPalette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = {
+                                    val next = drawerOnly.toMutableSet()
+                                    if (isDrawerOnly) next.remove(app.packageName) else next.add(app.packageName)
+                                    preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
+                                }) {
+                                    Text(if (isDrawerOnly) (if (hebrew) "הוסף לבית" else "Add home") else (if (hebrew) "רק במגירה" else "Drawer only"))
+                                }
+                                Column {
+                                    TextButton(
+                                        enabled = index > 0,
+                                        onClick = {
+                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                            val item = reordered.removeAt(index)
+                                            reordered.add(index - 1, item)
+                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                        },
+                                    ) { Text("↑") }
+                                    TextButton(
+                                        enabled = index < orderedApps.lastIndex,
+                                        onClick = {
+                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
+                                            val item = reordered.removeAt(index)
+                                            reordered.add(index + 1, item)
+                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                        },
+                                    ) { Text("↓") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { drawerOpen = false; query = "" }) {
+                    Text(if (hebrew) "סיום" else "Done")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -846,68 +908,6 @@ private fun HomeHudButton(label: String, onClick: () -> Unit) {
     }
 }
 
-    if (drawerOpen) {
-        AlertDialog(
-            onDismissRequest = { drawerOpen = false; query = "" },
-            title = { Text(if (hebrew) "מגירת אפליקציות" else "App drawer", color = ManulPalette.text) },
-            text = {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        if (hebrew) "בחר אילו אפליקציות יופיעו במסך הבית וסדר אותן. אפליקציה שמוסתרת תישאר במגירה."
-                        else "Choose which apps appear on Home and arrange their order. Hidden apps remain in the drawer.",
-                        color = ManulPalette.secondaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        items(orderedApps, key = { it.packageName }) { app ->
-                            val isDrawerOnly = app.packageName in drawerOnly
-                            val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                LauncherAppIcon(app, Modifier.size(36.dp))
-                                Text(app.label, Modifier.weight(1f), color = ManulPalette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                TextButton(onClick = {
-                                    val next = drawerOnly.toMutableSet()
-                                    if (isDrawerOnly) next.remove(app.packageName) else next.add(app.packageName)
-                                    preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
-                                }) {
-                                    Text(if (isDrawerOnly) (if (hebrew) "הוסף לבית" else "Add home") else (if (hebrew) "רק במגירה" else "Drawer only"))
-                                }
-                                Column {
-                                    TextButton(
-                                        enabled = index > 0,
-                                        onClick = {
-                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                            val item = reordered.removeAt(index)
-                                            reordered.add(index - 1, item)
-                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                        },
-                                    ) { Text("↑") }
-                                    TextButton(
-                                        enabled = index < orderedApps.lastIndex,
-                                        onClick = {
-                                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                                            val item = reordered.removeAt(index)
-                                            reordered.add(index + 1, item)
-                                            preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                        },
-                                    ) { Text("↓") }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { drawerOpen = false; query = "" }) {
-                    Text(if (hebrew) "סיום" else "Done")
-                }
-            },
-        )
-    }
 }
 
 private data class HomeEntry(val label: String, val packageName: String?, val url: String?) {
