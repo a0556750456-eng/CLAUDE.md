@@ -562,7 +562,7 @@ private fun MultiHome(
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
         it.packageName !in drawerOnly && it.packageName !in folderMembers &&
-            dockApps.none { dock -> dock.packageName == it.packageName } &&
+            dockApps.none { dock -> dock.packageName == it.packageName }
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
