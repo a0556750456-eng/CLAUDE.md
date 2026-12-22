@@ -468,15 +468,34 @@ private fun StageTenContent(
                 TextButton(onClick = { ranges = ranges + ("" to "") }) {
                     Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-                        onCheckedChange = {
-                            appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                        },
+                Text(if (hebrew) "התנהגות האפליקציות בשעות שנבחרו" else "App behavior during selected hours")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                        onClick = { appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
+                        label = { Text(if (hebrew) "פתוחות רק בשעות האלה" else "Open only during these hours") },
                     )
-                    Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
+                    FilterChip(
+                        selected = appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                        onClick = { appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE },
+                        label = { Text(if (hebrew) "סגורות בשעות האלה" else "Closed during these hours") },
+                    )
                 }
+                Text(
+                    if (hebrew) {
+                        if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "האפליקציות שנבחרו יוסתרו וייחסמו בזמן הטווח, ויחזרו למצב הקודם בסיומו."
+                        else
+                            "האפליקציות שנבחרו יהיו זמינות רק בתוך הטווחים, ויוסתרו וייחסמו מחוץ להם."
+                    } else {
+                        if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "Selected apps are hidden and blocked during the time range, then restored afterward."
+                        else
+                            "Selected apps are available only inside the time ranges and hidden and blocked outside them."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
@@ -1355,7 +1374,13 @@ private fun StageTenContent(
             "quota" -> quotaPackages.parsePackageList()
             else -> zonePackages.parsePackageList()
         }
-        AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+        AppPickerDialog(
+            apps = apps,
+            selected = selected,
+            hebrew = hebrew,
+            hideSystemApps = target == "weekly",
+            onDismiss = { picker = null },
+        ) { updated ->
             when (target) {
                 "weekly" -> selectedPackages = updated
                 "quota" -> quotaPackages = updated.encodePackageList()
@@ -1467,6 +1492,21 @@ private fun ScheduleSection(
     }
 }
 
+private fun isScheduleFilesApp(app: LauncherApp): Boolean {
+    val packageName = app.packageName.lowercase(Locale.ROOT)
+    val label = app.label.lowercase(Locale.ROOT)
+    return packageName in setOf(
+        "com.google.android.apps.nbu.files",
+        "com.android.documentsui",
+        "com.google.android.documentsui",
+        "com.mi.android.globalfileexplorer",
+        "com.transsion.filemanager",
+    ) || label.contains("קבצים") ||
+        label == "files" ||
+        label.contains("file manager") ||
+        label.contains("מנהל הקבצים")
+}
+
 @Composable
 private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick) {
@@ -1479,13 +1519,17 @@ private fun AppPickerDialog(
     apps: List<LauncherApp>,
     selected: Set<String>,
     hebrew: Boolean,
+    hideSystemApps: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var checked by remember { mutableStateOf(selected) }
-    val matching = remember(apps, query) {
-        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    val matching = remember(apps, query, hideSystemApps) {
+        apps.filter { app ->
+            (!hideSystemApps || !app.system || isScheduleFilesApp(app)) &&
+                (app.label.contains(query, true) || app.packageName.contains(query, true))
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
