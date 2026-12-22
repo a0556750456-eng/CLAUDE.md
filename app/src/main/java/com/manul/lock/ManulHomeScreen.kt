@@ -551,7 +551,36 @@ private fun MultiHome(
             launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
+    val bottomEdgePx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize()
+            .pointerInput(drawerOpen) {
+                var startedAtBottom = false
+                var upwardDistance = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { start ->
+                        startedAtBottom = start.y >= size.height - bottomEdgePx
+                        upwardDistance = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (startedAtBottom && !drawerOpen && dragAmount < 0f) {
+                            upwardDistance += -dragAmount
+                            if (upwardDistance >= 48.dp.toPx()) drawerOpen = true
+                        }
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        startedAtBottom = false
+                        upwardDistance = 0f
+                    },
+                    onDragCancel = {
+                        startedAtBottom = false
+                        upwardDistance = 0f
+                    },
+                )
+            }
+            .padding(horizontal = 12.dp).padding(top = 12.dp)
+    ) {
         // Clean, small top row (physical sides, forced LTR): no
         // categories in the multi-app kiosk; right = clock, search and
         // the Google account, with room for the floating settings gear
