@@ -774,7 +774,21 @@ private fun MultiHome(
                 }
             }
         } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().pointerInput(homePage, pageCount) {
+                    var drag = 0f
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, amount -> drag += amount },
+                        onDragEnd = {
+                            if (drag < -48f && homePage < pageCount - 1) homePage++
+                            else if (drag > 48f && homePage > 0) homePage--
+                            drag = 0f
+                        },
+                        onDragCancel = { drag = 0f },
+                    )
+                },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
                         Modifier.fillMaxWidth().combinedClickable(
@@ -826,11 +840,10 @@ private fun MultiHome(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (entry.packageName != null) {
                         TextButton(onClick = {
-                            val current = preferences.getString("stage9_multi_dock_apps", "").orEmpty()
-                                .split("|").filter { it.isNotBlank() }.toMutableSet()
+                            val current = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty().toMutableSet()
                             if (entry.packageName in current) current.remove(entry.packageName)
                             else if (current.size < 5) current.add(entry.packageName)
-                            preferences.edit().putString("stage9_multi_dock_apps", current.joinToString("|")).apply()
+                            preferences.edit().putStringSet("stage9_multi_dock_apps", current).apply()
                             selectedEntry = null
                         }) { Text(if (entry.packageName in preferences.getString("stage9_multi_dock_apps", "").orEmpty().split("|")) {
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
