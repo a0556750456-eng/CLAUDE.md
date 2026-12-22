@@ -955,84 +955,49 @@ private fun MultiHome(
     if (drawerOpen) {
         AlertDialog(
             onDismissRequest = { drawerOpen = false; query = "" },
-            title = { Text(if (hebrew) "מגירת אפליקציות" else "App drawer", color = ManulPalette.text) },
+            title = { Text(if (hebrew) "כל האפליקציות" else "All apps", color = ManulPalette.text) },
             text = {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        if (hebrew) "בחר אילו אפליקציות יופיעו במסך הבית וסדר אותן. אפליקציה שמוסתרת תישאר במגירה."
-                        else "Choose which apps appear on Home and arrange their order. Hidden apps remain in the drawer.",
-                        color = ManulPalette.secondaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        items(orderedApps, key = { it.packageName }) { app ->
-                            val isDrawerOnly = app.packageName in drawerOnly
-                            val index = orderedApps.indexOfFirst { it.packageName == app.packageName }
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                    .pointerInput(app.packageName) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = { draggedPackage = app.packageName; dragDistance = 0f },
-                                            onDragEnd = { draggedPackage = null; dragDistance = 0f },
-                                            onDragCancel = { draggedPackage = null; dragDistance = 0f },
-                                            onDrag = { change, amount ->
-                                                change.consume()
-                                                if (draggedPackage != app.packageName) return@detectDragGesturesAfterLongPress
-                                                dragDistance += amount.y
-                                                val currentApps = latestOrderedApps
-                                                val currentIndex = currentApps.indexOfFirst { it.packageName == app.packageName }
-                                                val threshold = 52.dp.toPx()
-                                                if (dragDistance >= threshold && currentIndex in 0 until currentApps.lastIndex) {
-                                                    val reordered = currentApps.map { it.packageName }.toMutableList()
-                                                    val item = reordered.removeAt(currentIndex)
-                                                    reordered.add(currentIndex + 1, item)
-                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                                    dragDistance = 0f
-                                                } else if (dragDistance <= -threshold && currentIndex > 0) {
-                                                    val reordered = currentApps.map { it.packageName }.toMutableList()
-                                                    val item = reordered.removeAt(currentIndex)
-                                                    reordered.add(currentIndex - 1, item)
-                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
-                                                    dragDistance = 0f
-                                                }
-                                            },
-                                        )
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                LauncherAppIcon(app, Modifier.size(36.dp))
-                                Text(app.label, Modifier.weight(1f), color = ManulPalette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val currentDock = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()
-                                TextButton(onClick = {
-                                    val nextDock = currentDock.toMutableSet()
-                                    if (app.packageName in nextDock) nextDock.remove(app.packageName)
-                                    else if (nextDock.size < 5) nextDock.add(app.packageName)
-                                    preferences.edit().putStringSet("stage9_multi_dock_apps", nextDock).apply()
-                                }) {
-                                    Text(if (app.packageName in currentDock) "★" else "☆")
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(orderedApps, key = { "drawer:" + it.packageName }) { app ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(ManulShapes.medium)
+                                .clickable {
+                                    drawerOpen = false
+                                    query = ""
+                                    recordLastLaunched(preferences, app.packageName)
+                                    launchApp(context, app.packageName, androidTv, strings)
                                 }
-                                TextButton(onClick = {
-                                    val next = drawerOnly.toMutableSet()
-                                    if (isDrawerOnly) next.remove(app.packageName) else next.add(app.packageName)
-                                    preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
-                                }) {
-                                    Text(if (isDrawerOnly) (if (hebrew) "הוסף לבית" else "Add home") else (if (hebrew) "רק במגירה" else "Drawer only"))
-                                }
-                                Text("☰", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                                .focusable()
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LauncherAppIcon(app, Modifier.size(48.dp))
+                            Text(
+                                app.label,
+                                color = ManulPalette.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { drawerOpen = false; query = "" }) {
-                    Text(if (hebrew) "סיום" else "Done")
+                    Text(if (hebrew) "סגירה" else "Close")
                 }
             },
         )
-    }
-}
+    }}
 
 @Composable
 private fun HomeWallpaper(preferences: SharedPreferences) {
