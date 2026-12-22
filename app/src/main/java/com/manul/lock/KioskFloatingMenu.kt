@@ -1507,11 +1507,9 @@ private fun isAlwaysVisibleRadioNotification(context: Context, packageName: Stri
             isAlwaysVisibleRadioNotification(context, it.packageName)
         }
         val knownPackages = filterableNotifications.map { it.packageName }.distinct()
-        val active = alwaysVisibleRadio + filterableNotifications.filter {
+        val active = (alwaysVisibleRadio + filterableNotifications.filter {
             !filterConfigured || it.packageName in allowedPackages
-        }.sortedByDescending { it.postTime }.let { filtered ->
-            (alwaysVisibleRadio + filtered).distinctBy { it.key }.sortedByDescending { it.postTime }
-        }
+        }).distinctBy { it.key }.sortedByDescending { it.postTime }
         AlertDialog(
             onDismissRequest = { showNotificationCenter = false },
             title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
