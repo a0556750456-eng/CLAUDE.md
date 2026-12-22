@@ -1375,10 +1375,10 @@ private fun StageTenContent(
             else -> zonePackages.parsePackageList()
         }
         AppPickerDialog(
+            context = context,
             apps = apps,
             selected = selected,
             hebrew = hebrew,
-            hideSystemApps = target == "weekly",
             onDismiss = { picker = null },
         ) { updated ->
             when (target) {
@@ -1492,21 +1492,6 @@ private fun ScheduleSection(
     }
 }
 
-private fun isScheduleFilesApp(app: LauncherApp): Boolean {
-    val packageName = app.packageName.lowercase(Locale.ROOT)
-    val label = app.label.lowercase(Locale.ROOT)
-    return packageName in setOf(
-        "com.google.android.apps.nbu.files",
-        "com.android.documentsui",
-        "com.google.android.documentsui",
-        "com.mi.android.globalfileexplorer",
-        "com.transsion.filemanager",
-    ) || label.contains("קבצים") ||
-        label == "files" ||
-        label.contains("file manager") ||
-        label.contains("מנהל הקבצים")
-}
-
 @Composable
 private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick) {
@@ -1516,18 +1501,27 @@ private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun AppPickerDialog(
+    context: Context,
     apps: List<LauncherApp>,
     selected: Set<String>,
     hebrew: Boolean,
-    hideSystemApps: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var checked by remember { mutableStateOf(selected) }
-    val matching = remember(apps, query, hideSystemApps) {
+    // Keep ordinary system apps (including Google apps) selectable.
+    // Exclude only packages that the central policy guard identifies as
+    // essential for the device to function.
+    val essentialPackages = remember(apps, context) {
+        apps.asSequence()
+            .filter { isEssentialPackage(context, it.packageName) }
+            .map { it.packageName }
+            .toSet()
+    }
+    val matching = remember(apps, query, essentialPackages) {
         apps.filter { app ->
-            (!hideSystemApps || !app.system || isScheduleFilesApp(app)) &&
+            app.packageName !in essentialPackages &&
                 (app.label.contains(query, true) || app.packageName.contains(query, true))
         }
     }
