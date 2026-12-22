@@ -304,11 +304,17 @@ internal fun SupabaseRemoteManagementScreen(
     var adminPanel by remember { mutableStateOf("settings") }
     var managedPanel by remember { mutableStateOf("management") }
     var selectedState by remember { mutableStateOf(JSONObject()) }
-    val mirrorSession = remember(selectedDeviceId) {
-        RemoteSettingsMirrorSession(
-            deviceId = selectedDeviceId,
-            baseStateVersion = selectedState.optLong("state_version", 0L),
-            snapshot = selectedState,
+    // Keep the session holder stable across recompositions and replace its
+    // contents explicitly when a device is selected/loaded. A remember(key)
+    // value captured by an in-flight switch coroutine can otherwise point at
+    // the previous device's mirror session.
+    var mirrorSession by remember {
+        mutableStateOf(
+            RemoteSettingsMirrorSession(
+                deviceId = selectedDeviceId,
+                baseStateVersion = selectedState.optLong("state_version", 0L),
+                snapshot = selectedState,
+            ),
         )
     }
     var mirrorRevision by remember { mutableStateOf(0) }
@@ -473,19 +479,39 @@ internal fun SupabaseRemoteManagementScreen(
                 }
             }
         }
-        if (selectedDeviceId.isNotBlank()) {
-            messages = repository.messages(selectedDeviceId)
+        val refreshDeviceId = selectedDeviceId
+        if (refreshDeviceId.isNotBlank()) {
+            if (mirrorSession.deviceId != refreshDeviceId && pendingChanges.length() == 0) {
+                mirrorSession = RemoteSettingsMirrorSession(
+                    deviceId = refreshDeviceId,
+                    baseStateVersion = 0L,
+                    snapshot = JSONObject(),
+                )
+            }
+            val refreshedMessages = repository.messages(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            messages = refreshedMessages
             // Only mark read while the chat is actually open; the periodic
             // refresh must not silently mark unseen messages as read.
-            if (adminPanel == "chat") repository.markMessagesRead(selectedDeviceId)
-            val stateRows = repository.state(selectedDeviceId)
+            if (adminPanel == "chat") {
+                repository.markMessagesRead(refreshDeviceId)
+                if (selectedDeviceId != refreshDeviceId) return
+            }
+            val stateRows = repository.state(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
             selectedState = stateRows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
             if (pendingChanges.length() == 0 && awaitingAcknowledgementIds.isEmpty()) {
                 mirrorSession.acknowledge(selectedState)
             }
-            selectedApps = repository.installedApps(selectedDeviceId)
-            unlockRequests = repository.unlockRequests(selectedDeviceId)
-            commandHistory = repository.recentCommands(selectedDeviceId)
+            val refreshedApps = repository.installedApps(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            selectedApps = refreshedApps
+            val refreshedUnlocks = repository.unlockRequests(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            unlockRequests = refreshedUnlocks
+            val refreshedHistory = repository.recentCommands(refreshDeviceId)
+            if (selectedDeviceId != refreshDeviceId) return
+            commandHistory = refreshedHistory
         }
     }
 
@@ -1351,6 +1377,59 @@ internal fun SupabaseRemoteManagementScreen(
                                         }
                                         return@launch
                                     }
+
+                                    // Never ask for approval again while this manager's grant is active.
+                                    val currentGrants = repository.approvedDevices()
+                                    var activeGrant: JSONObject? = null
+                                    for (index in 0 until currentGrants.length()) {
+                                        val grant = currentGrants.optJSONObject(index) ?: continue
+                                        if (grant.optString("device_id") == adminDeviceId &&
+                                            !isManagerAccessExpired(grant)
+                                        ) {
+                                            activeGrant = grant
+                                            break
+                                        }
+                                    }
+                                    if (activeGrant != null) {
+                                        managerAccessStatus =
+                                            (if (hebrew) "כבר קיימת לך הרשאת ניהול פעילה. " else "You already have active manager access. ") +
+                                                (managerExpiryLabel(activeGrant!!, hebrew)
+                                                    ?: if (hebrew) "אין צורך לשלוח בקשה נוספת." else "No new request is needed.")
+                                        expiredManagerDeviceId = ""
+                                        return@launch
+                                    }
+
+                                    // A pending request must be reused/checked, not duplicated.
+                                    val previousRequests = repository.myManagerAccessRequest(adminDeviceId)
+                                    val previousRequest = previousRequests.optJSONObject(0)
+                                    if (previousRequest?.optString("status")?.uppercase() == "PENDING") {
+                                        managerAccessStatus = if (hebrew) {
+                                            "כבר קיימת בקשת מנהל שממתינה לאישור. אין צורך לשלוח בקשה נוספת."
+                                        } else {
+                                            "A manager request is already awaiting approval. No duplicate request was sent."
+                                        }
+                                        return@launch
+                                    }
+                                    if (previousRequest?.optString("status")?.uppercase() == "APPROVED" &&
+                                        !isManagerAccessExpired(previousRequest)
+                                    ) {
+                                        managerAccessStatus =
+                                            (if (hebrew) "אישור המנהל הראשי עדיין בתוקף. " else "Root Admin approval is still active. ") +
+                                                (managerExpiryLabel(previousRequest, hebrew)
+                                                    ?: if (hebrew) "אין צורך בבקשת חידוש." else "No renewal request is needed.")
+                                        expiredManagerDeviceId = ""
+                                        return@launch
+                                    }
+                                    if (previousRequest?.optString("status")?.uppercase() == "APPROVED" &&
+                                        isManagerAccessExpired(previousRequest)
+                                    ) {
+                                        managerAccessStatus = if (hebrew) {
+                                            "ההרשאה הקודמת פגה. נשלחת כעת בקשת חידוש לאישור המנהל הראשי."
+                                        } else {
+                                            "The previous grant expired. A renewal request is now being sent to the Root Admin."
+                                        }
+                                    }
+
                                     preferences.edit().putString(PREF_REMOTE_CUSTOM_ADMIN_NAME, adminName.trim()).apply()
                                     val row = repository.createManagerAccessRequest(adminDeviceId, adminName.trim())
                                     expiredManagerDeviceId =
@@ -1578,34 +1657,78 @@ internal fun SupabaseRemoteManagementScreen(
                         Text(if (selectedDeviceId == id && !accessExpired) (if (hebrew) "נבחר" else "Selected") else "")
                         Button(enabled = !accessExpired && !busy, onClick = {
                             if (selectedDeviceId.isNotBlank() && selectedDeviceId != id &&
-                                (pendingChanges.length() > 0 || awaitingAcknowledgementIds.isNotEmpty())
+                                pendingChanges.length() > 0
                             ) {
                                 status = if (hebrew) {
-                                    "יש שינויים שטרם נשלחו למכשיר הנוכחי. יש לסיים ניהול ולאשר שליחה, או לבטל את הטיוטה, לפני מעבר למכשיר אחר."
+                                    "יש טיוטה שלא נשלחה במכשיר הנוכחי. אפשר לשמור ולשלוח אותה או לבטל אותה לפני מעבר למכשיר אחר."
                                 } else {
-                                    "The current device has unsent changes. Finish management and approve sending, or discard the draft, before switching devices."
+                                    "The current device has an unsent draft. Save and send it, or discard it, before switching devices."
                                 }
                             } else if (selectedDeviceId != id) {
+                                val wasWaitingForAck = awaitingAcknowledgementIds.isNotEmpty()
+                                if (wasWaitingForAck) {
+                                    status = if (hebrew) {
+                                        "המעבר בוצע. פקודות שכבר נשלחו למכשיר הקודם ממשיכות בתור; אפשר לבדוק את מצבן בהיסטוריית הפקודות."
+                                    } else {
+                                        "Switched devices. Commands already sent to the previous device remain queued; check their status in command history."
+                                    }
+                                }
                                 selectedDeviceId = id
-                                // Keep the current panel: if chat is open it
-                                // immediately becomes this device's chat.
+                                // Switch the entire management context atomically from the UI's
+                                // perspective. Clear every device-scoped value first so the
+                                // previous device's chat, app list, unlock requests, and command
+                                // history can never appear under the newly selected device.
                                 selectedState = JSONObject()
+                                mirrorSession = RemoteSettingsMirrorSession(
+                                    deviceId = id,
+                                    baseStateVersion = 0L,
+                                    snapshot = JSONObject(),
+                                )
                                 selectedApps = JSONArray()
                                 messages = JSONArray()
                                 messageDraft = ""
                                 unlockRequests = JSONArray()
+                                commandHistory = JSONArray()
                                 pendingChanges = JSONObject()
+                                pendingBatchId = java.util.UUID.randomUUID().toString()
                                 awaitingAcknowledgementIds = emptySet()
+                                mirrorRevision += 1
                                 scope.launch {
                                     try {
                                         val rows = repository.state(id)
                                         if (selectedDeviceId != id) return@launch
                                         selectedState = rows.optJSONObject(0)?.optJSONObject("state") ?: JSONObject()
-                                        selectedApps = repository.installedApps(id)
-                                        unlockRequests = repository.unlockRequests(id)
-                                        messages = repository.messages(id)
-                                        if (adminPanel == "chat") repository.markMessagesRead(id)
-                                        commandHistory = repository.recentCommands(id)
+                                        mirrorSession = RemoteSettingsMirrorSession(
+                                            deviceId = id,
+                                            baseStateVersion = selectedState.optLong("state_version", 0L),
+                                            snapshot = selectedState,
+                                        )
+
+                                        val apps = repository.installedApps(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        selectedApps = apps
+
+                                        val unlocks = repository.unlockRequests(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        unlockRequests = unlocks
+
+                                        val chat = repository.messages(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        messages = chat
+                                        if (adminPanel == "chat") {
+                                            repository.markMessagesRead(id)
+                                            if (selectedDeviceId != id) return@launch
+                                        }
+
+                                        val history = repository.recentCommands(id)
+                                        if (selectedDeviceId != id) return@launch
+                                        commandHistory = history
+                                        mirrorSession.acknowledge(selectedState)
+                                        status = if (hebrew) {
+                                            "המכשיר, ההגדרות, האפליקציות והצ׳אט עודכנו למכשיר שנבחר."
+                                        } else {
+                                            "Device, settings, apps, and chat are now loaded for the selected device."
+                                        }
                                     } catch (error: Exception) {
                                         if (selectedDeviceId == id) reportError(error)
                                     }
