@@ -330,7 +330,8 @@ internal fun ManulHomeScreen(
             onOpenMainSettings = onOpenMainSettings,
             // Console top row already carries a small settings icon wired
             // to this same password gate, so no extra floating gear there.
-            showTopSettingsGear = mode != "console",
+            showTopSettingsGear = false,
+            showFloatingPill = false,
             settingsRequest = settingsRequest,
             exitRequest = exitRequest,
             expandRequest = floatingExpandRequest,
@@ -616,12 +617,10 @@ private fun MultiHome(
             .padding(horizontal = 12.dp).padding(top = 12.dp)
     ) {
         // Clean, small top row (physical sides, forced LTR): no
-        // categories in the multi-app kiosk; right = clock, search and
-        // the Google account, with room for the floating settings gear
-        // in the corner. Nothing else up here.
+        // categories or settings shortcuts in the multi-app kiosk.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
-                Modifier.fillMaxWidth().padding(end = 48.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f))
@@ -662,7 +661,7 @@ private fun MultiHome(
                             if (googleEmail.isNotBlank()) ManulPalette.steelLight
                             else ManulPalette.text.copy(alpha = 0.16f),
                         )
-                        .clickable { onSettingsRequest() }.focusable(),
+                        .focusable(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
