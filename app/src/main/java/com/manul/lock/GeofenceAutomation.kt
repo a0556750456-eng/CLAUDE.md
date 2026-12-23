@@ -18,71 +18,167 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
+/**
+ * Serializes geofence replacement. The Play services API is asynchronous;
+ * without this queue, a screen save and the automation refresh could both
+ * remove/add the same PendingIntent concurrently and leave no active fences.
+ */
 internal object GeofenceAutomation {
     private const val TAG = "ManulGeofence"
     private const val REGISTERED_SIGNATURE = "stage10_registered_geofence_signature"
+    private const val REGISTRATION_COUNT = "stage10_registered_geofence_count"
+
+    private data class RegistrationRequest(
+        val context: Context,
+        val zones: List<GeofenceZoneEntity>,
+        val force: Boolean,
+    )
+
+    private val registrationLock = Any()
+    private var registrationInProgress = false
+    private var queuedRequest: RegistrationRequest? = null
 
     fun replaceZones(context: Context, zones: List<GeofenceZoneEntity>, force: Boolean = false) {
-        val preferences = (context.applicationContext as ManulApplication).securePreferences
-        // Geometry only: editing packages/hours/preset must not tear
-        // down and re-register every geofence with Play services.
-        val signature = zones.sortedBy { it.id }.joinToString("|") {
-            "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
-        }
-        if (zones.isEmpty()) {
-            if (!force && preferences.getString(REGISTERED_SIGNATURE, null) == "") return
-            LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context))
-                .addOnSuccessListener { preferences.edit().putString(REGISTERED_SIGNATURE, "").apply() }
-                .addOnFailureListener { Log.e(TAG, "Could not remove geofences", it) }
-            return
-        }
-        check(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            "Precise location permission is required for geofencing."
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            check(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                "Background location permission is required for geofence automation."
+        val request = RegistrationRequest(context.applicationContext, zones.toList(), force)
+        val shouldStart = synchronized(registrationLock) {
+            if (registrationInProgress) {
+                // Keep only the newest desired configuration. It will be
+                // applied after the current remove/add transaction completes.
+                queuedRequest = request
+                false
+            } else {
+                registrationInProgress = true
+                true
             }
         }
-        if (!force && preferences.getString(REGISTERED_SIGNATURE, null) == signature) return
-        val geofences = zones.map { zone ->
-            require(zone.latitude.isFinite() && zone.latitude in -90.0..90.0)
-            require(zone.longitude.isFinite() && zone.longitude in -180.0..180.0)
-            require(zone.radiusMeters.isFinite() && zone.radiusMeters in 100f..100_000f)
-            Geofence.Builder()
-                .setRequestId(zone.id)
-                .setCircularRegion(zone.latitude, zone.longitude, zone.radiusMeters)
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                .setNotificationResponsiveness(5 * 60 * 1000)
+        if (shouldStart) applyRequest(request)
+    }
+
+    private fun applyRequest(request: RegistrationRequest) {
+        val context = request.context
+        val app = context as? ManulApplication
+        val preferences = app?.securePreferences
+        try {
+            check(app != null && preferences != null) { "Manul application context is unavailable." }
+            val zones = request.zones.filter { it.enabled }
+            val signature = zones.sortedBy { it.id }.joinToString("|") {
+                "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
+            }
+            val client = LocationServices.getGeofencingClient(context)
+            val pendingIntent = pendingIntent(context)
+
+            if (zones.isEmpty()) {
+                if (!request.force && preferences.getString(REGISTERED_SIGNATURE, null) == "") {
+                    preferences.edit().putInt(REGISTRATION_COUNT, 0).apply()
+                    finishRequest()
+                    return
+                }
+                client.removeGeofences(pendingIntent).addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        preferences.edit()
+                            .putString(REGISTERED_SIGNATURE, "")
+                            .putInt(REGISTRATION_COUNT, 0)
+                            .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                            .apply()
+                        Log.i(TAG, "All geofences removed")
+                    } else {
+                        reportFailure(context, preferences, "Could not remove old geofences.", task.exception)
+                    }
+                    finishRequest()
+                }
+                return
+            }
+
+            check(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                "Precise location permission is required for geofencing."
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                check(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                    "Background location permission is required for geofence automation. Set Location to Allow all the time."
+                }
+            }
+            if (!request.force && preferences.getString(REGISTERED_SIGNATURE, null) == signature) {
+                preferences.edit()
+                    .putInt(REGISTRATION_COUNT, zones.size)
+                    .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                    .apply()
+                finishRequest()
+                return
+            }
+
+            val geofences = zones.map { zone ->
+                require(zone.latitude.isFinite() && zone.latitude in -90.0..90.0)
+                require(zone.longitude.isFinite() && zone.longitude in -180.0..180.0)
+                require(zone.radiusMeters.isFinite() && zone.radiusMeters in 100f..100_000f)
+                Geofence.Builder()
+                    .setRequestId(zone.id)
+                    .setCircularRegion(zone.latitude, zone.longitude, zone.radiusMeters)
+                    .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                    .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+                    // A shorter responsiveness window makes entry actions
+                    // noticeably quicker while remaining within Android's
+                    // power-aware geofence model.
+                    .setNotificationResponsiveness(60 * 1000)
+                    .build()
+            }
+            val geofencingRequest = GeofencingRequest.Builder()
+                .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+                .addGeofences(geofences)
                 .build()
-        }
-        val request = GeofencingRequest.Builder()
-            .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
-            .addGeofences(geofences)
-            .build()
-        val client = LocationServices.getGeofencingClient(context)
-        val intent = pendingIntent(context)
-        client.removeGeofences(intent).addOnCompleteListener { removed ->
-            if (!removed.isSuccessful) {
-                Log.e(TAG, "Could not replace prior geofences", removed.exception)
-                (context.applicationContext as ManulApplication).recordLog(
-                    "ERROR", "עדכון אזורי מיקום נכשל: ${removed.exception?.message}",
-                )
-                return@addOnCompleteListener
+
+            client.removeGeofences(pendingIntent).addOnCompleteListener { removed ->
+                if (!removed.isSuccessful) {
+                    reportFailure(context, preferences, "Could not replace prior geofences.", removed.exception)
+                    finishRequest()
+                    return@addOnCompleteListener
+                }
+                client.addGeofences(geofencingRequest, pendingIntent)
+                    .addOnCompleteListener { added ->
+                        if (added.isSuccessful) {
+                            preferences.edit()
+                                .putString(REGISTERED_SIGNATURE, signature)
+                                .putInt(REGISTRATION_COUNT, zones.size)
+                                .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                                .apply()
+                            Log.i(TAG, "Registered ${zones.size} geofences")
+                            app.recordLog("INFO", "אזורי מיקום נרשמו בהצלחה: ${zones.size}")
+                        } else {
+                            reportFailure(context, preferences, "Could not register geofences.", added.exception)
+                        }
+                        finishRequest()
+                    }
             }
-            client.addGeofences(request, intent)
-                .addOnSuccessListener {
-                    preferences.edit().putString(REGISTERED_SIGNATURE, signature).apply()
-                    Log.i(TAG, "Registered ${zones.size} geofences")
-                }
-                .addOnFailureListener { error ->
-                    Log.e(TAG, "Could not register geofences", error)
-                    (context.applicationContext as ManulApplication).recordLog(
-                        "ERROR", "רישום אזורי מיקום נכשל: ${error.message}",
-                    )
-                }
+        } catch (error: Exception) {
+            if (preferences != null) {
+                reportFailure(context, preferences, error.localizedMessage ?: "Geofence registration failed.", error)
+            } else {
+                Log.e(TAG, "Geofence registration failed before preferences were available", error)
+                finishRequest()
+            }
         }
+    }
+
+    private fun reportFailure(
+        context: Context,
+        preferences: android.content.SharedPreferences,
+        message: String,
+        error: Exception?,
+    ) {
+        val detail = error?.localizedMessage?.takeIf(String::isNotBlank)
+        val fullMessage = if (detail == null) message else "$message $detail"
+        Log.e(TAG, fullMessage, error)
+        preferences.edit().putString(StageTenAutomation.PREF_GEOFENCE_ERROR, fullMessage).apply()
+        (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "אזורי מיקום: $fullMessage")
+    }
+
+    private fun finishRequest() {
+        val next = synchronized(registrationLock) {
+            val queued = queuedRequest
+            queuedRequest = null
+            if (queued == null) registrationInProgress = false
+            queued
+        }
+        if (next != null) applyRequest(next)
     }
 
     private fun pendingIntent(context: Context): PendingIntent =
@@ -100,13 +196,17 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != GeofenceAutomation.ACTION_GEOFENCE) return
         val event = GeofencingEvent.fromIntent(intent) ?: return
+        val app = context.applicationContext as ManulApplication
         if (event.hasError()) {
             Log.e(TAG, "Geofence transition error ${event.errorCode}")
-            (context.applicationContext as ManulApplication).recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
+            app.recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
+            app.securePreferences.edit()
+                .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "שגיאת שירותי מיקום: ${event.errorCode}")
+                .apply()
             return
         }
         val ids = event.triggeringGeofences.orEmpty().mapTo(mutableSetOf()) { it.requestId }
-        val app = context.applicationContext as ManulApplication
+        if (ids.isEmpty()) return
         val prefs = app.securePreferences
         val active = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty().toMutableSet()
         when (event.geofenceTransition) {
@@ -116,18 +216,24 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         }
         if (!prefs.edit().putStringSet(ACTIVE_ZONES, active).commit()) {
             Log.e(TAG, "Could not save active geofence state")
+            app.recordLog("ERROR", "לא ניתן לשמור את מצב אזור המיקום.")
             return
         }
+        val transitionName = if (event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER) "כניסה" else "יציאה"
+        Log.i(TAG, "Geofence $transitionName: ${ids.joinToString()}; active=${active.joinToString()}")
+        app.recordLog("INFO", "זוהתה $transitionName לאזור מיקום: ${ids.joinToString()}")
         val pending = goAsync()
         scope.launch {
             try {
-                // requestRefresh runs the same automation refresh and
-                // re-arms the next boundary alarm; running both was a
-                // duplicate DB/usage/policy pass per transition.
+                // The same refresh applies/removes all source-owned policies
+                // and schedules the next boundary alarm.
                 ScheduleBoundaryReceiver.requestRefresh(app)
             } catch (error: Exception) {
                 Log.e(TAG, "Could not apply geofence transition", error)
                 app.recordLog("ERROR", "הפעלת אוטומציית מיקום נכשלה: ${error.message}")
+                prefs.edit()
+                    .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "הפעלת פעולות אזור המיקום נכשלה: ${error.message}")
+                    .apply()
             } finally {
                 pending.finish()
             }
