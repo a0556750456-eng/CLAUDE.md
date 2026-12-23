@@ -286,9 +286,9 @@ internal fun InstallationManagementScreen(
                 )
                 Text(
                     if (hebrew) {
-                        "חסימת הסרת ההתקנה היא ההגנה היחידה שמופעלת במסך זה. היא דורשת Device Owner ואישור מפורש. אין כאן מתגים שמציגים ניטור שאינו ממומש."
+                        "אפשר לכבות כאן בנפרד את חסימת הסרת מנעול ואת חסימת העצירה, ההשבתה וניקוי הנתונים שלה. כך ניתן להחזיר את פעולות הניהול במסך פרטי האפליקציה של Android."
                     } else {
-                        "Uninstall blocking is the only enforcement offered here. It requires Device Owner and explicit consent. This screen does not show switches for monitoring that is not implemented."
+                        "Turn off Manul's uninstall block and its Force stop, Disable and Clear data guard separately here, restoring those actions in Android App Info."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
