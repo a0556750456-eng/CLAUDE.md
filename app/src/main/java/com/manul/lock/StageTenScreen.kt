@@ -488,14 +488,30 @@ private fun StageTenContent(
                     FilterChip(
                         selected = scheduledAppAction == ScheduledAppAction.HIDE,
                         onClick = { scheduledAppAction = ScheduledAppAction.HIDE },
-                        label = { Text(if (hebrew) "להסתיר" else "Hide") },
+                        label = { Text(if (hebrew) "הסתרה" else "Hide app") },
                     )
                     FilterChip(
                         selected = scheduledAppAction == ScheduledAppAction.DISABLE,
                         onClick = { scheduledAppAction = ScheduledAppAction.DISABLE },
-                        label = { Text(if (hebrew) "להשבית" else "Disable") },
+                        label = { Text(if (hebrew) "השבתה זמנית" else "Temporarily disable") },
                     )
                 }
+                Text(
+                    if (hebrew) {
+                        if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "המצב שנבחר כרגע: הסתרה — האפליקציה תוסתר, אך לא תושבת."
+                        else
+                            "המצב שנבחר כרגע: השבתה זמנית — האפליקציה לא תוכל לפעול עד לסיום הכלל."
+                    } else {
+                        if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "Current selection: Hide — the app is hidden but not disabled."
+                        else
+                            "Current selection: Temporarily disable — the app cannot run until the rule ends."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     if (hebrew) {
                         val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
