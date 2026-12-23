@@ -89,24 +89,15 @@ import kotlinx.coroutines.withContext
  *    verified; an unverified restore keeps its snapshot for a retry and is
  *    reported as partial. Both accelerometer rotation and user rotation
  *    are restored.
- *  - NetFree CA certificates in the user store are removed one after
- *    another while Manul is Device/Profile Owner, re-scanning after each
- *    removal. Without ownership Android allows no automatic removal, so
- *    the report says so and offers a button to the security settings.
- *    System-store copies cannot be removed by any app and are only
- *    reported. There is no fingerprint ledger distinguishing a certificate
- *    Manul installed from one installed manually or by another provider,
- *    so every user-store NetFree CA is treated the same way the existing
- *    certificate screen treats them.
- *  - Manul's own runtime permissions are revoked where Android allows it:
- *    revokeSelfPermissionsOnKill on API 31+ (effective when the process is
- *    killed), or a DevicePolicyManager denied grant state for an owner on
- *    older versions. Special access that Android does not let an app
- *    revoke for itself (Accessibility services, overlay, usage access,
- *    VPN consent, exact alarms, notification listener, write-settings,
- *    battery-optimization exemption, install-packages) is reported
- *    honestly with a button to the relevant system screen for each grant
- *    that is still present.
+ *  - NetFree CA certificates are never removed automatically unless a
+ *    future fingerprint ledger proves Manul installed that exact certificate.
+ *    Matching a provider/name is not ownership proof; without the ledger all
+ *    user/system certificates are left untouched and the report offers the
+ *    Android security screen for manual review.
+ *  - Manul's runtime permissions are not revoked automatically during
+ *    deactivation. Existing grants may be user-approved and needed by ordinary
+ *    Manul features; the report offers app settings so the user can review
+ *    each permission individually.
  *  - Configuration and data are kept: passwords, selections, lists,
  *    schedule/preset/quota/zone definitions and the remote-management
  *    pairing are not deleted. The report states this explicitly.
@@ -1336,191 +1327,60 @@ internal object FullRestore {
             }
         }
 
-        // 13. NetFree CA certificates: sequential removal while owner,
-        //     honest manual instructions without ownership.
+        // 13. NetFree CA certificates: do not remove certificates without
+        //     a fingerprint ledger proving Manul installed each one. A
+        //     matching CA name is not proof of ownership; leave all copies
+        //     untouched and offer the system settings for manual review.
         steps += step("netfree_certs", "תעודות NetFree", "NetFree certificates", false) {
-            val initial = NetFreeCertificateManager.installedCertificates()
-            val initialUser = initial.count { it.userInstalled }
-            val initialSystem = initial.count { !it.userInstalled }
-            if (initial.isEmpty()) {
-                return@step fullRestoreSuccess(
+            val installed = NetFreeCertificateManager.installedCertificates()
+            val userCount = installed.count { it.userInstalled }
+            val systemCount = installed.count { !it.userInstalled }
+            if (installed.isEmpty()) {
+                fullRestoreSuccess(
                     t("לא נמצאו תעודות NetFree מותקנות.", "No installed NetFree certificates were found."),
                 )
-            }
-            if (!owner) {
+            } else {
                 manualActions += FullRestoreManualAction(
                     "certificates",
-                    "פתיחת הגדרות אבטחה להסרת תעודות",
-                    "Open security settings to remove certificates",
+                    "בדיקת תעודות בהגדרות אבטחה",
+                    "Review certificates in security settings",
                     Settings.ACTION_SECURITY_SETTINGS,
                     packageUri = false,
                 )
-                return@step fullRestorePartial(
+                fullRestorePartial(
                     t(
-                        "נמצאו $initialUser תעודות NetFree בחנות המשתמש ו־$initialSystem בחנות המערכת. בלי בעלות מכשיר/פרופיל Android לא מאפשר למנעול להסיר אותן לבד: יש להסיר ידנית בהגדרות > אבטחה > הצפנה ואישורים > אישורים מהימנים > משתמש > NetFree > הסר, לכל תעודה. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
-                        "Found $initialUser NetFree certificates in the user store and $initialSystem in the system store. Without Device/Profile Owner, Android does not let Manul remove them itself: remove each manually in Settings > Security > Encryption & credentials > Trusted credentials > User > NetFree > Remove. A system-store certificate cannot be removed by any app.",
+                        "נמצאו $userCount תעודות NetFree בחנות המשתמש ו־$systemCount בחנות המערכת. מנעול לא הסירה אותן אוטומטית, כי אין ספר טביעות־אצבע שמוכיח אילו תעודות היא התקינה; כך נמנעת מחיקה של תעודה שהותקנה ידנית או על ידי ספק אחר. אפשר לבדוק אותן בהגדרות האבטחה. תעודות מערכת אינן ניתנות להסרה על ידי אפליקציה.",
+                        "Found $userCount NetFree certificates in the user store and $systemCount in the system store. Manul left them untouched because there is no fingerprint ledger proving which certificates it installed; this avoids deleting a certificate installed manually or by another provider. Review them in Android security settings. Apps cannot remove system-store certificates.",
                     ),
                 )
             }
-            // Sequential: re-scan before and after each removal, one
-            // certificate at a time, retrying a stubborn one a few times
-            // without stopping the rest (same approach as the existing
-            // certificate screen, synchronous because restore is blocking).
-            var removed = 0
-            val attempts = mutableMapOf<String, Int>()
-            val maxAttempts = 5
-            var passes = 0
-            val maxPasses = (initialUser + 1) * (maxAttempts + 1)
-            while (passes < maxPasses) {
-                passes++
-                val current = NetFreeCertificateManager.installedCertificates()
-                val target = current.filter {
-                    it.userInstalled && it.encoded.isNotEmpty() &&
-                        (attempts[it.sha256] ?: 0) < maxAttempts
-                }.minByOrNull { attempts[it.sha256] ?: 0 } ?: break
-                attempts[target.sha256] = (attempts[target.sha256] ?: 0) + 1
-                // The Boolean result is read, but success is decided by
-                // the verification scan: a false/throwing call whose
-                // certificate is nevertheless gone counts as removed,
-                // and an accepted call whose certificate remains is
-                // retried. (Full restore removes every user-store
-                // NetFree CA on purpose; the keep-without-replacement
-                // protection applies to update cleanup in
-                // NetFreeCertificateManager, not to deactivation.)
-                runCatching {
-                    dpm.uninstallCaCert(admin, target.encoded)
-                }
-                val stillThere = NetFreeCertificateManager
-                    .installedCertificates()
-                    .any { it.userInstalled && it.sha256 == target.sha256 }
-                if (!stillThere) {
-                    removed++
-                } else if ((attempts[target.sha256] ?: 0) < maxAttempts) {
-                    try {
-                        Thread.sleep(250L)
-                    } catch (interrupted: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                }
-            }
-            val remaining = NetFreeCertificateManager.installedCertificates()
-            val remainingUserCertificates = remaining.filter { it.userInstalled }
-            val remainingUser = remainingUserCertificates.size
-            val remainingSystem = remaining.count { !it.userInstalled }
-            // Partial failure is reported exactly from the final scan:
-            // how many were removed, how many remain in each store,
-            // and the fingerprints of the user-store certificates that
-            // could not be removed (including any that could not be
-            // attempted at all), so the manual step can be checked
-            // certificate by certificate.
-            val failedFingerprints = remainingUserCertificates
-                .joinToString(", ") { it.sha256 }
-            val detail = t(
-                "הוסרו $removed תעודות NetFree מחנות המשתמש אחת אחרי השנייה ואומתו בסריקה חוזרת. נשארו $remainingUser בחנות המשתמש ו־$remainingSystem בחנות המערכת." +
-                    if (remainingUser > 0) {
-                        " התעודות שלא הוסרו מחנות המשתמש (SHA-256): $failedFingerprints."
-                    } else {
-                        ""
-                    } +
-                    " אין ספר טביעות־אצבע שמבדיל תעודה שמנעול התקינה מתעודה שהותקנה ידנית או על ידי ספק אחר, ולכן כל תעודות NetFree בחנות המשתמש טופלו אותו דבר. תעודת מערכת אי אפשר להסיר משום אפליקציה.",
-                "Removed $removed NetFree certificates from the user store one after another, verified by re-scan. $remainingUser remain in the user store and $remainingSystem in the system store." +
-                    if (remainingUser > 0) {
-                        " User-store certificates that could not be removed (SHA-256): $failedFingerprints."
-                    } else {
-                        ""
-                    } +
-                    " There is no fingerprint ledger distinguishing a certificate Manul installed from one installed manually or by another provider, so every user-store NetFree CA was treated the same. A system-store certificate cannot be removed by any app.",
-            )
-            if (remainingUser == 0 && remainingSystem == 0) {
-                fullRestoreSuccess(detail)
-            } else {
-                if (remainingUser > 0) {
-                    manualActions += FullRestoreManualAction(
-                        "certificates",
-                        "פתיחת הגדרות אבטחה להסרת תעודות",
-                        "Open security settings to remove certificates",
-                        Settings.ACTION_SECURITY_SETTINGS,
-                        packageUri = false,
-                    )
-                }
-                fullRestorePartial(detail)
-            }
         }
 
-        // 14. Manul's own runtime permissions, revoked where Android
-        //     allows an app to revoke its own.
+        // 14. Runtime permissions: keep user-approved grants intact.
+        //     Revoking every currently granted permission would also remove
+        //     permissions the user granted for ordinary Manul features.
+        //     Offer the app settings so the user can review them individually.
         steps += step("self_permissions", "הרשאות רגילות של מנעול", "Manul runtime permissions", false) {
             val granted = grantedDangerousPermissions(appContext)
             if (granted.isEmpty()) {
-                return@step fullRestoreSuccess(
+                fullRestoreSuccess(
                     t("למנעול אין הרשאות רגילות מאושרות.", "Manul holds no granted runtime permissions."),
                 )
-            }
-            val names = granted.joinToString { it.substringAfterLast('.') }
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    appContext.revokeSelfPermissionsOnKill(granted)
-                    fullRestorePartial(
-                        t(
-                            "סומנו לביטול ${granted.size} הרשאות של מנעול ($names). Android מבטל אותן כשהתהליך של מנעול נהרג/נסגר בכוח, לא מיד; עד אז הן עדיין מאושרות. אפשר גם לבטל ידנית בהגדרות האפליקציה.",
-                            "Marked ${granted.size} of Manul's permissions for revocation ($names). Android revokes them when Manul's process is killed/force-stopped, not immediately; until then they remain granted. They can also be revoked manually in app settings.",
-                        ),
-                    )
-                }
-                owner -> {
-                    val failures = mutableListOf<String>()
-                    granted.forEach { permission ->
-                        val applied = runCatching {
-                            dpm.setPermissionGrantState(
-                                admin,
-                                appContext.packageName,
-                                permission,
-                                DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED,
-                            ) && dpm.getPermissionGrantState(
-                                admin, appContext.packageName, permission,
-                            ) == DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED
-                        }.getOrDefault(false)
-                        if (!applied) failures += permission.substringAfterLast('.')
-                    }
-                    if (failures.isEmpty()) {
-                        fullRestoreSuccess(
-                            t(
-                                "נדחו ${granted.size} הרשאות של מנעול במדיניות בעלים ($names). אחרי ביטול הניהול ייתכן שיידרש לאשר אותן מחדש בהגדרות אם מנעול נשארת מותקנת.",
-                                "Denied ${granted.size} of Manul's permissions by owner policy ($names). After deactivation they may need to be granted again in Settings if Manul stays installed.",
-                            ),
-                        )
-                    } else {
-                        manualActions += FullRestoreManualAction(
-                            "app_permissions",
-                            "פתיחת הגדרות האפליקציה להרשאות",
-                            "Open app settings for permissions",
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            packageUri = true,
-                        )
-                        fullRestorePartial(
-                            t(
-                                "חלק מההרשאות לא נדחו במדיניות (${failures.joinToString()}); יש לבטל ידנית בהגדרות האפליקציה. שאר ההרשאות ($names) טופלו.",
-                                "Some permissions were not denied by policy (${failures.joinToString()}); revoke them manually in app settings. The rest ($names) were handled.",
-                            ),
-                        )
-                    }
-                }
-                else -> {
-                    manualActions += FullRestoreManualAction(
-                        "app_permissions",
-                        "פתיחת הגדרות האפליקציה להרשאות",
-                        "Open app settings for permissions",
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        packageUri = true,
-                    )
-                    fullRestorePartial(
-                        t(
-                            "בגרסת Android זו ובלי בעלות, מנעול לא יכולה לבטל לבד את ${granted.size} ההרשאות שלה ($names); יש לבטל ידנית בהגדרות האפליקציה > הרשאות.",
-                            "On this Android version without ownership, Manul cannot revoke its own ${granted.size} permissions ($names); revoke them manually in app settings > Permissions.",
-                        ),
-                    )
-                }
+            } else {
+                val names = granted.joinToString { it.substringAfterLast('.') }
+                manualActions += FullRestoreManualAction(
+                    "app_permissions",
+                    "בדיקת הרשאות האפליקציה",
+                    "Review app permissions",
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    packageUri = true,
+                )
+                fullRestorePartial(
+                    t(
+                        "נמצאו הרשאות רגילות פעילות ($names). הן נשארו ללא שינוי כדי לא לפגוע בהרשאות שהמשתמש אישר לתכונות רגילות של מנעול. אפשר לבדוק ולבטל כל הרשאה בנפרד בהגדרות האפליקציה.",
+                        "Active runtime permissions were found ($names). They were left unchanged to preserve permissions the user approved for Manul's ordinary features. Review and revoke individual permissions in app settings if desired.",
+                    ),
+                )
             }
         }
 
