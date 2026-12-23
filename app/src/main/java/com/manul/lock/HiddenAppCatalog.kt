@@ -115,7 +115,6 @@ internal fun recordHiddenApp(
         .put("sources", JSONArray(record.sources.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
         .put("originally_hidden", record.originallyHidden)
-        .put("originally_hidden", record.originallyHidden)
     check(
         preferences.edit()
             .putStringSet(HIDDEN_LEDGER_PACKAGES, packages)
@@ -151,6 +150,7 @@ private fun removeHiddenAppSource(context: Context, packageName: String, source:
         .put("source", remaining.first())
         .put("sources", JSONArray(remaining.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
+        .put("originally_hidden", record.originallyHidden)
     check(
         preferences.edit()
             .putString(HIDDEN_LEDGER_PREFIX + packageName, json.toString())
