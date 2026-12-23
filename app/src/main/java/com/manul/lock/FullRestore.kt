@@ -220,6 +220,10 @@ internal object FullRestore {
             UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
             UserManager.DISALLOW_OUTGOING_BEAM,
             UserManager.DISALLOW_CONFIG_DATE_TIME,
+            // The global uninstall restriction is separate from
+            // setUninstallBlocked(packageName), so it must be included
+            // explicitly in the full-restore restriction ledger.
+            UserManager.DISALLOW_UNINSTALL_APPS,
             UserManager.DISALLOW_APPS_CONTROL,
             UserManager.DISALLOW_CONFIG_TETHERING,
         ) + if (Build.VERSION.SDK_INT >= 35) {
@@ -1034,13 +1038,26 @@ internal object FullRestore {
             var released = 0
             manualRestrictionKeys.forEach { restriction ->
                 try {
-                    if (SettingPolicyEnforcementManager.isManualRestrictionEnabled(appContext, restriction)) {
-                        SettingPolicyEnforcementManager.setManualRestriction(appContext, restriction, false)
-                        released++
-                    }
+                    val wasRequestedByManul =
+                        SettingPolicyEnforcementManager.isRestrictionRequested(appContext, restriction)
+                    val wasEnforcedByManul = owner && dpm.getUserRestrictions(admin)
+                        .getBoolean(restriction, false)
+                    // Force-release every Manul source, including stale legacy
+                    // entries that no longer have a matching preference bit.
+                    // The manager adopts only restrictions reported by Manul's
+                    // own admin component; another administrator is untouched.
+                    SettingPolicyEnforcementManager.clearRestrictionFromAllManulSources(
+                        appContext, restriction,
+                    )
+                    if (wasRequestedByManul || wasEnforcedByManul) released++
                     check(
                         !SettingPolicyEnforcementManager.isManualRestrictionEnabled(appContext, restriction),
                     ) { "manual restriction still enabled" }
+                    if (owner) {
+                        check(!dpm.getUserRestrictions(admin).getBoolean(restriction, false)) {
+                            "Manul's own restriction is still enforced"
+                        }
+                    }
                 } catch (failure: Exception) {
                     failures += "$restriction: ${failure.localizedMessage ?: failure.javaClass.simpleName}"
                 }
@@ -1070,24 +1087,38 @@ internal object FullRestore {
             } else {
                 emptyList()
             }
+            check(stillPresent.isEmpty()) {
+                t(
+                    "מנעול עדיין אוכפת הגבלות משלה: ${stillPresent.joinToString()}. השחזור לא ישחרר בעלות עד שהן יוסרו.",
+                    "Manul still enforces its own restrictions: ${stillPresent.joinToString()}. Ownership will not be released until they are cleared.",
+                )
+            }
+            val userManager = appContext.getSystemService(Context.USER_SERVICE) as UserManager
+            val externalUninstallBlocks = listOf(
+                UserManager.DISALLOW_UNINSTALL_APPS,
+                UserManager.DISALLOW_APPS_CONTROL,
+            ).filter { restriction ->
+                userManager.hasUserRestriction(restriction) &&
+                    (!owner || !dpm.getUserRestrictions(admin).getBoolean(restriction, false))
+            }
             val detail = buildString {
                 append(
                     t(
-                        "שוחררו $released הגבלות מהספר הידני ומקורות מנעול נוקו.",
-                        "$released manual-ledger restrictions released and Manul sources cleared.",
+                        "שוחררו $released הגבלות מהספר הידני ומכל מקורות מנעול, כולל חסימת הסרת אפליקציות.",
+                        "$released restrictions were released from Manul's ledger and all Manul sources, including the global app-uninstall block.",
                     ),
                 )
-                if (stillPresent.isNotEmpty()) {
+                if (externalUninstallBlocks.isNotEmpty()) {
                     append(" ")
                     append(
                         t(
-                            "עדיין קיימות במערכת הגבלות ממקור אחר (${stillPresent.joinToString()}); מנעול לא נגעה בהן — רק המנהל שהפעיל אותן יכול לשחרר.",
-                            "Restrictions from another source remain (${stillPresent.joinToString()}); Manul did not touch them — only the administrator that set them can release them.",
+                            "עדיין קיימת חסימת הסרה ממנהל אחר או ממדיניות מערכת (${externalUninstallBlocks.joinToString()}). מנעול לא תבטל אותה; רק הגורם שהפעיל אותה יכול לשחרר אותה.",
+                            "An uninstall restriction from another administrator or system policy remains (${externalUninstallBlocks.joinToString()}). Manul will not remove it; only the administrator that set it can release it.",
                         ),
                     )
                 }
             }
-            if (stillPresent.isEmpty()) fullRestoreSuccess(detail) else fullRestorePartial(detail)
+            if (externalUninstallBlocks.isEmpty()) fullRestoreSuccess(detail) else fullRestorePartial(detail)
         }
 
         // 9b. Radios / rotation that Manul changed: restore the remembered
