@@ -231,6 +231,20 @@ class SupabaseRemoteManagementService : Service() {
                     preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, false),
                 )
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                // Pairing requests are consent prompts, not remote commands.
+                // A push wakes this service; explicitly fetch pending requests
+                // and show a local notification so the device owner can decide.
+                runCatching {
+                    notifyPendingPairingRequests(
+                        repository = repository,
+                        deviceId = deviceId,
+                        preferences = preferences,
+                        app = app,
+                    )
+                }.onFailure {
+                    Log.w("ManulSupabaseRemote", "Pairing request notification sync failed", it)
+                    app.recordLog("WARN", "SUPABASE pairing request notification failed (${it.javaClass.simpleName}).")
+                }
                 val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
                 if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
                     val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
@@ -633,6 +647,51 @@ class SupabaseRemoteManagementService : Service() {
         return true
     }
 
+
+    private fun notifyPendingPairingRequests(
+        repository: SupabaseRemoteRepository,
+        deviceId: String,
+        preferences: android.content.SharedPreferences,
+        app: ManulApplication,
+    ) {
+        val hebrew = preferences.getBoolean("hebrew", true)
+        val pending = kotlinx.coroutines.runBlocking { repository.pairingRequests(deviceId) }
+        val pendingIds = mutableSetOf<String>()
+        val alreadyNotified = preferences.getStringSet(
+            RemoteManagementNotifications.PREF_NOTIFIED_PAIRING_REQUESTS,
+            emptySet(),
+        ).orEmpty().toMutableSet()
+
+        for (index in 0 until pending.length()) {
+            val request = pending.optJSONObject(index) ?: continue
+            val requestId = request.optString("id").takeIf { it.isNotBlank() } ?: continue
+            pendingIds += requestId
+            if (requestId in alreadyNotified) continue
+
+            val adminName = request.optString("admin_name")
+                .ifBlank { if (hebrew) "מנהל" else "Administrator" }
+            val shown = RemoteManagementNotifications.showPairingRequest(
+                context = this,
+                deviceId = deviceId,
+                requestId = requestId,
+                adminName = adminName,
+                hebrew = hebrew,
+            )
+            if (shown) {
+                alreadyNotified += requestId
+                app.recordLog("INFO", "SUPABASE pairing approval notification shown.")
+            }
+        }
+
+        // Keep only still-pending IDs. A later request can then notify
+        // independently, while approved/rejected requests leave no stale state.
+        alreadyNotified.retainAll(pendingIds)
+        check(preferences.edit()
+            .putStringSet(RemoteManagementNotifications.PREF_NOTIFIED_PAIRING_REQUESTS, alreadyNotified)
+            .commit()) {
+            "Could not save notified pairing request IDs."
+        }
+    }
 
     private fun notifyIncomingMessages(
         deviceId: String,
