@@ -410,6 +410,9 @@ internal object FullRestore {
                     .putBoolean("remote_block_bluetooth", false)
                     .remove("supabase_remote_schedule_restore_ids")
                     .remove("supabase_remote_maintenance_end")
+                    // Stop startup/launcher permission auto-grants before
+                    // restoring permissions and releasing Device Owner.
+                    .putBoolean(ADMIN_RELEASE_PENDING_PREF, true)
                     .commit(),
             ) { t("לא ניתן לשמור כיבוי אוטומציה.", "Could not save automation shutdown.") }
             // Unregister geofences and cancel the schedule-boundary alarm;
@@ -1459,16 +1462,10 @@ internal object FullRestore {
             }
             val names = granted.joinToString { it.substringAfterLast('.') }
             when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    appContext.revokeSelfPermissionsOnKill(granted)
-                    fullRestorePartial(
-                        t(
-                            "סומנו לביטול ${granted.size} הרשאות של מנעול ($names). Android מבטל אותן כשהתהליך של מנעול נהרג/נסגר בכוח, לא מיד; עד אז הן עדיין מאושרות. אפשר גם לבטל ידנית בהגדרות האפליקציה.",
-                            "Marked ${granted.size} of Manul's permissions for revocation ($names). Android revokes them when Manul's process is killed/force-stopped, not immediately; until then they remain granted. They can also be revoked manually in app settings.",
-                        ),
-                    )
-                }
                 owner -> {
+                    // Remove only grants enforced by Manul's own active
+                    // Device/Profile Owner policy. This works on Android
+                    // 10–16 and avoids the API-33-only self-revoke path.
                     val failures = mutableListOf<String>()
                     granted.forEach { permission ->
                         val applied = runCatching {
@@ -1486,8 +1483,8 @@ internal object FullRestore {
                     if (failures.isEmpty()) {
                         fullRestoreSuccess(
                             t(
-                                "נדחו ${granted.size} הרשאות של מנעול במדיניות בעלים ($names). אחרי ביטול הניהול ייתכן שיידרש לאשר אותן מחדש בהגדרות אם מנעול נשארת מותקנת.",
-                                "Denied ${granted.size} of Manul's permissions by owner policy ($names). After deactivation they may need to be granted again in Settings if Manul stays installed.",
+                                "נוקו ואומתו ${granted.size} הרשאות הריצה של מנעול דרך מדיניות המנהל ($names). הרשאות של אפליקציות אחרות לא שונו.",
+                                "Cleared and verified ${granted.size} of Manul's runtime permissions through its owner policy ($names). Permissions of other apps were not changed.",
                             ),
                         )
                     } else {
@@ -1500,11 +1497,21 @@ internal object FullRestore {
                         )
                         fullRestorePartial(
                             t(
-                                "חלק מההרשאות לא נדחו במדיניות (${failures.joinToString()}); יש לבטל ידנית בהגדרות האפליקציה. שאר ההרשאות ($names) טופלו.",
-                                "Some permissions were not denied by policy (${failures.joinToString()}); revoke them manually in app settings. The rest ($names) were handled.",
+                                "Android לא אישר ניקוי של חלק מהרשאות מנעול דרך מדיניות המנהל (${failures.joinToString()}); הן מוצגות לבדיקה בהגדרות האפליקציה. הרשאות של מנהל אחר לא שונו.",
+                                "Android did not confirm clearing some Manul permissions through its owner policy (${failures.joinToString()}); review them in app settings. Another administrator's permissions were not changed.",
                             ),
                         )
                     }
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    // This API was added in Android 13 (API 33), not Android 12.
+                    appContext.revokeSelfPermissionsOnKill(granted)
+                    fullRestorePartial(
+                        t(
+                            "סומנו לביטול ${granted.size} הרשאות של מנעול. Android ישלים את הביטול לאחר סגירת תהליכי האפליקציה; עד אז הן עשויות להופיע כמאושרות.",
+                            "Marked ${granted.size} of Manul's permissions for revocation. Android completes revocation after app processes stop; they may remain shown as granted until then.",
+                        ),
+                    )
                 }
                 else -> {
                     manualActions += FullRestoreManualAction(
@@ -1516,8 +1523,8 @@ internal object FullRestore {
                     )
                     fullRestorePartial(
                         t(
-                            "בגרסת Android זו ובלי בעלות, מנעול לא יכולה לבטל לבד את ${granted.size} ההרשאות שלה ($names); יש לבטל ידנית בהגדרות האפליקציה > הרשאות.",
-                            "On this Android version without ownership, Manul cannot revoke its own ${granted.size} permissions ($names); revoke them manually in app settings > Permissions.",
+                            "בגרסת Android זו, ללא בעלות, מנעול אינה יכולה לבטל בעצמה את ${granted.size} הרשאות הריצה ($names); יש לבדוק אותן בהגדרות האפליקציה.",
+                            "On this Android version without ownership, Manul cannot revoke its own ${granted.size} runtime permissions ($names); review them in app settings.",
                         ),
                     )
                 }
@@ -1543,6 +1550,32 @@ internal object FullRestore {
                         "Android לא מאפשר לאפליקציה להסיר לבד את ההרשאות המיוחדות האלה, ולכן הן עדיין פעילות עד להסרה ידנית: ${grantedLabels.joinToString()}. מתחת לדוח יש כפתור לכל מסך מערכת רלוונטי. שירותי הנגישות עצמם כובו בשלב השומרים, אבל אישור הנגישות במערכת נשאר עד שמכבים אותו בהגדרות הנגישות.",
                         "Android does not let an app remove this special access itself, so it stays active until removed manually: ${grantedLabels.joinToString()}. A button for each relevant system screen is under the report. The Accessibility guards themselves were switched off above, but the system Accessibility approval remains until turned off in Accessibility settings.",
                     ),
+                )
+            }
+        }
+
+        // ADB/installer development permission: Android exposes no in-app
+        // revocation API for this signature|development permission. It does
+        // not prevent uninstall; package removal clears the grant.
+        steps += step(
+            "adb_development_permission",
+            "הרשאת פיתוח שניתנה דרך מחשב",
+            "Development permission granted through a computer",
+            false,
+        ) {
+            val granted = appContext.checkSelfPermission(
+                "android.permission.WRITE_SECURE_SETTINGS",
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                fullRestorePartial(
+                    t(
+                        "WRITE_SECURE_SETTINGS אושרה דרך ADB/מתקין. מנעול אינה יכולה לבטל את ההרשאה הזאת מתוך עצמה; היא אינה חוסמת הסרה ותוסר יחד עם האפליקציה.",
+                        "WRITE_SECURE_SETTINGS was granted through ADB/the installer. Manul cannot revoke this permission itself; it does not block uninstall and is removed with the app.",
+                    ),
+                )
+            } else {
+                fullRestoreSuccess(
+                    t("לא נמצאה הרשאת WRITE_SECURE_SETTINGS שניתנה דרך מחשב.", "No computer-granted WRITE_SECURE_SETTINGS permission was found."),
                 )
             }
         }
@@ -1677,6 +1710,9 @@ internal object FullRestore {
         }
         check("הגנה עצמית כבויה", "self-protection off") {
             !preferences.getBoolean("self_protection_consent", false)
+        }
+        check("הענקת הרשאות אוטומטית מושהית", "automatic owner permission grants paused") {
+            preferences.getBoolean(ADMIN_RELEASE_PENDING_PREF, false)
         }
         check("מקורות השעיה ריקים", "suspension sources empty") {
             suspensionSources().all {
