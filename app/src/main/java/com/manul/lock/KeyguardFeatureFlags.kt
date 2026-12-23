@@ -8,6 +8,10 @@ package com.manul.lock
  * KEYGUARD_DISABLE_SECURE_NOTIFICATIONS can leave notifications visible on
  * a lockscreen that is not considered secure by the current device policy.
  */
+internal fun lockscreenNotificationFlags(): Int =
+    android.app.admin.DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS or
+        android.app.admin.DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
+
 internal fun resolveKeyguardDisabledFeatures(
     currentFlags: Int,
     notificationFlags: Int,
