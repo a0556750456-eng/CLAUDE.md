@@ -4715,10 +4715,6 @@ internal fun protectionIsActive(
     }
 }
 
-private fun lockscreenNotificationFlags(): Int =
-    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS or
-        DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
-
 private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: DevicePolicyManager): Boolean {
     // Desired state of the mobile_networks switch (our source), not the
     // combined platform restriction another source may also be holding.
