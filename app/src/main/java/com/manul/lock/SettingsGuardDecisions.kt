@@ -29,7 +29,7 @@ internal fun shouldBlockSettingsGear(
         "settings_button", "settings_button_container", "settings_gear",
         "quick_settings_gear", "qs_settings", "settings_icon", "gear",
         "gear_button", "gear_icon", "btn_settings",
-    )
+    ).map(::normalizeGuardToken)
     val idMatch = sourceIds.any { raw ->
         val id = normalizeGuardToken(raw.substringAfterLast('/'))
         id in gearIds || gearIds.any { token -> id.endsWith(token) }
