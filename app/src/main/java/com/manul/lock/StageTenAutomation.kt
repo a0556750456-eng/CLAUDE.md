@@ -184,7 +184,7 @@ internal object StageTenAutomation {
                     PolicyEnforcementManager.setSourcePackages(
                         app,
                         RestrictionSource.SCHEDULE,
-                        emptySet(),
+                        schedule.suspendedPackages,
                     )
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
@@ -223,7 +223,7 @@ internal object StageTenAutomation {
         // This preserves app data, account state and runtime permissions; it
         // does not disable the package or uninstall it.
         val scheduleHideFailures = mutableListOf<Pair<String, Exception>>()
-        schedule.blockedPackages.forEach { packageName ->
+        schedule.hiddenPackages.forEach { packageName ->
             runCatching {
                 setManulApplicationHidden(
                     app,
@@ -248,7 +248,7 @@ internal object StageTenAutomation {
         hiddenAppLedger(app).values
             .filter {
                 HiddenAppSources.SCHEDULE in it.sources &&
-                    it.packageName !in schedule.blockedPackages
+                    it.packageName !in schedule.hiddenPackages
             }
             .forEach { record ->
                 runCatching {
