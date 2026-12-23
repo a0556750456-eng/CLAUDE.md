@@ -86,9 +86,9 @@ jobs:
           import re
           from pathlib import Path
           text = Path("app/build.gradle.kts").read_text()
-          match = re.search(r'versionName = "([0-9]+[.][0-9]+[.][0-9]+)"', text)
+          match = re.search(r'manulConfigValue\("manulVersionName",\s*"([0-9]+[.][0-9]+[.][0-9]+)"\)', text)
           if not match:
-              raise SystemExit("Could not read base app version")
+              raise SystemExit("Could not read default app version from manulVersionName")
           print(match.group(1))
           PY
           )"
