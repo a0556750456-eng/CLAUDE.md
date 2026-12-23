@@ -64,14 +64,15 @@ internal fun shouldBlockQuickSettingsEdit(
 
     val screenIds = viewIds.map { normalizeGuardToken(it.substringAfterLast('/')) }
     if (screenIds.any { id ->
-        listOf("qscustomizer", "editmode", "edittiles", "tileedit", "qsedit")
+        listOf("qscustomizer", "editmode", "tileedit", "customizer")
             .any(id::contains)
     }) return true
 
     val normalizedScreen = normalizeGuardToken(screenText)
     if (listOf(
-        "edittiles", "customizetiles", "rearrangetiles",
-        "עריכתאריחים", "סידוראריחים", "התאישלאריחים",
+        "dragtoaddtiles", "holdanddrag", "availabletiles", "addtiles",
+        "customizequicksettings", "reorderquicksettings",
+        "גרורלהוספה", "החזקוגרור", "אריחיםזמינים", "סידוראריחים",
     ).any(normalizedScreen::contains)) return true
 
     if (!clicked) return false
