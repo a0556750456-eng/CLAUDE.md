@@ -1328,7 +1328,7 @@ internal fun SupabaseRemoteManagementScreen(
                         singleLine = true,
                     )
                     Button(
-                        enabled = !busy && adminDeviceId.isNotBlank() && adminNameValid &&
+                        enabled = !busy && adminDeviceId.isNotBlank() && adminNameValid,
                         onClick = {
                         scope.launch {
                             busy = true
