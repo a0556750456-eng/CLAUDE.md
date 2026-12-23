@@ -7087,18 +7087,38 @@ private fun InfoSheet(
         controlsOnRight,
         onUpdatesDisabled,
     )
+    Text(
+        if (updatesDisabled) {
+            if (hebrew) "מצב עדכונים כרגע: כבוי — בדיקה והתקנה אוטומטית וידנית חסומות." else "Updates are OFF — automatic and manual checks/installs are blocked."
+        } else {
+            if (hebrew) "מצב עדכונים כרגע: פעיל — אפשר לבדוק ולהתקין עדכונים." else "Updates are ON — you can check and install updates."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (updatesDisabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold,
+    )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.updateChannelTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.updateChannelDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (updateChannel == UpdateChannel.STABLE) {
+                if (hebrew) "הערוץ הפעיל כרגע: יציב — מקבל גרסאות שפורסמו כיציבות." else "Currently selected: Stable — receives stable releases."
+            } else {
+                if (hebrew) "הערוץ הפעיל כרגע: גרסאות בדיקה מוקדמות — עשויות להכיל שינויים שעדיין בבדיקה." else "Currently selected: Prerelease — may contain changes still under testing."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ManulButton(
-                strings.stableChannel,
+                if (updateChannel == UpdateChannel.STABLE && hebrew) "✓ יציב (נבחר)" else strings.stableChannel,
                 onClick = { onUpdateChannel(UpdateChannel.STABLE) },
                 modifier = Modifier.weight(1f),
                 enabled = updateChannel != UpdateChannel.STABLE,
             )
             ManulButton(
-                strings.prebuildChannel,
+                if (updateChannel == UpdateChannel.PREBUILD && hebrew) "✓ בדיקה מוקדמת (נבחר)" else strings.prebuildChannel,
                 onClick = { onUpdateChannel(UpdateChannel.PREBUILD) },
                 modifier = Modifier.weight(1f),
                 enabled = updateChannel != UpdateChannel.PREBUILD,
@@ -7677,9 +7697,9 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val updatesDisabled = "השבת את כל העדכונים (כולל ידניים)"
     override val updatesDisabledDescription = "חסימת בדיקת עדכונים והתקנתם מתוך האפליקציה."
     override val updateChannelTitle = "ערוץ עדכונים"
-    override val updateChannelDescription = "בחירת גרסאות יציבות או גרסאות פיתוח מקדימות."
+    override val updateChannelDescription = "בחר אם לקבל רק גרסאות יציבות או גם גרסאות שעדיין בבדיקה."
     override val stableChannel = "ערוץ יציב (Stable)"
-    override val prebuildChannel = "ערוץ Prebuild"
+    override val prebuildChannel = "גרסאות בדיקה מוקדמות"
     override val checkUpdates = "בדיקת עדכונים"
     override val checkUpdatesDescription = "בדיקת גרסה חדשה ב-GitHub והצגת הערות הגרסה."
     override val checkingUpdates = "בודק עדכונים ב-GitHub…"
