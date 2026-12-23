@@ -1095,12 +1095,10 @@ private fun QuickSettingsShade(
                                     // Device Owner. Fall back to the system's
                                     // own tethering screen instead of leaving
                                     // the launcher tile as a dead end.
+                                    // ACTION_TETHER_SETTINGS is not a public
+                                    // Settings constant on the compile SDK. Use
+                                    // the supported wireless settings entry point.
                                     val opened = runCatching {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_TETHER_SETTINGS)
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                    }.isSuccess || runCatching {
                                         context.startActivity(
                                             Intent(Settings.ACTION_WIRELESS_SETTINGS)
                                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
