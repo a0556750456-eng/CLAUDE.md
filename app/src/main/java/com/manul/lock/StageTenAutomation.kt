@@ -154,9 +154,10 @@ internal object StageTenAutomation {
         var geofenceFailed = false
         try {
             GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
-            if (preferences.contains(PREF_GEOFENCE_ERROR)) {
-                preferences.edit().remove(PREF_GEOFENCE_ERROR).apply()
-            }
+            // replaceZones is asynchronous. Do not clear a previous error
+            // just because the request was queued; GeofenceAutomation clears
+            // it only after Play services confirms registration succeeded.
+            geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
