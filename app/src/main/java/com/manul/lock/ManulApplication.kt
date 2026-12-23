@@ -135,7 +135,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
