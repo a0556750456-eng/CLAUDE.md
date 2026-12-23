@@ -4897,6 +4897,12 @@ private fun HomeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text(
+                            if (hebrew) "נספרות רק הגנות שמצב האכיפה שלהן אומת." else
+                                "Only protections with verified enforcement are counted.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManulPalette.steelLight,
+                        )
                     }
                 }
             }
@@ -4957,24 +4963,28 @@ private fun HomeScreen(
                 }
             }
 
-            // Bottom Settings, above Favorites/Updates: all management
-            // settings. Passwords live behind the top lock icon, and
-            // non-management items live inside the passwords menu.
-            ManulCard(
-                title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "כל הגדרות הניהול." else "All management settings.",
-                icon = "⚙",
-                vectorIcon = Icons.Default.Settings,
-                onClick = onPreferences,
-            )
-
-            ManulCard(
-                title = strings.favorites,
-                subtitle = strings.favoritesDescription,
-                icon = "★",
-                vectorIcon = Icons.Default.Star,
-                onClick = onFavorites,
-            )
+            // Manul's own visual language: two compact, asymmetrical action
+            // panels with the Navy & Steel palette. This is intentionally
+            // not modeled on Switch's layouts or visual assets.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ManulHomeActionCard(
+                    title = if (hebrew) "הגדרות" else "Settings",
+                    subtitle = if (hebrew) "כל אפשרויות הניהול" else "Management options",
+                    vectorIcon = Icons.Default.Settings,
+                    onClick = onPreferences,
+                    modifier = Modifier.weight(1f),
+                )
+                ManulHomeActionCard(
+                    title = strings.favorites,
+                    subtitle = strings.favoritesDescription,
+                    vectorIcon = Icons.Default.Star,
+                    onClick = onFavorites,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             ManulCard(
                 title = if (hebrew) "מרכז עדכונים" else "Updates center",
@@ -4985,6 +4995,70 @@ private fun HomeScreen(
             )
 
 
+        }
+    }
+}
+
+@Composable
+private fun ManulHomeActionCard(
+    title: String,
+    subtitle: String,
+    vectorIcon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier
+            .heightIn(min = 118.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .controllerActivation(onClick)
+            .focusRing()
+            .focusable(),
+        colors = CardDefaults.cardColors(
+            containerColor = ManulPalette.surface.copy(alpha = 0.96f),
+        ),
+        shape = RoundedCornerShape(
+            topStart = 22.dp,
+            topEnd = 10.dp,
+            bottomEnd = 22.dp,
+            bottomStart = 10.dp,
+        ),
+        border = BorderStroke(1.dp, ManulPalette.steel.copy(alpha = 0.72f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(38.dp)
+                    .background(
+                        ManulPalette.primaryContainer.copy(alpha = 0.82f),
+                        RoundedCornerShape(11.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    vectorIcon,
+                    contentDescription = null,
+                    tint = ManulPalette.steelLight,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ManulPalette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ManulPalette.secondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
