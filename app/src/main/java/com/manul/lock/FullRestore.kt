@@ -1962,9 +1962,21 @@ internal fun FullRestoreSection(
                     FullRestore.restore(context, preferences, hebrew)
                 }
                 report = result
-                // Self-protection is switched off by the caller only after
-                // a clean restore; a failed/partial one keeps it as is.
-                if (result.canDeactivate) onFinished()
+                // A single user action performs the complete safe sequence:
+                // restore Manul-owned state, then release Device Owner /
+                // Device Admin automatically if every critical check passed.
+                // Never attempt release after a failed restore.
+                if (result.canDeactivate) {
+                    val release = withContext(Dispatchers.IO) {
+                        FullRestore.deactivateAdministration(context, result)
+                    }
+                    deactivation = release
+                    if (release.status == FullRestoreStatus.SUCCESS ||
+                        release.status == FullRestoreStatus.SKIPPED
+                    ) {
+                        onFinished()
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -2025,9 +2037,9 @@ internal fun FullRestoreSection(
                 if (busy) {
                     if (hebrew) "משחזר…" else "Restoring…"
                 } else if (hebrew) {
-                    "שחזור מלא ואז ביטול ניהול"
+                    "שחרור מלא: שחזור וביטול מנהל אוטומטי"
                 } else {
-                    "Full restore, then deactivate"
+                    "Full release: restore and deactivate automatically"
                 },
             )
         }
@@ -2223,19 +2235,17 @@ internal fun FullRestoreSection(
                             Text(if (hebrew) "מעבר למסך הבית" else "Go to Home")
                         }
                     }
+                    currentReport.canDeactivate && busy && deactivation == null -> {
+                        TextButton(onClick = {}, enabled = false) {
+                            Text(if (hebrew) "משחרר הרשאות מנהל…" else "Releasing admin permissions…")
+                        }
+                    }
                     currentReport.canDeactivate -> {
                         TextButton(
                             enabled = !busy,
                             onClick = { runDeactivation(currentReport) },
                         ) {
-                            Text(
-                                when {
-                                    currentReport.deviceOwner && hebrew -> "שחרור בעלות וביטול ניהול"
-                                    currentReport.deviceOwner -> "Release ownership & deactivate"
-                                    hebrew -> "ביטול ניהול עכשיו"
-                                    else -> "Deactivate now"
-                                },
-                            )
+                            Text(if (hebrew) "ניסיון שחרור נוסף" else "Retry release")
                         }
                     }
                     else -> {
