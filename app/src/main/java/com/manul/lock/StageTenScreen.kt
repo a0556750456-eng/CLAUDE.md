@@ -723,10 +723,32 @@ private fun StageTenContent(
                                 val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
                                     .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
                                 val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
+                                val actionText = if (rule.appAction == ScheduledAppAction.HIDE) {
+                                    if (hebrew) "הסתרה" else "Hide"
+                                } else {
+                                    if (hebrew) "השבתה זמנית" else "Temporarily disable"
+                                }
                                 Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (hebrew) "פעולה: $actionText" else "Action: $actionText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
-                        Switch(
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (stored.schedule.enabled) {
+                                    if (hebrew) "פעיל" else "ON"
+                                } else {
+                                    if (hebrew) "מושהה" else "PAUSED"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (stored.schedule.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Switch(
                             colors = manulSwitchColors(),
                             checked = stored.schedule.enabled,
                             onCheckedChange = { enabled ->
@@ -739,7 +761,8 @@ private fun StageTenContent(
                                     }
                                 }
                             },
-                        )
+                            )
+                        }
                     }
                     Row {
                         TextButton(onClick = {
