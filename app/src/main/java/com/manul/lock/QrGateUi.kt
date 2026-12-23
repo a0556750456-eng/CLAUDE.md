@@ -62,8 +62,8 @@ import java.util.Date
  * QR: one-time, time-limited, HMAC-signed tokens minted on this device
  * (see QrGateTokenManager) — no password and no reusable secret in the
  * code, and a photographed code works at most once, before it expires.
- * Scanning uses the system camera / photo picker, so no camera
- * permission is needed and nothing is uploaded.
+ * Scanning uses a live in-app QR camera activity; importing QR images
+ * from the gallery is intentionally not supported. Nothing is uploaded.
  *
  * NFC: NTAG 424 DNA dynamic SUN, verified by the server; until the
  * verifier server is configured every tap fails closed, exactly like
