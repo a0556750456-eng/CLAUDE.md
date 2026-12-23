@@ -15,6 +15,7 @@ internal object RemoteManagementNotifications {
     const val CHAT_CHANNEL_ID = "manul_remote_chat"
     const val CHANGES_CHANNEL_ID = "manul_remote_changes"
     const val SERVICE_CHANNEL_ID = "manul_remote_service"
+    const val PAIRING_CHANNEL_ID = "manul_remote_pairing"
 
     const val PREF_CHAT_ENABLED = "supabase_notify_chat"
     const val PREF_CHANGES_ENABLED = "supabase_notify_changes"
@@ -35,11 +36,39 @@ internal object RemoteManagementNotifications {
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply { description = if (hebrew) "דיווח כאשר משתנות הגדרות במכשיר המנוהל" else "Reports when settings change on the managed device" },
                 NotificationChannel(
+                    PAIRING_CHANNEL_ID,
+                    if (hebrew) "בקשות צימוד ואישור" else "Pairing and approval requests",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply { description = if (hebrew) "בקשות של מנהלים להתחבר למכשיר. כל בקשה דורשת אישור מפורש במכשיר." else "Administrator pairing requests. Every request requires explicit approval on this device." },
+                NotificationChannel(
                     SERVICE_CHANNEL_ID,
                     if (hebrew) "סנכרון ניהול מרחוק" else "Remote management sync",
                     NotificationManager.IMPORTANCE_LOW,
                 ),
             ),
+        )
+    }
+
+    fun showPairingRequest(
+        context: Context,
+        deviceId: String,
+        requestId: String,
+        adminName: String,
+        hebrew: Boolean,
+    ): Boolean {
+        val title = if (hebrew) "בקשת צימוד חדשה" else "New pairing request"
+        val message = if (hebrew) {
+            "${adminName.ifBlank { "מנהל" }} מבקש להתחבר למכשיר. יש לפתוח את מנעול ולאשר או לדחות את הבקשה."
+        } else {
+            "${adminName.ifBlank { "Administrator" }} wants to pair with this device. Open Manul to approve or reject the request."
+        }
+        return show(
+            context,
+            PAIRING_CHANNEL_ID,
+            "pairing-$deviceId-$requestId",
+            title,
+            message,
+            hebrew,
         )
     }
 
@@ -74,9 +103,9 @@ internal object RemoteManagementNotifications {
         title: String,
         message: String,
         hebrew: Boolean,
-    ) {
+    ): Boolean {
         createChannels(context, hebrew)
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         val openApp = PendingIntent.getActivity(
             context,
             stableId.hashCode(),
@@ -92,6 +121,7 @@ internal object RemoteManagementNotifications {
             .setContentIntent(openApp)
             .build()
         NotificationManagerCompat.from(context).notify(stableId.hashCode(), notification)
+        return true
     }
 
     fun changedSections(before: JSONObject, after: JSONObject, hebrew: Boolean): List<String> {
