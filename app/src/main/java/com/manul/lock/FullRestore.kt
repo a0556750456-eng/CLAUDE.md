@@ -238,22 +238,37 @@ internal object FullRestore {
     )
 
     /**
-     * Installed packages with MATCH_ALL (keeps owner-hidden packages
-     * visible). Null plus an error message when the scan failed or came
-     * back empty: callers must treat that as a critical failure, never as
-     * "no packages".
+     * Installed packages with MATCH_ALL (keeps disabled packages visible).
+     * Hidden-app ledger entries are also candidates because some Android
+     * builds omit owner-hidden apps from normal scans. Each candidate is
+     * checked with FLAG_INSTALLED, so an app that was uninstalled after
+     * Manul hid/disabled/blocked it is ignored instead of blocking restore.
+     * Null plus an error message means the scan itself failed; callers must
+     * treat that as a critical failure, never as "no packages".
      */
     private fun scanPackages(context: Context): Pair<List<String>?, String?> = try {
-        val packages = (
-            context.packageManager
-                .getInstalledApplications(
-                    PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
-                )
+        val packageManager = context.packageManager
+        val candidates = (
+            packageManager.getInstalledApplications(PackageManager.MATCH_ALL)
                 .map { it.packageName } +
                 manulHiddenAppRecords(context).map { it.packageName }
             ).distinct()
+        val packages = candidates.filter { packageName ->
+            try {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getApplicationInfo(
+                    packageName,
+                    PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                )
+                info.flags and android.content.pm.ApplicationInfo.FLAG_INSTALLED != 0
+            } catch (_: PackageManager.NameNotFoundException) {
+                // The package was removed. Its saved per-app preferences may
+                // remain for a future reinstall, but it is not active policy.
+                false
+            }
+        }
         if (packages.isEmpty()) {
-            null to "package scan returned no packages"
+            null to "package scan returned no installed packages"
         } else {
             packages to null
         }
@@ -807,9 +822,7 @@ internal object FullRestore {
             }
             val failures = mutableListOf<String>()
             var restored = 0
-            (packages + manulHiddenAppRecords(appContext).map { it.packageName })
-                .distinct()
-                .forEach { packageName ->
+            packages.forEach { packageName ->
                 try {
                     if (dpm.isApplicationHidden(admin, packageName) ||
                         isInHiddenAppLedger(appContext, packageName)
@@ -833,7 +846,12 @@ internal object FullRestore {
             check(failures.isEmpty()) {
                 t("הצגת אפליקציות נכשלה עבור: ", "Unhiding failed for: ") + failures.joinToString("; ")
             }
-            fullRestoreSuccess(t("הוצגו מחדש $restored אפליקציות.", "$restored apps were unhidden."))
+            fullRestoreSuccess(
+                t(
+                    "הוצגו מחדש $restored אפליקציות מותקנות. אפליקציות שהוסרו מהמכשיר דולגו ואינן מעכבות את ביטול הניהול; ההעדפות השמורות שלהן נשמרות להתקנה מחדש.",
+                    "$restored installed apps were unhidden. Apps removed from the device were skipped and do not block deactivation; their saved preferences remain available if they are reinstalled.",
+                ),
+            )
         }
 
         // 7. Disabled apps (only ledger-recorded originals; no
@@ -886,8 +904,8 @@ internal object FullRestore {
             }
             fullRestoreSuccess(
                 t(
-                    "הופעלו מחדש $restored אפליקציות לפי הספר וכל מקורות ההשעיה של מנעול נוקו. אפליקציות שהמשתמש או היצרן השביתו בלי רישום בספר לא נגעו.",
-                    "$restored apps were re-enabled per the ledger and all Manul suspension sources cleared. Apps disabled by the user or OEM without a ledger entry were not touched.",
+                    "הופעלו מחדש $restored אפליקציות מותקנות לפי הספר וכל מקורות ההשעיה של מנעול נוקו. אפליקציות שהוסרו מהמכשיר דולגו ואינן מעכבות את ביטול הניהול; ההעדפות השמורות שלהן נשמרות להתקנה מחדש. אפליקציות שהמשתמש או היצרן השביתו בלי רישום בספר לא נגעו.",
+                    "$restored installed apps were re-enabled per the ledger and all Manul suspension sources cleared. Apps removed from the device were skipped and do not block deactivation; their saved preferences remain available if reinstalled. Apps disabled by the user or OEM without a ledger entry were not touched.",
                 ),
             )
         }
@@ -1279,7 +1297,12 @@ internal object FullRestore {
                 t("שחרור חסימות הסרה נכשל עבור: ", "Releasing uninstall blocks failed for: ") +
                     failures.joinToString("; ")
             }
-            fullRestoreSuccess(t("שוחררו $released חסימות הסרה.", "$released uninstall blocks released."))
+            fullRestoreSuccess(
+                t(
+                    "שוחררו $released חסימות הסרה של אפליקציות מותקנות. אפליקציות שהוסרו מהמכשיר דולגו ואינן מעכבות את ביטול הניהול.",
+                    "$released uninstall blocks on installed apps. Apps removed from the device were skipped and do not block deactivation.",
+                ),
+            )
         }
 
         // 11. Manul's self uninstall block, last among the blocks, so the
