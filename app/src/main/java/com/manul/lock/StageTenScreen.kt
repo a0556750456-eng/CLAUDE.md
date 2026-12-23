@@ -178,6 +178,7 @@ private fun StageTenContent(
     var ranges by remember { mutableStateOf(listOf("" to "")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
+    var scheduledAppAction by remember { mutableStateOf(ScheduledAppAction.HIDE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
     // Null until a picker button is tapped; "weekly" here opened the
     // app picker on entry.
@@ -407,6 +408,7 @@ private fun StageTenContent(
             ranges = listOf("" to "")
             selectedPackages = emptySet()
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+            scheduledAppAction = ScheduledAppAction.HIDE
             homeMode = null
             scheduleRestrictions = emptySet()
             status = ""
@@ -481,17 +483,34 @@ private fun StageTenContent(
                         label = { Text(if (hebrew) "סגורות בשעות האלה" else "Closed during these hours") },
                     )
                 }
+                Text(if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = scheduledAppAction == ScheduledAppAction.HIDE,
+                        onClick = { scheduledAppAction = ScheduledAppAction.HIDE },
+                        label = { Text(if (hebrew) "להסתיר" else "Hide") },
+                    )
+                    FilterChip(
+                        selected = scheduledAppAction == ScheduledAppAction.DISABLE,
+                        onClick = { scheduledAppAction = ScheduledAppAction.DISABLE },
+                        label = { Text(if (hebrew) "להשבית" else "Disable") },
+                    )
+                }
                 Text(
                     if (hebrew) {
-                        if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
-                            "האפליקציות שנבחרו יוסתרו וייחסמו בזמן הטווח, ויחזרו למצב הקודם בסיומו."
-                        else
-                            "האפליקציות שנבחרו יהיו זמינות רק בתוך הטווחים, ויוסתרו וייחסמו מחוץ להם."
+                        val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "בזמן הטווחים שנבחרו" else "מחוץ לטווחים שנבחרו"
+                        val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "יוסתרו בלי לשנות הרשאות או למחוק נתונים" else
+                            "יושבתו זמנית באמצעות השעיית החבילה, בלי להסיר אותן או למחוק נתונים"
+                        "האפליקציות $action $timing, ובסיום יוחזר המצב הקודם שלהן."
                     } else {
-                        if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
-                            "Selected apps are hidden and blocked during the time range, then restored afterward."
-                        else
-                            "Selected apps are available only inside the time ranges and hidden and blocked outside them."
+                        val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "during the selected time ranges" else "outside the selected time ranges"
+                        val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "are hidden without changing permissions or deleting data" else
+                            "are temporarily suspended without uninstalling or deleting data"
+                        "Selected apps $action $timing, then their previous state is restored."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -614,6 +633,7 @@ private fun StageTenContent(
                                     enabled = editingScheduleEnabled,
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                                     appPolicy = appPolicy.name,
+                                    appAction = scheduledAppAction.name,
                                     homeMode = homeMode?.name,
                                     presetId = linkedPresetId,
                                 )
@@ -720,6 +740,7 @@ private fun StageTenContent(
                             ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
                             selectedPackages = rule.packages
                             appPolicy = rule.appPolicy
+                            scheduledAppAction = rule.appAction
                             homeMode = rule.homeMode
                             scheduleRestrictions = presets.firstOrNull { it.id == stored.schedule.presetId }
                                 ?.userRestrictions?.parsePackageList().orEmpty()
