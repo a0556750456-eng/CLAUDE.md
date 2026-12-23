@@ -79,14 +79,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version_code=$((1000000000 + GITHUB_RUN_ID % 1000000000))
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
           gradle_args=(-PmanulVersionCode="$version_code")
           if [[ "$GITHUB_REF" == refs/heads/test/* ]]; then
             base_version="$(python3 - <<'PY'
           import re
           from pathlib import Path
           text = Path("app/build.gradle.kts").read_text()
-          match = re.search(r'versionName = "([0-9]+\\.[0-9]+\\.[0-9]+)"', text)
+          match = re.search(r'versionName = "([0-9]+[.][0-9]+[.][0-9]+)"', text)
           if not match:
               raise SystemExit("Could not read base app version")
           print(match.group(1))
