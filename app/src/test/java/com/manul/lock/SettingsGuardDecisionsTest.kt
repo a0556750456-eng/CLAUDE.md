@@ -31,7 +31,8 @@ class SettingsGuardDecisionsTest {
         assertTrue(shouldBlockQuickSettingsEdit(true, true, emptyList(), listOf("עריכה"), "", "", emptyList()))
         assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "com.android.systemui.qs.customize.QSCustomizer", "", emptyList()))
         assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "", listOf("com.android.systemui:id/qs_edit_mode")))
-        assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Edit tiles", emptyList()))
+        assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Drag to add tiles", emptyList()))
+        assertFalse(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Edit tiles", emptyList()))
         assertFalse(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Edit", emptyList()))
         assertFalse(shouldBlockQuickSettingsEdit(false, true, emptyList(), listOf("Edit"), "", "", emptyList()))
     }
