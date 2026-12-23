@@ -502,14 +502,14 @@ private fun StageTenContent(
                             "בזמן הטווחים שנבחרו" else "מחוץ לטווחים שנבחרו"
                         val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
                             "יוסתרו בלי לשנות הרשאות או למחוק נתונים" else
-                            "יושבתו זמנית באמצעות השעיית החבילה, בלי להסיר אותן או למחוק נתונים"
+                            "יושבתו זמנית באמצעות השעיית החבילה, בלי להסיר אותן, לשנות הרשאות או למחוק נתונים"
                         "האפליקציות $action $timing, ובסיום יוחזר המצב הקודם שלהן."
                     } else {
                         val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
                             "during the selected time ranges" else "outside the selected time ranges"
                         val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
                             "are hidden without changing permissions or deleting data" else
-                            "are temporarily suspended without uninstalling or deleting data"
+                            "are temporarily suspended without uninstalling, changing permissions or deleting data"
                         "Selected apps $action $timing, then their previous state is restored."
                     },
                     style = MaterialTheme.typography.bodySmall,
