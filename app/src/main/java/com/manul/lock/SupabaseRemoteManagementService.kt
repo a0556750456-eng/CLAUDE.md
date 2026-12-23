@@ -648,14 +648,14 @@ class SupabaseRemoteManagementService : Service() {
     }
 
 
-    private fun notifyPendingPairingRequests(
+    private suspend fun notifyPendingPairingRequests(
         repository: SupabaseRemoteRepository,
         deviceId: String,
         preferences: android.content.SharedPreferences,
         app: ManulApplication,
     ) {
         val hebrew = preferences.getBoolean("hebrew", true)
-        val pending = kotlinx.coroutines.runBlocking { repository.pairingRequests(deviceId) }
+        val pending = repository.pairingRequests(deviceId)
         val pendingIds = mutableSetOf<String>()
         val alreadyNotified = preferences.getStringSet(
             RemoteManagementNotifications.PREF_NOTIFIED_PAIRING_REQUESTS,
