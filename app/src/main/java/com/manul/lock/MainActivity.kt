@@ -5587,10 +5587,36 @@ private fun PreferencesScreen(
     onInstallationManagement: () -> Unit,
     onBack: () -> Unit,
 ) {
-    // Compact, continuous settings list: no standalone section labels or
-    // empty vertical gaps between groups.
+    var categoryQuery by rememberSaveable { mutableStateOf("") }
+    // Search is intentionally scoped to category names/descriptions for
+    // this first pass; it does not pretend to search individual policies.
+    val visibleCategories = categories
+        .filterNot { it.id == "updates" }
+        .filter { category ->
+            categoryQuery.isBlank() ||
+                category.title.contains(categoryQuery.trim(), ignoreCase = true) ||
+                category.subtitle.contains(categoryQuery.trim(), ignoreCase = true) ||
+                category.id.contains(categoryQuery.trim(), ignoreCase = true)
+        }
+
     PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
-        categories.filterNot { it.id == "updates" }.forEach { category ->
+        OutlinedTextField(
+            value = categoryQuery,
+            onValueChange = { categoryQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = {
+                Text(if (hebrew) "חיפוש קטגוריית הגדרות" else "Search settings categories")
+            },
+        )
+        if (visibleCategories.isEmpty()) {
+            Text(
+                if (hebrew) "לא נמצאה קטגוריה מתאימה. נסו מילה אחרת." else "No matching category. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        visibleCategories.forEach { category ->
             ManulCard(
                 title = category.title,
                 subtitle = category.subtitle,
