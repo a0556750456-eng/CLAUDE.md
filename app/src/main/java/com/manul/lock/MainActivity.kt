@@ -5150,6 +5150,7 @@ private fun ProtectionSearchField(
     )
 }
 
+@Composable
 private fun CategoryOneScreen(
     strings: UiStrings,
     protections: List<Protection>,
