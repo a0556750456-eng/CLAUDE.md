@@ -19,6 +19,7 @@ internal object RemoteManagementNotifications {
 
     const val PREF_CHAT_ENABLED = "supabase_notify_chat"
     const val PREF_CHANGES_ENABLED = "supabase_notify_changes"
+    const val PREF_NOTIFIED_PAIRING_REQUESTS = "supabase_notified_pairing_request_ids"
 
     fun createChannels(context: Context, hebrew: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
