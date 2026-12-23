@@ -1,13 +1,9 @@
 package com.manul.lock
 
 import android.app.Activity
-import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,9 +52,7 @@ import com.manul.lock.security.nfc.NfcVerifyRequest
 import com.manul.lock.security.nfc.NfcVerifyResult
 import com.manul.lock.security.nfc.Ntag424SunReader
 import com.manul.lock.security.nfc.UnconfiguredNfcSunVerifier
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
@@ -213,54 +207,47 @@ internal fun GateAlternatives(
         }
     }
 
+    val activity = context as? Activity
     val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap ->
-        if (bitmap != null) {
-            scope.launch {
-                val payload = withContext(Dispatchers.Default) { decodeQrBitmap(bitmap) }
-                handleScanned(payload)
-            }
-        }
-    }
-    val imageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val payload = withContext(Dispatchers.IO) {
-                    loadBitmap(context, uri)?.let { decodeQrBitmap(it) }
-                }
-                handleScanned(payload)
-            }
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val scan = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(
+            com.google.zxing.integration.android.IntentIntegrator.REQUEST_CODE,
+            result.resultCode,
+            result.data,
+        )
+        if (scan != null) {
+            if (scan.contents != null) handleScanned(scan.contents)
+            else status = if (hebrew) "הסריקה בוטלה." else "Scan cancelled."
         }
     }
 
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    status = null
-                    try { cameraLauncher.launch(null) } catch (error: Exception) {
-                        status = if (hebrew) "לא נמצאה אפליקציית מצלמה. אפשר לבחור QR מתמונה." else "No camera app found. You can pick a QR from an image."
+        OutlinedButton(
+            onClick = {
+                status = null
+                val host = activity
+                if (host == null) {
+                    status = if (hebrew) "לא ניתן לפתוח את המצלמה במסך הזה." else "Camera is unavailable on this screen."
+                } else {
+                    try {
+                        val intent = com.google.zxing.integration.android.IntentIntegrator(host)
+                            .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                            .setPrompt(if (hebrew) "כוונו את המצלמה אל קוד ה־QR" else "Point the camera at the QR code")
+                            .setBeepEnabled(false)
+                            .setOrientationLocked(false)
+                            .createScanIntent()
+                        cameraLauncher.launch(intent)
+                    } catch (error: Exception) {
+                        status = if (hebrew) "לא ניתן לפתוח את סורק המצלמה." else "Could not open the camera scanner."
                     }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                Text(if (hebrew) " סריקת QR" else " Scan QR")
-            }
-            OutlinedButton(
-                onClick = {
-                    status = null
-                    try { imageLauncher.launch(arrayOf("image/*")) } catch (error: Exception) {
-                        status = if (hebrew) "לא נמצאה אפליקציה לבחירת תמונה." else "No image picker app found."
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (hebrew) "QR מתמונה" else "QR from image")
-            }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+            Text(if (hebrew) " סריקת QR במצלמה" else " Scan QR with camera")
         }
         NfcGateButton(
             preferences = preferences,
@@ -591,42 +578,3 @@ private fun encodeQrBitmap(payload: String, sizePx: Int): Bitmap? = try {
 } catch (error: Exception) {
     null
 }
-
-private fun decodeQrBitmap(bitmap: Bitmap): String? {
-    val width = bitmap.width
-    val height = bitmap.height
-    if (width <= 0 || height <= 0) return null
-    val pixels = IntArray(width * height)
-    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-    val source = RGBLuminanceSource(width, height, pixels)
-    val binary = BinaryBitmap(HybridBinarizer(source))
-    val hints = mapOf(
-        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-        DecodeHintType.TRY_HARDER to true,
-    )
-    return try {
-        MultiFormatReader().decode(binary, hints).text
-    } catch (error: Exception) {
-        try {
-            MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source.invert())), hints).text
-        } catch (ignored: Exception) {
-            null
-        }
-    }
-}
-
-private fun loadBitmap(context: Context, uri: Uri): Bitmap? = try {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
-    }
-    var sample = 1
-    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, options)
-    }
-} catch (error: Exception) {
-    null
-}
-
