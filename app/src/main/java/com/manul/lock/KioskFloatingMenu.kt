@@ -1089,10 +1089,33 @@ private fun QuickSettingsShade(
                                         "Hotspot is blocked by an active protection (lock hotspot settings / block hotspot). Turn it off in settings to enable."
                                     },
                                 )
-                                HotspotToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android לא אפשר להדליק/לכבות נקודה חמה מכאן."
-                                    else "Android denied toggling the hotspot from here.",
-                                )
+                                HotspotToggleResult.DENIED -> {
+                                    // Many Android/OEM builds do not expose a
+                                    // third-party hotspot toggle, even to a
+                                    // Device Owner. Fall back to the system's
+                                    // own tethering screen instead of leaving
+                                    // the launcher tile as a dead end.
+                                    val opened = runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_TETHER_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.isSuccess || runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.isSuccess
+                                    toast(
+                                        if (opened) {
+                                            if (hebrew) "המכשיר לא מאפשר הפעלה ישירה. נפתחו הגדרות נקודה חמה להפעלה ידנית."
+                                            else "This device does not allow direct toggling. Opened hotspot settings for manual activation."
+                                        } else {
+                                            if (hebrew) "Android חסמה גם את פתיחת הגדרות הנקודה החמה. צאו בבטחה ממצב הלאונצ'ר ופתחו אותן מהגדרות המכשיר."
+                                            else "Android also blocked opening hotspot settings. Safely exit launcher mode and open them from device Settings."
+                                        },
+                                    )
+                                }
                             }
                             revision++
                         }
