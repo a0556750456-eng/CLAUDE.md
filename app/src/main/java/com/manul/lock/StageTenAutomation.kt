@@ -222,8 +222,14 @@ internal object StageTenAutomation {
         // Weekly schedules hide apps with DevicePolicyManager.setApplicationHidden.
         // This preserves app data, account state and runtime permissions; it
         // does not disable the package or uninstall it.
+        // Defense in depth: never let a stale or edited schedule hide an
+        // essential system package. The picker already filters these, but
+        // enforcement must validate persisted rules too.
+        val safeScheduledHiddenPackages = schedule.hiddenPackages.filterNot { packageName ->
+            isEssentialPackage(app, packageName)
+        }.toSet()
         val scheduleHideFailures = mutableListOf<Pair<String, Exception>>()
-        schedule.hiddenPackages.forEach { packageName ->
+        safeScheduledHiddenPackages.forEach { packageName ->
             runCatching {
                 setManulApplicationHidden(
                     app,
@@ -248,7 +254,7 @@ internal object StageTenAutomation {
         hiddenAppLedger(app).values
             .filter {
                 HiddenAppSources.SCHEDULE in it.sources &&
-                    it.packageName !in schedule.hiddenPackages
+                    it.packageName !in safeScheduledHiddenPackages
             }
             .forEach { record ->
                 runCatching {
