@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.os.Build
 
-internal const val ADMIN_RELEASE_PENDING_PREF = "administration_release_pending"
-
 internal data class OwnerPermissionGrantResult(
     val owner: Boolean,
     val granted: List<String>,
@@ -31,15 +29,6 @@ internal fun grantRuntimePermissionsIfOwner(context: Context): OwnerPermissionGr
     val owner = dpm.isDeviceOwnerApp(appContext.packageName) ||
         dpm.isProfileOwnerApp(appContext.packageName)
     if (!owner) return OwnerPermissionGrantResult(false, emptyList(), emptyList())
-
-    // Once a user starts the explicit full-restore/deactivation flow, do
-    // not silently re-grant permissions on the next app start or launcher
-    // interaction. A fresh admin activation clears this flag in the receiver.
-    val releasePending = runCatching {
-        (appContext as ManulApplication).securePreferences
-            .getBoolean(ADMIN_RELEASE_PENDING_PREF, false)
-    }.getOrDefault(true)
-    if (releasePending) return OwnerPermissionGrantResult(true, emptyList(), emptyList())
 
     val requested = runCatching {
         @Suppress("DEPRECATION")
