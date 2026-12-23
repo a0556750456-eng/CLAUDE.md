@@ -70,6 +70,9 @@ internal fun InstallationManagementScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableStateOf(0) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    val appStopProtectionEnabled = remember(revision) {
+        AppStopBlock.isEnabled(preferences)
+    }
 
     val owner = remember(revision) { dpm.isDeviceOwnerApp(context.packageName) }
     // Per-service detail: each Accessibility service is approved
@@ -327,6 +330,41 @@ internal fun InstallationManagementScreen(
                     )
                 }
                 protectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (hebrew) "אפשר עצירה וניקוי נתונים של מנעול"
+                            else "Allow stopping and clearing Manul data",
+                        )
+                        Text(
+                            if (appStopProtectionEnabled) {
+                                if (hebrew) "מנעול מגינה על עצירה, השבתה וניקוי נתונים במסך פרטי האפליקציה"
+                                else "Manul guards Force stop, Disable and Clear data in App Info"
+                            } else {
+                                if (hebrew) "כבוי — פעולות העצירה וניקוי הנתונים אינן נחסמות על ידי מנעול"
+                                else "Off — Manul does not block Force stop or Clear data"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        colors = manulSwitchColors(),
+                        checked = appStopProtectionEnabled,
+                        onCheckedChange = { enabled ->
+                            try {
+                                AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
+                                actionError = null
+                            } catch (failure: Exception) {
+                                actionError = failure.localizedMessage
+                                    ?: if (hebrew) "לא ניתן לשנות את הגנת העצירה של מנעול."
+                                    else "Could not change Manul's stop protection."
+                            }
+                            revision++
+                        },
+                    )
+                }
             }
         }
 
