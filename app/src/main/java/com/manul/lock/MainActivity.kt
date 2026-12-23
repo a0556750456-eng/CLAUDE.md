@@ -276,7 +276,8 @@ private fun systemRestriction(
     description: String,
     descriptionHe: String,
     restriction: String,
-) = Protection(id, title, description, titleHe, descriptionHe, restriction)
+    available: Boolean = true,
+) = Protection(id, title, description, titleHe, descriptionHe, restriction, available)
 
 internal val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
@@ -294,7 +295,7 @@ internal val systemProtections = listOf(
     Protection("auto_timezone", "Require automatic timezone", "Require automatic timezone and prevent changing date/time settings. Android 11 or later.", "נעילת אזור זמן אוטומטי", "מחייבת אזור זמן אוטומטי ומונעת שינוי הגדרות התאריך והשעה. דורשת Android 11 ומעלה."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
-    systemRestriction("assist", "Block Assist content sharing", "חסימת שיתוף תוכן עם Assist", "Apply Android's no_assist_content restriction: apps cannot share screen content with the assistant. This does not disable every AI assistant.", "מפעילה את מגבלת no_assist_content של Android: אפליקציות לא ישתפו תוכן מסך עם העוזר. זו אינה השבתה של כל עוזר AI.", "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */),
+    systemRestriction("assist", "Block voice-assistant content sharing", "חסימת שיתוף תוכן עם העוזר הקולי", "Apply Android's DISALLOW_ASSIST_CONTENT policy. This blocks Assist content sharing, including Alexa only when it is using Android's assistant integration; it does not block every way an app can access content.", "מפעילה את מדיניות DISALLOW_ASSIST_CONTENT של Android. היא חוסמת שיתוף דרך ממשק Assist, כולל Alexa רק כאשר היא משתמשת בשילוב העוזר של Android; היא אינה חוסמת כל דרך שבה אפליקציה יכולה לגשת לתוכן.", UserManager.DISALLOW_ASSIST_CONTENT, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q),
     Protection("keyguard", "Disable keyguard", "Disable the keyguard through Device Owner policy.", "השבתת מסך נעילה", "השבתת מסך הנעילה באמצעות מדיניות בעל מכשיר."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
@@ -2486,8 +2487,7 @@ private fun ManulApp(
                             }
                             val targetFlags = resolveKeyguardDisabledFeatures(
                                 currentFlags = previousKeyguardFlags,
-                                secureNotificationsFlag =
-                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                notificationFlags = lockscreenNotificationFlags(),
                                 blocked = true,
                             )
                             devicePolicyManager.setKeyguardDisabledFeatures(
@@ -2514,9 +2514,7 @@ private fun ManulApp(
                             } else {
                                 resolveKeyguardDisabledFeatures(
                                     currentFlags = previousKeyguardFlags,
-                                    secureNotificationsFlag =
-                                        DevicePolicyManager
-                                            .KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                    notificationFlags = lockscreenNotificationFlags(),
                                     blocked = false,
                                 )
                             }
@@ -4633,8 +4631,9 @@ internal fun protectionIsActive(
         "lockscreen_notifications" -> prefs.getBoolean(
             "lockscreen_notifications", false,
         ) && isDeviceOwner && runCatching {
-            devicePolicyManager.getKeyguardDisabledFeatures(admin) and
-                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS != 0
+            val requiredFlags = lockscreenNotificationFlags()
+            devicePolicyManager.getKeyguardDisabledFeatures(admin) and requiredFlags ==
+                requiredFlags
         }.getOrDefault(false)
         "microphone" -> prefs.getBoolean("microphone", false) &&
             manualRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE) &&
@@ -4715,6 +4714,10 @@ internal fun protectionIsActive(
         } ?: false
     }
 }
+
+private fun lockscreenNotificationFlags(): Int =
+    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS or
+        DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
 
 private fun mobileNetworkSettingsEnabled(context: Context, devicePolicyManager: DevicePolicyManager): Boolean {
     // Desired state of the mobile_networks switch (our source), not the
