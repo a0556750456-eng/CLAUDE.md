@@ -33,6 +33,42 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
+    fun blockDuringRangeIsNeverActiveAllDayAndReleasesAtTheExactEnd() {
+        val rule = WeeklyScheduleRule(
+            id = 41,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
+        )
+
+        val before = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T13:59:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), before.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T14:00:00Z"), before.nextBoundary)
+
+        val atStart = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T14:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), atStart.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T16:00:00Z"), atStart.nextBoundary)
+
+        val atEnd = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T16:00:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), atEnd.blockedPackages)
+        assertEquals(Instant.parse("2024-01-08T14:00:00Z"), atEnd.nextBoundary)
+    }
+
+    @Test
     fun blockingWinsOverAllowOnlyAndShortestHomeRangeWins() {
         val general = WeeklyScheduleRule(
             id = 1,
