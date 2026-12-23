@@ -5621,14 +5621,33 @@ private fun PreferencesScreen(
     var categoryQuery by rememberSaveable { mutableStateOf("") }
     // Search is intentionally scoped to category names/descriptions for
     // this first pass; it does not pretend to search individual policies.
+    val query = categoryQuery.trim()
     val visibleCategories = categories
         .filterNot { it.id == "updates" }
         .filter { category ->
-            categoryQuery.isBlank() ||
-                category.title.contains(categoryQuery.trim(), ignoreCase = true) ||
-                category.subtitle.contains(categoryQuery.trim(), ignoreCase = true) ||
-                category.id.contains(categoryQuery.trim(), ignoreCase = true)
+            query.isBlank() ||
+                category.title.contains(query, ignoreCase = true) ||
+                category.subtitle.contains(query, ignoreCase = true) ||
+                category.id.contains(query, ignoreCase = true)
         }
+    val installationTitle = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings"
+    val installationSubtitle = if (hebrew) {
+        "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה."
+    } else {
+        "Review system permissions, Manul administration, full restore and the setup wizard."
+    }
+    val healthTitle = if (hebrew) "תקינות המכשיר" else "Device health"
+    val healthSubtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check."
+    val showInstallation = query.isBlank() ||
+        installationTitle.contains(query, ignoreCase = true) ||
+        installationSubtitle.contains(query, ignoreCase = true) ||
+        "permissions installation setup restore".contains(query, ignoreCase = true) ||
+        "הרשאות התקנה אשף שחזור".contains(query, ignoreCase = true)
+    val showHealth = query.isBlank() ||
+        healthTitle.contains(query, ignoreCase = true) ||
+        healthSubtitle.contains(query, ignoreCase = true) ||
+        "device health".contains(query, ignoreCase = true) ||
+        "מכשיר תקינות".contains(query, ignoreCase = true)
 
     PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
         OutlinedTextField(
@@ -5657,7 +5676,7 @@ private fun PreferencesScreen(
                 }
             },
         )
-        if (visibleCategories.isEmpty()) {
+        if (visibleCategories.isEmpty() && !showInstallation && !showHealth) {
             Text(
                 if (hebrew) "לא נמצאה קטגוריה מתאימה. נסו מילה אחרת." else "No matching category. Try another word.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5672,20 +5691,24 @@ private fun PreferencesScreen(
                 onClick = { onCategory(category) },
             )
         }
-        ManulCard(
-            title = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
-            subtitle = if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
-            icon = "⌁",
-            vectorIcon = Icons.Default.Build,
-            onClick = onInstallationManagement,
-        )
-        ManulCard(
-            title = if (hebrew) "תקינות המכשיר" else "Device health",
-            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
-            icon = "✓",
-            vectorIcon = Icons.Default.Shield,
-            onClick = onDeviceHealth,
-        )
+        if (showInstallation) {
+            ManulCard(
+                title = installationTitle,
+                subtitle = installationSubtitle,
+                icon = "⌁",
+                vectorIcon = Icons.Default.Build,
+                onClick = onInstallationManagement,
+            )
+        }
+        if (showHealth) {
+            ManulCard(
+                title = healthTitle,
+                subtitle = healthSubtitle,
+                icon = "✓",
+                vectorIcon = Icons.Default.Shield,
+                onClick = onDeviceHealth,
+            )
+        }
     }
 }
 
