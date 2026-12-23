@@ -5640,6 +5640,22 @@ private fun PreferencesScreen(
             placeholder = {
                 Text(if (hebrew) "חיפוש קטגוריית הגדרות" else "Search settings categories")
             },
+            trailingIcon = {
+                if (categoryQuery.isNotBlank()) {
+                    IconButton(
+                        onClick = { categoryQuery = "" },
+                        modifier = Modifier.focusRing().focusable().controllerActivation {
+                            categoryQuery = ""
+                        },
+                    ) {
+                        Text(
+                            "×",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
         )
         if (visibleCategories.isEmpty()) {
             Text(
