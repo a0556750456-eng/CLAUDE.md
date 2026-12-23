@@ -807,6 +807,29 @@ internal fun ManulBluetoothPopupDialog(
             startDiscovery()
         }
     }
+    // Keep discovery understandable in the launcher: some devices finish
+    // classic discovery while BLE remains active indefinitely. Bound the
+    // whole search window and always show a final result.
+    LaunchedEffect(discovering || bleScanning) {
+        if (discovering || bleScanning) {
+            kotlinx.coroutines.delay(15_000L)
+            if (discovering || bleScanning) {
+                stopDiscovery()
+                showMessage(
+                    if (nearby.isEmpty()) {
+                        if (hebrew) {
+                            "החיפוש הסתיים ולא נמצאו מכשירים. הפעילו מצב צימוד במכשיר השני ונסו שוב."
+                        } else {
+                            "Search finished with no devices. Put the other device in pairing mode and try again."
+                        }
+                    } else {
+                        if (hebrew) "החיפוש הסתיים. נמצאו ${nearby.size} מכשירים בסביבה."
+                        else "Search finished. Found ${nearby.size} nearby devices."
+                    },
+                )
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         if (!ensureBluetoothAccess()) requestMissingPermissions()
         revision++
@@ -1068,11 +1091,17 @@ internal fun ManulBluetoothPopupDialog(
                             when {
                                 (discovering || bleScanning) && hebrew -> "מחפש מכשירים… לחצו לעצירה"
                                 discovering || bleScanning -> "Searching… Tap to stop"
-                                hebrew -> "חפש מכשירים"
-                                else -> "Find devices"
+                                hebrew -> "חפש מכשירים בסביבה"
+                                else -> "Find nearby devices"
                             },
                         )
                     }
+                    Text(
+                        if (hebrew) "כדי למצוא מכשיר חדש, הפעילו בו מצב צימוד והשאירו אותו קרוב. החיפוש נמשך עד 15 שניות."
+                        else "To find a new device, put it in pairing mode and keep it nearby. Search runs for up to 15 seconds.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
                     bonded.forEach { device ->
                         val address = runCatching { device.address }.getOrDefault("")
