@@ -5109,6 +5109,47 @@ private fun CategoryCard(
 }
 
 @Composable
+private fun Protection.matchesProtectionQuery(query: String): Boolean {
+    val cleaned = query.trim()
+    if (cleaned.isEmpty()) return true
+    return sequenceOf(id, title, titleHe, description, descriptionHe)
+        .any { it.contains(cleaned, ignoreCase = true) }
+}
+
+@Composable
+private fun ProtectionSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hebrew: Boolean,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        placeholder = {
+            Text(if (hebrew) "חיפוש הגנה לפי שם או תיאור" else "Search protections by name or description")
+        },
+        trailingIcon = {
+            if (query.isNotBlank()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.focusRing().focusable().controllerActivation {
+                        onQueryChange("")
+                    },
+                ) {
+                    Text(
+                        "×",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+    )
+}
+
 private fun CategoryOneScreen(
     strings: UiStrings,
     protections: List<Protection>,
@@ -5126,7 +5167,20 @@ private fun CategoryOneScreen(
     onManageAllowlist: () -> Unit,
     onDnsFiltering: () -> Unit,
 ) {
+    var protectionQuery by rememberSaveable { mutableStateOf("") }
+    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(strings.categoryOneTitle, strings.back, onBack) {
+        ProtectionSearchField(
+            query = protectionQuery,
+            onQueryChange = { protectionQuery = it },
+            hebrew = hebrew,
+        )
+        if (protectionQuery.isNotBlank() && visibleProtections.isEmpty()) {
+            Text(
+                if (hebrew) "לא נמצאה הגנה מתאימה. נסו מילה אחרת." else "No matching protection. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(strings.categoryOneDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             strings.protectionCount(
@@ -5139,7 +5193,7 @@ private fun CategoryOneScreen(
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error)
         }
-        protections.forEach { protection ->
+        visibleProtections.forEach { protection ->
             val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
@@ -5178,7 +5232,20 @@ private fun DevicePolicyScreen(
     onFrpSettings: (() -> Unit)?,
 ) {
     val context = LocalContext.current
+    var protectionQuery by rememberSaveable { mutableStateOf("") }
+    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(title, strings.back, onBack) {
+        ProtectionSearchField(
+            query = protectionQuery,
+            onQueryChange = { protectionQuery = it },
+            hebrew = hebrew,
+        )
+        if (protectionQuery.isNotBlank() && visibleProtections.isEmpty()) {
+            Text(
+                if (hebrew) "לא נמצאה הגנה מתאימה. נסו מילה אחרת." else "No matching protection. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             if (hebrew) "הבקרות דורשות בעל מכשיר. זמינות ואכיפה תלויות ב-Android וביצרן." else
                 "Controls require Device Owner. Availability and enforcement depend on Android and the manufacturer.",
@@ -5192,7 +5259,7 @@ private fun DevicePolicyScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        protections.forEach { protection ->
+        visibleProtections.forEach { protection ->
             val favorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
