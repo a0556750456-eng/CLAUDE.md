@@ -177,10 +177,14 @@ internal object StageTenAutomation {
         repeat(2) { attempt ->
             if (attempt == 0 || enforcementError != null) {
                 try {
+                    // Weekly schedules use true app hiding, not Android package
+                    // suspension. Clearing this source also releases any
+                    // legacy schedule-owned suspension without touching
+                    // suspensions owned by manual, remote, quota or other sources.
                     PolicyEnforcementManager.setSourcePackages(
                         app,
                         RestrictionSource.SCHEDULE,
-                        schedule.blockedPackages,
+                        emptySet(),
                     )
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
@@ -215,6 +219,29 @@ internal object StageTenAutomation {
                 now.plusSeconds(300),
             ).minOrNull()
         }
+        // Weekly schedules hide apps with DevicePolicyManager.setApplicationHidden.
+        // This preserves app data, account state and runtime permissions; it
+        // does not disable the package or uninstall it.
+        val scheduleHideFailures = mutableListOf<Pair<String, Exception>>()
+        schedule.blockedPackages.forEach { packageName ->
+            runCatching {
+                setManulApplicationHidden(
+                    app,
+                    packageName,
+                    hidden = true,
+                    source = HiddenAppSources.SCHEDULE,
+                )
+            }.onFailure { error ->
+                val exception = error as? Exception ?: RuntimeException(error)
+                scheduleHideFailures += packageName to exception
+                Log.e(TAG, "Could not hide scheduled app $packageName", error)
+                app.recordLog(
+                    "ERROR",
+                    "הסתרת אפליקציה לפי לוח זמנים נכשלה ($packageName): ${error.message}",
+                )
+            }
+        }
+
         // If a schedule itself hid an app, the end of its window
         // releases only the schedule source. A manual/remote/parental
         // hide underneath stays hidden until explicitly unhidden.
@@ -238,6 +265,16 @@ internal object StageTenAutomation {
                     )
                 }
             }
+        if (scheduleHideFailures.isNotEmpty()) {
+            preferences.edit()
+                .putString(
+                    PREF_AUTOMATION_ERROR,
+                    "schedule-hide:${scheduleHideFailures.joinToString { it.first + ": " + it.second.message }}",
+                )
+                .apply()
+            return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+        }
+
         if (preferences.contains(PREF_AUTOMATION_ERROR) &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("schedule:") &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("preset:")
