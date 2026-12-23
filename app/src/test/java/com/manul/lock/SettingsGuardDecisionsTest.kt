@@ -18,11 +18,22 @@ class SettingsGuardDecisionsTest {
     }
 
     @Test
-    fun gearRequiresAClickOnTheGearNode() {
-        assertFalse(shouldBlockSettingsGear(true, false, "settings_button", "android.widget.ImageButton", listOf("Settings")))
-        assertFalse(shouldBlockSettingsGear(true, true, "", "android.widget.TextView", listOf("Settings")))
-        assertTrue(shouldBlockSettingsGear(true, true, "settings_button", "", emptyList()))
-        assertTrue(shouldBlockSettingsGear(true, true, "", "android.widget.ImageButton", listOf("הגדרות")))
+    fun gearDetectionSupportsOemResourceIdsAndParentLabels() {
+        assertFalse(shouldBlockSettingsGear(true, false, listOf("settings_button"), emptyList(), listOf("Settings"), true))
+        assertTrue(shouldBlockSettingsGear(true, true, listOf("com.android.systemui:id/qs_settings"), emptyList(), emptyList(), true))
+        assertTrue(shouldBlockSettingsGear(true, true, emptyList(), listOf("android.widget.ImageView"), listOf("הגדרות מערכת"), true))
+        assertTrue(shouldBlockSettingsGear(true, true, listOf("com.vendor:id/gear_icon"), emptyList(), emptyList(), true))
+        assertFalse(shouldBlockSettingsGear(false, true, listOf("settings_button"), emptyList(), listOf("Settings"), true))
+    }
+
+    @Test
+    fun editDetectionSupportsOemEditScreensAndButtonsWithoutBlockingShadeLabel() {
+        assertTrue(shouldBlockQuickSettingsEdit(true, true, emptyList(), listOf("עריכה"), "", "", emptyList()))
+        assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "com.android.systemui.qs.customize.QSCustomizer", "", emptyList()))
+        assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "", listOf("com.android.systemui:id/qs_edit_mode")))
+        assertTrue(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Edit tiles", emptyList()))
+        assertFalse(shouldBlockQuickSettingsEdit(true, false, emptyList(), emptyList(), "", "Edit", emptyList()))
+        assertFalse(shouldBlockQuickSettingsEdit(false, true, emptyList(), listOf("Edit"), "", "", emptyList()))
     }
 
     @Test
