@@ -664,3 +664,8 @@ Implementation principles:
 - Preserve the ownership ledger and restore only Manul-owned changes. Never modify another administrator's policy.
 - Learn UX patterns, do not copy source code without an appropriate license.
 - Test branch only. No main merge or Stable release without explicit user approval.
+
+
+## Mandatory visual originality rule — Manul vs Switch (24.12.2026)
+
+Do NOT make Manul look like Switch. Switch is a usability reference only. Never copy its screens, layouts, colors, iconography, illustrations, typography, animations, assets, or recognizable interaction styling. Preserve and evolve Manul's original **Manul Security Navy & Steel** identity: deep Navy, steel-blue surfaces, indigo/blue accents, Manul's own protection-status ring and layered visual language, AMOLED Dark default and matching Light mode. Reuse only generic usability principles (clarity, grouping, search, real status, short setup flows), redesigned independently for Manul. See section 13 of `docs/UX_SWITCH_COMPARISON_SPEC_HE.md`.
