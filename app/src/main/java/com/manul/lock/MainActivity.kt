@@ -100,6 +100,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -5368,6 +5369,7 @@ private fun ProtectionSettingRow(
 ) {
     val title = if (hebrew) protection.titleHe else protection.title
     val description = if (hebrew) protection.descriptionHe else protection.description
+    var detailsExpanded by remember(protection.id) { mutableStateOf(false) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val controlAtStart = controlsOnRight == isRtl
     // Unavailable protections cannot be turned on, but a legacy on-state
@@ -5407,7 +5409,25 @@ private fun ProtectionSettingRow(
                         description,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (description.length > 110) {
+                        TextButton(
+                            onClick = { detailsExpanded = !detailsExpanded },
+                            modifier = Modifier.controllerActivation {
+                                detailsExpanded = !detailsExpanded
+                            }.focusRing(),
+                        ) {
+                            Text(
+                                if (detailsExpanded) {
+                                    if (hebrew) "פחות פרטים" else "Less details"
+                                } else {
+                                    if (hebrew) "פרטים נוספים" else "More details"
+                                },
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onFavorite,
@@ -5430,6 +5450,16 @@ private fun ProtectionSettingRow(
             }
             Text(
                 when {
+                    !protection.available && enabled -> if (hebrew) {
+                        "ההגנה אינה נתמכת בגרסת Android זו; אפשר לכבות את המתג כדי לבטל הגדרה ישנה."
+                    } else {
+                        "This protection is unavailable on this Android version; turn it off to clear a legacy setting."
+                    }
+                    !protection.available -> if (hebrew) {
+                        "לא נתמך בגרסת Android זו"
+                    } else {
+                        "Not supported on this Android version"
+                    }
                     enabled && active -> strings.enabled
                     enabled && !active -> if (hebrew) {
                         "המתג מופעל, אך ההגנה אינה פעילה בפועל"
@@ -5445,8 +5475,9 @@ private fun ProtectionSettingRow(
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
+                    !protection.available || enabled != active ->
+                        MaterialTheme.colorScheme.error
                     enabled && active -> ManulGreen
-                    enabled != active -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
