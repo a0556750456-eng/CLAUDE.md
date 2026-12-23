@@ -938,8 +938,10 @@ internal object FullRestore {
                 }
                 attempt("keyguard_features") {
                     val flags = dpm.getKeyguardDisabledFeatures(admin)
-                    val cleared = flags and
-                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS.inv()
+                    val notificationFlags =
+                        DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS or
+                            DevicePolicyManager.KEYGUARD_DISABLE_UNREDACTED_NOTIFICATIONS
+                    val cleared = flags and notificationFlags.inv()
                     if (cleared != flags) {
                         dpm.setKeyguardDisabledFeatures(admin, cleared)
                         check(dpm.getKeyguardDisabledFeatures(admin) == cleared) {
