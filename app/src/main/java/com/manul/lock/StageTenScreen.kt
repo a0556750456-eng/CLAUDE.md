@@ -286,7 +286,7 @@ private fun StageTenContent(
                     scope.launch {
                         try {
                             latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
-                            status = if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
+                            status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לאימות." else "Permission is ready; geofence registration was submitted for verification."
                         } catch (error: Exception) {
                             status = error.localizedMessage ?: "Could not register geofences."
                         }
@@ -347,7 +347,7 @@ private fun StageTenContent(
                 // task cancelled the pending Home-app role request.
                 backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             } else {
-                refreshGeofences(if (hebrew) "אזורי המיקום עודכנו." else "Geofences updated.")
+                refreshGeofences(if (hebrew) "בקשת רישום אזורי המיקום נשלחה; האימות מתבצע ברקע." else "Geofence registration requested; verification is running in the background.")
             }
         } else {
             // Permanently denied: the dialog will not show again, so the
@@ -1108,11 +1108,7 @@ private fun StageTenContent(
                                                     .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, status)
                                                     .apply()
                                             }
-                                            .onSuccess {
-                                                preferences.edit()
-                                                    .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
-                                                    .apply()
-                                            }
+
                                     }
                                 } catch (error: Exception) {
                                     status = error.localizedMessage
