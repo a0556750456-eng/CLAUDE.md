@@ -5,33 +5,35 @@ import org.junit.Test
 
 class KeyguardFeatureFlagsTest {
     private val secureNotifications = 1 shl 3
+    private val unredactedNotifications = 1 shl 4
+    private val notificationFlags = secureNotifications or unredactedNotifications
     private val unrelatedFeature = 1 shl 5
 
     @Test
-    fun enablingSecureNotificationsBlockPreservesOtherFlags() {
+    fun enablingLockscreenNotificationBlockSetsBothNotificationFlags() {
         assertEquals(
-            secureNotifications or unrelatedFeature,
-            resolveKeyguardDisabledFeatures(unrelatedFeature, secureNotifications, true),
+            notificationFlags or unrelatedFeature,
+            resolveKeyguardDisabledFeatures(unrelatedFeature, notificationFlags, true),
         )
     }
 
     @Test
-    fun disablingSecureNotificationsBlockPreservesOtherFlags() {
+    fun disablingLockscreenNotificationBlockClearsBothNotificationFlags() {
         assertEquals(
             unrelatedFeature,
             resolveKeyguardDisabledFeatures(
-                secureNotifications or unrelatedFeature,
-                secureNotifications,
+                notificationFlags or unrelatedFeature,
+                notificationFlags,
                 false,
             ),
         )
     }
 
     @Test
-    fun disablingAnAlreadyClearFlagDoesNotChangeOtherFlags() {
+    fun disablingAnAlreadyClearNotificationBlockPreservesOtherFlags() {
         assertEquals(
             unrelatedFeature,
-            resolveKeyguardDisabledFeatures(unrelatedFeature, secureNotifications, false),
+            resolveKeyguardDisabledFeatures(unrelatedFeature, notificationFlags, false),
         )
     }
 }
