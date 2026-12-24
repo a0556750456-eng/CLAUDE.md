@@ -125,7 +125,10 @@ private fun StageTenContent(
 ) {
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
-    val launcherModeOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
+    val legacyLauncherOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
+    val consoleModeOptionVisible = remember(preferences) { preferences.getBoolean(CONSOLE_MODE_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val multiKioskOptionVisible = remember(preferences) { preferences.getBoolean(MULTI_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val singleKioskOptionVisible = remember(preferences) { preferences.getBoolean(SINGLE_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
     val scope = rememberCoroutineScope()
     val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -555,7 +558,10 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).filter { launcherModeOptionsVisible || it.first == null || it.first == ScheduledHomeMode.NORMAL }
+                    ).filter { (it.first == null || it.first == ScheduledHomeMode.NORMAL) ||
+                        (it.first == ScheduledHomeMode.CONSOLE && consoleModeOptionVisible) ||
+                        (it.first == ScheduledHomeMode.MULTI_KIOSK && multiKioskOptionVisible) ||
+                        (it.first == ScheduledHomeMode.SINGLE_KIOSK && singleKioskOptionVisible) }
                         .forEach { (mode, label) ->
                             FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
                         }
@@ -563,7 +569,7 @@ private fun StageTenContent(
                 // Kiosk/console mode chosen (not Normal / No change): let
                 // the user pick the floating-menu icons here too, exactly
                 // like in kiosk settings.
-                if (launcherModeOptionsVisible && homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
+                if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL && when (homeMode) { ScheduledHomeMode.CONSOLE -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew)
                 }
                                 Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
@@ -1283,12 +1289,15 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK.name to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).filter { launcherModeOptionsVisible || it.first == null || it.first == ScheduledHomeMode.NORMAL.name }
+                    ).filter { (it.first == null || it.first == ScheduledHomeMode.NORMAL.name) ||
+                        (it.first == ScheduledHomeMode.CONSOLE.name && consoleModeOptionVisible) ||
+                        (it.first == ScheduledHomeMode.MULTI_KIOSK.name && multiKioskOptionVisible) ||
+                        (it.first == ScheduledHomeMode.SINGLE_KIOSK.name && singleKioskOptionVisible) }
                         .forEach { (mode, label) ->
                             FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
                         }
                 }
-                if (launcherModeOptionsVisible && zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name) {
+                if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name && when (zoneHomeMode) { ScheduledHomeMode.CONSOLE.name -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK.name -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK.name -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
