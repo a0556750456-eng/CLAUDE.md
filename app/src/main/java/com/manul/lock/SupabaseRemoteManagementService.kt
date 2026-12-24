@@ -368,6 +368,7 @@ class SupabaseRemoteManagementService : Service() {
                         .put("updates_disabled", preferences.getBoolean("updates_disabled", false))
                         .put("version_name", BuildConfig.VERSION_NAME))
                 val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
+                var settingsNotificationDelivered = true
                 if (previousSettingsJson.isNotBlank()) {
                     val changed = RemoteManagementNotifications.changedSections(
                         JSONObject(previousSettingsJson), settingsSnapshot, preferences.getBoolean("hebrew", true),
@@ -378,11 +379,29 @@ class SupabaseRemoteManagementService : Service() {
                         } else {
                             "[DEVICE_SETTING_CHANGE] A change was made on the device: " + changed.joinToString(", ")
                         }
-                        repository.sendMessage(deviceId, "MANAGED", summary)
+                        try {
+                            repository.sendMessage(deviceId, "MANAGED", summary)
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            settingsNotificationDelivered = false
+                            app.recordLog(
+                                "WARN",
+                                "SUPABASE settings-change notification failed (${error.javaClass.simpleName}): ${error.message.orEmpty().take(120)}",
+                            )
+                        }
                     }
                 }
-                check(preferences.edit().putString("supabase_remote_last_notified_settings", settingsSnapshot.toString()).commit()) {
-                    "Could not save the settings notification checkpoint."
+                // A chat/notification outage must not prevent the device-state
+                // snapshot from reaching Supabase. Keep the checkpoint pending
+                // so the notification can be retried on the next sync.
+                if (settingsNotificationDelivered) {
+                    if (!preferences.edit()
+                            .putString("supabase_remote_last_notified_settings", settingsSnapshot.toString())
+                            .commit()
+                    ) {
+                        app.recordLog("WARN", "SUPABASE settings notification checkpoint could not be saved.")
+                    }
                 }
                 val schedulesSnapshot = JSONArray()
                 app.database.weeklyScheduleDao().getAll().forEach { stored ->
@@ -432,7 +451,21 @@ class SupabaseRemoteManagementService : Service() {
                     .toString()
                 val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
                 val localVersion = preferences.getLong("supabase_remote_state_version", 0L)
-                val serverVersion = repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
+                val serverVersion = try {
+                    repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    app.recordLog(
+                        "WARN",
+                        "SUPABASE state-version lookup failed (${error.javaClass.simpleName}); using the local checkpoint.",
+                    )
+                    // A missing/temporarily unavailable state row must not stop
+                    // the first snapshot from being written. For a fresh install
+                    // use a time-based seed so it cannot overwrite an older
+                    // server version with zero/one.
+                    if (localVersion > 0L) localVersion else System.currentTimeMillis()
+                }
                 val previousVersion = localVersion.coerceAtLeast(serverVersion)
                 val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
                     previousVersion
@@ -467,7 +500,17 @@ class SupabaseRemoteManagementService : Service() {
 
                 var appliedAnyChange = false
                 val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
-                val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
+                val approvedUnlocks = try {
+                    repository.approvedUnlockRequests(deviceId)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    app.recordLog(
+                        "WARN",
+                        "SUPABASE approved-unlock lookup failed (${error.javaClass.simpleName}); settings commands will continue.",
+                    )
+                    JSONArray()
+                }
                 for (index in 0 until approvedUnlocks.length()) {
                     val unlock = approvedUnlocks.optJSONObject(index) ?: continue
                     val requestId = unlock.optString("id")
