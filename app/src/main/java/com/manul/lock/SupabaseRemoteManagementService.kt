@@ -71,11 +71,7 @@ internal fun collectInstalledAppsSnapshot(
 class SupabaseRemoteManagementService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** The first start command belongs to creation, whose initial sync in
-     * onCreate already covers it; every later start (app open, role switch,
-     * push) must trigger a fresh sync even if the service was already
-     * running idle — otherwise reopening the app never reconnects. */
-    @Volatile private var initialStartConsumed = false
+    @Volatile private var latestStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -86,40 +82,55 @@ class SupabaseRemoteManagementService : Service() {
             NOTIFICATION_ID,
             NotificationCompat.Builder(this, RemoteManagementNotifications.SERVICE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_manul)
-                .setContentTitle(if (hebrew) "ניהול מרחוק פעיל" else "Remote management active")
-                .setContentText(if (hebrew) "המכשיר מסונכרן עם מנעול." else "Device is syncing with Manul.")
+                .setContentTitle(if (hebrew) "ניהול מרחוק" else "Remote management")
+                .setContentText(if (hebrew) "מסנכרן שינויים..." else "Syncing changes...")
                 .setOngoing(true)
                 .build(),
         )
-        // Event-driven only: one sync on start, then idle (no polling, no
-        // wakelock, no network) until a push wake-up or an explicit sync
-        // request arrives. FCM data messages are the normal trigger.
+
+        // Short-lived, event-driven service: it wakes for a push or an
+        // explicit app/boot action, drains one conflated batch, then stops.
+        // It does not remain as an idle foreground service between events.
         serviceScope.launch {
-            if (!syncOnce()) return@launch
             for (ignored in RemotePushWakeup.triggers) {
-                if (!syncOnce()) break
+                var shouldContinue = true
+                do {
+                    shouldContinue = syncOnce()
+                } while (shouldContinue && RemotePushWakeup.triggers.tryReceive().isSuccess)
+
+                if (!shouldContinue) {
+                    val stopId = latestStartId
+                    if (stopId > 0) stopSelfResult(stopId)
+                    break
+                }
+
+                // stopSelfResult refuses to stop if a newer start arrived
+                // while this batch was running; in that case its conflated
+                // trigger remains queued and the loop handles it next.
+                val stopId = latestStartId
+                if (stopId > 0 && stopSelfResult(stopId)) break
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == ACTION_STOP) {
-            stopSelf(startId)
+            // Explicit sign-out/unlink remains an immediate session boundary.
+            RemoteControlManager.requestEnd()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (!initialStartConsumed) {
-            initialStartConsumed = true
-        } else {
-            RemotePushWakeup.requestSync()
-        }
-        return START_STICKY
+        RemotePushWakeup.requestSync()
+        // FCM or the next explicit start will recreate the service as needed.
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        // Remote control never outlives the management service.
-        RemoteControlManager.requestEnd()
+        // Remote screen-control is a separate, explicitly consented service;
+        // ending this short sync service must not terminate that session.
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -141,6 +152,26 @@ class SupabaseRemoteManagementService : Service() {
                 return false
             }
             try {
+                // Read Firebase's cached/current token during an existing event-driven
+                // sync. This repairs installs where onNewToken ran before sign-in.
+                // No timer or polling is introduced; this executes only on a sync event.
+                val currentPushToken = runCatching {
+                    com.google.android.gms.tasks.Tasks.await(
+                        com.google.firebase.messaging.FirebaseMessaging.getInstance().token,
+                        10,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                    )
+                }.onFailure {
+                    Log.w("ManulRemotePush", "Could not retrieve current FCM token; using cached token", it)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                if (!currentPushToken.isNullOrBlank() &&
+                    currentPushToken != preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                ) {
+                    preferences.edit()
+                        .putString(RemotePushWakeup.PREF_FCM_TOKEN, currentPushToken)
+                        .remove(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED)
+                        .apply()
+                }
                 val pushToken = preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
                 // The registered marker includes account/role/device: the same
                 // install token must re-register after signing in as another

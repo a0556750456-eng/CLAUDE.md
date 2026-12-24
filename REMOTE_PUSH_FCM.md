@@ -1,49 +1,42 @@
 # שליטה מרחוק בלי סריקה — התעוררות ב־push (FCM)
 
-המכשיר לא סורק את Supabase כל הזמן. הוא מסנכרן פעם אחת כשהשירות עולה
-(פתיחת אפליקציה/צימוד), ואז יושב ריק — בלי טיימר, בלי wakelock, בלי רשת —
-עד ש־Supabase שולח הודעת FCM שקטה: "יש דברים חדשים". אז המכשיר מתעורר,
-מושך את השינויים ומחיל אותם אוטומטית, בלי אישור במכשיר (אחרי הצימוד
-הראשוני). תור 48 השעות נשאר: שינוי שנשלח כשהמכשיר כבוי מחכה ומוחל בהתעוררות.
+המכשיר לא סורק את Supabase כל הזמן. שירות הניהול הקדמי מופעל לזמן קצר
+רק בעת פתיחת האפליקציה/צימוד/אתחול או קבלת FCM, מבצע אצוות סנכרון אחת
+ונסגר. בין אירועים אין טיימר, wakelock, שירות ניהול קבוע או תעבורת רשת.
+FCM מעביר אות "יש דברים חדשים"; המכשיר מושך את הפקודה המאומתת מ־Supabase
+ומחיל אותה לפי ההרשאות שכבר אושרו. תור 48 השעות שומר על פקודות כשהמכשיר
+לא זמין, עד החיבור/ההתעוררות הבאים.
 
 ## מה כבר בקוד
 
-- `SupabaseRemoteManagementService`: הוסרה לולאת ה־15 שניות. סנכרון אחד
-  בהתחלה, אחר כך המתנה לטריגר (`RemotePushWakeup.triggers`, conflated —
-  פרץ התראות = סנכרון אחד נוסף).
+- `SupabaseRemoteManagementService`: הוסרה לולאת ה־15 שניות. השירות
+  פועל לזמן קצר לכל אירוע, מרוקן אצווה מאוחדת של טריגרים ונעצר; אין
+  foreground service קבוע כשהמכשיר ממתין.
 - `ManulFirebaseMessagingService`: מקבל `data: {type: remote_sync}`,
   מעיר את שירות הניהול; `onNewToken` שומר טוקן ורושם אותו בסנכרון הבא.
 - `SupabaseRemoteRepository.registerPushToken` → RPC `register_push_token`.
-- מיגרציה `supabase/migrations/014_remote_push_tokens.sql`: טבלת
-  `push_tokens` + RLS (רק הטוקנים של עצמך) + RPC רישום. **לא הוחלה** —
-  דורשת אישור בעלים כמו 007–013.
+- מצב Supabase שנבדק בפועל ב־24.12.2026: טבלת `push_tokens`, מדיניות RLS
+  ו־RPC `register_push_token` כבר קיימים. קיימים גם Database Triggers
+  לארבע הטבלאות: `remote_commands`, `chat_messages`,
+  `unlock_requests`, `pairing_requests`. היסטוריית המיגרציות לא מציגה
+  את 014, לכן אין להחיל את קובץ המיגרציה מחדש בלי בדיקת התאמה.
 - Edge Function `supabase/functions/notify-remote-sync/index.ts`: מקבלת
   webhook, מוצאת נמענים (בעל המכשיר / מנהלים מאושרים), שולחת FCM
-  data-only בעדיפות גבוהה, מוחקת טוקנים מתים. בלי תוכן בהתראה עצמה.
+  data-only בעדיפות גבוהה, מוחקת טוקנים מתים. היא מפעילה שירות Foreground
+  קצר שמציג הודעת שירות גלויה מיד ומבצע את הסנכרון. העדיפות הגבוהה
+  נשמרת רק לאירועי שינוי אמיתיים — אין polling או heartbeat תכוף.
 - תלות `firebase-messaging` נוספה ל־`app/build.gradle.kts`.
 
-## מה חסר ל־FCM (בלי זה אין התעוררות)
+## מצב פריסה חי ומה עוד לא אומת
 
-1. ~~פרויקט Firebase~~ — נוצר (Manul, חינמי) והאפליקציה `com.manul.lock` רשומה.
-2. ~~**`google-services.json` + פלאגין**~~ — `app/google-services.json`
-   קיים ופלאגין `com.google.gms.google-services` 4.4.2 הופעל ב־
-   `app/build.gradle.kts` (גרסה מקובעת שם, בלי שינוי קובץ root).
-3. ~~הצהרת Manifest~~ — נוספה ל־`app/src/main/AndroidManifest.xml` ב־overlay:
-   ```xml
-   <service android:name=".ManulFirebaseMessagingService" android:exported="false">
-       <intent-filter>
-           <action android:name="com.google.firebase.MESSAGING_EVENT" />
-       </intent-filter>
-   </service>
-   ```
-4. **אישור והחלת מיגרציה 014** ב־Supabase.
-5. **פריסת Edge Function** `notify-remote-sync` + סודות:
-   `FCM_SERVICE_ACCOUNT_JSON` (חשבון שירות Firebase, רק בשרת — לעולם לא
-   באפליקציה/ריפו) ו־`REMOTE_PUSH_WEBHOOK_SECRET`.
-6. **Database Webhooks** ב־Supabase → אותה פונקציה, עם כותרת
-   `x-manul-webhook-secret`: `remote_commands` INSERT,
-   `chat_messages` INSERT, `unlock_requests` UPDATE,
-   `pairing_requests` INSERT.
+- פרויקט Firebase, `google-services.json`, פלאגין והצהרת Manifest קיימים.
+- Edge Function `notify-remote-sync` פרוסה ופעילה; השרת החזיר HTTP 200
+  בבדיקות webhook, ולפחות שליחה אחת הוחזרה כ־`sent: 1` (FCM קיבל אותה).
+- בזמן בדיקת Supabase היה טוקן רשום למכשיר Android 10, אך לא נמצא טוקן
+  למכשיר Android 15. התיקון בענף זה קורא את הטוקן הנוכחי של Firebase
+  בסנכרון הבא ורושם אותו אם חסר/התחלף.
+- נותר לאמת בפועל ששני המכשירים רשומים, ושכל webhook גורם לקבלת push
+  וביצוע פקודה במכשיר הנכון. אין לבצע שוב מיגרציה 014 באופן עיוור.
 
 ## מגבלות בכנות
 
@@ -51,7 +44,8 @@
   בסנכרון הבא — פתיחת אפליקציה/שירות או רענון ידני. תור 48 השעות שומר
   על השינוי. לכן לא לפרסם את הסרת ה־polling לפני ש־FCM עובד במכשיר אמיתי,
   או להחזיר זמנית סנכרון ביטחון נדיר (למשל WorkManager כל 6 שעות).
-- FCM בעדיפות גבוהה מעיר גם Doze, אבל יצרנים אגרסיביים עלולים לעכב;
-  המכשיר עדיין צריך הרשאת "ללא הגבלת סוללה"/autostart בהקמה.
+- FCM בעדיפות גבוהה משמש רק לאירועי פקודה/הודעה כדי להעיר את השירות
+  הקצר ולהציג הודעת שירות; אין הודעות חוזרות בזמן המתנה. לא נבקש פטור
+  מסוללה כברירת מחדל; פטור כזה עוקף חלק ממנגנוני החיסכון של Android.
 - בדיקת שני מכשירים חובה: שינוי מהמנהל כשהמכשיר הנשלט כבוי־מסך/Doze,
   הודעת צ'אט לשני הכיוונים, מכשיר כבוי לגמרי וחיבור אחרי שעות.

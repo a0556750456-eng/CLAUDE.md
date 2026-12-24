@@ -9,12 +9,11 @@ import kotlinx.coroutines.channels.Channel
 /**
  * Push-driven wake-up for Supabase remote management.
  *
- * The managed/admin device does NOT poll Supabase. It syncs once when the
- * management service starts (app open / pairing / boot restore) and then
- * sits idle — no timer, no wakelock, no network — until Supabase sends a
- * data-only FCM message ("new remote changes are waiting") or the UI asks
- * for an explicit sync. Triggers are conflated: a burst of pushes causes
- * one extra sync pass, never a queue of them.
+ * The managed/admin device does NOT poll Supabase. A short-lived management
+ * service runs one sync batch on app open, pairing, boot restore, or FCM push,
+ * then stops its foreground service. Between events there is no timer,
+ * wakelock, persistent remote-sync service, or network traffic. Triggers are
+ * conflated so a burst of pushes produces at most one additional sync pass.
  */
 internal object RemotePushWakeup {
     const val PREF_FCM_TOKEN = "supabase_remote_fcm_token"
@@ -29,16 +28,12 @@ internal object RemotePushWakeup {
     }
 
     /**
-     * Wake from push: start the foreground management service if needed
-     * (its initial sync applies the waiting changes automatically, with no
-     * on-device approval after the one-time pairing), and trigger a sync
-     * pass if it is already running idle.
+     * Wake from push: start the short-lived foreground sync service. It
+     * drains pending work and stops; a new event starts it again.
      */
     fun wake(context: Context) {
-        // Do not queue a trigger before starting: a freshly created service
-        // already syncs in onCreate, and a running one syncs from
-        // onStartCommand — queueing here too made every push wake run the
-        // whole sync twice.
+        // onStartCommand queues exactly one conflated sync request. A
+        // running service drains it; a stopped service is recreated by FCM.
         runCatching {
             ContextCompat.startForegroundService(
                 context,
@@ -46,10 +41,10 @@ internal object RemotePushWakeup {
                     .setAction(SupabaseRemoteManagementService.ACTION_SYNC),
             )
         }.onFailure {
-            // Background-start restriction on some OEM builds: if the service
-            // is already running idle this trigger still reaches it; if not,
-            // the next service start / app open syncs, and the 48-hour
-            // command queue keeps the change safe meanwhile.
+            // If the platform/OEM blocks a background service start, keep
+            // the trigger for a running instance if one exists. Otherwise the
+            // server-side 48-hour command queue preserves pending work until
+            // the next permitted app/service start.
             requestSync()
             Log.w("ManulRemotePush", "Could not start remote service from push", it)
         }

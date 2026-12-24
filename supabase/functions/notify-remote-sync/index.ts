@@ -8,7 +8,10 @@
 //   unlock_requests UPDATE -> APPROVED -> managed device owner
 //   pairing_requests INSERT           -> managed device owner
 //
-// Sends a data-only, high-priority FCM message { type: "remote_sync" }.
+// Sends a data-only, HIGH-priority FCM message { type: "remote_sync" }.
+// The receiver immediately starts a short-lived foreground sync service,
+// which posts its user-visible foreground notification before syncing.
+// Keep this event-driven: never use high priority for polling/heartbeats.
 // No settings or message content travel in the push; the device pulls
 // and applies everything from Supabase automatically on wake.
 //
