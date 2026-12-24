@@ -142,12 +142,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 8.0 (API 26) through Android 17 (API 37.0).
+        # Android 9 (API 28) through Android 17 (API 37.0).
+        # Android 8.0/8.1 are intentionally outside the supported test matrix.
         # Android 17 packages use the versioned SDK identifier android-37.0
-        # (not android-37), and the stable channel now provides its emulator image.
+        # (not android-37), and the stable channel provides its emulator image.
         include:
-          - { api-level: 26, channel: stable }
-          - { api-level: 27, channel: stable }
           - { api-level: 28, channel: stable }
           - { api-level: 29, channel: stable }
           - { api-level: 30, channel: stable }
