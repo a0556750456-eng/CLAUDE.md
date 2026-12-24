@@ -256,7 +256,10 @@ internal fun StageNineScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val launcherModeOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
+    val legacyLauncherOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
+    val consoleModeOptionVisible = remember(preferences) { preferences.getBoolean(CONSOLE_MODE_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val multiKioskOptionVisible = remember(preferences) { preferences.getBoolean(MULTI_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val singleKioskOptionVisible = remember(preferences) { preferences.getBoolean(SINGLE_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
     val lifecycleOwner = LocalLifecycleOwner.current
     // A restricted kiosk-PIN session lives in kiosk settings only: it
     // starts there and is clamped there, so overview/drawer/console are
@@ -1312,11 +1315,11 @@ internal fun StageNineScreen(
                         // launcher instead of hiding behind the manual
                         // flags, and turning it off here returns to the
                         // manual launcher underneath (or stock Home).
-                        val modes = if (launcherModeOptionsVisible) listOf(
-                            Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE),
-                            Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE),
-                            Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI),
-                        ) else emptyList()
+                        val modes = buildList {
+                            if (consoleModeOptionVisible) add(Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE))
+                            if (singleKioskOptionVisible) add(Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE))
+                            if (multiKioskOptionVisible) add(Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI))
+                        }
                         modes.forEach { (key, title, modeName) ->
                             val enabled = resolvedMode == modeName
                             // Tapping the mode card itself (not just the
