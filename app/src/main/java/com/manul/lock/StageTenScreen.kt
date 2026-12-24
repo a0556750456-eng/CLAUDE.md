@@ -225,14 +225,10 @@ private fun StageTenContent(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     fun refreshGeofences(readyMessage: String) {
-        scope.launch {
-            try {
-                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
-                status = readyMessage
-            } catch (error: Exception) {
-                status = error.localizedMessage ?: "Could not register geofences."
-            }
-        }
+        // Permission changes may leave Play services with a stale registration;
+        // force a fresh registration and let the receiver report real failures.
+        ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
+        status = if (hebrew) "בקשת רישום אזורי המיקום נשלחה לבדיקה." else "Geofence registration request sent for verification."
     }
 
     // Opens this app's Location permission page directly; OEMs without
@@ -282,14 +278,8 @@ private fun StageTenContent(
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                     hasBackgroundLocation()
                 ) {
-                    scope.launch {
-                        try {
-                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
-                            status = if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
-                        } catch (error: Exception) {
-                            status = error.localizedMessage ?: "Could not register geofences."
-                        }
-                    }
+                    ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
+                    status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לבדיקה." else "Permission is ready; geofence registration was requested for verification."
                 } else {
                     status = if (hebrew) {
                         "עדיין חסרה הרשאת מיקום תמיד — האזורים לא יעבדו בלעדיה."
@@ -1057,23 +1047,6 @@ private fun StageTenContent(
                                         preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
                                     }
                                     ScheduleBoundaryReceiver.requestRefresh(context)
-                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                                        val updatedZones = zones.map { zone ->
-                                            updatedGroup.firstOrNull { it.id == zone.id } ?: zone
-                                        }.filter { it.enabled }
-                                        runCatching { GeofenceAutomation.replaceZones(context, updatedZones) }
-                                            .onFailure {
-                                                status = it.localizedMessage ?: "Could not register geofence."
-                                                preferences.edit()
-                                                    .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, status)
-                                                    .apply()
-                                            }
-                                            .onSuccess {
-                                                preferences.edit()
-                                                    .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
-                                                    .apply()
-                                            }
-                                    }
                                 } catch (error: Exception) {
                                     status = error.localizedMessage
                                         ?: if (hebrew) "לא ניתן לעדכן את האזור." else "Could not update the zone."
@@ -1103,14 +1076,6 @@ private fun StageTenContent(
                                 app.database.geofenceZoneDao().deleteGroup(first.effectiveGroupId)
                                 val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                 preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                                    runCatching {
-                                        GeofenceAutomation.replaceZones(
-                                            context,
-                                            zones.filter { it.effectiveGroupId != first.effectiveGroupId && it.enabled },
-                                        )
-                                    }
-                                }
                                 refreshAutomation()
                               } catch (error: Exception) {
                                 status = error.localizedMessage
@@ -1290,12 +1255,6 @@ private fun StageTenContent(
                                     wasEnabled && !hasLocationPermission ->
                                         if (hebrew) "האזור נשמר כבוי — חסרה הרשאת מיקום תמיד." else "Zone saved off — background location permission is missing."
                                     else -> if (hebrew) "האזור נשמר כבוי — הפעילו אותו במתג." else "Zone saved off — turn it on with the switch."
-                                }
-                                if (hasLocationPermission) {
-                                    val updatedZones = zones.filter { it.effectiveGroupId != groupId && it.enabled } +
-                                        newZones.filter { it.enabled }
-                                    runCatching { GeofenceAutomation.replaceZones(context, updatedZones) }
-                                        .onFailure { status = it.localizedMessage ?: "Could not register geofence." }
                                 }
                                 refreshAutomation()
                             } catch (error: Exception) {
