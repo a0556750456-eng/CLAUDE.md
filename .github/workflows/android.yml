@@ -2,7 +2,7 @@ name: Android release build
 
 on:
   push:
-    branches: [main]
+    branches: [main, test/geofence-battery-reliability]
   pull_request:
   workflow_dispatch:
 
@@ -181,3 +181,50 @@ jobs:
             --verify-tag \
             --title "Manul $tag" \
             --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+
+  publish-test-release:
+    if: github.ref == 'refs/heads/test/geofence-battery-reliability' && github.event_name == 'push'
+    needs: [assemble-release, verify-emulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Require persistent release signing
+        env:
+          PERSISTENT_SIGNING: ${{ needs.assemble-release.outputs.persistent-signing }}
+        run: |
+          if [[ "$PERSISTENT_SIGNING" != "true" ]]; then
+            echo "Test publishing requires the existing persistent MANUL signing key." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+      - name: Read app version
+        id: app-version
+        shell: bash
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+          python3 .github/scripts/read_app_version.py app/build.gradle.kts >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-signed
+          path: release
+      - name: Publish unstable test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.app-version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.app-version.outputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v${APP_VERSION}-test.${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to replace it."
+            exit 0
+          fi
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --title "Manul $tag (בדיקה)" \
+            --notes "גרסת ניסיון לא יציבה של תיקוני המיקום. versionCode $APP_VERSION_CODE. בדיקות אמולטור מאמתות התקנה והפעלה בלבד; נדרשת בדיקה פיזית במכשירים Android 10 ו-15. כוללת app-release.apk.sha256."

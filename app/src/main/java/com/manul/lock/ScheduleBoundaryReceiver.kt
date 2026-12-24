@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.os.Build
 import android.os.UserManager
 import android.util.Log
@@ -33,12 +34,21 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             scope.launch {
                 try {
                 refreshLock.withLock {
-                    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                    val bootRefresh = intent.action == ACTION_BOOT_REFRESH ||
+                        intent.action == Intent.ACTION_BOOT_COMPLETED ||
+                        intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+                    val locationModeChanged = intent.action == LocationManager.MODE_CHANGED_ACTION
+                    val reRegisterGeofences = bootRefresh || locationModeChanged
+                    if (reRegisterGeofences) {
                         app.securePreferences.edit()
                             .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
                             .apply()
                     }
-                    refresh(app, intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED)
+                    refresh(
+                        app,
+                        reRegisterGeofences = reRegisterGeofences,
+                        skipGeofenceRegistration = intent.action == ACTION_GEOFENCE_FAILURE_REFRESH,
+                    )
                 }
                 } catch (error: Throwable) {
                     Log.e(TAG, "Could not refresh schedule boundaries", error)
@@ -58,9 +68,14 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
         private const val TAG = "ManulSchedule"
         private const val ACTION_BOUNDARY = "com.manul.lock.SCHEDULE_BOUNDARY"
         private const val ACTION_REFRESH = "com.manul.lock.SCHEDULE_REFRESH"
+        private const val ACTION_BOOT_REFRESH = "com.manul.lock.SCHEDULE_BOOT_REFRESH"
+        private const val ACTION_GEOFENCE_FAILURE_REFRESH = "com.manul.lock.GEOFENCE_FAILURE_REFRESH"
         private val handledActions = setOf(
             ACTION_BOUNDARY,
             ACTION_REFRESH,
+            ACTION_BOOT_REFRESH,
+            ACTION_GEOFENCE_FAILURE_REFRESH,
+            LocationManager.MODE_CHANGED_ACTION,
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
@@ -74,6 +89,16 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             context.sendBroadcast(Intent(context, ScheduleBoundaryReceiver::class.java).setAction(ACTION_REFRESH))
         }
 
+        /** Re-register after permissions, location services, or boot state changes. */
+        internal fun requestForceGeofenceRefresh(context: Context) {
+            context.sendBroadcast(Intent(context, ScheduleBoundaryReceiver::class.java).setAction(ACTION_BOOT_REFRESH))
+        }
+
+        /** Apply fail-open location state without immediately retrying a failed registration. */
+        internal fun requestGeofenceFailureRefresh(context: Context) {
+            context.sendBroadcast(Intent(context, ScheduleBoundaryReceiver::class.java).setAction(ACTION_GEOFENCE_FAILURE_REFRESH))
+        }
+
         private fun boundaryIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(
                 context,
@@ -82,10 +107,14 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-        private suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean) {
+        private suspend fun refresh(
+            app: ManulApplication,
+            reRegisterGeofences: Boolean,
+            skipGeofenceRegistration: Boolean = false,
+        ) {
             val alarms = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pending = boundaryIntent(app)
-            val next = StageTenAutomation.refresh(app, reRegisterGeofences)
+            val next = StageTenAutomation.refresh(app, reRegisterGeofences, skipGeofenceRegistration)
             if (next == null) {
                 alarms.cancel(pending)
                 return

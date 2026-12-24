@@ -41,7 +41,7 @@ internal object StageTenAutomation {
     const val PREF_GEOFENCE_ERROR = "stage10_geofence_error"
     const val PREF_AUTOMATION_ERROR = "stage10_automation_error"
 
-    suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
+    suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false, skipGeofenceRegistration: Boolean = false): Instant? {
         val now = Instant.now()
         val zone = ZoneId.systemDefault()
         val preferences = app.securePreferences
@@ -151,20 +151,22 @@ internal object StageTenAutomation {
         // Geofence registration first: if it fails, the recorded active
         // zones are stale, so zone enforcement is dropped (and the
         // failure is a visible state) instead of enforcing old zones.
-        var geofenceFailed = false
-        try {
-            GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
-            if (preferences.contains(PREF_GEOFENCE_ERROR)) {
-                preferences.edit().remove(PREF_GEOFENCE_ERROR).apply()
+        var geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+        if (!skipGeofenceRegistration) {
+            try {
+                GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
+                // Registration is asynchronous. Only GeofenceAutomation may
+                // clear a prior error after Play services confirms success.
+                geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                geofenceFailed = true
+                Log.e(TAG, "Geofence registration is unavailable", error)
+                val message = "אזורי מיקום אינם פעילים: ${error.message}"
+                app.recordLog("ERROR", message)
+                preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            geofenceFailed = true
-            Log.e(TAG, "Geofence registration is unavailable", error)
-            val message = "אזורי מיקום אינם פעילים: ${error.message}"
-            app.recordLog("ERROR", message)
-            preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
         }
         val zonePackages = if (geofenceFailed) emptySet() else
             activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
