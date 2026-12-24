@@ -158,7 +158,7 @@ Enforcement: `AppLockAccessibilityService` (window-state events only, no
 polling) raises `AppLockGateActivity`; cancel goes home.
 
 Manifest entries are now in this overlay: `app/src/main/AndroidManifest.xml`
-(branch manifest + app lock, NFC permission/feature, remote control and
+(branch manifest + app lock, NFC permission/feature, command-only remote management and
 FCM entries) and `res/values/app_lock_strings.xml`
 (`app_lock_accessibility_label` / `app_lock_accessibility_description`,
 the missing string that broke the build). See `APP_LOCK.md`.
@@ -301,7 +301,7 @@ the missing string that broke the build). See `APP_LOCK.md`.
   credential, and master lockout still blocks master guessing.
   Changing/deleting the separate password on device now requires the
   master password (or the current separate password) instead of no
-  verification. Remote control: app_lock_enabled joined the mirror
+  verification. Remote settings: app_lock_enabled joined the mirror
   catalog (enabling remotely requires an app-lock or master password
   on the device), the snapshot reports app_lock_password_set
   (existence only), and the manager screen stages
@@ -591,13 +591,13 @@ enrolled server-side. Not built/device tested.
 
 - Home: bottom Settings card opens all management settings; top gear opens the small appearance/language menu (unchanged), top lock opens passwords with appearance/language below them.
 
-- Remote-control audit vs regular settings (local only, not pushed/built):
+- Remote-settings audit vs regular settings (local only, not pushed/built):
   added remotely editable protections credentials, factory/network reset,
   auto-rotate, NFC, auto time/timezone (enable-only remotely), keyguard,
   third-party capture, incoming calls, watermark, app-stop block and
   app-info guards (disable/archive, force-stop/clear, open); mirror added
   launcher landscape/notch/shade gestures and safe floating-menu icons.
-  Removed/blocked as harmful to remote control itself: wifi_lock and
+  Removed/blocked because they would disconnect the remote command channel: wifi_lock and
   mobile_data rows removed from remote UI and remote enable rejected
   (turn-off still accepted as rescue), updates_disabled removed from the
   mirror catalog, and connectivity-killing floating icons (wifi, cellular,
