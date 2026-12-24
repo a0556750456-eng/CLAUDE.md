@@ -67,5 +67,13 @@ report_button = any(
 if not report_text:
     raise SystemExit("Crash fallback did not display a non-empty crash report.")
 if not report_button:
+    print("DEBUG: crash fallback UI nodes (Button or report-related text):")
+    for node in nodes:
+        cls = node.attrib.get("class", "")
+        txt = node.attrib.get("text", "")
+        desc = node.attrib.get("content-desc", "")
+        rid = node.attrib.get("resource-id", "")
+        if cls.endswith("Button") or "GitHub" in txt or "דווח" in txt or "GitHub" in desc or "דווח" in desc or "crash_report_button" in rid:
+            print({"class": cls, "text": txt, "content-desc": desc, "resource-id": rid, "clickable": node.attrib.get("clickable", "")})
     raise SystemExit("Crash fallback did not display a clickable GitHub report button.")
 PY
