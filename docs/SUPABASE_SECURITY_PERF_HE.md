@@ -1,8 +1,10 @@
 # Supabase — פקיעת הרשאת מנהל, הקשחת אבטחה וביצועים (מיגרציה 015)
 
 **מצב: לא הוחל.** המסמך והמיגרציה `supabase/migrations/015_manager_expiry_security_perf.sql`
-הוכנו בלבד. החלה היא שינוי Supabase ודורשת אישור מפורש של הבעלים (אברהם) לפני ביצוע,
-כמו מיגרציות 007–014. לא נגענו ב־README ולא בקוד Kotlin.
+הוכנו בלבד. החלה היא שינוי Supabase ודורשת אישור מפורש של הבעלים לפני ביצוע.
+**עדכון 24.12.2026:** מיגרציה `20261224104351_disable_remote_screen_control.sql` כבר הוחלה:
+שיקוף המסך/נגיעות מרחוק הושבתו, הרשאות authenticated לטבלאות האיתות ולפונקציות העזר נשללו,
+והטבלאות נשמרו ללא מחיקת נתונים. אין להחזיר את מדיניות remote-control במיגרציה 015.
 
 ## מה המיגרציה עושה
 
@@ -39,8 +41,8 @@
   audit אחת `EXPIRED` לכל בקשה שפגה (`expired_at` מונע כפילויות בהרצות
   חוזרות). מחזיר כמה פקודות בוטלו. הפקיעה עצמה נאכפת בזמן בדיקה, כך
   שה־sweep הוא ניקיון + audit, לא גבול האבטחה.
-- מדיניות ה־insert של `remote_control_sessions` (013) דורשת עכשיו הרשאת
-  `approved_admins` שלא פגה (קודם כל שורה, ישנה ככל שתהיה, הספיקה).
+- מדיניות ה־remote-control ההיסטורית הוסרה. אין ליצור מחדש מדיניות insert/select/update
+  ל־`remote_control_sessions` או `remote_control_signals`; הגישה נשארת חסומה ל־authenticated.
 - מגבלה ידועה: שורת `approved_admins` ישנה בלי בקשת מנהל תקבל ביטול פקודות
   ב־sweep אבל לא רשומת audit (אין בקשה לצרף, ולא ממציאים actor).
 - סטטוס הבקשה נשאר `APPROVED` גם אחרי פקיעה (לא נוסף סטטוס `EXPIRED`
@@ -56,11 +58,10 @@
 
 | מיגרציה | פונקציות |
 |---|---|
-| 007 | `claim_remote_command`, `expire_remote_commands`, `acknowledge_remote_command`, `revoke_approved_admin`, `create_remote_command_batch` ×2 (SECURITY INVOKER — נשאר invoker, רק הוקשח) |
-| 008 | `create_remote_command_batch` ×2 (הגרסה הסופית) |
+| 007–008 | `create_remote_command_batch` אוחד לפונקציה אחת עם `_expected_state_version` אופציונלי בסוף; ללא overloads (מיגרציה 20261224103520). |
 | 009 | `prune_chat_messages`, `prune_expired_chat_messages_on_insert` (טריגר, בלי grant) |
 | 012 | `is_root_admin`, `has_approved_manager_access`, `decide_manager_access_request`, `revoke_approved_admin` |
-| 013 | `is_remote_control_participant`, `cleanup_remote_control` (היו `search_path = public` — תוקן ל־`''`) |
+| 013 | `is_remote_control_participant`, `cleanup_remote_control` (ה־search_path הוקשח; authenticated אינו מורשה להפעיל אותן, cleanup נשאר ל־service_role בלבד) |
 | 014 | `register_push_token` (היה `search_path = public` — תוקן ל־`''`) |
 | חדש ב־015 | `expire_manager_access`, `enforce_manager_request_insert`, `enforce_approved_admin_expiry` (טריגרים בלי grant) |
 
@@ -211,10 +212,8 @@ where schemaname = 'public'
    לא מחילים, גם אם הכול מוכן.
 2. להריץ את שאילתות האימות למעלה + לצלם advisor (Security + Performance).
    במיוחד לאמת את גוף `is_approved_admin`.
-3. להחליט על תקופת החסד (שנה כברירת מחדל במיגרציה) ועל
-   `cleanup_remote_control()` — כרגע כל משתמש מחובר יכול להפעיל ניקוי
-   גלובלי של סשנים פגים (013); אם רוצים, להעביר ל־`service_role`/pg_cron
-   במיגרציה נפרדת.
+3. תקופת החסד היא שנה כברירת מחדל במיגרציה. `cleanup_remote_control()`
+   כבר הוגבל ל־`service_role` בלבד במיגרציה 20261224104351.
 4. גיבוי/נקודת שחזור של הפרויקט לפני ההחלה, לפי יכולות התוכנית.
 5. להחיל לפי הסדר: 013, 014 (אם טרם הוחלו), ואז 015 — בטרנזקציה אחת.
 6. advisor אחרי ההחלה + השוואה ל"לפני".
@@ -222,7 +221,7 @@ where schemaname = 'public'
    - אישור בקשה קובע `expires_at` ≈ עוד שנה; דחייה משאירה `null`.
    - מנהל עם `expires_at` בעבר (לעדכן ידנית שורת בדיקה): צימוד חדש נדחה,
      `create_remote_command_batch` נדחה, פקודה ממתינה מבוטלת ב־claim,
-     יצירת `remote_control_sessions` נדחית.
+     קריאה/כתיבה ל־`remote_control_sessions` ול־`remote_control_signals` נדחית ל־authenticated; הוספת `remote_control_request` ל־`remote_commands` נדחית על ידי CHECK constraint.
    - ביטול (`revoke_approved_admin`) מבטל פקודות ממתינות וכותב audit `REVOKED`.
    - `expire_manager_access` כותב audit `EXPIRED` פעם אחת בלבד בהרצה כפולה.
    - קריאת RPC בלי התחברות (`anon`) נדחית; `root_admins` /
