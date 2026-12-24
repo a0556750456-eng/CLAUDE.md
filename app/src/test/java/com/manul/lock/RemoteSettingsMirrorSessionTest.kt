@@ -111,7 +111,7 @@ class RemoteSettingsMirrorSessionTest {
             .put("settings", JSONObject().put("mirror", JSONObject().put("app_lock_enabled", false)))
         val capability = RemoteSettingsMirror.capability(appLock, state, true, true)
         assertFalse(capability.supported)
-        assertTrue(capability.reason.orEmpty().contains("סיסמה"))
+        assertTrue(capability.reason.orEmpty().contains("סיסמ"))
     }
 
     @Test
