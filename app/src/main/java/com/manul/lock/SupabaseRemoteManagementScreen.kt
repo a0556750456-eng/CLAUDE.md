@@ -257,6 +257,7 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     var email by remember { mutableStateOf("") }
+    val emailValid = isValidRemoteEmailAddress(email)
     var publishableKey by remember { mutableStateOf(preferences.getString("supabase_publishable_key", "").orEmpty().ifBlank { BuildConfig.SUPABASE_PUBLISHABLE_KEY }) }
     var password by remember { mutableStateOf("") }
     val phoneNames = remember(context) { phoneOwnNames(context) }
@@ -855,7 +856,20 @@ internal fun SupabaseRemoteManagementScreen(
             }
             Text(if (hebrew) "התחברות לחשבון ניהול מאובטח" else "Sign in to your secure management account")
             OutlinedTextField(publishableKey, { publishableKey = it.trim() }, label = { Text(if (hebrew) "מפתח Supabase Publishable" else "Supabase Publishable key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(email, { email = it }, label = { Text(if (hebrew) "דוא״ל" else "Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text(if (hebrew) "דוא״ל" else "Email") },
+                supportingText = {
+                    if (email.isNotBlank() && !emailValid) Text(
+                        if (hebrew) "יש להזין כתובת דוא״ל תקינה, לדוגמה name@example.com."
+                        else "Enter a valid email address, for example name@example.com.",
+                    )
+                },
+                isError = email.isNotBlank() && !emailValid,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
             OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(
                 adminName,
@@ -872,7 +886,7 @@ internal fun SupabaseRemoteManagementScreen(
                 singleLine = true,
             )
             Button(
-                enabled = !busy && email.isNotBlank() && password.length >= 6,
+                enabled = !busy && emailValid && password.length >= 6,
                 onClick = {
                     scope.launch {
                         busy = true
@@ -888,7 +902,7 @@ internal fun SupabaseRemoteManagementScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (hebrew) "התחברות" else "Sign in") }
             Button(
-                enabled = !busy && email.isNotBlank() && password.length >= 8 && adminNameValid,
+                enabled = !busy && emailValid && password.length >= 8 && adminNameValid,
                 onClick = {
                     scope.launch {
                         busy = true
