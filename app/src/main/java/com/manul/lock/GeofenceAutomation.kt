@@ -181,8 +181,10 @@ internal object GeofenceAutomation {
                 reportFailure(context, preferences, error.localizedMessage ?: "Geofence registration failed.", error)
             } else {
                 Log.e(TAG, "Geofence registration failed before preferences were available", error)
-                finishRequest()
             }
+            // Synchronous validation/permission failures have no Task callback
+            // to release the serialized registration queue.
+            finishRequest()
         }
     }
 
