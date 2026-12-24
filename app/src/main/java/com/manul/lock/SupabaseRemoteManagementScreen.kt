@@ -354,8 +354,16 @@ internal fun SupabaseRemoteManagementScreen(
     var pendingDeleteManagedDevice by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun reportError(error: Throwable) {
-        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
-        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
+        val safeDetail = ErrorReporting.sanitize(error.localizedMessage.orEmpty()).take(300)
+        status = safeDetail.ifBlank {
+            if (hebrew) "הפעולה נכשלה (${error.javaClass.simpleName})."
+            else "Operation failed (${error.javaClass.simpleName})."
+        }
+        app.recordLog(
+            "ERROR",
+            "SUPABASE remote operation failed (${error.javaClass.simpleName}): " +
+                safeDetail.ifBlank { "No server detail was returned." },
+        )
     }
 
     LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds, lifecycleOwner) {
