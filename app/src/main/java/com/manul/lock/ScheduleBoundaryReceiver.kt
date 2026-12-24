@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.os.Build
 import android.os.UserManager
 import android.util.Log
@@ -36,14 +37,16 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                     val bootRefresh = intent.action == ACTION_BOOT_REFRESH ||
                         intent.action == Intent.ACTION_BOOT_COMPLETED ||
                         intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
-                    if (bootRefresh) {
+                    val locationModeChanged = intent.action == LocationManager.MODE_CHANGED_ACTION
+                    val reRegisterGeofences = bootRefresh || locationModeChanged
+                    if (reRegisterGeofences) {
                         app.securePreferences.edit()
                             .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
                             .apply()
                     }
                     refresh(
                         app,
-                        reRegisterGeofences = bootRefresh,
+                        reRegisterGeofences = reRegisterGeofences,
                         skipGeofenceRegistration = intent.action == ACTION_GEOFENCE_FAILURE_REFRESH,
                     )
                 }
@@ -75,6 +78,7 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            LocationManager.MODE_CHANGED_ACTION,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
         )
