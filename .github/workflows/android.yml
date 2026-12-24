@@ -2,7 +2,7 @@ name: Android release build
 
 on:
   push:
-    branches: [main, 'test/**']
+    branches: [main, 'test/**', 'fix/**']
   pull_request:
   workflow_dispatch:
 
@@ -142,8 +142,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 8 (26) through Android 17 (37): verify install and startup on every platform API level.
-        api-level: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+        # Android 8 (26) through Android 16 (36). Android 17 / API 37 is
+        # not currently available in the hosted emulator SDK image; add it
+        # as soon as the runner publishes that system image.
+        api-level: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -209,7 +211,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Manul $tag" \
-            --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+            --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 26–36 emulator checks verify installation and startup, not Device Owner behavior; Android 17/API 37 and real-device verification remain pending. Includes app-release.apk.sha256."
 
   publish-prerelease:
     if: startsWith(github.ref, 'refs/heads/test/') && github.event_name == 'push'
