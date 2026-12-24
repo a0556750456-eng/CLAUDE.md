@@ -222,11 +222,102 @@ internal object RemoteSettingsMirror {
         }
         // Existence only, never the secret: lets the manager see whether
         // an app-lock password is set before deleting it remotely.
-        result.put(
-            "app_lock_password_set",
-            PasswordManager(EncryptedPasswordStore(preferences)).hasAppLockPassword,
-        )
+        val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
+        result.put("app_lock_password_set", passwordManager.hasAppLockPassword)
+        // Boolean only; never expose password material or hashes to the manager.
+        result.put("master_password_set", passwordManager.hasMasterPassword)
         return result
+    }
+
+    /**
+     * Evaluate whether a setting can be changed on the selected device.
+     * The administrator uses the device-reported capability snapshot, not
+     * the administrator phone's own Android version or permissions.
+     */
+    fun capability(
+        entry: Entry,
+        deviceState: JSONObject,
+        desiredValue: Any?,
+        hebrew: Boolean,
+    ): RemoteSettingsMirrorSession.Capability {
+        fun denied(he: String, en: String) =
+            RemoteSettingsMirrorSession.Capability(
+                supported = false,
+                reason = if (hebrew) he else en,
+            )
+
+        val settings = deviceState.optJSONObject("settings")
+        val mirror = settings?.optJSONObject("mirror")
+        val capabilities = deviceState.optJSONObject("capabilities")
+        if (mirror == null || mirror.length() == 0 || capabilities == null) {
+            return denied(
+                "המכשיר עדיין לא דיווח את ההגדרות והיכולות שלו. יש להמתין לסנכרון מהמכשיר.",
+                "The device has not reported its settings and capabilities yet. Wait for its next sync.",
+            )
+        }
+
+        val enabling = desiredValue == true
+        val deviceOwner = capabilities.optBoolean("device_owner")
+        val vpnPermission = capabilities.optBoolean("vpn_permission_granted")
+
+        when (entry.id) {
+            "dns_always_on", "dns_block_hotspot", "launcher_status_bar" -> {
+                if (!deviceOwner) return denied(
+                    "ההגדרה הזו דורשת Device Owner במכשיר הנשלט.",
+                    "This setting requires Device Owner on the managed device.",
+                )
+            }
+            "dns_master", "dns_strict_netfree" -> {
+                if (enabling && !vpnPermission) return denied(
+                    "יש לאשר הרשאת VPN במכשיר הנשלט לפני הפעלת הסינון.",
+                    "VPN permission must be approved locally before enabling filtering.",
+                )
+            }
+            "dns_always_on", "dns_block_hotspot" -> {
+                if (enabling && !vpnPermission) return denied(
+                    "יש לאשר הרשאת VPN במכשיר הנשלט לפני הפעלת ההגדרה.",
+                    "VPN permission must be approved locally before enabling this setting.",
+                )
+            }
+            "apps_auto_disable_new" -> {
+                if (enabling && !deviceOwner) return denied(
+                    "השבתת אפליקציות חדשות דורשת Device Owner במכשיר הנשלט.",
+                    "Auto-disabling new apps requires Device Owner on the managed device.",
+                )
+            }
+            "apps_block_stop" -> {
+                if (enabling && !capabilities.optBoolean("settings_accessibility")) return denied(
+                    "יש להפעיל במכשיר הנשלט את שירות הנגישות של ההגדרות והמגירה.",
+                    "Enable the Settings & shade Accessibility service on the managed device.",
+                )
+            }
+            "general_accessibility_watchdog" -> {
+                if (enabling && !deviceOwner) return denied(
+                    "שומר הנגישות דורש Device Owner במכשיר הנשלט.",
+                    "The accessibility watchdog requires Device Owner on the managed device.",
+                )
+                if (enabling && !capabilities.optBoolean("watchdog_targets_configured")) return denied(
+                    "יש לבחור אפליקציות יעד לשומר הנגישות במכשיר הנשלט.",
+                    "Select watchdog target apps locally on the managed device first.",
+                )
+            }
+            "general_protection_password" -> {
+                if (enabling && !mirror.optBoolean("master_password_set")) return denied(
+                    "יש להגדיר סיסמת מנהל במכשיר הנשלט לפני הפעלת הדרישה.",
+                    "Set a master password on the managed device before enabling this requirement.",
+                )
+            }
+            "app_lock_enabled" -> {
+                if (enabling &&
+                    !mirror.optBoolean("app_lock_password_set") &&
+                    !mirror.optBoolean("master_password_set")
+                ) return denied(
+                    "יש להגדיר סיסמת נעילת אפליקציות או סיסמת מנהל במכשיר הנשלט.",
+                    "Set an app-lock password or master password on the managed device first.",
+                )
+            }
+        }
+        return RemoteSettingsMirrorSession.Capability(supported = true)
     }
 
     /**
