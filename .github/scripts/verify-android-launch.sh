@@ -2,7 +2,12 @@
 set -uo pipefail
 
 adb install -r -g release/app-release.apk || exit 1
-adb logcat -c || exit 1
+# Some older Android emulator images (notably API 26) return a non-zero exit
+# when clearing logcat even though the device is usable. A fresh emulator is
+# created for each job, so keep running and inspect the current runtime log.
+if ! adb logcat -c; then
+  echo "Warning: emulator could not clear logcat; continuing with fresh-device runtime checks." >&2
+fi
 failed=0
 adb shell am start -W com.manul.lock/.MainActivity || failed=1
 sleep 8
