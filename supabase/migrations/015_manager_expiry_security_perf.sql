@@ -450,8 +450,7 @@ $$;
 
 alter function public.expire_remote_commands(text) set search_path = '';
 alter function public.acknowledge_remote_command(uuid, text) set search_path = '';
-alter function public.create_remote_command_batch(text, uuid, bigint, jsonb) set search_path = '';
-alter function public.create_remote_command_batch(text, uuid, jsonb) set search_path = '';
+alter function public.create_remote_command_batch(text, uuid, jsonb, bigint) set search_path = '';
 alter function public.prune_chat_messages(text) set search_path = '';
 alter function public.prune_expired_chat_messages_on_insert() set search_path = '';
 alter function public.cleanup_remote_control() set search_path = '';
@@ -467,8 +466,7 @@ revoke all on function public.claim_remote_command(uuid) from public, anon;
 revoke all on function public.expire_remote_commands(text) from public, anon;
 revoke all on function public.acknowledge_remote_command(uuid, text) from public, anon;
 revoke all on function public.revoke_approved_admin(text, uuid) from public, anon;
-revoke all on function public.create_remote_command_batch(text, uuid, bigint, jsonb) from public, anon;
-revoke all on function public.create_remote_command_batch(text, uuid, jsonb) from public, anon;
+revoke all on function public.create_remote_command_batch(text, uuid, jsonb, bigint) from public, anon, authenticated;
 revoke all on function public.prune_chat_messages(text) from public, anon;
 revoke all on function public.is_root_admin() from public, anon;
 revoke all on function public.has_approved_manager_access(text) from public, anon;
@@ -476,16 +474,15 @@ revoke all on function public.is_approved_admin(text) from public, anon;
 revoke all on function public.is_device_owner(text) from public, anon;
 revoke all on function public.decide_manager_access_request(uuid, boolean) from public, anon;
 revoke all on function public.expire_manager_access(text) from public, anon;
-revoke all on function public.is_remote_control_participant(uuid) from public, anon;
-revoke all on function public.cleanup_remote_control() from public, anon;
+revoke all on function public.is_remote_control_participant(uuid) from public, anon, authenticated;
+revoke all on function public.cleanup_remote_control() from public, anon, authenticated;
 revoke all on function public.register_push_token(text, text) from public, anon;
 
 grant execute on function public.claim_remote_command(uuid) to authenticated;
 grant execute on function public.expire_remote_commands(text) to authenticated;
 grant execute on function public.acknowledge_remote_command(uuid, text) to authenticated;
 grant execute on function public.revoke_approved_admin(text, uuid) to authenticated;
-grant execute on function public.create_remote_command_batch(text, uuid, bigint, jsonb) to authenticated;
-grant execute on function public.create_remote_command_batch(text, uuid, jsonb) to authenticated;
+grant execute on function public.create_remote_command_batch(text, uuid, jsonb, bigint) to authenticated;
 grant execute on function public.prune_chat_messages(text) to authenticated;
 grant execute on function public.is_root_admin() to authenticated;
 grant execute on function public.has_approved_manager_access(text) to authenticated;
@@ -493,13 +490,9 @@ grant execute on function public.is_approved_admin(text) to authenticated;
 grant execute on function public.is_device_owner(text) to authenticated;
 grant execute on function public.decide_manager_access_request(uuid, boolean) to authenticated;
 grant execute on function public.expire_manager_access(text) to authenticated;
-grant execute on function public.is_remote_control_participant(uuid) to authenticated;
 grant execute on function public.register_push_token(text, text) to authenticated;
--- cleanup_remote_control() deletes expired sessions for ALL devices (013),
--- not just the caller's. It stays authenticated-only, but consider whether
--- any signed-in user should be able to trigger global cleanup; moving it
--- behind service_role / pg_cron is an owner decision (see doc).
-grant execute on function public.cleanup_remote_control() to authenticated;
+-- Remote screen-control was retired. Authenticated access to the historical
+-- signaling tables and helper functions remains revoked; cleanup is service_role-only.
 
 -- Trigger-only functions must not be callable as RPCs.
 revoke all on function public.prune_expired_chat_messages_on_insert() from public, anon, authenticated;
@@ -593,53 +586,15 @@ create policy "admin creates own pairing request"
     and public.has_approved_manager_access(device_id)
   );
 
--- 013 remote-control policies; insert now also requires an unexpired
--- approved_admins grant (previously any row, however old, was enough).
+-- Remote screen-control was retired by
+-- 20261224104351_disable_remote_screen_control.sql. Keep the old policies
+-- absent; do not recreate authenticated access during this migration.
 drop policy if exists remote_control_sessions_insert on public.remote_control_sessions;
-create policy remote_control_sessions_insert
-  on public.remote_control_sessions for insert
-  to authenticated
-  with check (
-    admin_uid = (select auth.uid())
-    and consent_expires_at <= now() + interval '2 minutes'
-    and exists (
-      select 1 from public.approved_admins a
-      where a.device_id = remote_control_sessions.device_id
-        and a.admin_uid = (select auth.uid())
-        and a.expires_at > now()
-    )
-  );
-
 drop policy if exists remote_control_sessions_select on public.remote_control_sessions;
-create policy remote_control_sessions_select
-  on public.remote_control_sessions for select
-  to authenticated
-  using (public.is_remote_control_participant(id));
-
 drop policy if exists remote_control_sessions_update on public.remote_control_sessions;
-create policy remote_control_sessions_update
-  on public.remote_control_sessions for update
-  to authenticated
-  using (public.is_remote_control_participant(id))
-  with check (public.is_remote_control_participant(id));
-
 drop policy if exists remote_control_signals_insert on public.remote_control_signals;
-create policy remote_control_signals_insert
-  on public.remote_control_signals for insert
-  to authenticated
-  with check (public.is_remote_control_participant(session_id));
-
 drop policy if exists remote_control_signals_select on public.remote_control_signals;
-create policy remote_control_signals_select
-  on public.remote_control_signals for select
-  to authenticated
-  using (public.is_remote_control_participant(session_id));
-
 drop policy if exists remote_control_signals_delete on public.remote_control_signals;
-create policy remote_control_signals_delete
-  on public.remote_control_signals for delete
-  to authenticated
-  using (public.is_remote_control_participant(session_id));
 
 -- 014 push tokens.
 drop policy if exists push_tokens_own on public.push_tokens;
