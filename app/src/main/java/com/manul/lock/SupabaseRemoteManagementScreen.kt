@@ -1254,6 +1254,27 @@ internal fun SupabaseRemoteManagementScreen(
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (hebrew) "הודעות ועדכונים במקום אחד, בנפרד מהגדרות הניהול." else "Messages and updates in one place, separate from management settings.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                val refreshTargetId = deviceId
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        val refreshed = repository.messages(refreshTargetId)
+                                        if (deviceId == refreshTargetId && managedPanel == "chat") {
+                                            managedMessages = refreshed
+                                            repository.markMessagesRead(refreshTargetId)
+                                            status = if (hebrew) "ההודעות עודכנו." else "Messages refreshed."
+                                        }
+                                    } catch (error: Exception) {
+                                        if (deviceId == refreshTargetId) reportError(error)
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (hebrew) "רענון הודעות" else "Refresh messages") }
             for (index in 0 until managedMessages.length()) {
                 val item = managedMessages.optJSONObject(index) ?: continue
                 val rawMessage = item.optString("message")
@@ -2530,6 +2551,27 @@ internal fun SupabaseRemoteManagementScreen(
                     ) {
                         Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (hebrew) "השיחה והודעות שינוי ההגדרות מרוכזות כאן, בנפרד מהגדרות המכשיר." else "Conversation and settings-change messages are collected here, separate from device settings.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(
+                                enabled = !busy && selectedDeviceId.isNotBlank(),
+                                onClick = {
+                                    val refreshTargetId = selectedDeviceId
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            val refreshed = repository.messages(refreshTargetId)
+                                            if (selectedDeviceId == refreshTargetId && adminPanel == "chat") {
+                                                messages = refreshed
+                                                repository.markMessagesRead(refreshTargetId)
+                                                status = if (hebrew) "ההודעות עודכנו." else "Messages refreshed."
+                                            }
+                                        } catch (error: Exception) {
+                                            if (selectedDeviceId == refreshTargetId) reportError(error)
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) { Text(if (hebrew) "רענון הודעות" else "Refresh messages") }
                 for (index in 0 until messages.length()) {
                     val item = messages.optJSONObject(index) ?: continue
                     val rawMessage = item.optString("message")
