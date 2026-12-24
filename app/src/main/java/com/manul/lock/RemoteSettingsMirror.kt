@@ -266,17 +266,17 @@ internal object RemoteSettingsMirror {
                     "ההגדרה הזו דורשת Device Owner במכשיר הנשלט.",
                     "This setting requires Device Owner on the managed device.",
                 )
+                if (enabling && entry.id in setOf("dns_always_on", "dns_block_hotspot") &&
+                    !vpnPermission
+                ) return denied(
+                    "יש לאשר הרשאת VPN במכשיר הנשלט לפני הפעלת ההגדרה.",
+                    "VPN permission must be approved locally before enabling this setting.",
+                )
             }
             "dns_master", "dns_strict_netfree" -> {
                 if (enabling && !vpnPermission) return denied(
                     "יש לאשר הרשאת VPN במכשיר הנשלט לפני הפעלת הסינון.",
                     "VPN permission must be approved locally before enabling filtering.",
-                )
-            }
-            "dns_always_on", "dns_block_hotspot" -> {
-                if (enabling && !vpnPermission) return denied(
-                    "יש לאשר הרשאת VPN במכשיר הנשלט לפני הפעלת ההגדרה.",
-                    "VPN permission must be approved locally before enabling this setting.",
                 )
             }
             "apps_auto_disable_new" -> {
