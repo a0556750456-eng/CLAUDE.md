@@ -241,7 +241,7 @@ private fun StageTenContent(
     fun refreshGeofences(readyMessage: String) {
         scope.launch {
             try {
-                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it, force = true) }
+                ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
                 status = readyMessage
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Could not register geofences."
@@ -287,7 +287,6 @@ private fun StageTenContent(
     // Returning from Location settings: re-check what was actually
     // granted there and register the enabled zones, instead of leaving
     // the pre-settings status on screen.
-    val latestZones by rememberUpdatedState(zones)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -296,14 +295,8 @@ private fun StageTenContent(
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                     hasBackgroundLocation()
                 ) {
-                    scope.launch {
-                        try {
-                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it, force = true) }
-                            status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לאימות." else "Permission is ready; geofence registration was submitted for verification."
-                        } catch (error: Exception) {
-                            status = error.localizedMessage ?: "Could not register geofences."
-                        }
-                    }
+                    ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
+                    status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לאימות." else "Permission is ready; geofence registration was submitted for verification."
                 } else {
                     status = if (hebrew) {
                         "עדיין חסרה הרשאת מיקום תמיד — האזורים לא יעבדו בלעדיה."
