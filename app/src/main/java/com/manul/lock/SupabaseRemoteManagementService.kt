@@ -141,7 +141,29 @@ class SupabaseRemoteManagementService : Service() {
                 return false
             }
             try {
-                val pushToken = preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                // Read the current FCM token on each explicit/event-driven sync.
+                // Firebase returns its cached token in the normal case; this also
+                // repairs upgrades where onNewToken was delivered before sign-in
+                // or before the background service was active. This is not polling:
+                // syncOnce only runs on service start, push, or an explicit UI action.
+                val pushToken = runCatching {
+                    com.google.android.gms.tasks.Tasks.await(
+                        com.google.firebase.messaging.FirebaseMessaging.getInstance().token,
+                        10,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                    )
+                }.onFailure {
+                    Log.w("ManulRemotePush", "Could not retrieve current FCM token; using cached token", it)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                if (pushToken.isNotBlank() &&
+                    pushToken != preferences.getString(RemotePushWakeup.PREF_FCM_TOKEN, "").orEmpty()
+                ) {
+                    preferences.edit()
+                        .putString(RemotePushWakeup.PREF_FCM_TOKEN, pushToken)
+                        .remove(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED)
+                        .apply()
+                }
                 // The registered marker includes account/role/device: the same
                 // install token must re-register after signing in as another
                 // user or switching role, or pushes keep going to the old
