@@ -1526,6 +1526,83 @@ internal fun SupabaseRemoteManagementScreen(
                     )
                 }
                 val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
+                // Compact device overview: surface the most useful facts before
+                // the settings/chat controls, without pretending last_seen is
+                // a live connection signal.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    selectedDeviceName(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    if (hebrew) "תמונת מצב אחרונה שדווחה מהמכשיר" else "Latest state reported by the device",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                if (canApplyDevicePolicy) {
+                                    if (hebrew) "ניהול מערכת זמין" else "System management available"
+                                } else {
+                                    if (hebrew) "ללא Device Owner" else "No Device Owner"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (canApplyDevicePolicy) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hebrew) "סוללה" else "Battery",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    selectedState.opt("battery_percent")
+                                        ?.takeIf { it != JSONObject.NULL }
+                                        ?.let { "$it%" } ?: "—",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hebrew) "גרסה" else "Version",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    selectedState.optString("app_version").ifBlank { "—" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hebrew) "טיוטה" else "Draft",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    pendingChanges.length().toString(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = { adminPanel = "settings" }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "settings") "✓ " else "") + if (hebrew) "הגדרות" else "Settings")
