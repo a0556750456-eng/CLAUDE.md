@@ -227,6 +227,17 @@ private fun StageTenContent(
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    fun hasLocationServices(): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            context.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled == true
+        } else {
+            Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.LOCATION_MODE,
+                Settings.Secure.LOCATION_MODE_OFF,
+            ) != Settings.Secure.LOCATION_MODE_OFF
+        }
+
     fun refreshGeofences(readyMessage: String) {
         scope.launch {
             try {
@@ -1107,6 +1118,14 @@ private fun StageTenContent(
                             )
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
+                            if (enabled && !hasLocationServices()) {
+                                status = if (hebrew) {
+                                    "יש להפעיל את שירותי המיקום במכשיר ואז להפעיל את אזור המיקום."
+                                } else {
+                                    "Turn on device Location services, then enable the location zone."
+                                }
+                                return@Switch
+                            }
                             if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                                 openLocationSettingsAfterGrant = false
                                 locationPermissionLauncher.launch(
@@ -1329,7 +1348,8 @@ private fun StageTenContent(
                             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                                 (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
                                     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
-                        val savedEnabled = editingZoneEnabled && hasLocationPermission
+                        val locationServicesEnabled = hasLocationServices()
+                        val savedEnabled = editingZoneEnabled && hasLocationPermission && locationServicesEnabled
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
                             require(place.latitude.isFinite() && place.latitude in -90.0..90.0)
@@ -1399,6 +1419,9 @@ private fun StageTenContent(
                                     savedEnabled -> if (hebrew) "אזור המיקום נשמר ופעיל." else "Location zone saved and on."
                                     wasEnabled && !hasLocationPermission ->
                                         if (hebrew) "האזור נשמר כבוי — חסרה הרשאת מיקום תמיד." else "Zone saved off — background location permission is missing."
+                                    wasEnabled && !locationServicesEnabled ->
+                                        if (hebrew) "האזור נשמר כבוי — יש להפעיל את שירותי המיקום במכשיר ואז להפעיל אותו מחדש."
+                                        else "Zone saved off — turn on device Location services, then enable the zone again."
                                     else -> if (hebrew) "האזור נשמר כבוי — הפעילו אותו במתג." else "Zone saved off — turn it on with the switch."
                                 }
                                 if (hasLocationPermission) {
