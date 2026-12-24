@@ -2136,6 +2136,8 @@ internal fun SupabaseRemoteManagementScreen(
                             "wifi_allowlist_supported" to (if (hebrew) "רשימת Wi-Fi נתמכת" else "Wi-Fi allowlist supported"),
                             "bluetooth_sharing_supported" to (if (hebrew) "חסימת שיתוף Bluetooth נתמכת" else "Bluetooth sharing restriction supported"),
                             "nfc_radio_policy_supported" to (if (hebrew) "מדיניות רדיו NFC נתמכת" else "NFC radio policy supported"),
+                            "vpn_permission_granted" to (if (hebrew) "הרשאת VPN אושרה" else "VPN permission granted"),
+                            "watchdog_targets_configured" to (if (hebrew) "אפליקציות יעד לשומר הנגישות נבחרו" else "Accessibility watchdog targets selected"),
                         )
                         for ((key, label) in capabilityLabels) {
                             val supported = capabilities.optBoolean(key)
@@ -2385,11 +2387,16 @@ internal fun SupabaseRemoteManagementScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Button(
-                            enabled = !busy && selectedDeviceId.isNotBlank(),
+                            enabled = !busy && selectedDeviceId.isNotBlank() &&
+                                selectedState.optBoolean("device_owner"),
                             onClick = { enqueueCommand("inventory_refresh", "now") },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(if (hebrew) "רענון רשימת אפליקציות מהמכשיר" else "Refresh app list from device") }
-                        if (!selectedState.optBoolean("device_owner") && !selectedState.optBoolean("profile_owner")) Text(if (hebrew) "פעולות הסתרה והשהיה דורשות Device/Profile Owner במכשיר." else "Hide and suspend actions require Device/Profile Owner on the device.", style = MaterialTheme.typography.bodySmall)
+                        if (!selectedState.optBoolean("device_owner")) Text(
+                            if (hebrew) "רענון מלא של רשימת האפליקציות דורש Device Owner במכשיר הנשלט. שאר הגדרות המראה ממשיכות להסתנכרן גם בלי ההרשאה הזו."
+                            else "A full app inventory refresh requires Device Owner on the managed device. Other mirrored settings can still sync without it.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         if (selectedApps.length() == 0) Text(
                             if (hebrew) "רשימת האפליקציות תופיע לאחר סנכרון ראשון מהמכשיר."
                             else "The app list will appear after the first device sync.",
