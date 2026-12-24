@@ -142,8 +142,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 8 (26) through Android 17 (37): verify install and startup on every platform API level.
-        api-level: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+        # Android 8.0 (API 26) through Android 17 (API 37).
+        # API 37 is currently distributed on the Android SDK canary channel.
+        include:
+          - { api-level: 26, channel: stable }
+          - { api-level: 27, channel: stable }
+          - { api-level: 28, channel: stable }
+          - { api-level: 29, channel: stable }
+          - { api-level: 30, channel: stable }
+          - { api-level: 31, channel: stable }
+          - { api-level: 32, channel: stable }
+          - { api-level: 33, channel: stable }
+          - { api-level: 34, channel: stable }
+          - { api-level: 35, channel: stable }
+          - { api-level: 36, channel: stable }
+          - { api-level: 37, channel: canary }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -160,6 +173,7 @@ jobs:
         with:
           api-level: ${{ matrix.api-level }}
           target: default
+          channel: ${{ matrix.channel }}
           arch: x86_64
           disable-animations: true
           script: bash .github/scripts/verify-android-launch.sh
