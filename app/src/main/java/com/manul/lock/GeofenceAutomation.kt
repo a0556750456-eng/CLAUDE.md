@@ -27,6 +27,7 @@ internal object GeofenceAutomation {
     private const val TAG = "ManulGeofence"
     private const val REGISTERED_SIGNATURE = "stage10_registered_geofence_signature"
     private const val REGISTRATION_COUNT = "stage10_registered_geofence_count"
+    private const val MAX_REGISTERED_GEOFENCES = 100
 
     private data class RegistrationRequest(
         val context: Context,
@@ -61,6 +62,9 @@ internal object GeofenceAutomation {
         try {
             check(app != null && preferences != null) { "Manul application context is unavailable." }
             val zones = request.zones.filter { it.enabled }
+            require(zones.size <= MAX_REGISTERED_GEOFENCES) {
+                "Android supports at most $MAX_REGISTERED_GEOFENCES registered location places."
+            }
             val signature = zones.sortedBy { it.id }.joinToString("|") {
                 "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
             }
@@ -68,8 +72,14 @@ internal object GeofenceAutomation {
             val pendingIntent = pendingIntent(context)
 
             if (zones.isEmpty()) {
-                if (!request.force && preferences.getString(REGISTERED_SIGNATURE, null) == "") {
-                    preferences.edit().putInt(REGISTRATION_COUNT, 0).apply()
+                if (!request.force &&
+                    preferences.getString(REGISTERED_SIGNATURE, null) == "" &&
+                    !preferences.contains(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                ) {
+                    preferences.edit()
+                        .putInt(REGISTRATION_COUNT, 0)
+                        .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+                        .apply()
                     finishRequest()
                     return
                 }
@@ -78,6 +88,7 @@ internal object GeofenceAutomation {
                         preferences.edit()
                             .putString(REGISTERED_SIGNATURE, "")
                             .putInt(REGISTRATION_COUNT, 0)
+                            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
                             .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
                             .apply()
                         Log.i(TAG, "All geofences removed")
@@ -97,7 +108,10 @@ internal object GeofenceAutomation {
                     "Background location permission is required for geofence automation. Set Location to Allow all the time."
                 }
             }
-            if (!request.force && preferences.getString(REGISTERED_SIGNATURE, null) == signature) {
+            if (!request.force &&
+                preferences.getString(REGISTERED_SIGNATURE, null) == signature &&
+                !preferences.contains(StageTenAutomation.PREF_GEOFENCE_ERROR)
+            ) {
                 preferences.edit()
                     .putInt(REGISTRATION_COUNT, zones.size)
                     .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
@@ -167,8 +181,16 @@ internal object GeofenceAutomation {
         val detail = error?.localizedMessage?.takeIf(String::isNotBlank)
         val fullMessage = if (detail == null) message else "$message $detail"
         Log.e(TAG, fullMessage, error)
-        preferences.edit().putString(StageTenAutomation.PREF_GEOFENCE_ERROR, fullMessage).apply()
+        preferences.edit()
+            .remove(REGISTERED_SIGNATURE)
+            .putInt(REGISTRATION_COUNT, 0)
+            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+            .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, fullMessage)
+            .apply()
         (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "אזורי מיקום: $fullMessage")
+        // Fail open for location-owned app restrictions and scheduled Home;
+        // keep unrelated manual/remote/quota policies intact.
+        ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(context)
     }
 
     private fun finishRequest() {
@@ -201,8 +223,10 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             Log.e(TAG, "Geofence transition error ${event.errorCode}")
             app.recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
             app.securePreferences.edit()
+                .putStringSet(ACTIVE_ZONES, emptySet())
                 .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "שגיאת שירותי מיקום: ${event.errorCode}")
                 .apply()
+            ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(app)
             return
         }
         val ids = event.triggeringGeofences.orEmpty().mapTo(mutableSetOf()) { it.requestId }
