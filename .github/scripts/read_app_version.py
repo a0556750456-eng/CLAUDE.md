@@ -7,18 +7,18 @@ from pathlib import Path
 
 
 def _single_assignment(text, key):
-    matches = re.findall(rf"(?m)^[ \\t]*{key}[ \\t]*=[ \\t]*(.*)$", text)
+    matches = re.findall(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*)$", text)
     if len(matches) != 1:
         raise ValueError(f"Expected exactly one {key} assignment.")
     return matches[0].strip()
 
 
 def _read_default(expression, key):
-    literal = re.fullmatch(r'"([0-9]+(?:\\.[0-9]+)*)"', expression)
+    literal = re.fullmatch(r'"([0-9]+(?:\.[0-9]+)*)"', expression)
     if literal:
         return literal.group(1)
     configured = re.fullmatch(
-        rf'manulConfigValue\\("{key}",[ \\t]*"([0-9]+(?:\\.[0-9]+)*)"\\)(?:\\.toInt\\(\\))?',
+        rf'manulConfigValue\("{key}",[ \t]*"([0-9]+(?:\.[0-9]+)*)"\)(?:\.toInt\(\))?',
         expression,
     )
     if configured:
@@ -31,7 +31,7 @@ def read_version(text):
     code_expr = _single_assignment(text, "versionCode")
     name = _read_default(name_expr, "manulVersionName")
     code = _read_default(code_expr, "manulVersionCode")
-    if not re.fullmatch(r"[0-9]+\\.[0-9]+\\.[0-9]+", name):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name):
         raise ValueError("Expected a numeric x.y.z versionName.")
     if int(code) < 1:
         raise ValueError("Expected a positive versionCode.")
