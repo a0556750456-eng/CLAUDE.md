@@ -618,7 +618,13 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Any? = null) {
+    fun stageChange(
+        key: String,
+        commandType: String,
+        payload: JSONObject,
+        previewValue: Any? = null,
+        capability: RemoteSettingsMirrorSession.Capability = RemoteSettingsMirrorSession.Capability(supported = true),
+    ) {
         // Never build a command from an empty/default snapshot: the manager must
         // first receive the actual settings and state version reported by the device.
         if (selectedState.length() == 0 || !selectedState.has("settings")) {
@@ -654,7 +660,7 @@ internal fun SupabaseRemoteManagementScreen(
             settingId = key,
             commandType = commandType,
             payload = payload,
-            capability = RemoteSettingsMirrorSession.Capability(supported = true),
+            capability = capability,
             previewPath = previewPath,
             previewValue = previewValue,
         )
@@ -699,11 +705,17 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageMirrorSetting(entry: RemoteSettingsMirror.Entry, value: Any) {
+        val capability = RemoteSettingsMirror.capability(entry, selectedState, value, hebrew)
+        if (!capability.supported) {
+            status = capability.reason ?: if (hebrew) "ההגדרה אינה נתמכת במכשיר הזה." else "This setting is not supported on this device."
+            return
+        }
         stageChange(
             "mirror:${entry.id}", "setting_value",
             JSONObject().put("setting_id", entry.id).put("value", value)
                 .put("issuedAt", System.currentTimeMillis()),
             value,
+            capability,
         )
     }
 
@@ -2056,6 +2068,20 @@ internal fun SupabaseRemoteManagementScreen(
                                 stateKey = "mirror:$sectionKey",
                             ) {
                             for (entry in entries) {
+                            val currentBoolean = mirrorState.optBoolean(entry.id, entry.defaultBoolean)
+                            val entryCapability = RemoteSettingsMirror.capability(
+                                entry,
+                                selectedState,
+                                if (entry.kind == RemoteSettingsMirror.Kind.BOOLEAN) !currentBoolean else null,
+                                hebrew,
+                            )
+                            if (!entryCapability.supported) {
+                                Text(
+                                    "${if (hebrew) entry.titleHe else entry.titleEn}: ${entryCapability.reason.orEmpty()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             when (entry.kind) {
                                 RemoteSettingsMirror.Kind.BOOLEAN -> Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -2069,8 +2095,8 @@ internal fun SupabaseRemoteManagementScreen(
                                     )
                                     Switch(
                                         colors = manulSwitchColors(),
-                                        checked = mirrorState.optBoolean(entry.id, entry.defaultBoolean),
-                                        enabled = !busy,
+                                        checked = currentBoolean,
+                                        enabled = !busy && entryCapability.supported,
                                         onCheckedChange = { stageMirrorSetting(entry, it) },
                                     )
                                 }
@@ -2086,11 +2112,11 @@ internal fun SupabaseRemoteManagementScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                     TextButton(
-                                        enabled = !busy && (entry.intRange?.contains(current - 1) == true),
+                                        enabled = !busy && entryCapability.supported && (entry.intRange?.contains(current - 1) == true),
                                         onClick = { stageMirrorSetting(entry, current - 1) },
                                     ) { Text("−") }
                                     TextButton(
-                                        enabled = !busy && (entry.intRange?.contains(current + 1) == true),
+                                        enabled = !busy && entryCapability.supported && (entry.intRange?.contains(current + 1) == true),
                                         onClick = { stageMirrorSetting(entry, current + 1) },
                                     ) { Text("+") }
                                 }
@@ -2110,7 +2136,7 @@ internal fun SupabaseRemoteManagementScreen(
                                             singleLine = true,
                                         )
                                         TextButton(
-                                            enabled = !busy && draftText.trim() != mirrorState.optString(entry.id),
+                                            enabled = !busy && entryCapability.supported && draftText.trim() != mirrorState.optString(entry.id),
                                             onClick = { stageMirrorSetting(entry, draftText.trim()) },
                                         ) { Text(if (hebrew) "לטיוטה" else "Stage") }
                                     }
