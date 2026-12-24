@@ -32,6 +32,7 @@ internal data class HiddenAppRecord(
     val source: String,
     val sources: Set<String>,
     val hiddenAtMillis: Long,
+    val originallyHidden: Boolean = false,
 )
 
 internal object HiddenAppSources {
@@ -78,6 +79,7 @@ internal fun hiddenAppLedger(context: Context): Map<String, HiddenAppRecord> {
                 .ifBlank { sources.firstOrNull() ?: HiddenAppSources.DISCOVERED },
             sources = sources,
             hiddenAtMillis = json?.optLong("hidden_at_millis", 0L) ?: 0L,
+            originallyHidden = json?.optBoolean("originally_hidden", false) ?: false,
         )
     }
 }
@@ -88,6 +90,7 @@ internal fun recordHiddenApp(
     packageName: String,
     label: String?,
     source: String,
+    originallyHidden: Boolean = false,
 ): HiddenAppRecord {
     require(validPackageName(packageName)) { "Invalid package name: $packageName" }
     val preferences = hiddenPreferences(context)
@@ -103,6 +106,7 @@ internal fun recordHiddenApp(
         sources = sources,
         hiddenAtMillis = existing?.hiddenAtMillis?.takeIf { it > 0L }
             ?: System.currentTimeMillis(),
+        originallyHidden = existing?.originallyHidden ?: originallyHidden,
     )
     val packages = hiddenAppLedger(context).keys + packageName
     val json = JSONObject()
@@ -110,6 +114,7 @@ internal fun recordHiddenApp(
         .put("source", record.source)
         .put("sources", JSONArray(record.sources.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
+        .put("originally_hidden", record.originallyHidden)
     check(
         preferences.edit()
             .putStringSet(HIDDEN_LEDGER_PACKAGES, packages)
@@ -145,6 +150,7 @@ private fun removeHiddenAppSource(context: Context, packageName: String, source:
         .put("source", remaining.first())
         .put("sources", JSONArray(remaining.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
+        .put("originally_hidden", record.originallyHidden)
     check(
         preferences.edit()
             .putString(HIDDEN_LEDGER_PREFIX + packageName, json.toString())
@@ -187,9 +193,24 @@ internal fun setManulApplicationHidden(
     val (dpm, owner) = hiddenOwner(context)
         ?: error("Device policy is unavailable.")
     check(owner) { "Device/Profile Owner is required to hide or unhide apps." }
+    // Manul must remain launchable from Android's app drawer. Hiding the
+    // management app itself can make its launcher icon disappear and leave
+    // the user without a normal way to reopen the app.
+    check(!hidden || packageName != context.packageName) {
+        "Manul cannot hide itself; remove only its Home-screen shortcut instead."
+    }
     val admin = manulAdminComponent(context)
     if (hidden) {
-        recordHiddenApp(context, packageName, label ?: packageLabel(context, packageName), source)
+        val existingRecord = hiddenAppLedger(context)[packageName]
+        val wasHiddenBeforeThisSource = existingRecord?.originallyHidden
+            ?: runCatching { dpm.isApplicationHidden(admin, packageName) }.getOrDefault(false)
+        recordHiddenApp(
+            context,
+            packageName,
+            label ?: packageLabel(context, packageName),
+            source,
+            originallyHidden = wasHiddenBeforeThisSource,
+        )
         check(dpm.setApplicationHidden(admin, packageName, true)) {
             "Android rejected hiding $packageName."
         }
@@ -221,7 +242,14 @@ internal fun unhideManulApplicationForSource(
     source: String,
 ): Boolean {
     val record = hiddenAppLedger(context)[packageName]
-    if (record != null && (record.sources - source).isNotEmpty()) {
+    val remainingSources = record?.sources.orEmpty() - source
+    if (record?.originallyHidden == true && remainingSources.isEmpty()) {
+        // It was already hidden before this schedule/source took ownership.
+        // Remove our bookkeeping but leave Android's original hidden state intact.
+        removeHiddenAppLedger(context, packageName)
+        return true
+    }
+    if (record != null && remainingSources.isNotEmpty()) {
         removeHiddenAppSource(context, packageName, source)
         return true
     }

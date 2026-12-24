@@ -58,8 +58,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2100
-        versionName = "1.4.0"
+        versionCode = manulConfigValue("manulVersionCode", "2200").toInt()
+        versionName = manulConfigValue("manulVersionName", "1.4.1")
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
@@ -131,6 +131,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.kosherjava:zmanim:2.3.0")
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")

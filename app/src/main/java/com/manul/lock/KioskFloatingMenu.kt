@@ -3,6 +3,7 @@ package com.manul.lock
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.bluetooth.BluetoothAdapter
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -98,6 +100,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -193,6 +196,7 @@ internal val kioskFloatingIcons = listOf(
     KioskFloatingIcon("brightness", "בהירות", "Brightness"),
     KioskFloatingIcon("volume", "עוצמת שמע", "Volume"),
     KioskFloatingIcon("media", "מדיה", "Media"),
+    KioskFloatingIcon("notifications", "התראות", "Notifications"),
     KioskFloatingIcon("close_app", "סגירת אפליקציה", "Close app"),
     KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
 )
@@ -667,6 +671,60 @@ private data class QsTile(
     val onSecondary: (() -> Unit)? = null,
 )
 
+/**
+ * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
+ * They must remain visible even when the user filters ordinary app alerts.
+ */
+private fun isBluetoothPairingNotification(item: android.service.notification.StatusBarNotification): Boolean {
+    val pkg = item.packageName.lowercase()
+    val bluetoothSystemPackage = pkg == "android" ||
+        pkg == "com.android.systemui" ||
+        pkg.contains("bluetooth")
+    if (!bluetoothSystemPackage) return false
+
+    val extras = item.notification.extras
+    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+    val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+    val content = "$title $text".lowercase()
+    val pairingTerms = listOf(
+        "pair", "pairing", "bluetooth", "connect", "connection request",
+        "צימוד", "התאמה", "בלוטות", "bluetooth", "אישור חיבור", "בקשת חיבור",
+    )
+    return pairingTerms.any { content.contains(it) }
+}
+
+private fun isBluetoothApprovalAction(title: CharSequence?): Boolean {
+    val label = title?.toString()?.lowercase().orEmpty()
+    return listOf(
+        "pair", "allow", "accept", "connect", "yes",
+        "צמד", "צימוד", "אישור", "אשר", "התחבר", "אפשר", "כן",
+    ).any { label.contains(it) }
+}
+
+private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
+    val pkg = packageName.lowercase()
+    val knownRadioPackages = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.bluetooth",
+        "com.android.settings",
+        "com.android.wifi.resources",
+        "com.android.networkstack",
+        "com.google.android.networkstack",
+        "com.google.android.bluetooth",
+    )
+    if (pkg in knownRadioPackages) return true
+    if (pkg.contains("bluetooth") || pkg.contains("wifi") || pkg.contains("networkstack")) {
+        val isSystemApp = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        }.getOrDefault(false)
+        return isSystemApp
+    }
+    return false
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 private fun QuickSettingsShade(
@@ -683,6 +741,8 @@ private fun QuickSettingsShade(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    var showNotificationCenter by remember { mutableStateOf(false) }
+    var notificationRevision by remember { mutableIntStateOf(0) }
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     // Cellular/location/DND can only be changed in Android Settings, and
     // opening Android Settings from the kiosk without an admin is an
@@ -1029,10 +1089,31 @@ private fun QuickSettingsShade(
                                         "Hotspot is blocked by an active protection (lock hotspot settings / block hotspot). Turn it off in settings to enable."
                                     },
                                 )
-                                HotspotToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android לא אפשר להדליק/לכבות נקודה חמה מכאן."
-                                    else "Android denied toggling the hotspot from here.",
-                                )
+                                HotspotToggleResult.DENIED -> {
+                                    // Many Android/OEM builds do not expose a
+                                    // third-party hotspot toggle, even to a
+                                    // Device Owner. Fall back to the system's
+                                    // own tethering screen instead of leaving
+                                    // the launcher tile as a dead end.
+                                    // ACTION_TETHER_SETTINGS is not a public
+                                    // Settings constant on the compile SDK. Use
+                                    // the supported wireless settings entry point.
+                                    val opened = runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.isSuccess
+                                    toast(
+                                        if (opened) {
+                                            if (hebrew) "המכשיר לא מאפשר הפעלה ישירה. נפתחו הגדרות נקודה חמה להפעלה ידנית."
+                                            else "This device does not allow direct toggling. Opened hotspot settings for manual activation."
+                                        } else {
+                                            if (hebrew) "Android חסמה גם את פתיחת הגדרות הנקודה החמה. צאו בבטחה ממצב הלאונצ'ר ופתחו אותן מהגדרות המכשיר."
+                                            else "Android also blocked opening hotspot settings. Safely exit launcher mode and open them from device Settings."
+                                        },
+                                    )
+                                }
                             }
                             revision++
                         }
@@ -1369,9 +1450,35 @@ private fun QuickSettingsShade(
             QsMediaCard(hebrew)
         }
 
+        if (tileEnabled["notifications"] == true) {
+            QsActionRow(
+                icon = Icons.Default.NotificationsActive,
+                title = if (hebrew) "מרכז התראות" else "Notification center",
+                detail = if (ManulMediaNotificationListener.hasAccess(context)) {
+                    val count = ManulMediaNotificationListener.activeSnapshot().size
+                    if (hebrew) "$count התראות פעילות" else "$count active notifications"
+                } else {
+                    if (hebrew) "נדרשת הרשאת גישה להתראות" else "Notification access required"
+                },
+                danger = false,
+                locked = false,
+                onClick = {
+                    if (ManulMediaNotificationListener.hasAccess(context)) {
+                        notificationRevision++
+                        showNotificationCenter = true
+                    } else {
+                        toast(
+                            if (hebrew) "יש לאשר למנעול גישה להתראות בהגדרות Android מחוץ לקיוסק."
+                            else "Allow Manul notification access in Android Settings outside kiosk mode.",
+                        )
+                    }
+                },
+            )
+        }
+
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
-            tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
-            tileEnabled["power"] != true
+            tileEnabled["media"] != true && tileEnabled["notifications"] != true &&
+            tileEnabled["close_app"] != true && tileEnabled["power"] != true
         ) {
             Text(
                 if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
@@ -1423,6 +1530,127 @@ private fun QuickSettingsShade(
             )
         }
 
+    }
+
+    if (showNotificationCenter) {
+        val allActive = remember(notificationRevision) {
+            ManulMediaNotificationListener.activeSnapshot()
+                .filter { it.packageName != context.packageName }
+                .sortedByDescending { it.postTime }
+        }
+        var allowedPackages by remember(notificationRevision) {
+            mutableStateOf(preferences.getStringSet("stage9_notification_allowed_packages", emptySet()).orEmpty())
+        }
+        var filterConfigured by remember(notificationRevision) {
+            mutableStateOf(preferences.getBoolean("stage9_notification_filter_configured", false))
+        }
+        // Radio/system prompts bypass the app filter and are not offered as
+        // removable filter entries. This keeps pairing and Wi-Fi approval
+        // notices visible even when the selected-app list is empty.
+        val alwaysVisibleRadio = allActive.filter {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val filterableNotifications = allActive.filterNot {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val knownPackages = filterableNotifications.map { it.packageName }.distinct()
+        val active = (alwaysVisibleRadio + filterableNotifications.filter {
+            !filterConfigured || it.packageName in allowedPackages
+        }).distinctBy { it.key }.sortedByDescending { it.postTime }
+        AlertDialog(
+            onDismissRequest = { showNotificationCenter = false },
+            title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (knownPackages.isNotEmpty()) {
+                        Text(if (hebrew) "סינון לפי אפליקציה" else "Filter by app")
+                        knownPackages.forEach { packageName ->
+                            val appLabel = runCatching {
+                                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(packageName, 0)).toString()
+                            }.getOrDefault(packageName)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(appLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = !filterConfigured || packageName in allowedPackages,
+                                    onCheckedChange = { enabled ->
+                                        val current = if (filterConfigured) allowedPackages else knownPackages.toSet()
+                                        val next = if (enabled) current + packageName else current - packageName
+                                        allowedPackages = next
+                                        filterConfigured = true
+                                        preferences.edit()
+                                            .putStringSet("stage9_notification_allowed_packages", next)
+                                            .putBoolean("stage9_notification_filter_configured", true)
+                                            .apply()
+                                    },
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                    if (active.isEmpty()) {
+                        Text(if (hebrew) "אין התראות פעילות מהאפליקציות שנבחרו." else "No active notifications from selected apps.")
+                    } else active.forEach { item ->
+                        val extras = item.notification.extras
+                        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                            ?.takeIf { it.isNotBlank() } ?: item.packageName
+                        val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                        val bluetoothApproval = isBluetoothPairingNotification(item)
+                        val approvalActions = item.notification.actions.orEmpty()
+                            .filter { isBluetoothApprovalAction(it.title) }
+                        Column(
+                            Modifier.fillMaxWidth().clip(ManulShapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(
+                                    if (bluetoothApproval && item.notification.contentIntent != null) {
+                                        Modifier.clickable {
+                                            runCatching { item.notification.contentIntent?.send() }
+                                        }
+                                    } else Modifier
+                                )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, fontWeight = FontWeight.SemiBold)
+                            if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                runCatching {
+                                    context.packageManager.getApplicationLabel(
+                                        context.packageManager.getApplicationInfo(item.packageName, 0),
+                                    ).toString()
+                                }.getOrDefault(item.packageName),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            if (bluetoothApproval && approvalActions.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    approvalActions.forEach { action ->
+                                        TextButton(onClick = {
+                                            runCatching { action.actionIntent.send() }
+                                        }) {
+                                            Text(action.title?.toString().orEmpty())
+                                        }
+                                    }
+                                }
+                            } else if (bluetoothApproval && item.notification.contentIntent != null) {
+                                Text(
+                                    if (hebrew) "לחץ לפתיחת אישור החיבור" else "Tap to open the connection approval",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNotificationCenter = false }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
     }
 }
 

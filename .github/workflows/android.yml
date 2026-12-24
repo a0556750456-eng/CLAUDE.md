@@ -2,9 +2,11 @@ name: Android release build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'test/**']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       persistent-signing: ${{ steps.signing.outputs.persistent-signing }}
+      test-version: ${{ steps.build-version.outputs.test-version }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -37,7 +40,6 @@ jobs:
           umask 077
           if [[ -n "$SIGNING_STORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
             echo "persistent-signing=true" >> "$GITHUB_OUTPUT"
-            # Tolerate stray whitespace/newlines introduced when pasting secrets
             printf '%s' "$SIGNING_STORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore" \
               || { echo "MANUL_STORE_BASE64 is not valid base64." >&2; exit 1; }
             store_password="$(printf '%s' "$SIGNING_STORE_PASSWORD" | tr -d '\r\n')"
@@ -52,7 +54,6 @@ jobs:
             echo "$keytool_out" | sed -E 's/^(Your keystore contains).*/\1/' >&2
             exit 1
           fi
-
           for value in "$store_password" "$key_alias" "$key_password"; do
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
               echo "Signing values must be single-line." >&2
@@ -74,7 +75,39 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "build-tools;35.0.0"
       - name: Assemble signed release
-        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease -PmanulRemoteManagementUiEnabled=false
+        id: build-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
+          gradle_args=(-PmanulVersionCode="$version_code")
+          if [[ "$GITHUB_REF" == refs/heads/test/* ]]; then
+            base_version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("app/build.gradle.kts").read_text()
+          match = re.search(r'manulConfigValue\("manulVersionName",\s*"([0-9]+[.][0-9]+[.][0-9]+)"\)', text)
+          if not match:
+              raise SystemExit("Could not read default app version from manulVersionName")
+          print(match.group(1))
+          PY
+          )"
+            test_version="$(python3 - "$base_version" "$GITHUB_RUN_NUMBER" <<'PY'
+          import sys
+          major, minor, patch = map(int, sys.argv[1].split("."))
+          print(f"{major}.{minor}.{patch + 1}-test.{sys.argv[2]}")
+          PY
+          )"
+            gradle_args+=(-PmanulVersionName="$test_version")
+            echo "test-version=$test_version" >> "$GITHUB_OUTPUT"
+            echo "Building prerelease version $test_version"
+          fi
+          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=true)
+          else
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=false)
+          fi
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease "${gradle_args[@]}"
       - name: Verify and stage signed APK
         shell: bash
         run: |
@@ -185,10 +218,90 @@ jobs:
             echo "$tag already exists; refusing to replace it."
             exit 0
           fi
-          # A pre-existing tag must not silently redirect this release to another commit.
           git push origin "$GITHUB_SHA:refs/tags/$tag"
           gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Manul $tag" \
             --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+
+  publish-prerelease:
+    if: startsWith(github.ref, 'refs/heads/test/') && github.event_name == 'push'
+    needs: [assemble-release, verify-emulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Require persistent test signing
+        env:
+          PERSISTENT_SIGNING: ${{ needs.assemble-release.outputs.persistent-signing }}
+          TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+        run: |
+          if [[ "$PERSISTENT_SIGNING" != "true" || -z "$TEST_VERSION" ]]; then
+            echo "Test publishing requires persistent Manul signing and a generated test version." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-signed
+          path: release
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$TEST_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to replace it."
+            exit 1
+          fi
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --title "Manul $tag (בדיקה)" \
+            --notes "גרסת בדיקה אוטומטית מענף $GITHUB_REF_NAME. versionCode is generated per workflow run. Includes app-release.apk.sha256."
+
+      - name: Keep only the 10 newest test prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t old_tags < <(
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-test\\.")))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName'
+          )
+          echo "Found ${#old_tags[@]} older test prereleases to remove."
+          for old_tag in "${old_tags[@]}"; do
+            echo "Deleting old test prerelease: $old_tag"
+            gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
+
+  cleanup-test-prereleases:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Keep only the 10 newest test prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t old_tags < <(
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-test\\.")))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName'
+          )
+          echo "Found ${#old_tags[@]} older test prereleases to remove."
+          for old_tag in "${old_tags[@]}"; do
+            echo "Deleting old test prerelease: $old_tag"
+            gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done

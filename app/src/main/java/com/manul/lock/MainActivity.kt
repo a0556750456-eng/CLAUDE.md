@@ -33,6 +33,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
@@ -99,6 +100,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -276,7 +278,8 @@ private fun systemRestriction(
     description: String,
     descriptionHe: String,
     restriction: String,
-) = Protection(id, title, description, titleHe, descriptionHe, restriction)
+    available: Boolean = true,
+) = Protection(id, title, description, titleHe, descriptionHe, restriction, available)
 
 internal val systemProtections = listOf(
     systemRestriction("config_location", "Lock location settings", "נעילת הגדרות מיקום", "Prevent changing location settings.", "מונעת שינוי של הגדרות המיקום.", UserManager.DISALLOW_CONFIG_LOCATION),
@@ -294,7 +297,7 @@ internal val systemProtections = listOf(
     Protection("auto_timezone", "Require automatic timezone", "Require automatic timezone and prevent changing date/time settings. Android 11 or later.", "נעילת אזור זמן אוטומטי", "מחייבת אזור זמן אוטומטי ומונעת שינוי הגדרות התאריך והשעה. דורשת Android 11 ומעלה."),
     systemRestriction("autofill", "Block Autofill", "חסימת מילוי אוטומטי", "Prevent using Autofill services.", "מונעת שימוש בשירותי מילוי אוטומטי.", UserManager.DISALLOW_AUTOFILL),
     Protection("third_party_capture", "Block third-party screen capture", "Disable screen capture through the same Android capture policy and the Media guard.", "חסימת לכידה מצד אפליקציות צד שלישי", "חסימת צילום מסך באמצעות מדיניות הצילום של Android והגנת המדיה."),
-    systemRestriction("assist", "Block Assist content sharing", "חסימת שיתוף תוכן עם Assist", "Apply Android's no_assist_content restriction: apps cannot share screen content with the assistant. This does not disable every AI assistant.", "מפעילה את מגבלת no_assist_content של Android: אפליקציות לא ישתפו תוכן מסך עם העוזר. זו אינה השבתה של כל עוזר AI.", "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */),
+    systemRestriction("assist", "Block Alexa content sharing", "חסימת שיתוף תוכן עם אלכסה", "Apply Android's DISALLOW_ASSIST_CONTENT policy. This blocks Assist content sharing, including Alexa only when it is using Android's assistant integration; it does not block every way an app can access content.", "מפעילה את מדיניות DISALLOW_ASSIST_CONTENT של Android. היא חוסמת שיתוף דרך ממשק Assist, כולל Alexa רק כאשר היא משתמשת בשילוב העוזר של Android; היא אינה חוסמת כל דרך שבה אפליקציה יכולה לגשת לתוכן.", UserManager.DISALLOW_ASSIST_CONTENT, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q),
     Protection("keyguard", "Disable keyguard", "Disable the keyguard through Device Owner policy.", "השבתת מסך נעילה", "השבתת מסך הנעילה באמצעות מדיניות בעל מכשיר."),
     systemRestriction("wallpaper", "Lock wallpaper", "נעילת טפט", "Prevent changing the wallpaper.", "מונעת שינוי הטפט.", UserManager.DISALLOW_SET_WALLPAPER),
     systemRestriction("user_icon", "Lock user icon", "נעילת סמל משתמש", "Prevent changing the user icon.", "מונעת שינוי סמל המשתמש.", UserManager.DISALLOW_SET_USER_ICON),
@@ -388,8 +391,10 @@ internal val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
 private val categories = listOf(
-    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "רשת, נטפרי וחומת אש", "רשתות, סינון, VPN וחומת אש"),
+    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "הגדרות בסיס", "רשתות, סינון, VPN וחומת אש"),
+    Category("dns", "Content Filtering & DNS Rules", "DNS filtering and content controls", "⌁", "1", "סינון תוכן וכללי DNS", "סינון תוכן וכללי DNS"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
+    Category("accessibility", "Accessibility & Settings Guards", "Accessibility and Settings protections", "◉", "2", "בקרות נגישות והגדרות", "בקרות נגישות והגדרות"),
     Category("communications", "Communications", "Calls and messages", "⌕", "3", "תקשורת", "שיחות והודעות"),
     Category("apps", "App & Content Management", "App management and content controls", "▦", "4", "ניהול וחסימת אפליקציות ותוכן", "ניהול אפליקציות ובקרות תוכן"),
     Category("kiosk", "Launcher & Kiosk Modes", "Console and kiosk modes", "⌂", "5", "לאונצ'ר ומצבי קיוסק", "מצבי קונסולה וקיוסק"),
@@ -402,7 +407,9 @@ private val categories = listOf(
 
 private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "network" -> Icons.Default.Wifi
+    "dns" -> Icons.Default.Settings
     "system" -> Icons.Default.Shield
+    "accessibility" -> Icons.Default.Settings
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
     "kiosk" -> Icons.Default.Home
@@ -2482,8 +2489,7 @@ private fun ManulApp(
                             }
                             val targetFlags = resolveKeyguardDisabledFeatures(
                                 currentFlags = previousKeyguardFlags,
-                                secureNotificationsFlag =
-                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                notificationFlags = lockscreenNotificationFlags(),
                                 blocked = true,
                             )
                             devicePolicyManager.setKeyguardDisabledFeatures(
@@ -2510,9 +2516,7 @@ private fun ManulApp(
                             } else {
                                 resolveKeyguardDisabledFeatures(
                                     currentFlags = previousKeyguardFlags,
-                                    secureNotificationsFlag =
-                                        DevicePolicyManager
-                                            .KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                    notificationFlags = lockscreenNotificationFlags(),
                                     blocked = false,
                                 )
                             }
@@ -3498,9 +3502,11 @@ private fun ManulApp(
             screen == "device_health" || screen == "installation_management" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "factory_qr" -> screen = "initial_setup"
-            // Settings sub-screens return to Settings, not home.
-            screen == "initial_setup" || screen == "app_management" ||
-                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
+            // Parental controls returns to its app-management parent.
+            screen == "parental_controls" -> { screen = "app_management"; selectedCategory = null }
+            // Top-level settings screens return to Settings, not home.
+            screen == "initial_setup" || screen == "app_management" ->
+                { screen = "preferences"; selectedCategory = null }
             screen == "app_center" || screen == "preferences" || screen == "logs" ||
                 screen == "favorites" -> screen = "home"
             screen == "wizard" -> screen = "home"
@@ -3559,9 +3565,14 @@ private fun ManulApp(
                             screen == "favorites" -> screen = "home"
                             screen == "provisioner" -> screen = "initial_setup"
                             screen == "factory_qr" -> screen = "initial_setup"
-                            // Settings sub-screens return to Settings.
-                            screen == "initial_setup" || screen == "app_management" ||
-                                screen == "parental_controls" -> { screen = "preferences"; selectedCategory = null }
+                            // Parental controls returns to its app-management parent.
+                            screen == "parental_controls" -> {
+                                screen = "app_management"
+                                selectedCategory = null
+                            }
+                            // Top-level settings screens return to Settings.
+                            screen == "initial_setup" || screen == "app_management" ->
+                                { screen = "preferences"; selectedCategory = null }
                             screen == "category" -> {
                                 screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
                                 selectedCategory = null
@@ -3694,30 +3705,11 @@ private fun ManulApp(
                     },
                 )
 
-                                "quick_preferences" -> QuickPreferencesScreen(
-                    strings = strings,
-                    darkMode = darkMode,
-                    checkboxMode = checkboxMode,
-                    hebrew = hebrew,
-                    controlsOnRight = controlsOnRight,
-                    onControlsOnRight = {
-                        controlsOnRight = it
-                        preferences.edit().putBoolean("controls_on_right", it).apply()
-                    },
-                    onDarkMode = {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark_mode", it).apply()
-                    },
-                    onCheckboxMode = {
-                        checkboxMode = it
-                        preferences.edit().putBoolean("checkbox_mode", it).apply()
-                    },
-                    onHebrew = {
-                        hebrew = it
-                        preferences.edit().putBoolean("hebrew", it).apply()
-                    },
+                                "quick_preferences" -> PageShell(
+                    if (hebrew) "הגדרות" else "Settings",
+                    strings.back,
                     onBack = { screen = "home" },
-                )
+                ) { }
 
                 "preferences" -> PreferencesScreen(
                     strings = strings,
@@ -3731,6 +3723,8 @@ private fun ManulApp(
                             stageNineReturnScreen = "preferences"
                             selectedCategory = category
                             screen = when (category.id) {
+                                "dns" -> { selectedCategory = null; "dns_filtering" }
+                                "accessibility" -> "stage_five"
                                 "kiosk" -> "stage_nine"
                                 "protection" -> "category"
                                 "apps" -> "app_management"
@@ -3760,7 +3754,6 @@ private fun ManulApp(
                         title = if (hebrew) "מראה ושפה" else "Appearance and language",
                         subtitle = if (hebrew) "ערכת נושא, שפה ונגישות ממשק." else "Theme, language, and interface accessibility.",
                     )
-                    var bootMessage by remember { mutableStateOf(preferences.getBoolean("boot_message", false)) }
                     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
                     ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight) {
                         darkMode = it
@@ -3785,14 +3778,6 @@ private fun ManulApp(
                     ) {
                         autoCloseUi = it
                         preferences.edit().putBoolean("auto_close_ui", it).apply()
-                    }
-                    ToggleRow(
-                        if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
-                        if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
-                        bootMessage, checkboxMode, controlsOnRight,
-                    ) {
-                        bootMessage = it
-                        preferences.edit().putBoolean("boot_message", it).apply()
                     }
                     Text(strings.noMotion, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -3876,13 +3861,23 @@ private fun ManulApp(
                     strings.back,
                     onBack = { screen = "preferences"; selectedCategory = null },
                 ) {
-                    ManulButton(strings.manageApps, onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" }, modifier = Modifier.fillMaxWidth())
+                    ManulCard(
+                        title = strings.manageApps,
+                        subtitle = if (hebrew) "פתיחת הקטלוג לצפייה ולניהול האפליקציות במכשיר."
+                            else "Open the catalog to view and manage apps on this device.",
+                        icon = "▦",
+                        vectorIcon = Icons.Default.Apps,
+                        onClick = { managementReturnScreen = "app_management"; screen = "app_catalog" },
+                    )
                     ManulCard(
                         title = strings.parentalControls,
                         subtitle = strings.parentalControlsDescription,
                         icon = "▣",
                         vectorIcon = Icons.Default.Shield,
-                        onClick = { screen = "parental_controls" },
+                        onClick = {
+                            categoryReturnScreen = "app_management"
+                            screen = "parental_controls"
+                        },
                     )
                     ManulCard(
                         title = if (hebrew) "נעילת אפליקציות" else "App lock",
@@ -3896,14 +3891,28 @@ private fun ManulApp(
                             screen = "app_lock"
                         },
                     )
-                    ManulButton(
-                        if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                    ManulCard(
+                        title = if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose apps to protect from uninstall",
+                        subtitle = if (hebrew) "בחירת האפליקציות שעליהן תחול הגנת ההסרה."
+                            else "Choose which apps are protected from uninstall.",
+                        icon = "▣",
+                        vectorIcon = Icons.Default.Lock,
+                        onClick = {
+                            categoryReturnScreen = "app_management"
+                            screen = "uninstall_picker"
+                        },
+                    )
+                    ManulCard(
+                        title = if (hebrew) "הגבלות התקנה והסרה" else "Installation and removal restrictions",
+                        subtitle = if (hebrew) "ניהול חסימות התקנה והסרה והגנות על אפליקציות."
+                            else "Manage installation and uninstall restrictions and app protections.",
+                        icon = "⬇",
+                        vectorIcon = Icons.Default.Shield,
                         onClick = {
                             selectedCategory = categories.first { it.id == "apps" }
                             categoryReturnScreen = "app_management"
                             screen = "category"
                         },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
@@ -3950,7 +3959,6 @@ private fun ManulApp(
                             onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null },
                             onBrowser = { screen = "manul_browser" },
                             onBrowserSites = { browserSitesReturnScreen = "category"; screen = "browser_sites" },
-                            onUninstallPicker = { screen = "uninstall_picker" },
                             onToggle = { protection, enabled -> toggleProtection(protection, enabled) },
                             onFavorite = { protection, favorite -> setFavorite(protection.id, favorite) },
                         )
@@ -4280,6 +4288,10 @@ private fun ManulApp(
                         checkboxMode = checkboxMode,
                         controlsOnRight = controlsOnRight,
                         darkMode = darkMode,
+                        bootMessage = preferences.getBoolean("boot_message", false),
+                        onBootMessage = {
+                            preferences.edit().putBoolean("boot_message", it).apply()
+                        },
                         updateChannel = updateChannel,
                         updatesDisabled = updatesDisabled,
                         updateBusy = updateBusy,
@@ -4627,8 +4639,9 @@ internal fun protectionIsActive(
         "lockscreen_notifications" -> prefs.getBoolean(
             "lockscreen_notifications", false,
         ) && isDeviceOwner && runCatching {
-            devicePolicyManager.getKeyguardDisabledFeatures(admin) and
-                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS != 0
+            val requiredFlags = lockscreenNotificationFlags()
+            devicePolicyManager.getKeyguardDisabledFeatures(admin) and requiredFlags ==
+                requiredFlags
         }.getOrDefault(false)
         "microphone" -> prefs.getBoolean("microphone", false) &&
             manualRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE) &&
@@ -4825,21 +4838,19 @@ private fun HomeScreen(
                     Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
                     Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
                 }
-                // Top-left exactly as in 1.3.2: lock (passwords) beside
-                // the settings gear, then info. The gear opens the small
-                // appearance/language menu; the bottom Settings card
-                // above Updates opens all management settings.
+                // Password shortcut and info remain lightweight, without framed tiles.
                 IconButton(
                     onClick = onPasswords,
-                    modifier = Modifier.controllerActivation(onPasswords).focusRing().focusable(),
+                    modifier = Modifier
+                        .controllerActivation(onPasswords)
+                        .focusRing()
+                        .focusable(),
                 ) {
-                    Icon(Icons.Default.Lock, contentDescription = if (hebrew) "סיסמאות" else "Passwords", tint = ManulPalette.danger)
-                }
-                IconButton(
-                    onClick = onQuickPreferences,
-                    modifier = Modifier.controllerActivation(onQuickPreferences).focusRing().focusable(),
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = if (hebrew) "העדפות" else "Preferences", tint = ManulPalette.text)
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = if (hebrew) "סיסמאות" else "Passwords",
+                        tint = ManulPalette.danger,
+                    )
                 }
                 IconButton(
                     onClick = onInfo,
@@ -4893,6 +4904,12 @@ private fun HomeScreen(
                             strings.protectionCount(activeProtectionCount, protectionItems.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            if (hebrew) "נספרות רק הגנות שמצב האכיפה שלהן אומת." else
+                                "Only protections with verified enforcement are counted.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ManulPalette.steelLight,
                         )
                     }
                 }
@@ -4954,24 +4971,28 @@ private fun HomeScreen(
                 }
             }
 
-            // Bottom Settings, above Favorites/Updates: all management
-            // settings. Passwords live behind the top lock icon, and
-            // non-management items live inside the passwords menu.
-            ManulCard(
-                title = if (hebrew) "הגדרות" else "Settings",
-                subtitle = if (hebrew) "כל הגדרות הניהול." else "All management settings.",
-                icon = "⚙",
-                vectorIcon = Icons.Default.Settings,
-                onClick = onPreferences,
-            )
-
-            ManulCard(
-                title = strings.favorites,
-                subtitle = strings.favoritesDescription,
-                icon = "★",
-                vectorIcon = Icons.Default.Star,
-                onClick = onFavorites,
-            )
+            // Manul's own visual language: two compact, asymmetrical action
+            // panels with the Navy & Steel palette. This is intentionally
+            // not modeled on Switch's layouts or visual assets.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ManulHomeActionCard(
+                    title = if (hebrew) "הגדרות" else "Settings",
+                    subtitle = if (hebrew) "כל אפשרויות הניהול" else "Management options",
+                    vectorIcon = Icons.Default.Settings,
+                    onClick = onPreferences,
+                    modifier = Modifier.weight(1f),
+                )
+                ManulHomeActionCard(
+                    title = strings.favorites,
+                    subtitle = strings.favoritesDescription,
+                    vectorIcon = Icons.Default.Star,
+                    onClick = onFavorites,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             ManulCard(
                 title = if (hebrew) "מרכז עדכונים" else "Updates center",
@@ -4982,6 +5003,70 @@ private fun HomeScreen(
             )
 
 
+        }
+    }
+}
+
+@Composable
+private fun ManulHomeActionCard(
+    title: String,
+    subtitle: String,
+    vectorIcon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier
+            .heightIn(min = 118.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .controllerActivation(onClick)
+            .focusRing()
+            .focusable(),
+        colors = CardDefaults.cardColors(
+            containerColor = ManulPalette.surface.copy(alpha = 0.96f),
+        ),
+        shape = RoundedCornerShape(
+            topStart = 22.dp,
+            topEnd = 10.dp,
+            bottomEnd = 22.dp,
+            bottomStart = 10.dp,
+        ),
+        border = BorderStroke(1.dp, ManulPalette.steel.copy(alpha = 0.72f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(38.dp)
+                    .background(
+                        ManulPalette.primaryContainer.copy(alpha = 0.82f),
+                        RoundedCornerShape(11.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    vectorIcon,
+                    contentDescription = null,
+                    tint = ManulPalette.steelLight,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ManulPalette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ManulPalette.secondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -5030,6 +5115,48 @@ private fun CategoryCard(
 }
 
 @Composable
+private fun Protection.matchesProtectionQuery(query: String): Boolean {
+    val cleaned = query.trim()
+    if (cleaned.isEmpty()) return true
+    return sequenceOf(id, title, titleHe, description, descriptionHe)
+        .any { it.contains(cleaned, ignoreCase = true) }
+}
+
+@Composable
+private fun ProtectionSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hebrew: Boolean,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        placeholder = {
+            Text(if (hebrew) "חיפוש הגנה לפי שם או תיאור" else "Search protections by name or description")
+        },
+        trailingIcon = {
+            if (query.isNotBlank()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.focusRing().focusable().controllerActivation {
+                        onQueryChange("")
+                    },
+                ) {
+                    Text(
+                        "×",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
 private fun CategoryOneScreen(
     strings: UiStrings,
     protections: List<Protection>,
@@ -5047,7 +5174,20 @@ private fun CategoryOneScreen(
     onManageAllowlist: () -> Unit,
     onDnsFiltering: () -> Unit,
 ) {
+    var protectionQuery by rememberSaveable { mutableStateOf("") }
+    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(strings.categoryOneTitle, strings.back, onBack) {
+        ProtectionSearchField(
+            query = protectionQuery,
+            onQueryChange = { protectionQuery = it },
+            hebrew = hebrew,
+        )
+        if (protectionQuery.isNotBlank() && visibleProtections.isEmpty()) {
+            Text(
+                if (hebrew) "לא נמצאה הגנה מתאימה. נסו מילה אחרת." else "No matching protection. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(strings.categoryOneDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             strings.protectionCount(
@@ -5060,12 +5200,7 @@ private fun CategoryOneScreen(
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error)
         }
-        ManulButton(
-            if (hebrew) "סינון תוכן וכללי DNS" else "Content filtering and DNS rules",
-            onClick = onDnsFiltering,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        protections.forEach { protection ->
+        visibleProtections.forEach { protection ->
             val isFavorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
@@ -5104,26 +5239,34 @@ private fun DevicePolicyScreen(
     onFrpSettings: (() -> Unit)?,
 ) {
     val context = LocalContext.current
+    var protectionQuery by rememberSaveable { mutableStateOf("") }
+    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(title, strings.back, onBack) {
+        ProtectionSearchField(
+            query = protectionQuery,
+            onQueryChange = { protectionQuery = it },
+            hebrew = hebrew,
+        )
+        if (protectionQuery.isNotBlank() && visibleProtections.isEmpty()) {
+            Text(
+                if (hebrew) "לא נמצאה הגנה מתאימה. נסו מילה אחרת." else "No matching protection. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             if (hebrew) "הבקרות דורשות בעל מכשיר. זמינות ואכיפה תלויות ב-Android וביצרן." else
                 "Controls require Device Owner. Availability and enforcement depend on Android and the manufacturer.",
         )
         Text(strings.protectionCount(protections.count { protectionStates[it.id] == true }, protections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-        if (onAccessibility != null) {
-            ManulButton(if (hebrew) "בקרות נגישות והגדרות" else "Accessibility and Settings guards", onAccessibility)
-            if (onFrpSettings != null) {
-                ManulButton(if (hebrew) "הגדרת FRP מותאם" else "Configure custom FRP", onFrpSettings)
-            }
-        } else {
+        if (onAccessibility == null) {
             Text(
                 if (hebrew) "חסימת שיחות נכנסות אינה נתמכת במדיניות בעל מכשיר רגילה." else
                     "Blocking incoming calls is not supported by standard Device Owner policy.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        protections.forEach { protection ->
+        visibleProtections.forEach { protection ->
             val favorite = favoriteStates[protection.id] == true
             ProtectionSettingRow(
                 strings = strings,
@@ -5138,6 +5281,7 @@ private fun DevicePolicyScreen(
                 onToggle = { onToggle(protection, it) },
                 onFavorite = { onFavorite(protection, !favorite) },
                 onManageAllowlist = null,
+                onConfigure = if (protection.id == "frp") onFrpSettings else null,
             )
             if (protection.id == "nfc" && protectionDesiredStates[protection.id] == true &&
                 Build.VERSION.SDK_INT < 35
@@ -5188,14 +5332,12 @@ private fun AppInstallRestrictionsScreen(
     onBack: () -> Unit,
     onBrowser: () -> Unit,
     onBrowserSites: () -> Unit,
-    onUninstallPicker: () -> Unit,
     onToggle: (Protection, Boolean) -> Unit,
     onFavorite: (Protection, Boolean) -> Unit,
 ) {
     PageShell(if (hebrew) "התקנה והסרת אפליקציות" else "App installation and removal", strings.back, onBack) {
-        ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth())
-        ManulButton(if (hebrew) "בחירת אפליקציות לחסימה / אישור הסרה" else "Choose uninstall protections", onUninstallPicker, Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "דפדפן מנעול (Whitelist בלבד)" else "Manul Browser (allowlist only)", onBrowser, Modifier.fillMaxWidth(), icon = Icons.Default.Home)
+        ManulButton(if (hebrew) "ניהול אתרים מותרים" else "Manage allowed sites", onBrowserSites, Modifier.fillMaxWidth(), icon = Icons.Default.Shield)
         val context = LocalContext.current
         Text(
             if (hebrew) "החסימות תלויות בשירותי הנגישות של WhatsApp ומדיה. הזיהוי מקומי ולפי המידע שהאפליקציות חושפות; הוא אינו מובטח."
@@ -5297,9 +5439,11 @@ private fun ProtectionSettingRow(
     onToggle: (Boolean) -> Unit,
     onFavorite: () -> Unit,
     onManageAllowlist: (() -> Unit)?,
+    onConfigure: (() -> Unit)? = null,
 ) {
     val title = if (hebrew) protection.titleHe else protection.title
     val description = if (hebrew) protection.descriptionHe else protection.description
+    var detailsExpanded by remember(protection.id) { mutableStateOf(false) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val controlAtStart = controlsOnRight == isRtl
     // Unavailable protections cannot be turned on, but a legacy on-state
@@ -5339,7 +5483,25 @@ private fun ProtectionSettingRow(
                         description,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (description.length > 110) {
+                        TextButton(
+                            onClick = { detailsExpanded = !detailsExpanded },
+                            modifier = Modifier.controllerActivation {
+                                detailsExpanded = !detailsExpanded
+                            }.focusRing(),
+                        ) {
+                            Text(
+                                if (detailsExpanded) {
+                                    if (hebrew) "פחות פרטים" else "Less details"
+                                } else {
+                                    if (hebrew) "פרטים נוספים" else "More details"
+                                },
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onFavorite,
@@ -5353,8 +5515,25 @@ private fun ProtectionSettingRow(
                 }
                 if (!controlAtStart) control()
             }
+            if (protection.id == "frp" && onConfigure != null) {
+                ManulButton(
+                    if (hebrew) "הגדרת חשבונות FRP מורשים" else "Configure authorized FRP accounts",
+                    onClick = onConfigure,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Text(
                 when {
+                    !protection.available && enabled -> if (hebrew) {
+                        "ההגנה אינה נתמכת בגרסת Android זו; אפשר לכבות את המתג כדי לבטל הגדרה ישנה."
+                    } else {
+                        "This protection is unavailable on this Android version; turn it off to clear a legacy setting."
+                    }
+                    !protection.available -> if (hebrew) {
+                        "לא נתמך בגרסת Android זו"
+                    } else {
+                        "Not supported on this Android version"
+                    }
                     enabled && active -> strings.enabled
                     enabled && !active -> if (hebrew) {
                         "המתג מופעל, אך ההגנה אינה פעילה בפועל"
@@ -5370,8 +5549,9 @@ private fun ProtectionSettingRow(
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
+                    !protection.available || enabled != active ->
+                        MaterialTheme.colorScheme.error
                     enabled && active -> ManulGreen
-                    enabled != active -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
@@ -5512,18 +5692,71 @@ private fun PreferencesScreen(
     onInstallationManagement: () -> Unit,
     onBack: () -> Unit,
 ) {
-    // Bottom home Settings = management only: protection categories
-    // (launcher/kiosk included, once, in the regular list), setup,
-    // required permissions (Manul administration/full restore live
-    // only inside that screen), and device health. Passwords and the
-    // non-management appearance/
-    // language items live behind the top lock icon; nothing is deleted.
+    var categoryQuery by rememberSaveable { mutableStateOf("") }
+    // Search is intentionally scoped to category names/descriptions for
+    // this first pass; it does not pretend to search individual policies.
+    val query = categoryQuery.trim()
+    val visibleCategories = categories
+        .filterNot { it.id == "updates" }
+        .filter { category ->
+            query.isBlank() ||
+                category.title.contains(query, ignoreCase = true) ||
+                category.subtitle.contains(query, ignoreCase = true) ||
+                category.id.contains(query, ignoreCase = true)
+        }
+    val installationTitle = if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings"
+    val installationSubtitle = if (hebrew) {
+        "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה."
+    } else {
+        "Review system permissions, Manul administration, full restore and the setup wizard."
+    }
+    val healthTitle = if (hebrew) "תקינות המכשיר" else "Device health"
+    val healthSubtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check."
+    val showInstallation = query.isBlank() ||
+        installationTitle.contains(query, ignoreCase = true) ||
+        installationSubtitle.contains(query, ignoreCase = true) ||
+        "permissions installation setup restore".contains(query, ignoreCase = true) ||
+        "הרשאות התקנה אשף שחזור".contains(query, ignoreCase = true)
+    val showHealth = query.isBlank() ||
+        healthTitle.contains(query, ignoreCase = true) ||
+        healthSubtitle.contains(query, ignoreCase = true) ||
+        "device health".contains(query, ignoreCase = true) ||
+        "מכשיר תקינות".contains(query, ignoreCase = true)
+
     PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
-        SettingsSectionHeader(
-            title = if (hebrew) "הגנות פעילות ולא פעילות" else "Active and inactive protections",
-            subtitle = if (hebrew) "כל קטגוריות ההגנה והניהול, בתוך ההגדרות." else "All protection and management categories, inside Settings.",
+        OutlinedTextField(
+            value = categoryQuery,
+            onValueChange = { categoryQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = {
+                Text(if (hebrew) "חיפוש קטגוריית הגדרות" else "Search settings categories")
+            },
+            trailingIcon = {
+                if (categoryQuery.isNotBlank()) {
+                    IconButton(
+                        onClick = { categoryQuery = "" },
+                        modifier = Modifier.focusRing().focusable().controllerActivation {
+                            categoryQuery = ""
+                        },
+                    ) {
+                        Text(
+                            "×",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
         )
-        categories.filterNot { it.id == "updates" }.forEach { category ->
+        if (visibleCategories.isEmpty() && !showInstallation && !showHealth) {
+            Text(
+                if (hebrew) "לא נמצאה קטגוריה מתאימה. נסו מילה אחרת." else "No matching category. Try another word.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        visibleCategories.forEach { category ->
             ManulCard(
                 title = category.title,
                 subtitle = category.subtitle,
@@ -5532,43 +5765,24 @@ private fun PreferencesScreen(
                 onClick = { onCategory(category) },
             )
         }
-        SettingsSectionHeader(
-            title = if (hebrew) "הקמה" else "Setup",
-            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
-        )
-        ManulCard(
-            title = if (hebrew) "הקמה והרשאות" else "Setup and permissions",
-            subtitle = if (hebrew) "אשף התקנה, הרשאות וחיבור ADB." else "Setup wizard, permissions, and ADB connection.",
-            icon = "⌁",
-            vectorIcon = Icons.Default.Build,
-            onClick = onSetup,
-        )
-        SettingsSectionHeader(
-            title = if (hebrew) "הרשאות" else "Permissions",
-            subtitle = if (hebrew) "כל ההרשאות והגדרות החובה, כולל ניהול מנעול ושחזור מלא בפנים." else "All required permissions & settings, including Manul administration and full restore inside.",
-        )
-        Card(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onInstallationManagement),
-            border = CardDefaults.outlinedCardBorder(),
-            colors = manulCardColors(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    if (hebrew) "כל ההרשאות והגדרות החובה" else "All required permissions & settings",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (hebrew) "בדיקת הרשאות מערכת, ניהול והרשאות של מנעול, שחזור מלא ופתיחת אשף התקנה." else "Review system permissions, Manul administration, full restore and the setup wizard.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        if (showInstallation) {
+            ManulCard(
+                title = installationTitle,
+                subtitle = installationSubtitle,
+                icon = "⌁",
+                vectorIcon = Icons.Default.Build,
+                onClick = onInstallationManagement,
+            )
         }
-        SettingsSectionHeader(
-            title = if (hebrew) "תקינות" else "Health",
-            subtitle = if (hebrew) "בדיקת תקינות המכשיר." else "Device health check.",
-        )
-        ManulButton(if (hebrew) "תקינות המכשיר" else "Device health", onClick = onDeviceHealth, modifier = Modifier.fillMaxWidth())
+        if (showHealth) {
+            ManulCard(
+                title = healthTitle,
+                subtitle = healthSubtitle,
+                icon = "✓",
+                vectorIcon = Icons.Default.Shield,
+                onClick = onDeviceHealth,
+            )
+        }
     }
 }
 
@@ -7004,6 +7218,7 @@ private fun ManulButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     Button(
         onClick = onClick,
@@ -7012,6 +7227,10 @@ private fun ManulButton(
         shape = ManulShapes.small,
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
     ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
         Text(label, fontWeight = FontWeight.Bold)
     }
 }
@@ -7046,6 +7265,8 @@ private fun InfoSheet(
     checkboxMode: Boolean,
     controlsOnRight: Boolean,
     darkMode: Boolean,
+    bootMessage: Boolean,
+    onBootMessage: (Boolean) -> Unit,
     updateChannel: UpdateChannel,
     updatesDisabled: Boolean,
     updateBusy: Boolean,
@@ -7102,7 +7323,7 @@ private fun InfoSheet(
         onDarkMode,
     )
     if (remoteManagementVisible) {
-    ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
+        ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
     }
 
     ToggleRow(
@@ -7113,18 +7334,38 @@ private fun InfoSheet(
         controlsOnRight,
         onUpdatesDisabled,
     )
+    Text(
+        if (updatesDisabled) {
+            if (hebrew) "מצב עדכונים כרגע: כבוי — בדיקה והתקנה אוטומטית וידנית חסומות." else "Updates are OFF — automatic and manual checks/installs are blocked."
+        } else {
+            if (hebrew) "מצב עדכונים כרגע: פעיל — אפשר לבדוק ולהתקין עדכונים." else "Updates are ON — you can check and install updates."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (updatesDisabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold,
+    )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.updateChannelTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.updateChannelDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (updateChannel == UpdateChannel.STABLE) {
+                if (hebrew) "הערוץ הפעיל כרגע: יציב — מקבל גרסאות שפורסמו כיציבות." else "Currently selected: Stable — receives stable releases."
+            } else {
+                if (hebrew) "הערוץ הפעיל כרגע: גרסאות בדיקה מוקדמות — עשויות להכיל שינויים שעדיין בבדיקה." else "Currently selected: Prerelease — may contain changes still under testing."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ManulButton(
-                strings.stableChannel,
+                if (updateChannel == UpdateChannel.STABLE && hebrew) "✓ יציב (נבחר)" else strings.stableChannel,
                 onClick = { onUpdateChannel(UpdateChannel.STABLE) },
                 modifier = Modifier.weight(1f),
                 enabled = updateChannel != UpdateChannel.STABLE,
             )
             ManulButton(
-                strings.prebuildChannel,
+                if (updateChannel == UpdateChannel.PREBUILD && hebrew) "✓ בדיקה מוקדמת (נבחר)" else strings.prebuildChannel,
                 onClick = { onUpdateChannel(UpdateChannel.PREBUILD) },
                 modifier = Modifier.weight(1f),
                 enabled = updateChannel != UpdateChannel.PREBUILD,
@@ -7179,6 +7420,14 @@ private fun InfoSheet(
         checkboxMode,
         controlsOnRight,
         onCheckboxMode,
+    )
+    ToggleRow(
+        if (hebrew) "הודעה לאחר אתחול" else "Message after reboot",
+        if (hebrew) "הצגת הודעה קצרה לאחר הפעלת המכשיר מחדש." else "Show a brief message after the device restarts.",
+        bootMessage,
+        checkboxMode,
+        controlsOnRight,
+        onBootMessage,
     )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.logsTitle, fontWeight = FontWeight.SemiBold)
@@ -7695,9 +7944,9 @@ private object HebrewStrings : UiStrings by EnglishStrings {
     override val updatesDisabled = "השבת את כל העדכונים (כולל ידניים)"
     override val updatesDisabledDescription = "חסימת בדיקת עדכונים והתקנתם מתוך האפליקציה."
     override val updateChannelTitle = "ערוץ עדכונים"
-    override val updateChannelDescription = "בחירת גרסאות יציבות או גרסאות פיתוח מקדימות."
+    override val updateChannelDescription = "בחר אם לקבל רק גרסאות יציבות או גם גרסאות שעדיין בבדיקה."
     override val stableChannel = "ערוץ יציב (Stable)"
-    override val prebuildChannel = "ערוץ Prebuild"
+    override val prebuildChannel = "גרסאות בדיקה מוקדמות"
     override val checkUpdates = "בדיקת עדכונים"
     override val checkUpdatesDescription = "בדיקת גרסה חדשה ב-GitHub והצגת הערות הגרסה."
     override val checkingUpdates = "בודק עדכונים ב-GitHub…"

@@ -227,9 +227,9 @@ fun StageFiveSettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
                 Text(
-                    if (hebrew) "הגנות מערכת ונגישות · פעיל $activeRuleCount/${stageFiveGuardRules.size}" +
+                    if (hebrew) "הגנה על הגדרות המכשיר · פעיל $activeRuleCount/${stageFiveGuardRules.size}" +
                         if (configuredRuleCount > activeRuleCount) " · מוגדר אך לא פעיל ${configuredRuleCount - activeRuleCount}" else ""
-                    else "System & Accessibility Guards · active $activeRuleCount/${stageFiveGuardRules.size}" +
+                    else "Device Settings Protection · active $activeRuleCount/${stageFiveGuardRules.size}" +
                         if (configuredRuleCount > activeRuleCount) " · configured but inactive ${configuredRuleCount - activeRuleCount}" else "",
                     style = MaterialTheme.typography.headlineSmall,
                 )
