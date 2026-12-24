@@ -125,6 +125,7 @@ private fun StageTenContent(
 ) {
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
+    val launcherModeOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
     val scope = rememberCoroutineScope()
     val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -554,14 +555,15 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).forEach { (mode, label) ->
-                        FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
-                    }
+                    ).filter { launcherModeOptionsVisible || it.first == null || it.first == ScheduledHomeMode.NORMAL }
+                        .forEach { (mode, label) ->
+                            FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
+                        }
                 }
                 // Kiosk/console mode chosen (not Normal / No change): let
                 // the user pick the floating-menu icons here too, exactly
                 // like in kiosk settings.
-                if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
+                if (launcherModeOptionsVisible && homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
                     FloatingMenuIconsButton(preferences, hebrew)
                 }
                                 Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
@@ -1281,11 +1283,12 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK.name to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).forEach { (mode, label) ->
-                        FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
-                    }
+                    ).filter { launcherModeOptionsVisible || it.first == null || it.first == ScheduledHomeMode.NORMAL.name }
+                        .forEach { (mode, label) ->
+                            FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
+                        }
                 }
-                if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name) {
+                if (launcherModeOptionsVisible && zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name) {
                     FloatingMenuIconsButton(preferences, hebrew)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
