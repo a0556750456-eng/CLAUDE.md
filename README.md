@@ -1,5 +1,9 @@
 # מנעול 1.3.2 — גרסה מאוחדת
 
+## מצב ניהול מרחוק (24.12.2026)
+ניהול מרחוק פעיל באמצעות פקודות והגדרות בלבד: המנהל רואה את המצב האחרון שדווח מהמכשיר הנשלט, שולח שינויים, והמכשיר מאשר לאחר החלה מקומית. שיקוף מסך, וידאו, WebRTC ונגיעות מרחוק הוסרו מקוד Android; הגישה הישנה לטבלאות האיתות נחסמה בשרת. הטבלאות ההיסטוריות נשמרו ללא מחיקת נתונים לצורך ביקורת/שחזור. פקודות הגדרות נשארות במסלול נפרד.
+
+
 versionCode 46, versionName 1.3.2. בלי דחיפה/מיזוג/הרצה/בנייה.
 
 ## תיקון מקומי אחרי 1.3.7 — חיפוש Bluetooth, אישור חיבור וברירת מחדל לאונצ׳ר (2026-12-20)
@@ -241,10 +245,10 @@ the missing string that broke the build). See `APP_LOCK.md`.
   דורשים fragment ‏>= 1.3.0. נוספה תלות מפורשת
   `androidx.fragment:fragment:1.8.5` ב־`app/build.gradle.kts`
   (מיושרת עם activity 1.10 / lifecycle 2.8.7) שמשדרגת את
-  הטרנזיטיבית הישנה. סריקת דומים: 19 אתרי שימוש ב־12 קבצים
-  (18 `rememberLauncherForActivityResult` + ‏1
-  `registerForActivityResult` ב־`RemoteControlConsentActivity`) —
-  כולם מאותה סיבה וכולם מכוסים בתיקון התלות האחד; אין שימוש
+  הטרנזיטיבית הישנה. סריקת דומים לאחר הסרת מסך השליטה: 18 אתרי שימוש ב־11 קבצים
+  (`rememberLauncherForActivityResult` בלבד); אין עוד
+  `registerForActivityResult` ב־`RemoteControlConsentActivity`,
+  שהוסרה יחד עם מסלול שיקוף המסך. אין שימוש
   ישיר ב־Fragment/FragmentActivity באפליקציה (כל ה־activities
   הם ComponentActivity), ואין קובץ lint/baseline שמדכא את הבדיקה.
   לא נבנה מקומית — בניית ה־PR (כולל lint) תהיה האימות הראשון,
