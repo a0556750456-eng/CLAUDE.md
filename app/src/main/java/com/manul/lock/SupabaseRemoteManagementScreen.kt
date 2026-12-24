@@ -620,7 +620,14 @@ internal fun SupabaseRemoteManagementScreen(
         }
     }
 
-    fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Any? = null) {
+    fun stageChange(
+        key: String,
+        commandType: String,
+        payload: JSONObject,
+        previewValue: Any? = null,
+        capability: RemoteSettingsMirrorSession.Capability =
+            RemoteSettingsMirrorSession.Capability(supported = true),
+    ) {
         if (selectedDeviceAccessExpired()) {
             status = if (hebrew) "הרשאת המנהל למכשיר הזה פגה. אי אפשר לשלוח שינויים."
                 else "Your manager access for this device has expired. Changes cannot be sent."
@@ -646,7 +653,7 @@ internal fun SupabaseRemoteManagementScreen(
             settingId = key,
             commandType = commandType,
             payload = payload,
-            capability = RemoteSettingsMirrorSession.Capability(supported = true),
+            capability = capability,
             previewPath = previewPath,
             previewValue = previewValue,
         )
@@ -691,11 +698,17 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageMirrorSetting(entry: RemoteSettingsMirror.Entry, value: Any) {
+        val capability = RemoteSettingsMirror.capability(entry, selectedState, value, hebrew)
+        if (!capability.supported || capability.requiresLocalConfirmation) {
+            status = capability.reason ?: if (hebrew) "ההגדרה אינה זמינה במכשיר הזה." else "This setting is unavailable on this device."
+            return
+        }
         stageChange(
             "mirror:${entry.id}", "setting_value",
             JSONObject().put("setting_id", entry.id).put("value", value)
                 .put("issuedAt", System.currentTimeMillis()),
             value,
+            capability,
         )
     }
 
