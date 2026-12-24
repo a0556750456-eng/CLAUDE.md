@@ -102,6 +102,7 @@ private data class ZonePlaceDraft(
     val longitude: Double = 35.2345,
     val radiusMeters: Float = 500f,
     val label: String = "",
+    val locationChosen: Boolean = false,
 )
 
 @Composable
@@ -1163,7 +1164,9 @@ private fun StageTenContent(
                             // Partial group: editing keeps it on and saving makes it uniform.
                             editingZoneEnabled = group.any { it.enabled }
                             zoneName = first.name
-                            zonePlaces = group.map { ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters) }
+                            zonePlaces = group.map {
+                                ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters, locationChosen = true)
+                            }
                             zonePackages = first.packageNames
                             zoneHomeMode = first.homeMode
                             zoneActiveHoursEnabled = first.activeHoursEnabled
@@ -1229,7 +1232,12 @@ private fun StageTenContent(
                         placeLabel = place.label,
                         onPoint = { lat, lon, label ->
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
-                                if (i == index) old.copy(latitude = lat, longitude = lon, label = label) else old
+                                if (i == index) old.copy(
+                                    latitude = lat,
+                                    longitude = lon,
+                                    label = label,
+                                    locationChosen = true,
+                                ) else old
                             }
                             if (zoneName.isBlank() && label.isNotBlank()) zoneName = label
                         },
@@ -1301,6 +1309,10 @@ private fun StageTenContent(
                     try {
                         require(zoneName.isNotBlank()) { if (hebrew) "יש לתת שם לאזור." else "Give the zone a name." }
                         require(zonePlaces.isNotEmpty()) { if (hebrew) "יש להוסיף לפחות מקום אחד." else "Add at least one place." }
+                        require(zonePlaces.all { it.locationChosen }) {
+                            if (hebrew) "יש לבחור מיקום במפה או בחיפוש עבור כל מקום לפני השמירה."
+                            else "Choose a map or search location for every place before saving."
+                        }
                         val parsedRanges = zoneRanges.map { (startText, endText) ->
                             val start = parseMinuteOfDay(startText)
                             val end = parseMinuteOfDay(endText)
