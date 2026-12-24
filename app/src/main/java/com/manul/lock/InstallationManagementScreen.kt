@@ -96,10 +96,6 @@ internal fun InstallationManagementScreen(
                 isManulAccessibilityServiceEnabled(
                     context, AppLockAccessibilityService::class.java,
                 ),
-            (if (hebrew) "נגישות: שליטה מרחוק" else "Accessibility: remote control") to
-                isManulAccessibilityServiceEnabled(
-                    context, RemoteControlAccessibilityService::class.java,
-                ),
         )
     }
     val accessibility = accessibilityServices.any { it.second }
