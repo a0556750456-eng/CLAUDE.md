@@ -241,7 +241,7 @@ private fun StageTenContent(
     fun refreshGeofences(readyMessage: String) {
         scope.launch {
             try {
-                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
+                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it, force = true) }
                 status = readyMessage
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Could not register geofences."
@@ -298,7 +298,7 @@ private fun StageTenContent(
                 ) {
                     scope.launch {
                         try {
-                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
+                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it, force = true) }
                             status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לאימות." else "Permission is ready; geofence registration was submitted for verification."
                         } catch (error: Exception) {
                             status = error.localizedMessage ?: "Could not register geofences."
@@ -310,7 +310,12 @@ private fun StageTenContent(
                     } else {
                         "Background location is still missing — zones will not work without it."
                     }
+                    ScheduleBoundaryReceiver.requestRefresh(context)
                 }
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                // Re-check location permissions/services when returning to
+                // this screen; a revoked permission must not leave stale locks.
+                ScheduleBoundaryReceiver.requestRefresh(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -379,6 +384,11 @@ private fun StageTenContent(
         }
     }
 
+
+    LaunchedEffect(Unit) {
+        // Reconcile persisted location zones as soon as this screen opens.
+        ScheduleBoundaryReceiver.requestRefresh(context)
+    }
 
     fun refreshAutomation() {
         ScheduleBoundaryReceiver.requestRefresh(context)
