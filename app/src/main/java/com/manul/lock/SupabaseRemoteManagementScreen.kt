@@ -420,6 +420,8 @@ internal fun SupabaseRemoteManagementScreen(
                         awaitingAcknowledgementIds = emptySet()
                         break
                     }
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
                 } catch (error: Exception) {
                     reportError(error)
                 }
