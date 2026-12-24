@@ -14,11 +14,16 @@ def _single_assignment(text, key):
 
 
 def _read_default(expression, key):
-    literal = re.fullmatch(r'"([0-9]+(?:\.[0-9]+)*)"', expression)
-    if literal:
-        return literal.group(1)
+    if key == "manulVersionCode":
+        numeric = re.fullmatch(r"[0-9]+", expression)
+        if numeric:
+            return numeric.group(0)
+    else:
+        literal = re.fullmatch(r'"([0-9]+(?:\\.[0-9]+)*)"', expression)
+        if literal:
+            return literal.group(1)
     configured = re.fullmatch(
-        rf'manulConfigValue\("{key}",[ \t]*"([0-9]+(?:\.[0-9]+)*)"\)(?:\.toInt\(\))?',
+        rf'manulConfigValue\("{key}",[ \t]*"([0-9]+(?:\\.[0-9]+)*)"\)(?:\\.toInt\\(\\))?',
         expression,
     )
     if configured:
