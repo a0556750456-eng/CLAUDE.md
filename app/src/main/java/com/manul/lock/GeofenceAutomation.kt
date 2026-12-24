@@ -86,18 +86,23 @@ internal object GeofenceAutomation {
                     return
                 }
                 client.removeGeofences(pendingIntent).addOnCompleteListener { task ->
-                    if (task.isSuccessful) {
-                        preferences.edit()
-                            .putString(REGISTERED_SIGNATURE, "")
-                            .putInt(REGISTRATION_COUNT, 0)
-                            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
-                            .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
-                            .apply()
-                        Log.i(TAG, "All geofences removed")
-                    } else {
-                        reportFailure(context, preferences, "Could not remove old geofences.", task.exception)
+                    try {
+                        if (task.isSuccessful) {
+                            preferences.edit()
+                                .putString(REGISTERED_SIGNATURE, "")
+                                .putInt(REGISTRATION_COUNT, 0)
+                                .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+                                .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                                .apply()
+                            Log.i(TAG, "All geofences removed")
+                        } else {
+                            reportFailure(context, preferences, "Could not remove old geofences.", task.exception)
+                        }
+                    } catch (error: Exception) {
+                        reportFailure(context, preferences, "Could not complete geofence removal.", error)
+                    } finally {
+                        finishRequest()
                     }
-                    finishRequest()
                 }
                 return
             }
@@ -156,25 +161,41 @@ internal object GeofenceAutomation {
 
             client.removeGeofences(pendingIntent).addOnCompleteListener { removed ->
                 if (!removed.isSuccessful) {
-                    reportFailure(context, preferences, "Could not replace prior geofences.", removed.exception)
-                    finishRequest()
-                    return@addOnCompleteListener
-                }
-                client.addGeofences(geofencingRequest, pendingIntent)
-                    .addOnCompleteListener { added ->
-                        if (added.isSuccessful) {
-                            preferences.edit()
-                                .putString(REGISTERED_SIGNATURE, signature)
-                                .putInt(REGISTRATION_COUNT, zones.size)
-                                .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
-                                .apply()
-                            Log.i(TAG, "Registered ${zones.size} geofences")
-                            app.recordLog("INFO", "אזורי מיקום נרשמו בהצלחה: ${zones.size}")
-                        } else {
-                            reportFailure(context, preferences, "Could not register geofences.", added.exception)
-                        }
+                    try {
+                        reportFailure(context, preferences, "Could not replace prior geofences.", removed.exception)
+                    } finally {
                         finishRequest()
                     }
+                    return@addOnCompleteListener
+                }
+                try {
+                    client.addGeofences(geofencingRequest, pendingIntent)
+                        .addOnCompleteListener { added ->
+                            try {
+                                if (added.isSuccessful) {
+                                    preferences.edit()
+                                        .putString(REGISTERED_SIGNATURE, signature)
+                                        .putInt(REGISTRATION_COUNT, zones.size)
+                                        .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
+                                        .apply()
+                                    Log.i(TAG, "Registered ${zones.size} geofences")
+                                    app.recordLog("INFO", "אזורי מיקום נרשמו בהצלחה: ${zones.size}")
+                                } else {
+                                    reportFailure(context, preferences, "Could not register geofences.", added.exception)
+                                }
+                            } catch (error: Exception) {
+                                reportFailure(context, preferences, "Could not finalize geofence registration.", error)
+                            } finally {
+                                finishRequest()
+                            }
+                        }
+                } catch (error: Exception) {
+                    try {
+                        reportFailure(context, preferences, "Could not start geofence registration.", error)
+                    } finally {
+                        finishRequest()
+                    }
+                }
             }
         } catch (error: Exception) {
             if (preferences != null) {
