@@ -204,7 +204,8 @@ internal object GeofenceAutomation {
         (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "אזורי מיקום: $fullMessage")
         // Fail open for location-owned app restrictions and scheduled Home;
         // keep unrelated manual/remote/quota policies intact.
-        ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(context)
+        runCatching { ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(context) }
+            .onFailure { Log.e(TAG, "Could not schedule geofence failure reconciliation", it) }
     }
 
     private fun finishRequest() {
@@ -253,8 +254,15 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             else -> return
         }
         if (!prefs.edit().putStringSet(ACTIVE_ZONES, active).commit()) {
-            Log.e(TAG, "Could not save active geofence state")
-            app.recordLog("ERROR", "לא ניתן לשמור את מצב אזור המיקום.")
+            val message = "לא ניתן לשמור את מצב אזור המיקום; הגבלות המיקום שוחררו עד לרענון."
+            Log.e(TAG, message)
+            app.recordLog("ERROR", message)
+            prefs.edit()
+                .putStringSet(ACTIVE_ZONES, emptySet())
+                .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, message)
+                .apply()
+            runCatching { ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(app) }
+                .onFailure { Log.e(TAG, "Could not reconcile failed geofence state write", it) }
             return
         }
         val transitionName = if (event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER) "כניסה" else "יציאה"
