@@ -268,6 +268,8 @@ internal fun PasswordModal(
     }
 }
 
+internal const val LAUNCHER_MODE_OPTIONS_VISIBLE = "launcher_mode_options_visible"
+
 @Composable
 internal fun PasswordSettings(
     manager: PasswordManager,
@@ -293,6 +295,7 @@ internal fun PasswordSettings(
     val access = remember(revision) { manager.appCenterAccess }
     val protectionListLocked = remember(revision) { preferences.getBoolean("protection_list_requires_password", false) }
     val passwordEntryBlocked = remember(revision) { preferences.getBoolean("password_change", false) }
+    val launcherModeOptionsVisible = remember(revision) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
     // Live state on return: a master password set/deleted remotely (or in
     // another screen) while this screen was open must not leave a stale
     // authorized=true behind, nor stale hasMaster switches.
@@ -377,6 +380,32 @@ internal fun PasswordSettings(
             enabled = hasKiosk,
         ) {
             Text(if (hebrew) "מחיקת קוד קיוסק" else "Remove kiosk PIN")
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (hebrew) "הצגת מצבי לאונצ׳ר וקונסולה" else "Show launcher and console modes")
+                Text(
+                    if (hebrew) "כיבוי יסתיר את מצב הקונסולה, הקיוסק לכמה אפליקציות והקיוסק לאפליקציה אחת ממסכי ניהול המצבים, לוחות הזמנים ואזורי המיקום. הגדרות קיימות לא יימחקו."
+                    else "Turn off to hide console, multi-app kiosk and single-app kiosk choices from mode settings, schedules and location zones. Existing settings are preserved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                colors = manulSwitchColors(),
+                checked = launcherModeOptionsVisible,
+                onCheckedChange = { enabled ->
+                    val saved = preferences.edit()
+                        .putBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, enabled)
+                        .commit()
+                    if (saved) {
+                        revision++
+                        failure = null
+                    } else {
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (hebrew) "נעילת הגדרות בסיסמת מנהל" else "Lock settings with master password", Modifier.weight(1f))
