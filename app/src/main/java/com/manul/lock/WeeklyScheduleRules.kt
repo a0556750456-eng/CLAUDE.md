@@ -27,6 +27,12 @@ internal enum class ScheduledAppPolicy {
     ALLOW_ONLY_DURING_RANGE,
 }
 
+/** How a scheduled restriction is applied. DISABLE uses package suspension, not uninstall. */
+internal enum class ScheduledAppAction {
+    HIDE,
+    DISABLE,
+}
+
 internal enum class ScheduledHomeMode {
     NORMAL,
     CONSOLE,
@@ -41,12 +47,15 @@ internal data class WeeklyScheduleRule(
     val ranges: List<WeeklyTimeRange>,
     val packages: Set<String> = emptySet(),
     val appPolicy: ScheduledAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
+    val appAction: ScheduledAppAction = ScheduledAppAction.HIDE,
     val homeMode: ScheduledHomeMode? = null,
     val presetId: Long? = null,
 )
 
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
+    val hiddenPackages: Set<String>,
+    val suspendedPackages: Set<String>,
     val homeMode: ScheduledHomeMode?,
     val activePresetIds: Set<Long>,
     val activeScheduleIds: Set<Long>,
@@ -88,15 +97,23 @@ internal fun resolveWeeklySchedules(
     }
     val active = windows.filter { now >= it.start && now < it.end }
     val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
-    val blocked = enabled.asSequence()
-        .filter { rule ->
-            when (rule.appPolicy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
-            }
+    val blockingRules = enabled.filter { rule ->
+        when (rule.appPolicy) {
+            ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
+            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
         }
+    }
+    val suspended = blockingRules.asSequence()
+        .filter { it.appAction == ScheduledAppAction.DISABLE }
         .flatMap { it.packages.asSequence() }
         .toSet()
+    // If overlapping schedules choose different actions for the same app,
+    // suspension wins so one active rule cannot accidentally reveal it.
+    val hidden = blockingRules.asSequence()
+        .filter { it.appAction == ScheduledAppAction.HIDE }
+        .flatMap { it.packages.asSequence() }
+        .toSet() - suspended
+    val blocked = hidden + suspended
     val homeWindow = active.asSequence()
         .filter { it.rule.homeMode != null || it.rule.presetId != null }
         .sortedWith(
@@ -111,6 +128,8 @@ internal fun resolveWeeklySchedules(
         .minOrNull()
     return WeeklyScheduleDecision(
         blockedPackages = blocked,
+        hiddenPackages = hidden,
+        suspendedPackages = suspended,
         homeMode = homeWindow?.rule?.homeMode,
         activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
         activeScheduleIds = active.mapTo(mutableSetOf()) { it.rule.id },

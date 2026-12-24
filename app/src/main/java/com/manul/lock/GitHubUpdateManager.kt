@@ -60,11 +60,11 @@ object GitHubUpdateManager {
                 // Skip non-version tags (e.g. installer releases) instead of
                 // failing the whole check while comparing versions.
                 .filter { versionTag.matches(it.optString("tag_name")) }
+            // Keep channels strictly separate. A prerelease channel must
+            // never silently install a stable release, or the selected mode
+            // would not match the user's expectation.
             val channelReleases = if (channel == UpdateChannel.PREBUILD) {
-                // No prerelease published is not a failure: the prebuild
-                // channel falls back to the latest stable release.
                 eligible.filter { it.optBoolean("prerelease", false) }
-                    .ifEmpty { eligible.filterNot { it.optBoolean("prerelease", false) } }
             } else {
                 eligible.filterNot { it.optBoolean("prerelease", false) }
             }
@@ -74,7 +74,13 @@ object GitHubUpdateManager {
                     right.getString("tag_name").removePrefix("v").removePrefix("V"),
                 )
             }
-                ?: throw IllegalStateException("No Manul release is published yet")
+                ?: throw IllegalStateException(
+                    if (channel == UpdateChannel.PREBUILD) {
+                        "No prerelease build is available. Switch to the Stable channel or wait for a test build."
+                    } else {
+                        "No stable Manul release is published yet"
+                    },
+                )
             val tagName = release.getString("tag_name")
             val versionName = tagName.removePrefix("v").removePrefix("V")
             val assets = release.getJSONArray("assets")

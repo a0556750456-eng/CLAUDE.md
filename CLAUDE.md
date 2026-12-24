@@ -636,3 +636,36 @@ Before any release: save and maintain this file, audit every source file and TOD
 - Every chat message is deleted completely once it is older than 48 hours. Pinning never extends retention.
 - Supabase runs a scheduled cleanup every 15 minutes, and the insert/prune paths also remove expired rows. This bounds cleanup delay to approximately 15 minutes after the 48-hour expiry.
 - Do not retain message bodies or attachments as an archive. Keep only separate minimal operational/audit status where required; audit metadata must not copy message content.
+
+## ארכיון ענפים — לא לשימוש ולא להחזרה
+
+החלטת המשתמש מיום 22.12.2026: הענפים וה-PRs הבאים הוצאו מהתכנון הפעיל. הם מסומנים כארכיון בלבד ואין להשתמש בהם, למזג אותם, להעביר מהם commits/cherry-pick, להעתיק מהם קוד או להסתמך עליהם כבסיס לפיתוח:
+
+- `feature/flexible-schedule-rules` — PR #14.
+- `feature/launcher-console-kiosk-unified` — PR #19.
+- `fix/settings-sections-organization` — PR #22.
+- `fix/all-toggles` — PR #70.
+- `fix/design-cleanup` — PR #71.
+
+הסיבה: המשתמש מעדיף לשמור על הגרסה היציבה הקיימת ולא להכניס שינויים ישנים או הרחבות שאינן נדרשות. יש להתייחס לתוכן הענפים האלה כלא מאושר וכלא בשימוש. אין למחוק או לשחזר מהם דבר כחלק מעבודה שוטפת. אם תתגלה בעתיד תקלה אמיתית, יש לבדוק ולתקן אותה באופן ממוקד בענף העבודה הפעיל, בלי להסתמך על הענפים הארכיוניים.
+
+הענף הפעיל לבדיקות נשאר `test/ui-icons-uninstall-picker`; אין למזג ל-`main` או לפרסם עדכון ללא אישור מפורש של המשתמש.
+
+
+## UX reference — Switch / SecureGuard (24.12.2026)
+
+Read and follow `docs/UX_SWITCH_COMPARISON_SPEC_HE.md` together with `SPEC_MASTER.md` when planning interface, protection, launcher or kiosk changes. The document records the public SecureGuardMDM reference, separates documented features from community reports, compares strengths, and defines prioritized UX improvements for Manul.
+
+Implementation principles:
+- Keep Manul's existing breadth; simplify presentation and workflows rather than rebuilding.
+- Prefer a compact home, consistent protection rows/statuses, search/favorites, grouped settings, and clear permission explanations.
+- Kiosk setup must be previewable and configurable: single app, multiple apps, or console; explicitly allowlist quick controls.
+- Report actual Android/OEM support and verified state; never claim success from a button press alone.
+- Preserve the ownership ledger and restore only Manul-owned changes. Never modify another administrator's policy.
+- Learn UX patterns, do not copy source code without an appropriate license.
+- Test branch only. No main merge or Stable release without explicit user approval.
+
+
+## Mandatory visual originality rule — Manul vs Switch (24.12.2026)
+
+Do NOT make Manul look like Switch. Switch is a usability reference only. Never copy its screens, layouts, colors, iconography, illustrations, typography, animations, assets, or recognizable interaction styling. Preserve and evolve Manul's original **Manul Security Navy & Steel** identity: deep Navy, steel-blue surfaces, indigo/blue accents, Manul's own protection-status ring and layered visual language, AMOLED Dark default and matching Light mode. Reuse only generic usability principles (clarity, grouping, search, real status, short setup flows), redesigned independently for Manul. See section 13 of `docs/UX_SWITCH_COMPARISON_SPEC_HE.md`.

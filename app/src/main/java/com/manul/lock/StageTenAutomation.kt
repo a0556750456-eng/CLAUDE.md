@@ -41,7 +41,11 @@ internal object StageTenAutomation {
     const val PREF_GEOFENCE_ERROR = "stage10_geofence_error"
     const val PREF_AUTOMATION_ERROR = "stage10_automation_error"
 
-    suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
+    suspend fun refresh(
+        app: ManulApplication,
+        reRegisterGeofences: Boolean = false,
+        skipGeofenceRegistration: Boolean = false,
+    ): Instant? {
         val now = Instant.now()
         val zone = ZoneId.systemDefault()
         val preferences = app.securePreferences
@@ -151,20 +155,23 @@ internal object StageTenAutomation {
         // Geofence registration first: if it fails, the recorded active
         // zones are stale, so zone enforcement is dropped (and the
         // failure is a visible state) instead of enforcing old zones.
-        var geofenceFailed = false
-        try {
-            GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
-            if (preferences.contains(PREF_GEOFENCE_ERROR)) {
-                preferences.edit().remove(PREF_GEOFENCE_ERROR).apply()
+        var geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+        if (!skipGeofenceRegistration) {
+            try {
+                GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
+                // replaceZones is asynchronous. Do not clear a previous error
+                // just because the request was queued; GeofenceAutomation clears
+                // it only after Play services confirms registration succeeded.
+                geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                geofenceFailed = true
+                Log.e(TAG, "Geofence registration is unavailable", error)
+                val message = "אזורי מיקום אינם פעילים: ${error.message}"
+                app.recordLog("ERROR", message)
+                preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            geofenceFailed = true
-            Log.e(TAG, "Geofence registration is unavailable", error)
-            val message = "אזורי מיקום אינם פעילים: ${error.message}"
-            app.recordLog("ERROR", message)
-            preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
         }
         val zonePackages = if (geofenceFailed) emptySet() else
             activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
@@ -177,10 +184,14 @@ internal object StageTenAutomation {
         repeat(2) { attempt ->
             if (attempt == 0 || enforcementError != null) {
                 try {
+                    // Weekly schedules use true app hiding, not Android package
+                    // suspension. Clearing this source also releases any
+                    // legacy schedule-owned suspension without touching
+                    // suspensions owned by manual, remote, quota or other sources.
                     PolicyEnforcementManager.setSourcePackages(
                         app,
                         RestrictionSource.SCHEDULE,
-                        schedule.blockedPackages,
+                        schedule.suspendedPackages,
                     )
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
@@ -215,13 +226,42 @@ internal object StageTenAutomation {
                 now.plusSeconds(300),
             ).minOrNull()
         }
+        // Weekly schedules hide apps with DevicePolicyManager.setApplicationHidden.
+        // This preserves app data, account state and runtime permissions; it
+        // does not disable the package or uninstall it.
+        // Defense in depth: never let a stale or edited schedule hide an
+        // essential system package. The picker already filters these, but
+        // enforcement must validate persisted rules too.
+        val safeScheduledHiddenPackages = schedule.hiddenPackages.filterNot { packageName ->
+            isEssentialPackage(app, packageName)
+        }.toSet()
+        val scheduleHideFailures = mutableListOf<Pair<String, Exception>>()
+        safeScheduledHiddenPackages.forEach { packageName ->
+            runCatching {
+                setManulApplicationHidden(
+                    app,
+                    packageName,
+                    hidden = true,
+                    source = HiddenAppSources.SCHEDULE,
+                )
+            }.onFailure { error ->
+                val exception = error as? Exception ?: RuntimeException(error)
+                scheduleHideFailures += packageName to exception
+                Log.e(TAG, "Could not hide scheduled app $packageName", error)
+                app.recordLog(
+                    "ERROR",
+                    "הסתרת אפליקציה לפי לוח זמנים נכשלה ($packageName): ${error.message}",
+                )
+            }
+        }
+
         // If a schedule itself hid an app, the end of its window
         // releases only the schedule source. A manual/remote/parental
         // hide underneath stays hidden until explicitly unhidden.
         hiddenAppLedger(app).values
             .filter {
                 HiddenAppSources.SCHEDULE in it.sources &&
-                    it.packageName !in schedule.blockedPackages
+                    it.packageName !in safeScheduledHiddenPackages
             }
             .forEach { record ->
                 runCatching {
@@ -238,6 +278,16 @@ internal object StageTenAutomation {
                     )
                 }
             }
+        if (scheduleHideFailures.isNotEmpty()) {
+            preferences.edit()
+                .putString(
+                    PREF_AUTOMATION_ERROR,
+                    "schedule-hide:${scheduleHideFailures.joinToString { it.first + ": " + it.second.message }}",
+                )
+                .apply()
+            return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+        }
+
         if (preferences.contains(PREF_AUTOMATION_ERROR) &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("schedule:") &&
             !preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty().startsWith("preset:")
@@ -331,7 +381,10 @@ internal object StageTenAutomation {
             }
         }
         val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
-        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary).minOrNull()
+        // Retry a failed registration in the background without requiring
+        // the user to reopen the location screen.
+        val geofenceRetry = if (geofenceFailed) now.plusSeconds(5 * 60) else null
+        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry).minOrNull()
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {

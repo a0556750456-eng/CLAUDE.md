@@ -135,7 +135,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -276,7 +276,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -412,6 +412,15 @@ class ManulApplication : Application() {
                 )
                 database.execSQL(
                     "UPDATE `geofence_zones` SET `activeRanges` = `activeStartMinute` || '-' || `activeEndMinute` WHERE `activeRanges` = ''",
+                )
+            }
+        }
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Existing weekly schedules retain their previous hide behavior.
+                database.execSQL(
+                    "ALTER TABLE `weekly_schedules` ADD COLUMN `appAction` TEXT NOT NULL DEFAULT 'HIDE'",
                 )
             }
         }

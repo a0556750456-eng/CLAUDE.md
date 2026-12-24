@@ -119,7 +119,6 @@ class SupabaseRemoteManagementService : Service() {
 
     override fun onDestroy() {
         // Remote control never outlives the management service.
-        RemoteControlManager.requestEnd()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -231,12 +230,39 @@ class SupabaseRemoteManagementService : Service() {
                     preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, false),
                 )
                 repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
+                // Pairing requests are consent prompts, not remote commands.
+                // A push wakes this service; explicitly fetch pending requests
+                // and show a local notification so the device owner can decide.
+                runCatching {
+                    notifyPendingPairingRequests(
+                        repository = repository,
+                        deviceId = deviceId,
+                        preferences = preferences,
+                        app = app,
+                    )
+                }.onFailure {
+                    Log.w("ManulSupabaseRemote", "Pairing request notification sync failed", it)
+                    app.recordLog("WARN", "SUPABASE pairing request notification failed (${it.javaClass.simpleName}).")
+                }
+                // App inventory is secondary to the settings/command channel.
+                // A slow or malformed inventory must never abort the state snapshot
+                // or strand remote setting commands before they are processed.
                 val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
                 if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
-                    val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
-                    repository.replaceInstalledApps(deviceId, appRows)
-                    check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
-                        "Could not save the application inventory sync time."
+                    try {
+                        val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
+                        repository.replaceInstalledApps(deviceId, appRows)
+                        check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
+                            "Could not save the application inventory sync time."
+                        }
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w("ManulSupabaseRemote", "App inventory sync failed; settings sync will continue", error)
+                        app.recordLog(
+                            "WARN",
+                            "SUPABASE app inventory sync failed (${error.javaClass.simpleName}): ${error.message.orEmpty().take(140)}",
+                        )
                     }
                 }
 
@@ -342,6 +368,7 @@ class SupabaseRemoteManagementService : Service() {
                         .put("updates_disabled", preferences.getBoolean("updates_disabled", false))
                         .put("version_name", BuildConfig.VERSION_NAME))
                 val previousSettingsJson = preferences.getString("supabase_remote_last_notified_settings", "").orEmpty()
+                var settingsNotificationDelivered = true
                 if (previousSettingsJson.isNotBlank()) {
                     val changed = RemoteManagementNotifications.changedSections(
                         JSONObject(previousSettingsJson), settingsSnapshot, preferences.getBoolean("hebrew", true),
@@ -352,11 +379,29 @@ class SupabaseRemoteManagementService : Service() {
                         } else {
                             "[DEVICE_SETTING_CHANGE] A change was made on the device: " + changed.joinToString(", ")
                         }
-                        repository.sendMessage(deviceId, "MANAGED", summary)
+                        try {
+                            repository.sendMessage(deviceId, "MANAGED", summary)
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            settingsNotificationDelivered = false
+                            app.recordLog(
+                                "WARN",
+                                "SUPABASE settings-change notification failed (${error.javaClass.simpleName}): ${error.message.orEmpty().take(120)}",
+                            )
+                        }
                     }
                 }
-                check(preferences.edit().putString("supabase_remote_last_notified_settings", settingsSnapshot.toString()).commit()) {
-                    "Could not save the settings notification checkpoint."
+                // A chat/notification outage must not prevent the device-state
+                // snapshot from reaching Supabase. Keep the checkpoint pending
+                // so the notification can be retried on the next sync.
+                if (settingsNotificationDelivered) {
+                    if (!preferences.edit()
+                            .putString("supabase_remote_last_notified_settings", settingsSnapshot.toString())
+                            .commit()
+                    ) {
+                        app.recordLog("WARN", "SUPABASE settings notification checkpoint could not be saved.")
+                    }
                 }
                 val schedulesSnapshot = JSONArray()
                 app.database.weeklyScheduleDao().getAll().forEach { stored ->
@@ -394,10 +439,24 @@ class SupabaseRemoteManagementService : Service() {
                     .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
-                    .put("remote_control_supported", true)
+                    // Prerequisites used by the administrator's remote
+                    // settings controls. Only booleans are reported; no
+                    // password or other secret material leaves the device.
+                    .put("vpn_consent", android.net.VpnService.prepare(this) == null)
                     .put(
-                        "remote_control_accessibility",
-                        isManulAccessibilityServiceEnabled(this, RemoteControlAccessibilityService::class.java),
+                        "watchdog_targets_configured",
+                        preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet())
+                            .orEmpty().isNotEmpty(),
+                    )
+                    .put(
+                        "app_lock_password_available",
+                        com.manul.lock.security.PasswordManager(EncryptedPasswordStore(preferences))
+                            .let { it.hasAppLockPassword || it.hasMasterPassword },
+                    )
+                    .put(
+                        "master_password_set",
+                        com.manul.lock.security.PasswordManager(EncryptedPasswordStore(preferences))
+                            .hasMasterPassword,
                     )
                 val stateFingerprint = JSONObject()
                     .put("device_model", Build.MODEL)
@@ -411,7 +470,21 @@ class SupabaseRemoteManagementService : Service() {
                     .toString()
                 val previousFingerprint = preferences.getString("supabase_remote_state_fingerprint", "").orEmpty()
                 val localVersion = preferences.getLong("supabase_remote_state_version", 0L)
-                val serverVersion = repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
+                val serverVersion = try {
+                    repository.state(deviceId).optJSONObject(0)?.optLong("state_version", 0L) ?: 0L
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    app.recordLog(
+                        "WARN",
+                        "SUPABASE state-version lookup failed (${error.javaClass.simpleName}); using the local checkpoint.",
+                    )
+                    // A missing/temporarily unavailable state row must not stop
+                    // the first snapshot from being written. For a fresh install
+                    // use a time-based seed so it cannot overwrite an older
+                    // server version with zero/one.
+                    if (localVersion > 0L) localVersion else System.currentTimeMillis()
+                }
                 val previousVersion = localVersion.coerceAtLeast(serverVersion)
                 val version = if (previousFingerprint == stateFingerprint && previousVersion > 0L) {
                     previousVersion
@@ -446,7 +519,17 @@ class SupabaseRemoteManagementService : Service() {
 
                 var appliedAnyChange = false
                 val processedUnlocks = preferences.getStringSet("supabase_processed_unlock_requests", emptySet()).orEmpty().toMutableSet()
-                val approvedUnlocks = repository.approvedUnlockRequests(deviceId)
+                val approvedUnlocks = try {
+                    repository.approvedUnlockRequests(deviceId)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    app.recordLog(
+                        "WARN",
+                        "SUPABASE approved-unlock lookup failed (${error.javaClass.simpleName}); settings commands will continue.",
+                    )
+                    JSONArray()
+                }
                 for (index in 0 until approvedUnlocks.length()) {
                     val unlock = approvedUnlocks.optJSONObject(index) ?: continue
                     val requestId = unlock.optString("id")
@@ -500,45 +583,12 @@ class SupabaseRemoteManagementService : Service() {
                     if (!claimed) continue
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
-                    val result = runCatching {
-                        if (command.optString("command_type") == RemoteControlLimits.COMMAND_TYPE) {
-                            // On-demand remote control: present an explicit consent
-                            // prompt and return immediately. Nothing is captured or
-                            // controlled here, settings mirroring is not blocked,
-                            // and ACK means only "request presented" — the session
-                            // itself starts solely after on-device approval plus
-                            // Android's MediaProjection dialog.
-                            val issuedAt = payload.optLong("issuedAt", 0L)
-                            require(
-                                issuedAt in (System.currentTimeMillis() - RemoteControlLimits.CONSENT_WINDOW_MS)..
-                                    (System.currentTimeMillis() + 30_000L),
-                            ) { "Expired or invalid remote control request." }
-                            val sessionId = payload.optString("session_id")
-                            require(sessionId.matches(Regex("[0-9a-fA-F-]{36}"))) {
-                                "Invalid remote control session ID."
-                            }
-                            val request = RemoteControlRequest(
-                                sessionId = sessionId,
-                                adminName = payload.optString("admin_name")
-                                    .ifBlank { if (preferences.getBoolean("hebrew", true)) "מנהל" else "Administrator" },
-                                durationSeconds = RemoteControlLimits.clampDurationSeconds(
-                                    payload.optInt("duration_seconds", RemoteControlLimits.MAX_SESSION_SECONDS),
-                                ),
-                                consentDeadlineMs = issuedAt + RemoteControlLimits.CONSENT_WINDOW_MS,
-                            )
-                            if (!RemoteControlManager.presentRequest(request)) {
-                                runCatching {
-                                    RemoteControlSignaling(preferences)
-                                        .updateSessionStatus(sessionId, "REJECTED")
-                                }
-                                error("A remote control session is already in progress.")
-                            }
-                            RemoteControlNotifications.showConsentRequest(
-                                this,
-                                request,
-                                preferences.getBoolean("hebrew", true),
-                            )
-                            app.recordLog("INFO", "SUPABASE remote control consent requested.")
+                    val result = try {
+                        Result.success(
+                            if (command.optString("command_type") == "remote_control_request") {
+                            // Screen sharing, video, and touch control are retired.
+                            // Reject any stale queued request without opening a session.
+                            error("Remote screen sharing and touch control are disabled. Use the settings panel.")
                         } else if (command.optString("command_type") == "inventory_refresh") {
                             val issuedAt = payload.optLong("issuedAt", 0L)
                             require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
@@ -570,6 +620,11 @@ class SupabaseRemoteManagementService : Service() {
                                 },
                             )
                         }
+                        )
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Result.failure(error)
                     }
                     if (result.isSuccess && command.optString("command_type") == "app_control") {
                         val packageName = payload.optString("package_name")
@@ -625,7 +680,10 @@ class SupabaseRemoteManagementService : Service() {
                 val message = error.localizedMessage ?: error.javaClass.simpleName
                 if (message != lastError) {
                     Log.w("ManulSupabaseRemote", "Remote sync failed", error)
-                    app.recordLog("WARN", "SUPABASE remote sync failed (${error.javaClass.simpleName}).")
+                    app.recordLog(
+                        "WARN",
+                        "SUPABASE remote sync failed (${error.javaClass.simpleName}): ${message.take(140)}",
+                    )
                     lastError = message
                 }
             }
@@ -633,6 +691,51 @@ class SupabaseRemoteManagementService : Service() {
         return true
     }
 
+
+    private suspend fun notifyPendingPairingRequests(
+        repository: SupabaseRemoteRepository,
+        deviceId: String,
+        preferences: android.content.SharedPreferences,
+        app: ManulApplication,
+    ) {
+        val hebrew = preferences.getBoolean("hebrew", true)
+        val pending = repository.pairingRequests(deviceId)
+        val pendingIds = mutableSetOf<String>()
+        val alreadyNotified = preferences.getStringSet(
+            RemoteManagementNotifications.PREF_NOTIFIED_PAIRING_REQUESTS,
+            emptySet(),
+        ).orEmpty().toMutableSet()
+
+        for (index in 0 until pending.length()) {
+            val request = pending.optJSONObject(index) ?: continue
+            val requestId = request.optString("id").takeIf { it.isNotBlank() } ?: continue
+            pendingIds += requestId
+            if (requestId in alreadyNotified) continue
+
+            val adminName = request.optString("admin_name")
+                .ifBlank { if (hebrew) "מנהל" else "Administrator" }
+            val shown = RemoteManagementNotifications.showPairingRequest(
+                context = this,
+                deviceId = deviceId,
+                requestId = requestId,
+                adminName = adminName,
+                hebrew = hebrew,
+            )
+            if (shown) {
+                alreadyNotified += requestId
+                app.recordLog("INFO", "SUPABASE pairing approval notification shown.")
+            }
+        }
+
+        // Keep only still-pending IDs. A later request can then notify
+        // independently, while approved/rejected requests leave no stale state.
+        alreadyNotified.retainAll(pendingIds)
+        check(preferences.edit()
+            .putStringSet(RemoteManagementNotifications.PREF_NOTIFIED_PAIRING_REQUESTS, alreadyNotified)
+            .commit()) {
+            "Could not save notified pairing request IDs."
+        }
+    }
 
     private fun notifyIncomingMessages(
         deviceId: String,

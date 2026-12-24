@@ -108,7 +108,7 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
     "sms" to UserManager.DISALLOW_SMS,
     "airplane" to UserManager.DISALLOW_AIRPLANE_MODE,
-    "assist" to "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */,
+    "assist" to UserManager.DISALLOW_ASSIST_CONTENT,
     "vpn" to UserManager.DISALLOW_CONFIG_VPN,
     "private_dns" to "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */,
     // No "password_change": it is now the local password-settings entry
@@ -414,8 +414,7 @@ private suspend fun applyManagedCommandInternal(
                         }
                         val targetFlags = resolveKeyguardDisabledFeatures(
                             currentFlags = currentFlags,
-                            secureNotificationsFlag =
-                                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                            notificationFlags = lockscreenNotificationFlags(),
                             blocked = true,
                         )
                         dpm.setKeyguardDisabledFeatures(admin, targetFlags)
@@ -436,8 +435,7 @@ private suspend fun applyManagedCommandInternal(
                         } else {
                             resolveKeyguardDisabledFeatures(
                                 currentFlags = currentFlags,
-                                secureNotificationsFlag =
-                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                notificationFlags = lockscreenNotificationFlags(),
                                 blocked = false,
                             )
                         }

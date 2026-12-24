@@ -10,6 +10,32 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
+ * Basic address validation for the remote-management account form.
+ * Ownership is verified separately by Supabase email confirmation.
+ */
+internal fun isValidRemoteEmailAddress(value: String): Boolean {
+    val email = value.trim()
+    if (email.length !in 3..254 || email.count { it == '@' } != 1 || email.contains("..")) {
+        return false
+    }
+    val parts = email.split('@', limit = 2)
+    val local = parts[0]
+    val domain = parts[1]
+    if (local.isBlank() || local.length > 64 || local.startsWith('.') || local.endsWith('.')) {
+        return false
+    }
+    if (domain.length !in 3..253 || !domain.contains('.')) return false
+    val labels = domain.split('.')
+    if (labels.any { label ->
+            label.isEmpty() || label.length > 63 ||
+                !label.first().isLetterOrDigit() || !label.last().isLetterOrDigit() ||
+                label.any { !it.isLetterOrDigit() && it != '-' }
+        }) return false
+    if (labels.last().length < 2 || labels.last().none { it.isLetter() }) return false
+    return local.all { it.isLetterOrDigit() || it in ".!#$%&'*+/=?^`{|}~-" }
+}
+
+/**
  * The manager access request row was created, but the email notification to the
  * Root Admin failed. Carries the created [requestId] so the UI can offer a
  * notification retry for that same request instead of creating a duplicate.
@@ -47,18 +73,28 @@ internal class SupabaseRemoteRepository(
     val pendingManagerNotificationDeviceId
         get() = preferences.getString(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID, "").orEmpty()
 
-    suspend fun signIn(email: String, password: String): JSONObject =
-        (request("POST", "/auth/v1/token?grant_type=password",
+    suspend fun signIn(email: String, password: String): JSONObject {
+        require(isValidRemoteEmailAddress(email)) { "יש להזין כתובת דוא״ל תקינה." }
+        return (request("POST", "/auth/v1/token?grant_type=password",
             JSONObject().put("email", email.trim()).put("password", password), authenticated = false) as JSONObject)
             .also(::saveSession)
+    }
 
     suspend fun signUp(email: String, password: String, displayName: String): JSONObject {
+        require(isValidRemoteEmailAddress(email)) { "יש להזין כתובת דוא״ל תקינה." }
         val result = request("POST", "/auth/v1/signup",
             JSONObject().put("email", email.trim()).put("password", password)
                 .put("data", JSONObject().put("display_name", displayName.trim())),
             authenticated = false)
         val json = result as JSONObject
-        if (json.has("access_token")) saveSession(json)
+        val user = json.optJSONObject("user")
+            ?: error("Supabase לא החזיר פרטי חשבון לאחר ההרשמה.")
+        val emailAlreadyConfirmed = listOf("email_confirmed_at", "confirmed_at").any { field ->
+            user.has(field) && !user.isNull(field) && user.optString(field).isNotBlank()
+        }
+        check(!json.has("access_token") && !emailAlreadyConfirmed) {
+            "אימות דוא״ל חובה עדיין אינו מופעל בפרויקט Supabase. יש להפעיל Auth → Providers → Email → Confirm email לפני יצירת חשבונות."
+        }
         return json
     }
 

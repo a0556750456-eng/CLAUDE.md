@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -172,13 +173,22 @@ private data class LockableApp(val packageName: String, val label: String, val h
 private fun lockableApps(context: Context): List<LockableApp> {
     val pm = context.packageManager
     val probe = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val resolved = try {
-        pm.queryIntentActivities(
-            probe,
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
-        )
-    } catch (_: Exception) {
-        @Suppress("DEPRECATION") pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+    // ResolveInfoFlags was added in API 33. Calling it from a try/catch
+    // is not sufficient on API 26–32: NoSuchMethodError is a LinkageError,
+    // not an Exception. Keep the legacy overload on older Android versions.
+    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        try {
+            pm.queryIntentActivities(
+                probe,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+            )
+        } catch (_: Exception) {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
     }
     val hiddenRecords = manulHiddenAppRecords(context)
     val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }

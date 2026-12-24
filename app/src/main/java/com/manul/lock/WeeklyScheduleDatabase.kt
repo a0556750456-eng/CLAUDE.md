@@ -25,6 +25,7 @@ data class WeeklyScheduleEntity(
     val enabled: Boolean = false,
     val daysMask: Int,
     val appPolicy: String,
+    @ColumnInfo(defaultValue = "'HIDE'") val appAction: String = "HIDE",
     val homeMode: String?,
     val presetId: Long?,
 )
@@ -241,6 +242,7 @@ abstract class WeeklyScheduleDao {
             "Invalid or duplicate app."
         }
         ScheduledAppPolicy.valueOf(schedule.appPolicy)
+        ScheduledAppAction.valueOf(schedule.appAction)
         schedule.homeMode?.let(ScheduledHomeMode::valueOf)
         val id = if (schedule.id == 0L) insert(schedule) else {
             check(update(schedule) == 1) { "Schedule no longer exists." }
@@ -339,6 +341,7 @@ internal fun StoredWeeklySchedule.toWeeklyScheduleRule(): WeeklyScheduleRule =
         },
         packages = apps.mapTo(mutableSetOf()) { it.packageName },
         appPolicy = ScheduledAppPolicy.valueOf(schedule.appPolicy),
+        appAction = ScheduledAppAction.valueOf(schedule.appAction),
         homeMode = schedule.homeMode?.let(ScheduledHomeMode::valueOf),
         presetId = schedule.presetId,
     )

@@ -33,6 +33,42 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
+    fun blockDuringRangeIsNeverActiveAllDayAndReleasesAtTheExactEnd() {
+        val rule = WeeklyScheduleRule(
+            id = 41,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
+        )
+
+        val before = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T13:59:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), before.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T14:00:00Z"), before.nextBoundary)
+
+        val atStart = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T14:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), atStart.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T16:00:00Z"), atStart.nextBoundary)
+
+        val atEnd = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T16:00:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), atEnd.blockedPackages)
+        assertEquals(Instant.parse("2024-01-08T14:00:00Z"), atEnd.nextBoundary)
+    }
+
+    @Test
     fun blockingWinsOverAllowOnlyAndShortestHomeRangeWins() {
         val general = WeeklyScheduleRule(
             id = 1,
@@ -143,6 +179,73 @@ class WeeklyScheduleRulesTest {
         val decision = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-03-10T07:15:00Z"), localZone)
         assertEquals(setOf("app"), decision.blockedPackages)
         assertEquals(Instant.parse("2024-03-10T08:00:00Z"), decision.nextBoundary)
+    }
+
+    @Test
+    fun disableActionUsesSuspensionOnlyInsideTheSelectedWindow() {
+        val rule = WeeklyScheduleRule(
+            id = 52,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.DISABLE,
+        )
+        val atStart = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T14:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), atStart.suspendedPackages)
+        assertEquals(emptySet<String>(), atStart.hiddenPackages)
+
+        val atEnd = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T16:00:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), atEnd.suspendedPackages)
+        assertEquals(emptySet<String>(), atEnd.hiddenPackages)
+    }
+
+    @Test
+    fun hideActionUsesHiddenPackagesAndDoesNotSuspend() {
+        val rule = WeeklyScheduleRule(
+            id = 53,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.HIDE,
+        )
+        val active = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T15:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), active.hiddenPackages)
+        assertEquals(emptySet<String>(), active.suspendedPackages)
+    }
+
+    @Test
+    fun overlappingDisableWinsOverHideForTheSamePackage() {
+        val hide = WeeklyScheduleRule(
+            id = 54,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.HIDE,
+        )
+        val disable = hide.copy(id = 55, appAction = ScheduledAppAction.DISABLE)
+        val active = resolveWeeklySchedules(
+            listOf(hide, disable),
+            Instant.parse("2024-01-01T15:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), active.suspendedPackages)
+        assertEquals(emptySet<String>(), active.hiddenPackages)
+        assertEquals(setOf("selected.app"), active.blockedPackages)
     }
 
     @Test(expected = IllegalArgumentException::class)
