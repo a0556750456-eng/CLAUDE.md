@@ -2,6 +2,14 @@
 
 The six-part Hebrew specification is preserved verbatim in `SPEC_MASTER.md` and in the historical snapshot at the end of this file. The summaries below are not a substitute for that complete specification; implementation must also account for Android platform limitations and verification results.
 
+## Current product decisions — override older historical requirements
+
+- Remote management means Manul protection/settings management only: paired-device settings, protection switches, app controls, queued sync, manager approvals, notifications and chat through the existing Supabase system. Do not implement or restore remote screen viewing, screen sharing, touch/navigation control, MediaProjection or WebRTC physical control. Remove only components dedicated to that feature; preserve shared authentication, pairing, push, chat and settings-sync infrastructure.
+- Scheduling is custom user-created rules only. No built-in presets/profiles, preset links, daily usage quotas, Shabbat/holiday automation, location selection or geofencing. Users select days, times, apps and supported actions themselves; use the requested wheel-style hour-then-minute picker. Preserve existing saved schedule data and current rule semantics.
+- Do not reintroduce removed features from stale branches or historical specification text. Compare every candidate change with current main and these decisions before applying it.
+- Do not change existing UI/layout/theme or working protection behavior as part of maintenance unless explicitly requested. No broad merges of stale branches; cherry-pick/reimplement only reviewed, still-needed changes.
+
+
 ## Stage 1–6 verification status
 
 The stages are **not yet fully verified or complete**. An emulator startup check is not a Device Owner or feature-completeness test. Known unresolved examples include guaranteed mobile-data-only blocking, reliable NFC enforcement before Android 15, the Accessibility fail-safe watchdog, and full keyboard/gamepad focus coverage. Several restrictions depend on Android version, device-owner provisioning, or OEM behavior and must not be presented as enforced without verification.
@@ -225,7 +233,7 @@ Horizontal console with external-display detection, TV mode, notch spacer, promp
 
 ### Category 6 — Self-protection and maintenance
 
-Firebase two-way admin/managed modes, watchdog, tiered passwords/PIN/QR/NFC, anti-tamper, 15-minute maintenance, health checks, reset/removal/permanent-lock choices, stealth launch, and JSON backup/restore. Basic anti-tamper is OFF by default.
+Supabase-based two-way protection/settings management, approved managers, queued settings sync, chat and notifications; watchdog, tiered passwords/PIN/QR/NFC, anti-tamper, maintenance, health checks, reset/removal controls, and JSON backup/restore. No remote screen viewing, screen sharing or physical touch/navigation control. Basic anti-tamper is OFF by default.
 
 ### Category 7 — App Center and updates
 
@@ -233,7 +241,7 @@ GitHub Releases Stable/Prebuild channels, updates-disable control, silent-author
 
 ### Category 8 — Scheduler and automation
 
-Profiles/presets, usage-based daily app limits, weekly schedules with cross-midnight ranges, app/kiosk/preset scheduling with restrictive/shortest-window resolution, offline Shabbat/Jewish holidays, and battery-efficient geofence entry/exit automation.
+Custom user-created time rules only: manually selected days, wheel-based start/end times, selected apps and supported actions/modes. No built-in presets, daily quotas, Shabbat/holiday automation, location or geofencing. Preserve existing schedule data and rule behavior.
 
 ### Release verification contract
 
