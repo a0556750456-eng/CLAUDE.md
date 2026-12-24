@@ -6,6 +6,7 @@ import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
