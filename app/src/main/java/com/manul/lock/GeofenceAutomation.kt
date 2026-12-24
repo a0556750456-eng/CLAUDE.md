@@ -256,12 +256,23 @@ internal object GeofenceAutomation {
         if (next != null) applyRequest(next)
     }
 
+    /**
+     * Google Play services must be able to add geofence transition data to
+     * this PendingIntent. Android 12 (API 31)+ requires it to be mutable;
+     * before Android 12, FLAG_UPDATE_CURRENT alone is the compatible form.
+     * Keep the Intent explicit so the mutable token can only target our
+     * non-exported GeofenceTransitionReceiver.
+     */
+    internal fun pendingIntentFlagsForSdk(sdkInt: Int): Int =
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            if (sdkInt >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+
     private fun pendingIntent(context: Context): PendingIntent =
         PendingIntent.getBroadcast(
             context,
             41,
             Intent(context, GeofenceTransitionReceiver::class.java).setAction(ACTION_GEOFENCE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            pendingIntentFlagsForSdk(Build.VERSION.SDK_INT),
         )
 
     const val ACTION_GEOFENCE = "com.manul.lock.GEOFENCE_TRANSITION"
