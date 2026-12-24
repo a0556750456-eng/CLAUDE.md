@@ -72,6 +72,6 @@ class GeofenceZoneRulesTest {
         assertNull(zone("1320-420", activeHoursEnabled = false).nextActiveHoursBoundary(
             Instant.parse("2024-01-01T12:00:00Z"), utc,
         ))
-        assertFalse(zone("1320-420", activeHoursEnabled = false).isWithinActiveHours(LocalTime.NOON) == false)
+        assertTrue(zone("1320-420", activeHoursEnabled = false).isWithinActiveHours(LocalTime.NOON))
     }
 }
