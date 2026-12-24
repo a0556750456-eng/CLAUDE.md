@@ -89,8 +89,8 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             context.sendBroadcast(Intent(context, ScheduleBoundaryReceiver::class.java).setAction(ACTION_REFRESH))
         }
 
-        /** Rebuild Play-services geofences and clear stale inside-state after device unlock/boot. */
-        internal fun requestBootRefresh(context: Context) {
+        /** Rebuild Play-services geofences after boot or a location-permission change. */
+        internal fun requestForceGeofenceRefresh(context: Context) {
             context.sendBroadcast(Intent(context, ScheduleBoundaryReceiver::class.java).setAction(ACTION_BOOT_REFRESH))
         }
 
