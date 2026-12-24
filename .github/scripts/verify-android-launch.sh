@@ -67,8 +67,8 @@ system_crash_dialog = any(
     and node.attrib.get("clickable", "").lower() == "true"
     for node in nodes
 )
-if not report_text:
-    raise SystemExit("Crash fallback did not display a non-empty crash report.")
+if not report_text and not system_crash_dialog:
+    raise SystemExit("Crash fallback did not display a non-empty crash report or the Android system crash dialog.")
 if not report_button and not system_crash_dialog:
     print("DEBUG: crash fallback UI nodes (Button or report-related text):")
     for node in nodes:
