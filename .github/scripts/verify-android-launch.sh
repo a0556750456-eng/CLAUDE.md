@@ -68,6 +68,8 @@ system_crash_dialog = any(
     for node in nodes
 )
 if not report_text and not system_crash_dialog:
+    print("DEBUG: full crash fallback hierarchy:")
+    print(ET.tostring(root, encoding="unicode"))
     raise SystemExit("Crash fallback did not display a non-empty crash report or the Android system crash dialog.")
 if not report_button and not system_crash_dialog:
     print("DEBUG: crash fallback UI nodes (Button or report-related text):")
@@ -82,3 +84,4 @@ if not report_button and not system_crash_dialog:
 if system_crash_dialog and not report_button:
     print("Android displayed its native crash dialog; app-level report UI was not launched on this OS image.")
 PY
+
