@@ -41,7 +41,11 @@ internal object StageTenAutomation {
     const val PREF_GEOFENCE_ERROR = "stage10_geofence_error"
     const val PREF_AUTOMATION_ERROR = "stage10_automation_error"
 
-    suspend fun refresh(app: ManulApplication, reRegisterGeofences: Boolean = false): Instant? {
+    suspend fun refresh(
+        app: ManulApplication,
+        reRegisterGeofences: Boolean = false,
+        skipGeofenceRegistration: Boolean = false,
+    ): Instant? {
         val now = Instant.now()
         val zone = ZoneId.systemDefault()
         val preferences = app.securePreferences
@@ -151,21 +155,23 @@ internal object StageTenAutomation {
         // Geofence registration first: if it fails, the recorded active
         // zones are stale, so zone enforcement is dropped (and the
         // failure is a visible state) instead of enforcing old zones.
-        var geofenceFailed = false
-        try {
-            GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
-            // replaceZones is asynchronous. Do not clear a previous error
-            // just because the request was queued; GeofenceAutomation clears
-            // it only after Play services confirms registration succeeded.
-            geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            geofenceFailed = true
-            Log.e(TAG, "Geofence registration is unavailable", error)
-            val message = "אזורי מיקום אינם פעילים: ${error.message}"
-            app.recordLog("ERROR", message)
-            preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
+        var geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+        if (!skipGeofenceRegistration) {
+            try {
+                GeofenceAutomation.replaceZones(app, zones, force = reRegisterGeofences)
+                // replaceZones is asynchronous. Do not clear a previous error
+                // just because the request was queued; GeofenceAutomation clears
+                // it only after Play services confirms registration succeeded.
+                geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                geofenceFailed = true
+                Log.e(TAG, "Geofence registration is unavailable", error)
+                val message = "אזורי מיקום אינם פעילים: ${error.message}"
+                app.recordLog("ERROR", message)
+                preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
+            }
         }
         val zonePackages = if (geofenceFailed) emptySet() else
             activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
@@ -375,7 +381,10 @@ internal object StageTenAutomation {
             }
         }
         val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
-        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary).minOrNull()
+        // Retry a failed registration in the background without requiring
+        // the user to reopen the location screen.
+        val geofenceRetry = if (geofenceFailed) now.plusSeconds(5 * 60) else null
+        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry).minOrNull()
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {
