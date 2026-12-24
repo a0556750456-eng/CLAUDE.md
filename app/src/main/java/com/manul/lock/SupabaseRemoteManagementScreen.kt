@@ -58,7 +58,13 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
-import java.util.Base64
+
+
+/** Creates a hard-to-guess, numeric 20-digit device code. */
+internal fun generateNumericDeviceId(random: SecureRandom = SecureRandom()): String = buildString(20) {
+    append(random.nextInt(9) + 1) // Avoid a leading zero so it is easy to read aloud.
+    repeat(19) { append(random.nextInt(10)) }
+}
 
 /**
  * One remote-management section. Sections start collapsed so the whole
@@ -250,10 +256,10 @@ internal fun SupabaseRemoteManagementScreen(
             .apply()
     }
     val deviceId = remember {
-        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(ByteArray(18).also(SecureRandom()::nextBytes)).also {
-                preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply()
-            }
+        // Keep an existing ID stable so already-registered devices do not lose
+        // their Supabase relations. New installations receive a 20-digit code.
+        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: generateNumericDeviceId()
+            .also { preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply() }
     }
 
     var email by remember { mutableStateOf("") }
@@ -1072,7 +1078,7 @@ internal fun SupabaseRemoteManagementScreen(
                 stateKey = "managed-device-details",
             ) {
                 Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (hebrew) "מזהה מכשיר: $deviceId" else "Device ID: $deviceId")
+                    Text(if (hebrew) "קוד מכשיר לבקשת ניהול (20 ספרות): $deviceId" else "Device code for management requests (20 digits): $deviceId")
                     OutlinedTextField(
                         displayName,
                         { displayName = it },
