@@ -1728,6 +1728,36 @@ internal fun SupabaseRemoteManagementScreen(
                     stateKey = "recent-command-status:$selectedDeviceId",
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    val refreshTargetId = selectedDeviceId
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            refreshAdmin()
+                                            if (selectedDeviceId == refreshTargetId) {
+                                                status = if (hebrew) {
+                                                    "מצב המכשיר, רשימת האפליקציות והיסטוריית הפקודות עודכנו."
+                                                } else {
+                                                    "Device state, app list, and command history refreshed."
+                                                }
+                                            }
+                                        } catch (error: Exception) {
+                                            reportError(error)
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (hebrew) "רענון עכשיו" else "Refresh now")
+                            }
+                        }
                         if (commandHistory.length() == 0) {
                             Text(if (hebrew) "עדיין לא נשלחו פקודות למכשיר הזה." else "No commands have been sent to this device yet.", style = MaterialTheme.typography.bodySmall)
                         } else {
