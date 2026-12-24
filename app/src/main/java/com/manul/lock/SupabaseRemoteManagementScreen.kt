@@ -355,7 +355,10 @@ internal fun SupabaseRemoteManagementScreen(
 
     fun reportError(error: Throwable) {
         status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
-        app.recordLog("ERROR", "SUPABASE remote operation failed (${error.javaClass.simpleName}).")
+        app.recordLog(
+            "ERROR",
+            "SUPABASE remote operation failed (${error.javaClass.simpleName}): ${error.message.orEmpty().take(140)}",
+        )
     }
 
     LaunchedEffect(selectedDeviceId, awaitingAcknowledgementIds, lifecycleOwner) {
@@ -1103,7 +1106,6 @@ internal fun SupabaseRemoteManagementScreen(
                     }
                 }
             }
-            RemoteControlManagedCard(hebrew = hebrew)
             RemoteCollapsibleCard(
                 title = "${if (hebrew) "מנהלים שאושרו" else "Approved administrators"} · ${approvedAdmins.length()}",
                 hebrew = hebrew,
@@ -1522,9 +1524,6 @@ internal fun SupabaseRemoteManagementScreen(
                     }, modifier = Modifier.weight(1f)) {
                         Text((if (adminPanel == "chat") "✓ " else "") + if (hebrew) "צ׳אט · ${selectedDeviceName()} (${messages.length()})" else "Chat · ${selectedDeviceName()} (${messages.length()})")
                     }
-                    Button(onClick = { adminPanel = "remote" }, modifier = Modifier.weight(1f)) {
-                        Text((if (adminPanel == "remote") "✓ " else "") + if (hebrew) "שליטה" else "Control")
-                    }
                 }
                 Button(
                     enabled = !busy && awaitingAcknowledgementIds.isEmpty(),
@@ -1589,18 +1588,6 @@ internal fun SupabaseRemoteManagementScreen(
                                 Text(if (hebrew) "חזרה לניהול" else "Back to management")
                             }
                         },
-                    )
-                }
-                if (adminPanel == "remote") {
-                    // On-demand only: capture/control start after explicit
-                    // approval on the managed device, never from this tap.
-                    RemoteControlAdminPanel(
-                        preferences = preferences,
-                        repository = repository,
-                        selectedDeviceId = selectedDeviceId,
-                        adminDisplayName = adminName.trim(),
-                        hebrew = hebrew,
-                        onStatus = { status = it },
                     )
                 }
                 if (adminPanel == "settings") {
