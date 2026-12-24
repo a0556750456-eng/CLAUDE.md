@@ -1,5 +1,14 @@
 package com.manul.lock
 
+import android.content.SharedPreferences
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
 /**
  * Basic address validation for the remote-management account form.
  * Ownership is verified separately by Supabase email confirmation.
@@ -25,15 +34,6 @@ internal fun isValidRemoteEmailAddress(value: String): Boolean {
     if (labels.last().length < 2 || labels.last().none { it.isLetter() }) return false
     return local.all { it.isLetterOrDigit() || it in ".!#$%&'*+/=?^`{|}~-" }
 }
-
-import android.content.SharedPreferences
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 
 /**
  * The manager access request row was created, but the email notification to the
