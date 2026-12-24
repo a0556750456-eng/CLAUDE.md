@@ -8,11 +8,10 @@
 //   unlock_requests UPDATE -> APPROVED -> managed device owner
 //   pairing_requests INSERT           -> managed device owner
 //
-// Sends a data-only, NORMAL-priority FCM message { type: "remote_sync" }.
- // This is background synchronization, not a user-visible alert. Firebase
- // reserves HIGH priority for time-sensitive messages that immediately
- // produce a user-visible notification; normal priority avoids high-priority
- // deprioritization and lets Android batch delivery during Doze.
+// Sends a data-only, HIGH-priority FCM message { type: "remote_sync" }.
+// The receiver immediately starts a short-lived foreground sync service,
+// which posts its user-visible foreground notification before syncing.
+// Keep this event-driven: never use high priority for polling/heartbeats.
 // No settings or message content travel in the push; the device pulls
 // and applies everything from Supabase automatically on wake.
 //
@@ -112,7 +111,7 @@ Deno.serve(async (req) => {
           message: {
             token,
             data: { type: "remote_sync" },
-            android: { priority: "NORMAL", collapse_key: "remote_sync" },
+            android: { priority: "HIGH", collapse_key: "remote_sync" },
           },
         }),
       },
