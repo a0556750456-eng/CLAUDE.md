@@ -246,11 +246,30 @@ class SupabaseRemoteManagementService : Service() {
                     app.recordLog("WARN", "SUPABASE pairing request notification failed (${it.javaClass.simpleName}).")
                 }
                 val lastAppsSync = preferences.getLong("supabase_remote_apps_sync_at", 0L)
-                if (System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS) {
-                    val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
-                    repository.replaceInstalledApps(deviceId, appRows)
-                    check(preferences.edit().putLong("supabase_remote_apps_sync_at", System.currentTimeMillis()).commit()) {
-                        "Could not save the application inventory sync time."
+                // Installed-app inventory is a Device Owner-only feature. Do not
+                // let its permission/RLS failure abort the settings snapshot or
+                // strand every remote command on devices that are paired before
+                // Device Owner setup is complete.
+                if (dpm.isDeviceOwnerApp(packageName) &&
+                    System.currentTimeMillis() - lastAppsSync >= APPS_SYNC_INTERVAL_MS
+                ) {
+                    try {
+                        val appRows = collectInstalledAppsSnapshot(this, dpm, admin)
+                        repository.replaceInstalledApps(deviceId, appRows)
+                        check(preferences.edit()
+                            .putLong("supabase_remote_apps_sync_at", System.currentTimeMillis())
+                            .commit()) {
+                            "Could not save the application inventory sync time."
+                        }
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w("ManulSupabaseRemote", "Installed-app inventory sync failed; continuing settings sync.", error)
+                        app.recordLog(
+                            "WARN",
+                            "SUPABASE app inventory sync skipped (${error.javaClass.simpleName}): " +
+                                ErrorReporting.sanitize(error.localizedMessage.orEmpty()).take(180),
+                        )
                     }
                 }
 
