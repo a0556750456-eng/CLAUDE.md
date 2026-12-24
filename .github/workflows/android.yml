@@ -38,7 +38,6 @@ jobs:
           umask 077
           if [[ -n "$SIGNING_STORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
             echo "persistent-signing=true" >> "$GITHUB_OUTPUT"
-            # Tolerate stray whitespace/newlines introduced when pasting secrets
             printf '%s' "$SIGNING_STORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore" \
               || { echo "MANUL_STORE_BASE64 is not valid base64." >&2; exit 1; }
             store_password="$(printf '%s' "$SIGNING_STORE_PASSWORD" | tr -d '\r\n')"
@@ -53,7 +52,6 @@ jobs:
             echo "$keytool_out" | sed -E 's/^(Your keystore contains).*/\1/' >&2
             exit 1
           fi
-
           for value in "$store_password" "$key_alias" "$key_password"; do
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
               echo "Signing values must be single-line." >&2
@@ -102,7 +100,6 @@ jobs:
             echo "test-version=$test_version" >> "$GITHUB_OUTPUT"
             echo "Building prerelease version $test_version"
           fi
-          # Test/PR builds retain the remote-management UI. Stable main builds hide it.
           if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             gradle_args+=(-PmanulRemoteManagementUiEnabled=true)
           else
@@ -148,10 +145,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 9 (API 28) through Android 17 (API 37.0).
-        # Android 8.0/8.1 are intentionally outside the supported test matrix.
-        # Android 17 packages use the versioned SDK identifier android-37.0
-        # (not android-37), and the stable channel provides its emulator image.
         include:
           - { api-level: 28, channel: stable }
           - { api-level: 29, channel: stable }
@@ -223,7 +216,6 @@ jobs:
             echo "$tag already exists; refusing to replace it."
             exit 0
           fi
-          # A pre-existing tag must not silently redirect this release to another commit.
           git push origin "$GITHUB_SHA:refs/tags/$tag"
           gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
@@ -271,3 +263,20 @@ jobs:
             --prerelease \
             --title "Manul $tag (בדיקה)" \
             --notes "גרסת בדיקה אוטומטית מענף $GITHUB_REF_NAME. versionCode is generated per workflow run. Includes app-release.apk.sha256."
+
+      - name: Keep only the 10 newest test prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t old_tags < <(
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-test\\.")))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName'
+          )
+          echo "Found ${#old_tags[@]} older test prereleases to remove."
+          for old_tag in "${old_tags[@]}"; do
+            echo "Deleting old test prerelease: $old_tag"
+            gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
