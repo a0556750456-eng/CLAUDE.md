@@ -1924,62 +1924,95 @@ internal fun SupabaseRemoteManagementScreen(
                             ) {
                             for (entry in entries) {
                             when (entry.kind) {
-                                RemoteSettingsMirror.Kind.BOOLEAN -> Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        if (hebrew) entry.titleHe else entry.titleEn,
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Switch(
-                                        colors = manulSwitchColors(),
-                                        checked = mirrorState.optBoolean(entry.id, entry.defaultBoolean),
-                                        enabled = !busy,
-                                        onCheckedChange = { stageMirrorSetting(entry, it) },
-                                    )
+                                RemoteSettingsMirror.Kind.BOOLEAN -> {
+                                    val current = mirrorState.optBoolean(entry.id, entry.defaultBoolean)
+                                    val capability = RemoteSettingsMirror.capability(entry, selectedState, !current, hebrew)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                if (hebrew) entry.titleHe else entry.titleEn,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            if (!capability.supported || capability.requiresLocalConfirmation) {
+                                                Text(
+                                                    capability.reason ?: if (hebrew) "ההגדרה אינה זמינה במכשיר הזה." else "This setting is unavailable on this device.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            colors = manulSwitchColors(),
+                                            checked = current,
+                                            enabled = !busy && capability.supported && !capability.requiresLocalConfirmation,
+                                            onCheckedChange = { stageMirrorSetting(entry, it) },
+                                        )
+                                    }
                                 }
-                                RemoteSettingsMirror.Kind.INT -> Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                                RemoteSettingsMirror.Kind.INT -> {
                                     val current = mirrorState.optInt(entry.id, entry.defaultInt)
-                                    Text(
-                                        "${if (hebrew) entry.titleHe else entry.titleEn}: $current",
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    TextButton(
-                                        enabled = !busy && (entry.intRange?.contains(current - 1) == true),
-                                        onClick = { stageMirrorSetting(entry, current - 1) },
-                                    ) { Text("−") }
-                                    TextButton(
-                                        enabled = !busy && (entry.intRange?.contains(current + 1) == true),
-                                        onClick = { stageMirrorSetting(entry, current + 1) },
-                                    ) { Text("+") }
+                                    val capability = RemoteSettingsMirror.capability(entry, selectedState, null, hebrew)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "${if (hebrew) entry.titleHe else entry.titleEn}: $current",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            if (!capability.supported) Text(
+                                                capability.reason.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        TextButton(
+                                            enabled = !busy && capability.supported &&
+                                                (entry.intRange?.contains(current - 1) == true),
+                                            onClick = { stageMirrorSetting(entry, current - 1) },
+                                        ) { Text("−") }
+                                        TextButton(
+                                            enabled = !busy && capability.supported &&
+                                                (entry.intRange?.contains(current + 1) == true),
+                                            onClick = { stageMirrorSetting(entry, current + 1) },
+                                        ) { Text("+") }
+                                    }
                                 }
                                 RemoteSettingsMirror.Kind.STRING -> {
+                                    val capability = RemoteSettingsMirror.capability(entry, selectedState, null, hebrew)
                                     var draftText by remember(entry.id, mirrorState.optString(entry.id)) {
                                         mutableStateOf(mirrorState.optString(entry.id))
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedTextField(
-                                            draftText, { draftText = it },
-                                            label = { Text(if (hebrew) entry.titleHe else entry.titleEn) },
-                                            modifier = Modifier.weight(1f),
-                                            singleLine = true,
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            OutlinedTextField(
+                                                draftText, { draftText = it },
+                                                label = { Text(if (hebrew) entry.titleHe else entry.titleEn) },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                enabled = !busy && capability.supported,
+                                            )
+                                            TextButton(
+                                                enabled = !busy && capability.supported &&
+                                                    draftText.trim() != mirrorState.optString(entry.id),
+                                                onClick = { stageMirrorSetting(entry, draftText.trim()) },
+                                            ) { Text(if (hebrew) "לטיוטה" else "Stage") }
+                                        }
+                                        if (!capability.supported) Text(
+                                            capability.reason.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
-                                        TextButton(
-                                            enabled = !busy && draftText.trim() != mirrorState.optString(entry.id),
-                                            onClick = { stageMirrorSetting(entry, draftText.trim()) },
-                                        ) { Text(if (hebrew) "לטיוטה" else "Stage") }
                                     }
                                 }
                             }
