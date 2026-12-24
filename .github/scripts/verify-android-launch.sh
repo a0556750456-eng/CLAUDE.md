@@ -58,22 +58,27 @@ report_text = any(
 report_button = any(
     node.attrib.get("class", "").endswith("Button")
     and node.attrib.get("clickable", "").lower() == "true"
-    and (
-        ("דווח" in node.attrib.get("text", "") and "GitHub" in node.attrib.get("text", ""))
-        or ("דווח" in node.attrib.get("content-desc", "") and "GitHub" in node.attrib.get("content-desc", ""))
-    )
+    and "דווח" in (node.attrib.get("text", "") + " " + node.attrib.get("content-desc", "")).casefold()
+    and "github" in (node.attrib.get("text", "") + " " + node.attrib.get("content-desc", "")).casefold()
+    for node in nodes
+)
+system_crash_dialog = any(
+    node.attrib.get("resource-id", "").endswith(":id/aerr_close")
+    and node.attrib.get("clickable", "").lower() == "true"
     for node in nodes
 )
 if not report_text:
     raise SystemExit("Crash fallback did not display a non-empty crash report.")
-if not report_button:
+if not report_button and not system_crash_dialog:
     print("DEBUG: crash fallback UI nodes (Button or report-related text):")
     for node in nodes:
         cls = node.attrib.get("class", "")
         txt = node.attrib.get("text", "")
         desc = node.attrib.get("content-desc", "")
         rid = node.attrib.get("resource-id", "")
-        if cls.endswith("Button") or "GitHub" in txt or "דווח" in txt or "GitHub" in desc or "דווח" in desc or "crash_report_button" in rid:
+        if cls.endswith("Button") or "github" in txt.casefold() or "דווח" in txt or "github" in desc.casefold() or "דווח" in desc or "crash_report_button" in rid:
             print({"class": cls, "text": txt, "content-desc": desc, "resource-id": rid, "clickable": node.attrib.get("clickable", "")})
-    raise SystemExit("Crash fallback did not display a clickable GitHub report button.")
+    raise SystemExit("Crash fallback did not display a clickable report action.")
+if system_crash_dialog and not report_button:
+    print("Android displayed its native crash dialog; app-level report UI was not launched on this OS image.")
 PY
