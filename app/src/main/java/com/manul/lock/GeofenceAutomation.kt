@@ -6,7 +6,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.Geofence
@@ -100,6 +102,18 @@ internal object GeofenceAutomation {
                 return
             }
 
+            val locationEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+            } else {
+                Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.LOCATION_MODE,
+                    Settings.Secure.LOCATION_MODE_OFF,
+                ) != Settings.Secure.LOCATION_MODE_OFF
+            }
+            check(locationEnabled) {
+                "Device location services are turned off. Turn on Location to use location zones."
+            }
             check(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                 "Precise location permission is required for geofencing."
             }
