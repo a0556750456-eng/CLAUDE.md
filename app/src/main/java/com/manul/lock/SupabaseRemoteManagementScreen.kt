@@ -617,6 +617,16 @@ internal fun SupabaseRemoteManagementScreen(
     }
 
     fun stageChange(key: String, commandType: String, payload: JSONObject, previewValue: Any? = null) {
+        // Never build a command from an empty/default snapshot: the manager must
+        // first receive the actual settings and state version reported by the device.
+        if (selectedState.length() == 0 || !selectedState.has("settings")) {
+            status = if (hebrew) {
+                "המכשיר עדיין לא דיווח את ההגדרות שלו. מרעננים את מצב המכשיר לפני שליחת שינויים."
+            } else {
+                "The device has not reported its settings yet. Refresh its state before sending changes."
+            }
+            return
+        }
         if (selectedDeviceAccessExpired()) {
             status = if (hebrew) "הרשאת המנהל למכשיר הזה פגה. אי אפשר לשלוח שינויים."
                 else "Your manager access for this device has expired. Changes cannot be sent."
@@ -1503,6 +1513,16 @@ internal fun SupabaseRemoteManagementScreen(
                 )
             }
             if (selectedDeviceId.isNotBlank() && !selectedDeviceAccessExpired()) {
+                if (selectedState.length() == 0 || !selectedState.has("settings")) {
+                    Text(
+                        if (hebrew) {
+                            "המכשיר רשום, אבל עדיין לא דיווח את מצב ההגדרות שלו. לכן אי אפשר לשלוח שינויים עד שהסנכרון מהמכשיר יצליח."
+                        } else {
+                            "The device is registered but has not reported its settings yet. Changes are disabled until device sync succeeds."
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 val canApplyDevicePolicy = selectedState.optBoolean("device_owner")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = { adminPanel = "settings" }, modifier = Modifier.weight(1f)) {
