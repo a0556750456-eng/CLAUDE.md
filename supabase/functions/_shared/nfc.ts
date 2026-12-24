@@ -28,7 +28,8 @@ export function cmac(key:Uint8Array,msg:Uint8Array){
  return x;
 }
 export async function aesCbcDecrypt(key:Uint8Array,data:Uint8Array){
- const k=await crypto.subtle.importKey('raw',key,{name:'AES-CBC'},false,['decrypt']);
+ const keyBuffer=new ArrayBuffer(key.byteLength);new Uint8Array(keyBuffer).set(key);
+ const k=await crypto.subtle.importKey('raw',keyBuffer,{name:'AES-CBC'},false,['decrypt']);
  // WebCrypto requires PKCS7; append a block that decrypts to 16x16 padding:
  // encrypt padding block with CBC chaining value = last ciphertext block.
  const pad=aesBlock(key,xor(new Uint8Array(16).fill(16),data.slice(-16)));
@@ -42,7 +43,8 @@ export async function masterKey(){
 }
 export async function encryptTagKeys(keys:Uint8Array){
  const iv=crypto.getRandomValues(new Uint8Array(12));
- const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await masterKey(),keys));
+ const keyData=new ArrayBuffer(keys.byteLength);new Uint8Array(keyData).set(keys);
+ const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await masterKey(),keyData));
  return {key_ciphertext:toHex(ct),key_iv:toHex(iv)};
 }
 export async function decryptTagKeys(ctHex:string,ivHex:string){
