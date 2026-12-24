@@ -600,6 +600,11 @@ class SupabaseRemoteManagementService : Service() {
                                 },
                             )
                         }
+                        )
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Result.failure(error)
                     }
                     if (result.isSuccess && command.optString("command_type") == "app_control") {
                         val packageName = payload.optString("package_name")
