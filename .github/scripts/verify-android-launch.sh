@@ -56,8 +56,12 @@ report_text = any(
     for node in nodes
 )
 report_button = any(
-    node.attrib.get("text", "").strip() == "דווח ל-GitHub"
+    node.attrib.get("class", "").endswith("Button")
     and node.attrib.get("clickable", "").lower() == "true"
+    and (
+        ("דווח" in node.attrib.get("text", "") and "GitHub" in node.attrib.get("text", ""))
+        or ("דווח" in node.attrib.get("content-desc", "") and "GitHub" in node.attrib.get("content-desc", ""))
+    )
     for node in nodes
 )
 if not report_text:
