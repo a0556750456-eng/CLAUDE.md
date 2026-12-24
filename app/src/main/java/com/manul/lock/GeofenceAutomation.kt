@@ -85,6 +85,11 @@ internal object GeofenceAutomation {
                     finishRequest()
                     return
                 }
+                preferences.edit()
+                    .remove(REGISTERED_SIGNATURE)
+                    .putInt(REGISTRATION_COUNT, 0)
+                    .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+                    .apply()
                 client.removeGeofences(pendingIntent).addOnCompleteListener { task ->
                     try {
                         if (task.isSuccessful) {
@@ -159,6 +164,16 @@ internal object GeofenceAutomation {
                 .addGeofences(geofences)
                 .build()
 
+            // Invalidate the cache before removing the old fences. If the
+            // process dies between remove and add, the next refresh must
+            // register again instead of trusting a stale signature.
+            val registrationStart = preferences.edit()
+                .remove(REGISTERED_SIGNATURE)
+                .putInt(REGISTRATION_COUNT, 0)
+            if (request.force) {
+                registrationStart.putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
+            }
+            registrationStart.apply()
             client.removeGeofences(pendingIntent).addOnCompleteListener { removed ->
                 if (!removed.isSuccessful) {
                     try {
