@@ -1355,13 +1355,35 @@ private fun StageTenContent(
                         scope.launch {
                             try {
                                 app.database.geofenceZoneDao().saveGroup(groupId, newZones)
-                                val removedIds = zones
-                                    .filter { it.effectiveGroupId == groupId }
-                                    .map { it.id }.toSet() - newZones.map { it.id }.toSet()
-                                if (removedIds.isNotEmpty() || !savedEnabled) {
-                                    val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() -
-                                        if (savedEnabled) removedIds else newZones.map { it.id }.toSet() + removedIds
-                                    preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                val oldGroup = zones.filter { it.effectiveGroupId == groupId }
+                                val oldById = oldGroup.associateBy { it.id }
+                                val newIds = newZones.mapTo(mutableSetOf()) { it.id }
+                                val removedIds = oldGroup.mapTo(mutableSetOf()) { it.id } - newIds
+                                // A place whose coordinates/radius changed is a new fence.
+                                // Clear only that place's old inside-state; Play services'
+                                // INITIAL_TRIGGER_ENTER will mark it active again if the
+                                // device is actually inside the updated boundary.
+                                val changedFenceIds = newZones.mapNotNullTo(mutableSetOf()) { updated ->
+                                    val previous = oldById[updated.id]
+                                    updated.id.takeIf {
+                                        previous == null ||
+                                            previous.latitude != updated.latitude ||
+                                            previous.longitude != updated.longitude ||
+                                            previous.radiusMeters != updated.radiusMeters
+                                    }
+                                }
+                                val activeIdsToClear = if (savedEnabled) {
+                                    removedIds + changedFenceIds
+                                } else {
+                                    newIds + removedIds
+                                }
+                                if (activeIdsToClear.isNotEmpty()) {
+                                    val active = preferences.getStringSet(
+                                        GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                                    ).orEmpty() - activeIdsToClear
+                                    preferences.edit()
+                                        .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active)
+                                        .apply()
                                 }
                                 val wasEnabled = editingZoneEnabled
                                 showZoneEditor = false
