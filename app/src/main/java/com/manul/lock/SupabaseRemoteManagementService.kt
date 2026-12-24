@@ -439,6 +439,25 @@ class SupabaseRemoteManagementService : Service() {
                     .put("wifi_allowlist_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     .put("bluetooth_sharing_supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     .put("nfc_radio_policy_supported", Build.VERSION.SDK_INT >= 35)
+                    // Prerequisites used by the administrator's remote
+                    // settings controls. Only booleans are reported; no
+                    // password or other secret material leaves the device.
+                    .put("vpn_consent", android.net.VpnService.prepare(this) == null)
+                    .put(
+                        "watchdog_targets_configured",
+                        preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet())
+                            .orEmpty().isNotEmpty(),
+                    )
+                    .put(
+                        "app_lock_password_available",
+                        com.manul.lock.security.PasswordManager(EncryptedPasswordStore(preferences))
+                            .let { it.hasAppLockPassword || it.hasMasterPassword },
+                    )
+                    .put(
+                        "master_password_set",
+                        com.manul.lock.security.PasswordManager(EncryptedPasswordStore(preferences))
+                            .hasMasterPassword,
+                    )
                 val stateFingerprint = JSONObject()
                     .put("device_model", Build.MODEL)
                     .put("android_api", Build.VERSION.SDK_INT)
