@@ -564,8 +564,9 @@ class SupabaseRemoteManagementService : Service() {
                     if (!claimed) continue
                     val payload = JSONObject(command.optJSONObject("payload")?.toString() ?: "{}")
                         .put("action", command.optString("command_type"))
-                    val result = runCatching {
-                        if (command.optString("command_type") == "remote_control_request") {
+                    val result = try {
+                        Result.success(
+                            if (command.optString("command_type") == "remote_control_request") {
                             // Screen sharing, video, and touch control are retired.
                             // Reject any stale queued request without opening a session.
                             error("Remote screen sharing and touch control are disabled. Use the settings panel.")
