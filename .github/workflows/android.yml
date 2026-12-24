@@ -74,7 +74,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "build-tools;35.0.0"
       - name: Assemble signed release
-        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease
+        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease -PmanulRemoteManagementUiEnabled=false
       - name: Verify and stage signed APK
         shell: bash
         run: |
@@ -114,7 +114,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [30, 33]
+        include:
+          - { api-level: 28, channel: stable }
+          - { api-level: 29, channel: stable }
+          - { api-level: 30, channel: stable }
+          - { api-level: 31, channel: stable }
+          - { api-level: 32, channel: stable }
+          - { api-level: 33, channel: stable }
+          - { api-level: 34, channel: stable }
+          - { api-level: 35, channel: stable }
+          - { api-level: 36, channel: stable }
+          - { api-level: '37.0', channel: stable }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -131,6 +141,7 @@ jobs:
         with:
           api-level: ${{ matrix.api-level }}
           target: default
+          channel: ${{ matrix.channel }}
           arch: x86_64
           disable-animations: true
           script: bash .github/scripts/verify-android-launch.sh
