@@ -415,6 +415,12 @@ class SupabaseRemoteManagementService : Service() {
                     .put("device_owner", deviceOwner)
                     .put("profile_owner", profileOwner)
                     .put("settings_accessibility", isManulAccessibilityServiceEnabled(this, SettingsAndShadeAccessibilityService::class.java))
+                    .put("vpn_permission_granted", VpnService.prepare(this) == null)
+                    .put(
+                        "watchdog_targets_configured",
+                        preferences.getStringSet(AccessibilityWatchdogService.TARGETS, emptySet())
+                            .orEmpty().isNotEmpty(),
+                    )
                     .put("whatsapp_accessibility", isManulAccessibilityServiceEnabled(this, WhatsAppGuardAccessibilityService::class.java))
                     .put("media_accessibility", isManulAccessibilityServiceEnabled(this, MediaAndKeywordAccessibilityService::class.java))
                     .put("write_settings", android.provider.Settings.System.canWrite(this))
