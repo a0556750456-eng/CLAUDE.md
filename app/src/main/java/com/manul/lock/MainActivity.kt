@@ -4146,14 +4146,19 @@ private fun ManulApp(
 
                 // Remote management lives only in the top-left menu
                 // (Info sheet), not in the bottom Settings.
-                "remote_management" -> SupabaseRemoteManagementScreen(
-                    app = app,
-                    preferences = preferences,
-                    devicePolicyManager = devicePolicyManager,
-                    adminComponent = adminComponent,
-                    hebrew = hebrew,
-                    onBack = { screen = "home"; selectedCategory = null },
-                )
+                "remote_management" -> if (BuildConfig.REMOTE_MANAGEMENT_UI_ENABLED) {
+                    SupabaseRemoteManagementScreen(
+                        app = app,
+                        preferences = preferences,
+                        devicePolicyManager = devicePolicyManager,
+                        adminComponent = adminComponent,
+                        hebrew = hebrew,
+                        onBack = { screen = "home"; selectedCategory = null },
+                    )
+                } else {
+                    screen = "home"
+                    selectedCategory = null
+                }
 
                 "app_lock" -> AppLockScreen(
                     preferences = preferences,
@@ -4297,6 +4302,7 @@ private fun ManulApp(
                             darkMode = it
                             preferences.edit().putBoolean("dark_mode", it).apply()
                         },
+                        remoteManagementVisible = BuildConfig.REMOTE_MANAGEMENT_UI_ENABLED,
                         onRemoteManagement = {
                             openRemoteManagement {
                                 showInfo = false
@@ -7051,6 +7057,7 @@ private fun InfoSheet(
     onControlsOnRight: (Boolean) -> Unit,
     onDarkMode: (Boolean) -> Unit,
     onRemoteManagement: () -> Unit,
+    remoteManagementVisible: Boolean,
     onUpdateChannel: (UpdateChannel) -> Unit,
     onUpdatesDisabled: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -7094,7 +7101,9 @@ private fun InfoSheet(
         controlsOnRight,
         onDarkMode,
     )
+    if (remoteManagementVisible) {
     ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
+    }
 
     ToggleRow(
         strings.updatesDisabled,
