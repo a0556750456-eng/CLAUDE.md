@@ -56,11 +56,12 @@ report_text = any(
     for node in nodes
 )
 report_button = any(
-    node.attrib.get("resource-id") == "com.manul.lock:id/crash_report_button"
+    node.attrib.get("text", "").strip() == "דווח ל-GitHub"
+    and node.attrib.get("clickable", "").lower() == "true"
     for node in nodes
 )
 if not report_text:
     raise SystemExit("Crash fallback did not display a non-empty crash report.")
 if not report_button:
-    raise SystemExit("Crash fallback did not display the GitHub report button.")
+    raise SystemExit("Crash fallback did not display a clickable GitHub report button.")
 PY
