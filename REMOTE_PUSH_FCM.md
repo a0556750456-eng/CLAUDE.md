@@ -13,6 +13,10 @@
   פרץ התראות = סנכרון אחד נוסף).
 - `ManulFirebaseMessagingService`: מקבל `data: {type: remote_sync}`,
   מעיר את שירות הניהול; `onNewToken` שומר טוקן ורושם אותו בסנכרון הבא.
+- `SupabaseRemoteManagementService`: בכל סנכרון מונע-אירוע קורא גם את
+  `FirebaseMessaging.getInstance().token` (בדרך כלל מהמטמון), ושומר/רושם
+  מחדש אם הטוקן השתנה. כך התקנה קיימת אינה תלויה רק במועד שבו `onNewToken`
+  נקרא ביחס להתחברות לחשבון. אין timer או polling חדש.
 - `SupabaseRemoteRepository.registerPushToken` → RPC `register_push_token`.
 - מיגרציה `supabase/migrations/014_remote_push_tokens.sql`: טבלת
   `push_tokens` + RLS (רק הטוקנים של עצמך) + RPC רישום. **לא הוחלה** —
@@ -22,7 +26,34 @@
   data-only בעדיפות גבוהה, מוחקת טוקנים מתים. בלי תוכן בהתראה עצמה.
 - תלות `firebase-messaging` נוספה ל־`app/build.gradle.kts`.
 
-## מה חסר ל־FCM (בלי זה אין התעוררות)
+## מצב פריסה שנבדק ב־24 בדצמבר 2026
+
+- פרויקט Supabase פעיל; הפונקציה `notify-remote-sync` פרוסה ופעילה.
+- קיימת טבלת `push_tokens` עם RLS שמאפשר למשתמש לנהל רק את הטוקנים שלו,
+  ו־RPC `register_push_token`.
+- קיימים ארבעה Database Triggers עבור `remote_commands`,
+  `chat_messages`, `unlock_requests` ו־`pairing_requests`.
+- בקשות webhook אחרונות חזרו HTTP 200; חלקן החזירו `sent: 1`
+  (FCM קיבל הודעה לטוקן רשום), וחלקן `sent: 0 / no tokens`.
+- בזמן הבדיקה היה טוקן רשום למכשיר Android 10, אך לא נמצא טוקן רשום
+  למכשיר Android 15. תיקון בקוד דואג למשוך את הטוקן הנוכחי מה־SDK
+  בסנכרון הבא ולרשום אותו אם חסר/התחלף.
+- טבלת הטוקנים וה־triggers כבר קיימים במסד, אף שמיגרציה 014 אינה מופיעה
+  בהיסטוריית המיגרציות. אין להחיל מחדש את קובץ 014 הישן בלי להתאים אותו
+  למימוש המאובטח שכבר נמצא במסד.
+
+## מה עוד נדרש לאימות מלא
+
+1. לבנות ולהתקין גרסה חדשה על שני המכשירים, לפתוח את הניהול פעם אחת,
+   ולאמת שלכל מכשיר נרשם FCM token.
+2. לבדוק פקודה מהמנהל כשהמסך כבוי וב־Doze, ולאמת זמן שליחה, קבלה,
+   ביצוע ו־ACK בנפרד.
+3. לבדוק צ'אט לשני הכיוונים, אישור צימוד ובקשת פתיחה.
+4. לבדוק מכשיר ללא Google Play Services ולוודא שמנגנון הגיבוי מתנהג
+   בצורה ברורה ולא מבטיח התראה מיידית.
+5. לטפל בנפרד בשגיאות DNS/רשת במכשיר: Push אינו פותר מצב שבו המכשיר
+   אינו מצליח לפתור כתובות או להגיע ל־Supabase אחרי שהתעורר.
+
 
 1. ~~פרויקט Firebase~~ — נוצר (Manul, חינמי) והאפליקציה `com.manul.lock` רשומה.
 2. ~~**`google-services.json` + פלאגין**~~ — `app/google-services.json`
