@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="remote_control_accessibility_label">שליטה מרחוק של מנעול</string>
-    <string name="remote_control_accessibility_description">מזריק מגע רק בזמן סשן שליטה מרחוק שאישרת במפורש בכל פעם. לא קורא תוכן מסך ולא נותן גישה קבועה לאף אחד.</string>
-</resources>
