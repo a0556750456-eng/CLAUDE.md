@@ -102,6 +102,12 @@ jobs:
             echo "test-version=$test_version" >> "$GITHUB_OUTPUT"
             echo "Building prerelease version $test_version"
           fi
+          # Test/PR builds retain the remote-management UI. Stable main builds hide it.
+          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=true)
+          else
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=false)
+          fi
           ./gradlew --no-daemon testDebugUnitTest assembleRelease "${gradle_args[@]}"
       - name: Verify and stage signed APK
         shell: bash
