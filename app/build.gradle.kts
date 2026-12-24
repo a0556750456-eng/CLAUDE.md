@@ -63,6 +63,7 @@ android {
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
+        buildConfigField("boolean", "REMOTE_MANAGEMENT_UI_ENABLED", manulConfigValue("manulRemoteManagementUiEnabled", "false").toBoolean().toString())
     }
 
     signingConfigs {
