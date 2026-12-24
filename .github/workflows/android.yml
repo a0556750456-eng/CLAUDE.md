@@ -142,10 +142,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 8.0 (API 26) through Android 16 (API 36).
-        # API 37 / Android 17 is not currently installable from the hosted SDK
-        # repositories (platforms;android-37 is unavailable), so it is not
-        # reported as tested until a usable system image is published.
+        # Android 8.0 (API 26) through Android 17 (API 37.0).
+        # Android 17 packages use the versioned SDK identifier android-37.0
+        # (not android-37), and the stable channel now provides its emulator image.
         include:
           - { api-level: 26, channel: stable }
           - { api-level: 27, channel: stable }
@@ -158,6 +157,7 @@ jobs:
           - { api-level: 34, channel: stable }
           - { api-level: 35, channel: stable }
           - { api-level: 36, channel: stable }
+          - { api-level: '37.0', channel: stable }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
