@@ -1,18 +1,9 @@
--- 013_remote_control_sessions.sql
--- On-demand remote control signaling (WebRTC SDP/ICE) with explicit consent.
---
--- NOT APPLIED by the accompanying code change. Applying this migration is a
--- Supabase change and needs the owner's explicit approval first, like
--- migrations 007-012. Until it is applied, remote-control requests fail
--- cleanly at session creation and settings mirroring is unaffected.
---
--- Model: the admin creates a REQUESTED session row, then sends a
--- `remote_control_request` command on the existing remote_commands channel.
--- The managed device user must approve on-device (status -> CONSENTED)
--- before any offer/answer/ICE rows are exchanged. Rows are ephemeral:
--- clients delete signals on disconnect and cleanup_remote_control() prunes
--- finished sessions. No screen content ever touches these tables; video and
--- touch travel peer-to-peer over WebRTC.
+-- 013_remote_control_sessions.sql (historical)
+-- This migration created the retired WebRTC screen-sharing / remote-touch
+-- signaling tables. The feature is no longer part of Manul. The forward
+-- migration 20261224104351_disable_remote_screen_control.sql revokes
+-- authenticated access and blocks legacy remote_control_request commands.
+-- Tables are retained for audit/rollback; no screen or touch data is collected.
 
 create table if not exists public.remote_control_sessions (
     id uuid primary key default gen_random_uuid(),
