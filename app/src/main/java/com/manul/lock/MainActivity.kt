@@ -4214,32 +4214,8 @@ private fun ManulApp(
                 )
                 "browser_sites" -> BrowserSitesScreen(preferences, hebrew, onBack = { screen = browserSitesReturnScreen })
 
-                "active_now" -> ActiveNowScreen(
-                    preferences = preferences,
-                    hebrew = hebrew,
-                    onBack = { screen = "home" },
-                    onWhyBlocked = { screen = "why_blocked" },
-                    onSchedules = { openSettings { screen = "preferences" } },
-                )
 
-                "why_blocked" -> WhyBlockedScreen(
-                    preferences = preferences,
-                    hebrew = hebrew,
-                    onBack = { screen = "home" },
-                )
 
-                "kiosk_status" -> KioskStatusScreen(
-                    preferences = preferences,
-                    hebrew = hebrew,
-                    onBack = { screen = "home" },
-                    onSafeExit = {
-                        // Manager already passed the settings gate to
-                        // reach this screen; exit through the same
-                        // verified launcher exit path.
-                        ManulHomeLauncher.exitAll(context, preferences)
-                        screen = "home"
-                    },
-                )
 
                 else -> HomeScreen(
                     strings = strings,
@@ -4380,20 +4356,6 @@ private fun ManulApp(
                             openSettings {
                                 showInfo = false
                                 screen = "logs"
-                            }
-                        },
-                        onActiveNow = {
-                            showInfo = false
-                            screen = "active_now"
-                        },
-                        onWhyBlocked = {
-                            showInfo = false
-                            screen = "why_blocked"
-                        },
-                        onKioskStatus = {
-                            openSettings {
-                                showInfo = false
-                                screen = "kiosk_status"
                             }
                         },
                         onClose = { showInfo = false },
@@ -5739,7 +5701,7 @@ private fun PreferencesScreen(
     // this first pass; it does not pretend to search individual policies.
     val query = categoryQuery.trim()
     val visibleCategories = categories
-        .filterNot { it.id == "updates" }
+        .filterNot { it.id == "updates" || it.id == "frp" }
         .filter { category ->
             query.isBlank() ||
                 category.title.contains(query, ignoreCase = true) ||
@@ -7327,9 +7289,6 @@ private fun InfoSheet(
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
     onLogs: () -> Unit,
-    onActiveNow: () -> Unit,
-    onWhyBlocked: () -> Unit,
-    onKioskStatus: () -> Unit,
     onClose: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -7370,9 +7329,6 @@ private fun InfoSheet(
     if (remoteManagementVisible) {
         ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
     }
-    ManulButton(if (hebrew) "מה פעיל עכשיו ולמה" else "What's active now and why", onClick = onActiveNow, modifier = Modifier.fillMaxWidth())
-    ManulButton(if (hebrew) "למה זה חסום?" else "Why is this blocked?", onClick = onWhyBlocked, modifier = Modifier.fillMaxWidth())
-    ManulButton(if (hebrew) "מצב קיוסק למנהל" else "Kiosk status for manager", onClick = onKioskStatus, modifier = Modifier.fillMaxWidth())
 
     ToggleRow(
         strings.updatesDisabled,
