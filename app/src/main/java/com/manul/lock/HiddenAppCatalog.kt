@@ -40,6 +40,7 @@ internal object HiddenAppSources {
     const val PARENTAL = "parental"
     const val REMOTE = "remote"
     const val SCHEDULE = "schedule"
+    const val GEOFENCE = "geofence"
     const val PLAY_STORE = "play_store"
     const val DISCOVERED = "discovered"
 }

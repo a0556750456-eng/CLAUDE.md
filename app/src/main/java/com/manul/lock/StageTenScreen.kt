@@ -213,6 +213,8 @@ private fun StageTenContent(
     var zonePlaces by remember { mutableStateOf(listOf(ZonePlaceDraft())) }
     var zonePackages by rememberSaveable { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
+    var zoneAppPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
+    var zoneAppAction by remember { mutableStateOf(ScheduledAppAction.DISABLE) }
     // Optional active hours: off = always, on = clock-wheel ranges.
     var zoneActiveHoursEnabled by rememberSaveable { mutableStateOf(false) }
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
@@ -1158,6 +1160,8 @@ private fun StageTenContent(
             zonePlaces = listOf(ZonePlaceDraft())
             zonePackages = ""
             zoneHomeMode = null
+            zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+            zoneAppAction = ScheduledAppAction.DISABLE
             zoneActiveHoursEnabled = false
             zoneRanges = listOf("22:00" to "07:00")
             status = ""
@@ -1266,6 +1270,8 @@ private fun StageTenContent(
                             }
                             zonePackages = first.packageNames
                             zoneHomeMode = first.homeMode
+                            zoneAppPolicy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }.getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            zoneAppAction = runCatching { ScheduledAppAction.valueOf(first.appAction) }.getOrDefault(ScheduledAppAction.DISABLE)
                             zoneActiveHoursEnabled = first.activeHoursEnabled
                             zoneRanges = first.parsedActiveRanges().map { (start, end) ->
                                 formatMinuteOfDay(start) to formatMinuteOfDay(end)
@@ -1349,6 +1355,45 @@ private fun StageTenContent(
                     Text(if (hebrew) "+ הוסף מקום" else "+ Add place")
                 }
                 AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
+                Text(if (hebrew) "התנהגות האפליקציות באזור" else "App behavior in this zone")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                        onClick = { zoneAppPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
+                        label = { Text(if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone") },
+                    )
+                    FilterChip(
+                        selected = zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                        onClick = { zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE },
+                        label = { Text(if (hebrew) "סגורות באזור הזה" else "Closed in this zone") },
+                    )
+                }
+                Text(if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = zoneAppAction == ScheduledAppAction.HIDE,
+                        onClick = { zoneAppAction = ScheduledAppAction.HIDE },
+                        label = { Text(if (hebrew) "הסתרה" else "Hide app") },
+                    )
+                    FilterChip(
+                        selected = zoneAppAction == ScheduledAppAction.DISABLE,
+                        onClick = { zoneAppAction = ScheduledAppAction.DISABLE },
+                        label = { Text(if (hebrew) "השבתה זמנית" else "Temporarily disable") },
+                    )
+                }
+                Text(
+                    if (hebrew) {
+                        val where = if (zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) "בתוך האזור" else "מחוץ לאזור"
+                        val action = if (zoneAppAction == ScheduledAppAction.HIDE) "יוסתרו" else "יושבתו זמנית"
+                        "האפליקציות $action $where, וביציאה מהמצב יוחזר המצב הקודם שלהן."
+                    } else {
+                        val where = if (zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) "inside the zone" else "outside the zone"
+                        val action = if (zoneAppAction == ScheduledAppAction.HIDE) "are hidden" else "are temporarily suspended"
+                        "Selected apps $action $where, then their previous state is restored."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(if (hebrew) "מצב בית באזור" else "Home mode in this zone")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
@@ -1452,6 +1497,8 @@ private fun StageTenContent(
                                 activeEndMinute = firstRange.second,
                                 groupId = groupId,
                                 activeRanges = encodeActiveRanges(parsedRanges),
+                                appPolicy = zoneAppPolicy.name,
+                                appAction = zoneAppAction.name,
                             )
                         }
                         scope.launch {
@@ -1495,6 +1542,8 @@ private fun StageTenContent(
                                 zonePlaces = listOf(ZonePlaceDraft())
                                 zonePackages = ""
                                 zoneHomeMode = null
+                                zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+                                zoneAppAction = ScheduledAppAction.DISABLE
                                 zoneActiveHoursEnabled = false
                                 zoneRanges = listOf("22:00" to "07:00")
                                 status = when {
@@ -1526,6 +1575,90 @@ private fun StageTenContent(
             }
         }
         }
+        }
+        if (!quotaOnly) {
+            // Ordered summary at the bottom: every marked (enabled)
+            // management item on its own row, clearly running now or
+            // waiting for its time/place.
+            val summaryActiveScheduleIds = remember(schedules) {
+                runCatching {
+                    resolveWeeklySchedules(
+                        schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                            .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
+                        Instant.now(),
+                        ZoneId.systemDefault(),
+                    ).activeScheduleIds
+                }.getOrDefault(emptySet())
+            }
+            val summaryActiveZoneIds = preferences.getStringSet(
+                GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+            ).orEmpty()
+            val summaryRows = buildList {
+                schedules.filter { it.schedule.enabled }.forEach { stored ->
+                    val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+                    val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                        if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
+                    } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
+                    add(Triple(
+                        stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
+                        (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
+                        stored.schedule.id in summaryActiveScheduleIds,
+                    ))
+                }
+                zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
+                    val first = group.first()
+                    val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
+                        if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone"
+                    } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
+                    add(Triple(
+                        first.name,
+                        (if (hebrew) "מיקום · " else "Location · ") + policyText,
+                        group.any { it.id in summaryActiveZoneIds },
+                    ))
+                }
+                quotas.filter { it.enabled }.forEach { quota ->
+                    add(Triple(
+                        quota.name,
+                        if (hebrew) "מכסת זמן · ${quota.allowanceMinutes / 60} שעות ו-${quota.allowanceMinutes % 60} דקות ביום"
+                        else "Quota · ${quota.allowanceMinutes / 60}h ${quota.allowanceMinutes % 60}m per day",
+                        true,
+                    ))
+                }
+                presets.filter { it.id == activePresetId }.forEach { preset ->
+                    add(Triple(preset.name, if (hebrew) "מצב אישי" else "Personal mode", true))
+                }
+            }
+            Text(
+                if (hebrew) "כל ניהול הזמנים שסומן" else "All marked time management",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (summaryRows.isEmpty()) {
+                Text(
+                    if (hebrew) "אין ניהול זמן מסומן כרגע." else "No time management is marked right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            summaryRows.forEach { (rowName, rowDetail, runningNow) ->
+                Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(rowName)
+                            Text(rowDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            if (runningNow) (if (hebrew) "● פועל כרגע" else "● Running now")
+                            else (if (hebrew) "○ מחכה" else "○ Waiting"),
+                            color = if (runningNow) ManulPalette.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         }
         TextButton(onClick = {
             refreshAutomation()

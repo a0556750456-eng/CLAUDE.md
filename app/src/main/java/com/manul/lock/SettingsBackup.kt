@@ -182,7 +182,8 @@ private suspend fun buildBackupJson(app: ManulApplication, preferences: SharedPr
                 .put("activeHoursEnabled", zone.activeHoursEnabled)
                 .put("activeStartMinute", zone.activeStartMinute)
                 .put("activeEndMinute", zone.activeEndMinute)
-                .put("groupId", zone.groupId).put("activeRanges", zone.activeRanges),
+                .put("groupId", zone.groupId).put("activeRanges", zone.activeRanges)
+                .put("appPolicy", zone.appPolicy).put("appAction", zone.appAction),
         )
     }
     return JSONObject()
@@ -324,6 +325,8 @@ private fun parseBackupJson(text: String): ParsedBackup {
             activeEndMinute = o.optInt("activeEndMinute", 420).coerceIn(0, 1439),
             groupId = o.optString("groupId"),
             activeRanges = o.optString("activeRanges"),
+            appPolicy = ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE")).name,
+            appAction = ScheduledAppAction.valueOf(o.optString("appAction", "DISABLE")).name,
         )
     }
     require(zones.map { it.id }.distinct().size == zones.size) { "Duplicate zone id in backup." }

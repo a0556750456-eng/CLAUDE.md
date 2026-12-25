@@ -173,8 +173,25 @@ internal object StageTenAutomation {
                 preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
         }
-        val zonePackages = if (geofenceFailed) emptySet() else
-            activeZones.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+        // Same two choices as weekly schedules, per zone group: block
+        // inside the zone, or allow only inside it (blocked outside).
+        // Unknown location (registration failure) enforces nothing.
+        val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
+        val activeGroupIds = activeZones.mapTo(mutableSetOf()) { it.effectiveGroupId }
+        val blockingZones = if (geofenceFailed) emptyList() else zoneGroups.map { it.first() }.filter { zone ->
+            val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
+                .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
+            when (policy) {
+                ScheduledAppPolicy.BLOCK_DURING_RANGE -> zone.effectiveGroupId in activeGroupIds
+                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in activeGroupIds
+            }
+        }
+        val zoneSuspendedPackages = blockingZones
+            .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrDefault(ScheduledAppAction.DISABLE) == ScheduledAppAction.DISABLE }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+        val zoneHiddenPackages = blockingZones
+            .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrNull() == ScheduledAppAction.HIDE }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() } - zoneSuspendedPackages
 
         // Apply every restriction source as one unit with one retry: a
         // failure halfway used to leave a mix of old and new sources
@@ -196,7 +213,7 @@ internal object StageTenAutomation {
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zonePackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zoneSuspendedPackages)
                     SettingPolicyEnforcementManager.setSourceRestrictions(
                         app,
                         SettingRestrictionSource.PRESET,
@@ -277,6 +294,26 @@ internal object StageTenAutomation {
                         "החזרת ${record.label} בסוף חלון התזמון נכשלה: ${error.message}",
                     )
                 }
+            }
+        val safeZoneHiddenPackages = zoneHiddenPackages.filterNot { packageName ->
+            isEssentialPackage(app, packageName)
+        }.toSet()
+        safeZoneHiddenPackages.forEach { packageName ->
+            runCatching {
+                setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.GEOFENCE)
+            }.onFailure { error ->
+                Log.e(TAG, "Could not hide zone app $packageName", error)
+                app.recordLog("ERROR", "הסתרת אפליקציה לפי מיקום נכשלה ($packageName): ${error.message}")
+            }
+        }
+        hiddenAppLedger(app).values
+            .filter { HiddenAppSources.GEOFENCE in it.sources && it.packageName !in safeZoneHiddenPackages }
+            .forEach { record ->
+                runCatching { unhideManulApplicationForSource(app, record.packageName, HiddenAppSources.GEOFENCE) }
+                    .onFailure { error ->
+                        Log.e(TAG, "Could not release zone-hidden ${record.packageName}", error)
+                        app.recordLog("ERROR", "החזרת ${record.label} ביציאה מהאזור נכשלה: ${error.message}")
+                    }
             }
         if (scheduleHideFailures.isNotEmpty()) {
             preferences.edit()

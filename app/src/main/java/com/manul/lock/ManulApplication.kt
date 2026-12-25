@@ -135,7 +135,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -276,7 +276,7 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -421,6 +421,20 @@ class ManulApplication : Application() {
                 // Existing weekly schedules retain their previous hide behavior.
                 database.execSQL(
                     "ALTER TABLE `weekly_schedules` ADD COLUMN `appAction` TEXT NOT NULL DEFAULT 'HIDE'",
+                )
+            }
+        }
+
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Location zones gain the same policy/action choices as
+                // weekly schedules; existing zones keep blocking inside
+                // the zone by suspension, exactly as before.
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `appPolicy` TEXT NOT NULL DEFAULT 'BLOCK_DURING_RANGE'",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `appAction` TEXT NOT NULL DEFAULT 'DISABLE'",
                 )
             }
         }
