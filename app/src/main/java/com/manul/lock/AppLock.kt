@@ -2,6 +2,12 @@ package com.manul.lock
 
 import android.accessibilityservice.AccessibilityService
 import android.app.Activity
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -35,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,13 +85,57 @@ import java.util.concurrent.ConcurrentHashMap
  * out of their own apps with no way in.
  *
  * Enforcement is [AppLockAccessibilityService] watching foreground-window
- * changes. An unlock opens that one app for [UNLOCK_MINUTES] minutes.
+ * changes. How long an unlock lasts is the user's choice
+ * ([UnlockMode]): until the app is closed, until leaving it, or a
+ * custom timer.
  */
+internal enum class AppLockUnlockMode(val key: String) {
+    UNTIL_CLOSE("until_close"),
+    UNTIL_EXIT("until_exit"),
+    TIMER("timer"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): AppLockUnlockMode =
+            entries.firstOrNull { it.key == key } ?: UNTIL_EXIT
+    }
+}
+
 internal object AppLockStore {
     const val KEY_ENABLED = "app_lock_enabled"
     const val KEY_PACKAGES = "app_lock_packages"
+    const val KEY_UNLOCK_MODE = "app_lock_unlock_mode"
+    const val KEY_UNLOCK_TIMER_MINUTES = "app_lock_unlock_timer_minutes"
     const val UNLOCK_MINUTES = 5L
+    const val MAX_TIMER_MINUTES = 24 * 60
     private const val KEY_UNLOCK_PREFIX = "app_lock_unlocked_until_"
+
+    fun unlockMode(preferences: SharedPreferences): AppLockUnlockMode =
+        AppLockUnlockMode.fromKey(preferences.getString(KEY_UNLOCK_MODE, null))
+
+    fun unlockTimerMinutes(preferences: SharedPreferences): Int =
+        preferences.getInt(KEY_UNLOCK_TIMER_MINUTES, UNLOCK_MINUTES.toInt())
+            .coerceIn(1, MAX_TIMER_MINUTES)
+
+    /** Changing the duration relocks everything, so no live session
+     *  silently keeps the previous rule. Fully reversible: the choice
+     *  itself is kept when the lock is turned off and back on. */
+    fun setUnlockMode(
+        preferences: SharedPreferences,
+        mode: AppLockUnlockMode,
+        timerMinutes: Int = unlockTimerMinutes(preferences),
+    ) {
+        check(
+            preferences.edit()
+                .putString(KEY_UNLOCK_MODE, mode.key)
+                .putInt(
+                    KEY_UNLOCK_TIMER_MINUTES,
+                    timerMinutes.coerceIn(1, MAX_TIMER_MINUTES),
+                )
+                .commit(),
+        ) { "Could not save the app-lock unlock duration." }
+        unlockSessions.clear()
+    }
 
     fun isEnabled(preferences: SharedPreferences): Boolean =
         preferences.getBoolean(KEY_ENABLED, false)
@@ -98,7 +149,13 @@ internal object AppLockStore {
     // device clock backwards, and would survive reboot/process death;
     // an in-memory monotonic deadline can do neither (process death
     // simply relocks, which fails closed).
-    private val unlockDeadlinesElapsedMs = ConcurrentHashMap<String, Long>()
+    private data class UnlockSession(
+        val deadlineElapsedMs: Long,
+        val unlockedAtWallMs: Long,
+        @Volatile var lastExitWallMs: Long = 0L,
+    )
+
+    private val unlockSessions = ConcurrentHashMap<String, UnlockSession>()
 
     fun setEnabled(preferences: SharedPreferences, enabled: Boolean) {
         if (enabled) {
@@ -119,7 +176,7 @@ internal object AppLockStore {
                 .forEach { editor.remove(it) }
         }
         check(editor.commit()) { "Could not save the app-lock switch." }
-        if (!enabled) unlockDeadlinesElapsedMs.clear()
+        if (!enabled) unlockSessions.clear()
     }
 
     fun setLocked(preferences: SharedPreferences, packageName: String, locked: Boolean) {
@@ -132,25 +189,131 @@ internal object AppLockStore {
     }
 
     fun isUnlocked(preferences: SharedPreferences, packageName: String): Boolean {
-        val deadline = unlockDeadlinesElapsedMs[packageName] ?: return false
-        if (deadline <= SystemClock.elapsedRealtime()) {
-            unlockDeadlinesElapsedMs.remove(packageName, deadline)
+        val session = unlockSessions[packageName] ?: return false
+        if (session.deadlineElapsedMs <= SystemClock.elapsedRealtime()) {
+            unlockSessions.remove(packageName, session)
             return false
         }
         return true
     }
 
     fun unlock(preferences: SharedPreferences, packageName: String) {
-        unlockDeadlinesElapsedMs[packageName] =
-            SystemClock.elapsedRealtime() + UNLOCK_MINUTES * 60_000L
+        val deadline = when (unlockMode(preferences)) {
+            // No clock deadline: the session ends on close (detected in
+            // the accessibility service), on leaving, or on relock.
+            AppLockUnlockMode.UNTIL_CLOSE,
+            AppLockUnlockMode.UNTIL_EXIT,
+            -> Long.MAX_VALUE
+            AppLockUnlockMode.TIMER ->
+                SystemClock.elapsedRealtime() +
+                    unlockTimerMinutes(preferences) * 60_000L
+        }
+        unlockSessions[packageName] = UnlockSession(
+            deadlineElapsedMs = deadline,
+            unlockedAtWallMs = System.currentTimeMillis(),
+        )
+        if (unlockMode(preferences) == AppLockUnlockMode.TIMER) {
+            AppLockAccessibilityService.scheduleTimerExpiry(
+                packageName,
+                unlockTimerMinutes(preferences) * 60_000L,
+            )
+        }
     }
 
     fun relock(preferences: SharedPreferences, packageName: String) {
-        unlockDeadlinesElapsedMs.remove(packageName)
+        unlockSessions.remove(packageName)
+    }
+
+    /** The unlocked app stopped being foreground. Returns true when the
+     *  session was ended by this exit. */
+    fun onAppLeft(
+        context: Context,
+        preferences: SharedPreferences,
+        packageName: String,
+    ): Boolean {
+        val session = unlockSessions[packageName] ?: return false
+        when (unlockMode(preferences)) {
+            AppLockUnlockMode.UNTIL_EXIT -> {
+                unlockSessions.remove(packageName, session)
+                return true
+            }
+            AppLockUnlockMode.UNTIL_CLOSE -> {
+                session.lastExitWallMs = System.currentTimeMillis()
+                // Closed with Back (last activity finished) destroys
+                // the activity at about the exit moment; Home does not.
+                if (wasDestroyedSince(
+                        context,
+                        packageName,
+                        maxOf(session.unlockedAtWallMs, session.lastExitWallMs - 2_000L),
+                    )
+                ) {
+                    unlockSessions.remove(packageName, session)
+                    return true
+                }
+            }
+            AppLockUnlockMode.TIMER -> Unit
+        }
+        return false
+    }
+
+    /** The app came to the foreground again. In until-close mode, an
+     *  activity destroyed after the exit (swiped from Recents, closed)
+     *  ends the session before the gate decision. Needs usage access;
+     *  without it the session simply persists until relock/reboot. */
+    fun onAppReturned(
+        context: Context,
+        preferences: SharedPreferences,
+        packageName: String,
+    ) {
+        if (unlockMode(preferences) != AppLockUnlockMode.UNTIL_CLOSE) return
+        val session = unlockSessions[packageName] ?: return
+        val since = if (session.lastExitWallMs > 0L) {
+            maxOf(session.unlockedAtWallMs, session.lastExitWallMs - 2_000L)
+        } else {
+            session.unlockedAtWallMs
+        }
+        if (wasDestroyedSince(context, packageName, since)) {
+            unlockSessions.remove(packageName, session)
+        }
+    }
+
+    private fun wasDestroyedSince(
+        context: Context,
+        packageName: String,
+        sinceWallMs: Long,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+            ?: return false
+        val mode = runCatching {
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName,
+            )
+        }.getOrNull()
+        if (mode != AppOpsManager.MODE_ALLOWED) return false
+        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE)
+            as? UsageStatsManager ?: return false
+        val now = System.currentTimeMillis()
+        if (sinceWallMs >= now) return false
+        val events = runCatching {
+            manager.queryEvents(sinceWallMs, now)
+        }.getOrNull() ?: return false
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.packageName == packageName &&
+                event.eventType == UsageEvents.Event.ACTIVITY_DESTROYED
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     fun relockAll(preferences: SharedPreferences) {
-        unlockDeadlinesElapsedMs.clear()
+        unlockSessions.clear()
         // Clear legacy persisted deadlines too, so an upgraded install
         // cannot resurrect a wall-clock session.
         val legacy = preferences.all.keys.filter { it.startsWith(KEY_UNLOCK_PREFIX) }
@@ -216,6 +379,16 @@ internal fun AppLockScreen(
         PasswordManager(EncryptedPasswordStore(preferences))
     }
     var enabled by remember { mutableStateOf(AppLockStore.isEnabled(preferences)) }
+    var unlockMode by remember { mutableStateOf(AppLockStore.unlockMode(preferences)) }
+    var timerMinutes by remember {
+        mutableStateOf(AppLockStore.unlockTimerMinutes(preferences))
+    }
+    var timerHoursText by remember {
+        mutableStateOf((timerMinutes / 60).toString())
+    }
+    var timerMinutesText by remember {
+        mutableStateOf((timerMinutes % 60).toString())
+    }
     var locked by remember { mutableStateOf(AppLockStore.lockedPackages(preferences)) }
     var hasPassword by remember { mutableStateOf(passwordManager.hasAppLockPassword) }
     var showPasswordSetup by remember { mutableStateOf(false) }
@@ -238,6 +411,8 @@ internal fun AppLockScreen(
                     context, AppLockAccessibilityService::class.java,
                 )
                 enabled = AppLockStore.isEnabled(preferences)
+                unlockMode = AppLockStore.unlockMode(preferences)
+                timerMinutes = AppLockStore.unlockTimerMinutes(preferences)
                 locked = AppLockStore.lockedPackages(preferences)
                 hasPassword = passwordManager.hasAppLockPassword
             }
@@ -291,11 +466,10 @@ internal fun AppLockScreen(
         Text(
             if (hebrew) {
                 "אפליקציות נבחרות ייפתחו עם סיסמה נפרדת, סיסמת מנהל (תמיד פותחת) " +
-                    "או הצמדת תג NFC. פתיחה תקפה ל־${AppLockStore.UNLOCK_MINUTES} דקות לאותה אפליקציה."
+                    "או הצמדת תג NFC, למשך הזמן שנבחר למטה."
             } else {
                 "Selected apps open with a separate password, the master password " +
-                    "(always opens), or an NFC tap. An unlock lasts " +
-                    "${AppLockStore.UNLOCK_MINUTES} minutes for that app."
+                    "(always opens), or an NFC tap, for the duration chosen below."
             },
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -369,6 +543,123 @@ internal fun AppLockScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(if (hebrew) "נעל הכול עכשיו" else "Relock everything now")
+        }
+        Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (hebrew) "כמה זמן הפתיחה תקפה" else "How long an unlock lasts",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                fun chooseMode(mode: AppLockUnlockMode) {
+                    runCatching {
+                        AppLockStore.setUnlockMode(preferences, mode, timerMinutes)
+                    }.onSuccess {
+                        unlockMode = AppLockStore.unlockMode(preferences)
+                        message = if (hebrew) {
+                            "המשך נשמר; כל האפליקציות ננעלו מחדש."
+                        } else {
+                            "Duration saved; all apps relocked."
+                        }
+                    }.onFailure {
+                        unlockMode = AppLockStore.unlockMode(preferences)
+                        message = if (hebrew) {
+                            "שמירת המשך נכשלה."
+                        } else {
+                            "Could not save the duration."
+                        }
+                    }
+                }
+                listOf(
+                    AppLockUnlockMode.UNTIL_CLOSE to
+                        (if (hebrew) {
+                            "תמיד אחרי סיסמה, עד שסוגרים את האפליקציה"
+                        } else {
+                            "Always after password, until the app is closed"
+                        }),
+                    AppLockUnlockMode.UNTIL_EXIT to
+                        (if (hebrew) {
+                            "עד שיוצאים מהאפליקציה"
+                        } else {
+                            "Until leaving the app"
+                        }),
+                    AppLockUnlockMode.TIMER to
+                        (if (hebrew) "טיימר — זמן שאני קובע" else "Timer — a time I set"),
+                ).forEach { (mode, label) ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { chooseMode(mode) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = unlockMode == mode,
+                            onClick = { chooseMode(mode) },
+                        )
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                if (unlockMode == AppLockUnlockMode.UNTIL_CLOSE) {
+                    Text(
+                        if (hebrew) {
+                            "זיהוי סגירה דורש גישה לנתוני שימוש; בלעדיה הפתיחה נשארת עד נעילת הכול או אתחול."
+                        } else {
+                            "Detecting a close needs usage access; without it the unlock stays until relock or reboot."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (unlockMode == AppLockUnlockMode.TIMER) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = timerHoursText,
+                            onValueChange = { timerHoursText = it.filter(Char::isDigit).take(2) },
+                            label = { Text(if (hebrew) "שעות" else "Hours") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = timerMinutesText,
+                            onValueChange = { timerMinutesText = it.filter(Char::isDigit).take(2) },
+                            label = { Text(if (hebrew) "דקות" else "Minutes") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = {
+                            val total = (timerHoursText.toIntOrNull() ?: 0) * 60 +
+                                (timerMinutesText.toIntOrNull() ?: 0)
+                            if (total < 1) {
+                                message = if (hebrew) {
+                                    "יש לרשום זמן של דקה אחת לפחות."
+                                } else {
+                                    "Enter at least one minute."
+                                }
+                            } else {
+                                timerMinutes = total.coerceAtMost(
+                                    AppLockStore.MAX_TIMER_MINUTES,
+                                )
+                                timerHoursText = (timerMinutes / 60).toString()
+                                timerMinutesText = (timerMinutes % 60).toString()
+                                chooseMode(AppLockUnlockMode.TIMER)
+                            }
+                        }) {
+                            Text(if (hebrew) "שמירה" else "Save")
+                        }
+                    }
+                    Text(
+                        if (hebrew) {
+                            "הפתיחה תקפה ל־$timerMinutes דקות מאז הסיסמה, גם אם יוצאים וחוזרים."
+                        } else {
+                            "The unlock lasts $timerMinutes minutes from the password, even if you leave and return."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text(
@@ -557,6 +848,7 @@ class AppLockAccessibilityService : AccessibilityService() {
                 ?.unregisterOnSharedPreferenceChangeListener(listener)
         }
         preferencesListener = null
+        expiryHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -574,6 +866,33 @@ class AppLockAccessibilityService : AccessibilityService() {
         /** Screenshot for the floating menu; false when service is off. */
         internal fun takeScreenshot(): Boolean =
             instance?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+
+        /** Timer mode: when the unlock expires while the app is still
+         *  foreground, raise the gate then instead of waiting for the
+         *  next window change. No-op when the service is off (the lock
+         *  is not enforced then anyway). */
+        internal fun scheduleTimerExpiry(packageName: String, delayMs: Long) {
+            val service = instance ?: return
+            service.expiryHandler.postDelayed(
+                { service.onTimerExpired(packageName) },
+                delayMs.coerceAtLeast(1_000L),
+            )
+        }
+    }
+
+    private val expiryHandler = Handler(Looper.getMainLooper())
+
+    private fun onTimerExpired(packageName: String) {
+        if (foregroundPackage != packageName) return
+        val preferences = (applicationContext as? ManulApplication)?.securePreferences
+            ?: return
+        if (!cachedEnabled || packageName !in cachedLockedPackages) return
+        if (AppLockStore.isUnlocked(preferences, packageName)) return
+        raiseGate(packageName)
+    }
+
+    private fun raiseGate(packageName: String) {
+        raiseGate(packageName)
     }
 
     // Per-package gate debounce on the monotonic clock. A single
@@ -598,14 +917,17 @@ class AppLockAccessibilityService : AccessibilityService() {
         if (packageName in transientPackages || isInputMethod) return
         val previousForeground = foregroundPackage
         foregroundPackage = packageName
-        // Relock on leave: an unlock is for using that app now, not a
-        // reusable 5-minute pass after switching away and back. Manul's
+        // Leaving ends the session only in until-exit mode (and in
+        // until-close mode when the app was actually closed). Manul's
         // own gate and System UI transients do not count as leaving.
         if (previousForeground != null && previousForeground != packageName &&
             packageName != "com.manul.lock" && packageName != "com.android.systemui" &&
             AppLockStore.isUnlocked(preferences, previousForeground)
         ) {
-            AppLockStore.relock(preferences, previousForeground)
+            AppLockStore.onAppLeft(this, preferences, previousForeground)
+        }
+        if (previousForeground != packageName) {
+            AppLockStore.onAppReturned(this, preferences, packageName)
         }
         val shouldGate = cachedEnabled && packageName != "com.manul.lock" &&
             packageName in cachedLockedPackages &&
@@ -620,23 +942,7 @@ class AppLockAccessibilityService : AccessibilityService() {
             }
             return
         }
-        val now = SystemClock.elapsedRealtime()
-        val lastGate = lastGateAtElapsedMs[packageName] ?: 0L
-        if (now - lastGate < 1_500L) return
-        lastGateAtElapsedMs[packageName] = now
-        val launched = runCatching {
-            startActivity(
-                Intent(this, AppLockGateActivity::class.java)
-                    .putExtra(AppLockGateActivity.EXTRA_PACKAGE, packageName)
-                    .addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                    ),
-            )
-        }.isSuccess
-        // A failed launch must not debounce-suppress the next attempt.
-        if (!launched) lastGateAtElapsedMs.remove(packageName, now)
+        raiseGate(packageName)
     }
 
     override fun onInterrupt() = Unit

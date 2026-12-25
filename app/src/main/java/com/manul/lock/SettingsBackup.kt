@@ -66,8 +66,16 @@ private val SENSITIVE_PHRASES = listOf(
 
 private val SENSITIVE_EXACT = setOf("frp", "onboarding_done")
 
+// The app-lock unlock-duration choice carries no secret; only the
+// password/selection state around it stays out of backups.
+private val BACKUP_ALLOWED_EXACT = setOf(
+    "app_lock_unlock_mode",
+    "app_lock_unlock_timer_minutes",
+)
+
 internal fun isSensitiveBackupKey(key: String): Boolean {
     val lower = key.lowercase()
+    if (lower in BACKUP_ALLOWED_EXACT) return false
     if (lower in SENSITIVE_EXACT) return true
     if (SENSITIVE_PHRASES.any { lower == it || lower.startsWith("${it}_") || lower.endsWith("_$it") || "_${it}_" in lower }) {
         return true

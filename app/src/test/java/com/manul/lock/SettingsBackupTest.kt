@@ -18,6 +18,8 @@ class SettingsBackupTest {
             "frp_snapshot_accounts",
             "camera_restore_disabled",
             "adb_private_key",
+            "app_lock_enabled",
+            "app_lock_packages",
         ).forEach { assertTrue(it, isSensitiveBackupKey(it)) }
     }
 
@@ -32,6 +34,8 @@ class SettingsBackupTest {
             "pinned_apps",
             "camera",
             "bluetooth",
+            "app_lock_unlock_mode",
+            "app_lock_unlock_timer_minutes",
         ).forEach { assertFalse(it, isSensitiveBackupKey(it)) }
     }
 }

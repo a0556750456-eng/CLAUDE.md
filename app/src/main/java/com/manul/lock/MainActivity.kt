@@ -3823,7 +3823,7 @@ private fun ManulApp(
                 "favorites" -> FavoriteProtectionsScreen(
                     strings = strings,
                     protections = (
-                        devicePolicyProtections +
+                        devicePolicyProtections.filterNot { it.id == "frp" } +
                             stageFiveGuardRules.map(::stageFiveProtection)
                         ).filter { favoriteStates[it.id] == true },
                     hebrew = hebrew,
@@ -4232,22 +4232,6 @@ private fun ManulApp(
                     onUpdates = { openAppCenter() },
                     onRevealProtectionList = { requireMaster { protectionListUnlocked = true } },
                     onInfo = { showInfo = true },
-                    categories = if (hebrew) categories.map { it.copy(title = it.titleHe, subtitle = it.subtitleHe) } else categories,
-                    onCategory = { category ->
-                        openSettings {
-                            categoryReturnScreen = "home"
-                            stageNineReturnScreen = "home"
-                            selectedCategory = category
-                            screen = when (category.id) {
-                                "apps" -> "app_management"
-                                "kiosk" -> "stage_nine"
-                                "dns" -> { selectedCategory = null; "dns_filtering" }
-                                "accessibility" -> "stage_five"
-                                "frp" -> { selectedCategory = null; "frp" }
-                                else -> "category"
-                            }
-                        }
-                    },
                 )
             }
 
@@ -4823,8 +4807,6 @@ private fun HomeScreen(
     onUpdates: () -> Unit,
     onRevealProtectionList: () -> Unit,
     onInfo: () -> Unit,
-    categories: List<Category>,
-    onCategory: (Category) -> Unit,
 ) {
     val accent = ManulBlue
     var protectionListExpanded by remember { mutableStateOf(false) }
