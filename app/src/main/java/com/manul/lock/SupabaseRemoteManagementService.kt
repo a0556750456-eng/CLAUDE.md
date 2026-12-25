@@ -550,7 +550,11 @@ class SupabaseRemoteManagementService : Service() {
                             admin = admin,
                             payload = JSONObject()
                                 .put("action", "maintenance")
-                                .put("value", "15")
+                                .put(
+                                    "value",
+                                    unlock.optInt("duration_minutes", 15)
+                                        .coerceIn(1, MAX_UNLOCK_MINUTES).toString(),
+                                )
                                 .put("issuedAt", System.currentTimeMillis()),
                             onUnlinkApproved = {
                                 preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()

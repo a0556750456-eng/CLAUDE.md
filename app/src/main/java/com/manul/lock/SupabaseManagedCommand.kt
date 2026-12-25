@@ -952,10 +952,13 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")
         }
         "maintenance" -> {
-            check(payload.reqString("value") == "15") { "Unsupported maintenance duration." }
+            val minutes = payload.reqString("value").toIntOrNull()
+            check(minutes != null && minutes in 1..MAX_UNLOCK_MINUTES) {
+                "Unsupported maintenance duration."
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
             val previousEnd = preferences.getLong("supabase_remote_maintenance_end", 0L)
-            val end = System.currentTimeMillis() + 15 * 60_000L
+            val end = System.currentTimeMillis() + minutes * 60_000L
             check(preferences.edit().putLong("supabase_remote_maintenance_end", end).commit()) {
                 "Could not save maintenance mode state."
             }
@@ -974,7 +977,7 @@ private suspend fun applyManagedCommandInternal(
                 runCatching { applySupabaseRemoteRestrictions(context, preferences) }
                 throw error
             }
-            app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
+            app.recordLog("INFO", "SUPABASE $minutes-minute maintenance mode started.")
         }
         "setting_value" -> {
             // Mirrored whole-app setting (see RemoteSettingsMirror catalog).

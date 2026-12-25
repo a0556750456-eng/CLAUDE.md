@@ -56,6 +56,9 @@ internal class ManagerNotificationException(
  * Uses only the publishable key and the signed-in user's access token.
  * No service_role/secret key is ever accepted by this class.
  */
+/** Longest flexible unlock a managed device may request / a manager may grant. */
+internal const val MAX_UNLOCK_MINUTES = 24 * 60
+
 internal class SupabaseRemoteRepository(
     private val preferences: SharedPreferences,
 ) {
@@ -516,10 +519,11 @@ internal class SupabaseRemoteRepository(
         rpc("mark_chat_messages_read", JSONObject().put("_device_id", deviceId))
     }
 
-    suspend fun createUnlockRequest(deviceId: String) {
+    suspend fun createUnlockRequest(deviceId: String, durationMinutes: Int) {
+        require(durationMinutes in 1..MAX_UNLOCK_MINUTES) { "Invalid unlock duration." }
         request("POST", "/rest/v1/unlock_requests",
             JSONObject().put("device_id", deviceId).put("status", "PENDING")
-                .put("duration_minutes", 15), prefer = "return=minimal")
+                .put("duration_minutes", durationMinutes), prefer = "return=minimal")
     }
 
     suspend fun unlockRequests(deviceId: String): JSONArray =
@@ -528,8 +532,17 @@ internal class SupabaseRemoteRepository(
     suspend fun approvedUnlockRequests(deviceId: String): JSONArray =
         getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.APPROVED&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=decided_at.asc")
 
-    suspend fun decideUnlock(requestId: String, approve: Boolean) {
-        rpc("decide_unlock_request", JSONObject().put("_request_id", requestId).put("_approve", approve))
+    suspend fun decideUnlock(requestId: String, approve: Boolean, durationMinutes: Int? = null) {
+        if (approve) {
+            require(durationMinutes != null && durationMinutes in 1..MAX_UNLOCK_MINUTES) {
+                "Invalid unlock duration."
+            }
+        }
+        rpc(
+            "decide_unlock_request",
+            JSONObject().put("_request_id", requestId).put("_approve", approve)
+                .put("_duration_minutes", durationMinutes ?: JSONObject.NULL),
+        )
     }
 
     private suspend fun rpc(name: String, body: JSONObject) {

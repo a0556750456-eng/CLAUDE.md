@@ -304,6 +304,9 @@ internal fun SupabaseRemoteManagementScreen(
     // so pairing for it is blocked instead of silently failing on the server.
     var expiredManagerDeviceId by remember { mutableStateOf("") }
     var unlockRequests by remember { mutableStateOf(JSONArray()) }
+    // Flexible unlock request: the managed user writes any minutes
+    // (5, 15, ...); the manager may approve as written or change it.
+    var unlockRequestMinutes by remember { mutableStateOf("15") }
     var messages by remember { mutableStateOf(JSONArray()) }
     var managedMessages by remember { mutableStateOf(JSONArray()) }
     var managedMessageDraft by remember { mutableStateOf("") }
@@ -1264,16 +1267,31 @@ internal fun SupabaseRemoteManagementScreen(
                 stateKey = "managed-unlock-request",
             ) {
                 Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy, onClick = {
+            Text(
+                if (hebrew) "רשום כמה דקות אתה מבקש, למשל 5 או 15. המנהל יכול לאשר את הזמן שרשמת, לשנות אותו או לדחות."
+                else "Write how many minutes you are requesting, for example 5 or 15. The administrator can approve it as written, change it, or reject it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = unlockRequestMinutes,
+                onValueChange = { unlockRequestMinutes = it.filter { ch -> ch.isDigit() }.take(4) },
+                label = { Text(if (hebrew) "דקות מבוקשות" else "Requested minutes") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val requestedMinutes = unlockRequestMinutes.toIntOrNull()
+            Button(enabled = !busy && requestedMinutes != null && requestedMinutes in 1..MAX_UNLOCK_MINUTES, onClick = {
+                val minutes = requestedMinutes ?: return@Button
                 scope.launch {
                     busy = true
                     try {
-                        repository.createUnlockRequest(deviceId)
-                        status = if (hebrew) "בקשת פתיחה ל-15 דקות נשלחה למנהל." else "A 15-minute unlock request was sent to the administrator."
+                        repository.createUnlockRequest(deviceId, minutes)
+                        status = if (hebrew) "בקשת פתיחה ל-$minutes דקות נשלחה למנהל." else "A $minutes-minute unlock request was sent to the administrator."
                     } catch (error: Exception) { reportError(error) }
                     finally { busy = false }
                 }
-            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "בקשת פתיחה ל-15 דקות" else "Request 15-minute unlock") }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (hebrew) "שליחת בקשת פתיחה" else "Send unlock request") }
                 }
             }
             }
@@ -2212,15 +2230,33 @@ internal fun SupabaseRemoteManagementScreen(
                         Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (index in 0 until unlockRequests.length()) {
                                 val request = unlockRequests.optJSONObject(index) ?: continue
-                                Text("${if (hebrew) "בקשה ל-15 דקות" else "15-minute request"} · ${request.optString("created_at")}", style = MaterialTheme.typography.bodySmall)
+                                val requestedMinutes = request.optInt("duration_minutes", 15)
+                                var approvedMinutesText by remember(request.optString("id")) {
+                                    mutableStateOf(requestedMinutes.toString())
+                                }
+                                val approvedMinutes = approvedMinutesText.toIntOrNull()
+                                Text("${if (hebrew) "בקשה ל-$requestedMinutes דקות" else "$requestedMinutes-minute request"} · ${request.optString("created_at")}", style = MaterialTheme.typography.bodySmall)
+                                OutlinedTextField(
+                                    value = approvedMinutesText,
+                                    onValueChange = { approvedMinutesText = it.filter { ch -> ch.isDigit() }.take(4) },
+                                    label = {
+                                        Text(
+                                            if (hebrew) "דקות לאישור (אפשר לשנות)"
+                                            else "Minutes to approve (editable)",
+                                        )
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(enabled = !busy, onClick = {
+                                    Button(enabled = !busy && approvedMinutes != null && approvedMinutes in 1..MAX_UNLOCK_MINUTES, onClick = {
+                                        val minutes = approvedMinutes ?: return@Button
                                         scope.launch {
                                             busy = true
                                             try {
-                                                repository.decideUnlock(request.optString("id"), true)
+                                                repository.decideUnlock(request.optString("id"), true, minutes)
                                                 unlockRequests = repository.unlockRequests(selectedDeviceId)
-                                                status = if (hebrew) "בקשת הפתיחה אושרה. המכשיר יפעיל תחזוקה ל-15 דקות." else "Unlock approved. The device will enter 15-minute maintenance."
+                                                status = if (hebrew) "בקשת הפתיחה אושרה. המכשיר יפעיל תחזוקה ל-$minutes דקות." else "Unlock approved. The device will enter $minutes-minute maintenance."
                                             } catch (error: Exception) { reportError(error) }
                                             finally { busy = false }
                                         }
