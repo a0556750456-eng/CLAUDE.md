@@ -181,6 +181,11 @@ internal fun ManulHomeScreen(
     BackHandler(enabled = openUrl == null) {
         settingsRequest++
     }
+    // Single locked website: Back must open the password gate, never
+    // finish the Home activity and escape to the stock launcher.
+    BackHandler(enabled = openUrl != null && mode == "single") {
+        settingsRequest++
+    }
 
 
     Box(
@@ -1302,6 +1307,10 @@ private fun ConsoleHome(
             selectConsoleApp(apps.first().packageName)
         }
     }
+    BackHandler(enabled = drawer) {
+        drawer = false
+        query = ""
+    }
     val large = preferences.getBoolean(TV_TILES, false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
     Column(
@@ -1366,7 +1375,10 @@ private fun ConsoleHome(
             strings = strings,
             filter = filter,
             onFilter = { filter = it },
-            onSearch = { drawer = true },
+            onSearch = {
+                drawer = !drawer
+                if (!drawer) query = ""
+            },
             showCategories = !drawer,
             // Settings in the top row goes through the floating menu's
             // password gate (master: kiosk or main; kiosk PIN: kiosk only).
@@ -1396,7 +1408,11 @@ private fun ConsoleHome(
             if (!drawer) {
                 val lastLaunched = preferences.getString(LAST_LAUNCHED_PACKAGE, null)
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                        .clickable {
+                            recordLastLaunched(preferences, selected.packageName)
+                            launchApp(context, selected.packageName, androidTv, strings)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
@@ -1424,8 +1440,8 @@ private fun ConsoleHome(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
-                            if (hebrew) "לחץ שוב על הכרטיס או Enter לכניסה · חצים למעבר"
-                            else "Press the card again or Enter to open · arrows to move",
+                            if (hebrew) "לחץ כאן או על הכרטיס או Enter לכניסה · חצים למעבר"
+                            else "Press here, the card, or Enter to open · arrows to move",
                             color = ManulPalette.secondaryText,
                             style = MaterialTheme.typography.labelMedium,
                         )

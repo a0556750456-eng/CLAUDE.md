@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,14 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                 onDispose { if (flashlightOnNow) setFlashlight(this@KioskQuickDrawerActivity, false, strings) }
             }
             BackHandler { if (radioPanel != null) radioPanel = null else finish() }
+            var shadeExpanded by remember { mutableStateOf(false) }
+            var shadeWasExpanded by remember { mutableStateOf(false) }
+            // Closing the shade/panel must finish this translucent
+            // activity; otherwise it stays as an invisible touch-blocking
+            // window over the locked app with no visible exit.
+            LaunchedEffect(shadeExpanded, radioPanel) {
+                if (shadeWasExpanded && !shadeExpanded && radioPanel == null) finish()
+            }
             manulHomeTheme(darkMode = true, hebrew = hebrew) {
                 CompositionLocalProvider(LocalLayoutDirection provides if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                     KioskFloatingMenu(
@@ -100,6 +109,10 @@ class KioskQuickDrawerActivity : ComponentActivity() {
                         expandRequest = 1,
                         exitRequest = exitRequest,
                         showFloatingPill = false,
+                        onExpandedChanged = { expanded ->
+                            shadeExpanded = expanded
+                            if (expanded) shadeWasExpanded = true
+                        },
                     )
                     when (radioPanel) {
                         "wifi" -> ManulWifiPopupDialog(preferences, hebrew, onClose = { radioPanel = null }, onSafeExit = { radioPanel = null; exitRequest++ })

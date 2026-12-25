@@ -5545,7 +5545,7 @@ private fun ProtectionSettingRow(
                         }
                     }
                 }
-                IconButton(
+                if (protection.id != "frp") IconButton(
                     onClick = onFavorite,
                     modifier = Modifier.controllerActivation(onFavorite).focusRing().focusable(),
                 ) {

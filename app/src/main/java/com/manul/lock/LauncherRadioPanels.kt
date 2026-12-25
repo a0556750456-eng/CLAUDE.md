@@ -859,6 +859,10 @@ internal fun ManulBluetoothPopupDialog(
         revision++
     }
     DisposableEffect(context, hasPermission) {
+        // Permission change disposes and re-registers this effect; the
+        // disposed flag must reset or search results stay dead until
+        // the panel is closed and reopened.
+        popupDisposed.set(false)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (popupDisposed.get()) return
@@ -1041,7 +1045,6 @@ internal fun ManulBluetoothPopupDialog(
         onDispose {
             // No Compose state writes in onDispose (crash path above).
             disposed = true
-            popupDisposed.set(true)
             proxies.forEach { (profile, proxy) ->
                 runCatching { adapter?.closeProfileProxy(profile, proxy) }
             }

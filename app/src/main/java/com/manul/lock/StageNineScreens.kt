@@ -1563,6 +1563,15 @@ internal fun ConsoleHud(
                     .clickable { onSearch() }.focusable(),
             )
             Spacer(Modifier.width(16.dp))
+            Icon(
+                Icons.Default.Settings,
+                contentDescription = if (strings.hebrew) "הגדרות" else "Settings",
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSettings).stageNineFocusRing()
+                    .clickable { onSettings() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
             // Google account at the right edge: avatar initial when
             // connected, "G" to connect otherwise.
             Box(
