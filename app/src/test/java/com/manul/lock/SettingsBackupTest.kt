@@ -28,6 +28,7 @@ class SettingsBackupTest {
             "hebrew",
             "watermark_text",
             "dns_filter_keywords",
+            "guard_keywords",
             "pinned_apps",
             "camera",
             "bluetooth",

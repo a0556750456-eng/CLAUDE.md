@@ -48,20 +48,31 @@ import org.json.JSONObject
 private const val BACKUP_FORMAT = "manul-settings-backup"
 private const val BACKUP_VERSION = 1
 
-private val SENSITIVE_FRAGMENTS = listOf(
-    "password", "token", "secret", "credential", "supabase", "remote",
-    "chat", "fcm", "adb_", "_key", "api_key", "aas", "email",
-    "google_account", "snapshot", "restore_", "_restore", "hash",
-    "salt", "session", "pairing", "device_id", "user_id", "certificate",
-    "keystore", "encryption", "master_", "app_lock_", "error_report",
-    "crash", "pending_", "processed_", "private", "account_name",
+// Match whole underscore-separated parts, not substrings: "keywords" in
+// dns_filter_keywords is an ordinary setting, while the "key" part in
+// remote_management_key is a secret and must never be backed up.
+private val SENSITIVE_PARTS = setOf(
+    "password", "passwords", "token", "secret", "credential", "credentials",
+    "supabase", "remote", "chat", "fcm", "adb", "key", "apikey", "aas",
+    "email", "snapshot", "restore", "hash", "salt", "session", "pairing",
+    "certificate", "certificates", "keystore", "encryption", "master",
+    "crash", "pending", "processed", "private",
+)
+
+private val SENSITIVE_PHRASES = listOf(
+    "google_account", "account_name", "device_id", "user_id",
+    "app_lock", "error_report", "error_reporting",
 )
 
 private val SENSITIVE_EXACT = setOf("frp", "onboarding_done")
 
 internal fun isSensitiveBackupKey(key: String): Boolean {
     val lower = key.lowercase()
-    return lower in SENSITIVE_EXACT || SENSITIVE_FRAGMENTS.any { it in lower }
+    if (lower in SENSITIVE_EXACT) return true
+    if (SENSITIVE_PHRASES.any { lower == it || lower.startsWith("${it}_") || lower.endsWith("_$it") || "_${it}_" in lower }) {
+        return true
+    }
+    return lower.split('_').any { it in SENSITIVE_PARTS }
 }
 
 private data class ParsedBackup(
