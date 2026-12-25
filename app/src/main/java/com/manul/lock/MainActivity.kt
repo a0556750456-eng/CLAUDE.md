@@ -5239,7 +5239,9 @@ private fun DevicePolicyScreen(
 ) {
     val context = LocalContext.current
     var protectionQuery by rememberSaveable { mutableStateOf("") }
-    val visibleProtections = protections.filterNot { it.id == "frp" }.filter { it.matchesProtectionQuery(protectionQuery) }
+    // FRP stays here in Settings exactly as before; it is removed
+    // only from the home screen (and favorites).
+    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(title, strings.back, onBack) {
         ProtectionSearchField(
             query = protectionQuery,
