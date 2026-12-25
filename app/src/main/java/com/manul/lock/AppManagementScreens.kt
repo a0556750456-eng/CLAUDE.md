@@ -509,7 +509,7 @@ fun AppCatalogScreen(
                         Text(strings.title, style = MaterialTheme.typography.titleLarge)
                     }
                     Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(if (owner) strings.adminActive else strings.adminInactive, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             Text(strings.adminInfo, style = MaterialTheme.typography.bodySmall)
@@ -520,7 +520,7 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (busy) strings.installing else strings.installApk) }
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 if (hebrew) "חסימה והסרה" else "Blocking and removal",
@@ -564,7 +564,7 @@ fun AppCatalogScreen(
                             }
                         },
                     )
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
                             HorizontalAppSwitch(
@@ -710,7 +710,7 @@ fun AppCatalogScreen(
                 app.packageName in parentalProtectedPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1537,7 +1537,7 @@ fun NetFreeCertificateScreen(
             Text(strings.title, style = MaterialTheme.typography.titleLarge)
         }
         Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.networkTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(
@@ -1590,7 +1590,7 @@ fun NetFreeCertificateScreen(
                 }
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.certificateTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(

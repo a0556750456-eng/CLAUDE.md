@@ -278,7 +278,7 @@ internal class ErrorReportWorker(
         if (batch.length() == 0) return Result.success()
         val endpoint = BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/report-error"
         return try {
-            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val connection = PermanentHttps.open(endpoint).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
                 readTimeout = 20_000

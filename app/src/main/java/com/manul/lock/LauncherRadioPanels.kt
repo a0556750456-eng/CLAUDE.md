@@ -239,9 +239,28 @@ internal fun ManulWifiPopupDialog(
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
                     Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                         try {
-                            if (!wifi.setWifiEnabled(desired)) message = if (hebrew) "Android לא אפשר לשנות Wi-Fi." else "Android denied the Wi-Fi change."
+                            if (!wifi.setWifiEnabled(desired)) {
+                                // Android 10+ silent-toggle limit: open
+                                // Android's floating Wi-Fi panel above
+                                // Manul outside Lock Task, else explain.
+                                QuickTileSupport.logFailure(
+                                    context, "Wi-Fi", desired,
+                                    "setWifiEnabled לא שינה מצב (מגבלת Android 10+)",
+                                )
+                                if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = true)) {
+                                    message = if (hebrew) {
+                                        "Android חוסמת הדלקת/כיבוי Wi-Fi מאפליקציה בתוך הקיוסק. צאו עם סיסמת מנהל כדי לשנות מהחלון של Android."
+                                    } else {
+                                        "Android blocks app Wi-Fi toggles inside the kiosk. Exit with the master password to toggle from Android's panel."
+                                    }
+                                }
+                            }
                         } catch (error: SecurityException) {
-                            message = error.localizedMessage ?: "Wi-Fi change denied"
+                            QuickTileSupport.logFailure(
+                                context, "Wi-Fi", desired, "setWifiEnabled נדחה", error,
+                            )
+                            message = if (hebrew) "Android דחתה את שינוי ה־Wi-Fi. הפרטים נרשמו ביומן התקלות."
+                            else "Android denied the Wi-Fi change. Details were logged."
                         }
                     })
                 }
@@ -500,6 +519,7 @@ internal fun ManulBluetoothPopupDialog(
     var messageIsError by remember { mutableStateOf(false) }
     var pendingConnectAddress by remember { mutableStateOf<String?>(null) }
     var profileProxies by remember { mutableStateOf<Map<Int, BluetoothProfile>>(emptyMap()) }
+    val popupDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     // Android 12+: BLUETOOTH_SCAN (neverForLocation) + BLUETOOTH_CONNECT,
     // no location permission. Older Android needs fine location only for
     // discovery; turning Bluetooth on/off itself needs no runtime grant.
@@ -577,8 +597,12 @@ internal fun ManulBluetoothPopupDialog(
             )
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Android 13+ removed silent enable()/disable() for apps;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !QuickTileSupport.isOwner(context)
+        ) {
+            // Android 13+ removed silent enable()/disable() for ordinary
+            // apps, but Device Owner, Profile Owner and system apps are
+            // explicitly exempt. Without ownership,
             // ACTION_REQUEST_ENABLE is the supported path and shows
             // Android's own approval inside this activity. If Lock Task
             // hides that dialog, the result callback still reports the
@@ -660,9 +684,7 @@ internal fun ManulBluetoothPopupDialog(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || locationServicesEnabled()) return true
         runCatching {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            if (dpm.isDeviceOwnerApp(context.packageName) ||
-                dpm.isProfileOwnerApp(context.packageName)
-            ) {
+            if (dpm.isDeviceOwnerApp(context.packageName)) {
                 dpm.setLocationEnabled(manulAdminComponent(context), true)
             }
         }
@@ -683,6 +705,7 @@ internal fun ManulBluetoothPopupDialog(
                 callbackType: Int,
                 result: android.bluetooth.le.ScanResult?,
             ) {
+                if (popupDisposed.get()) return
                 val device = result?.device ?: return
                 try {
                     val address = device.address ?: return
@@ -701,6 +724,7 @@ internal fun ManulBluetoothPopupDialog(
             }
 
             override fun onScanFailed(errorCode: Int) {
+                if (popupDisposed.get()) return
                 bleScanning = false
                 if (!discovering) {
                     showMessage(
@@ -837,6 +861,7 @@ internal fun ManulBluetoothPopupDialog(
     DisposableEffect(context, hasPermission) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (popupDisposed.get()) return
                 if (intent.action == BluetoothDevice.ACTION_FOUND &&
                     permissions.all(context::hasPermission)
                 ) {
@@ -945,8 +970,16 @@ internal fun ManulBluetoothPopupDialog(
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose {
+            // Never write Compose state from onDispose: disposal runs
+            // while composition changes are applied, and the old
+            // stopDiscovery() state writes crashed here. Stop the
+            // scans directly; the panel is gone either way.
+            popupDisposed.set(true)
             runCatching { context.unregisterReceiver(receiver) }
-            stopDiscovery()
+            if (adapter != null) {
+                runCatching { adapter.cancelDiscovery() }
+                runCatching { adapter.bluetoothLeScanner?.stopScan(bleScanCallback) }
+            }
         }
     }
     DisposableEffect(adapter, hasPermission) {
@@ -973,6 +1006,7 @@ internal fun ManulBluetoothPopupDialog(
                 }
             }
             override fun onServiceDisconnected(profile: Int) {
+                if (disposed) return
                 proxies.remove(profile)
                 profileProxies = proxies.toMap()
                 try {
@@ -1005,8 +1039,9 @@ internal fun ManulBluetoothPopupDialog(
             }
         }
         onDispose {
+            // No Compose state writes in onDispose (crash path above).
             disposed = true
-            profileProxies = emptyMap()
+            popupDisposed.set(true)
             proxies.forEach { (profile, proxy) ->
                 runCatching { adapter?.closeProfileProxy(profile, proxy) }
             }
@@ -1048,7 +1083,8 @@ internal fun ManulBluetoothPopupDialog(
                             when {
                                 !canToggle() -> requestMissingPermissions()
                                 desired -> requestBluetoothOn()
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> showMessage(
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !QuickTileSupport.isOwner(context) -> showMessage(
                                     if (hebrew) {
                                         "באנדרואיד זה אפליקציה לא יכולה לכבות Bluetooth בעצמה. אפשר להשאיר אותו דלוק, או לצאת בבטחה עם סיסמת מנהל ולכבות מהגדרות Android."
                                     } else {

@@ -686,6 +686,7 @@ internal object FullRestore {
             vpnBooleanKeys
                 .filter { it != PrivateDnsManager.PREF_ENABLED }
                 .forEach { editor.putBoolean(it, false) }
+            editor.remove(DnsFilterPolicy.PREF_TRANSPORT_MODE)
             check(editor.commit()) {
                 t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.")
             }

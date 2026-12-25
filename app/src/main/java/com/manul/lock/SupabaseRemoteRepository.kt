@@ -603,7 +603,7 @@ internal class SupabaseRemoteRepository(
         if (authenticated && tokenUsed.isBlank()) {
             throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
         }
-        val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+        val connection = PermanentHttps.open(baseUrl + path).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 20_000

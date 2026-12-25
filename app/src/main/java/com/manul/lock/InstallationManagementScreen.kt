@@ -278,7 +278,7 @@ internal fun InstallationManagementScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
@@ -368,7 +368,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission status", style = MaterialTheme.typography.titleMedium)
                 ownerGrantNote?.let {
@@ -437,7 +437,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "פתיחת הגדרות מערכת" else "Open Android settings", style = MaterialTheme.typography.titleMedium)
                 PermissionActionRow(if (hebrew) "שירות נגישות" else "Accessibility", accessibility, hebrew) {
@@ -534,7 +534,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (hebrew) "שחזור מלא, ביטול ניהול והסרת מנעול" else "Full restore, deactivation & removal", style = MaterialTheme.typography.titleMedium)
                 // Full-restore flow (only here, inside all permissions):

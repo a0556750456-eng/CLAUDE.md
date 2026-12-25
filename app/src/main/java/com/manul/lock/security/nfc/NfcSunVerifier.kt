@@ -111,7 +111,7 @@ internal class HttpsNfcSunVerifier(
             .put("app_version", request.appVersion)
             .toString()
 
-        val connection = URL(endpointUrl).openConnection() as HttpURLConnection
+        val connection = com.manul.lock.PermanentHttps.open(endpointUrl)
         return try {
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MS

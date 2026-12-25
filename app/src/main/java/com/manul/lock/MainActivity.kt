@@ -70,7 +70,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Download
@@ -78,7 +82,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
@@ -403,19 +406,21 @@ private val categories = listOf(
     Category("protection", "App Time Quotas", "Daily time limits for selected apps", "◷", "6", "מכסת זמן לאפליקציות", "מכסת זמן יומית לאפליקציות נבחרות"),
     Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
+    Category("frp", "Factory Reset Protection (FRP)", "Authorized Google accounts after reset", "🔒", "9", "הגנת FRP", "חשבונות Google מורשים לאחר איפוס"),
 )
 
 private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
     "network" -> Icons.Default.Wifi
-    "dns" -> Icons.Default.Settings
+    "dns" -> Icons.Default.FilterAlt
     "system" -> Icons.Default.Shield
-    "accessibility" -> Icons.Default.Settings
+    "accessibility" -> Icons.Default.Accessibility
     "communications" -> Icons.Default.Call
     "apps" -> Icons.Default.Apps
     "kiosk" -> Icons.Default.Home
-    "protection" -> Icons.Default.Schedule
+    "protection" -> Icons.Default.Timer
     "updates" -> Icons.Default.Download
-    "schedules" -> Icons.Default.Schedule
+    "schedules" -> Icons.Default.CalendarMonth
+    "frp" -> Icons.Default.Lock
     else -> Icons.Default.Settings
 }
 
@@ -3728,6 +3733,7 @@ private fun ManulApp(
                                 "kiosk" -> "stage_nine"
                                 "protection" -> "category"
                                 "apps" -> "app_management"
+                                "frp" -> { selectedCategory = null; "frp" }
                                 else -> "category"
                             }
                         }
@@ -3860,6 +3866,7 @@ private fun ManulApp(
                     if (hebrew) "ניהול וחסימת אפליקציות ותוכן" else "App and content management",
                     strings.back,
                     onBack = { screen = "preferences"; selectedCategory = null },
+                    compact = true,
                 ) {
                     ManulCard(
                         title = strings.manageApps,
@@ -3907,7 +3914,7 @@ private fun ManulApp(
                         subtitle = if (hebrew) "ניהול חסימות התקנה והסרה והגנות על אפליקציות."
                             else "Manage installation and uninstall restrictions and app protections.",
                         icon = "⬇",
-                        vectorIcon = Icons.Default.Shield,
+                        vectorIcon = Icons.Default.Download,
                         onClick = {
                             selectedCategory = categories.first { it.id == "apps" }
                             categoryReturnScreen = "app_management"
@@ -4138,6 +4145,11 @@ private fun ManulApp(
                             ) == UpdateCenterManager.MODE_GOOGLE
                         },
                     hebrew = hebrew,
+                    frpEnabled = protectionDesiredStates["frp"] == true,
+                    onFrpToggle = { enabled ->
+                        toggleProtection(systemProtections.first { it.id == "frp" }, enabled)
+                    },
+                    onPolicyApplied = { refreshProtections() },
                     onBack = {
                         refreshProtections()
                         // The FRP screen changes the policy directly; make
@@ -4229,6 +4241,9 @@ private fun ManulApp(
                             screen = when (category.id) {
                                 "apps" -> "app_management"
                                 "kiosk" -> "stage_nine"
+                                "dns" -> { selectedCategory = null; "dns_filtering" }
+                                "accessibility" -> "stage_five"
+                                "frp" -> { selectedCategory = null; "frp" }
                                 else -> "category"
                             }
                         }
@@ -5094,11 +5109,10 @@ private fun CategoryCard(
             Modifier.fillMaxSize().padding(14.dp),
             verticalArrangement = if (category.id == "schedules") Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
         ) {
-            Text(category.icon, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+            Icon(categoryIcon(category.id), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Column {
                 Text(category.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
                 Text(category.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                Text(strings.stageLabel(category.stage), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (protectionCount != null) {
                     Text(
                         protectionCount,
@@ -5175,7 +5189,10 @@ private fun CategoryOneScreen(
     onDnsFiltering: () -> Unit,
 ) {
     var protectionQuery by rememberSaveable { mutableStateOf("") }
-    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
+    // FRP lives in its own bottom category with the switch inside its
+    // screen; listing the Protection row here too would duplicate it.
+    val listedProtections = protections.filterNot { it.id == "frp" }
+    val visibleProtections = listedProtections.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(strings.categoryOneTitle, strings.back, onBack) {
         ProtectionSearchField(
             query = protectionQuery,
@@ -5257,7 +5274,7 @@ private fun DevicePolicyScreen(
             if (hebrew) "הבקרות דורשות בעל מכשיר. זמינות ואכיפה תלויות ב-Android וביצרן." else
                 "Controls require Device Owner. Availability and enforcement depend on Android and the manufacturer.",
         )
-        Text(strings.protectionCount(protections.count { protectionStates[it.id] == true }, protections.size))
+        Text(strings.protectionCount(listedProtections.count { protectionStates[it.id] == true }, listedProtections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
         if (onAccessibility == null) {
             Text(
@@ -5622,7 +5639,7 @@ private fun WifiAllowlistScreen(
         allowedSsids.sorted().forEach { network ->
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
@@ -5723,7 +5740,7 @@ private fun PreferencesScreen(
         "device health".contains(query, ignoreCase = true) ||
         "מכשיר תקינות".contains(query, ignoreCase = true)
 
-    PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack) {
+    PageShell(if (hebrew) "הגדרות" else "Settings", strings.back, onBack, compact = true) {
         OutlinedTextField(
             value = categoryQuery,
             onValueChange = { categoryQuery = it },
@@ -5861,6 +5878,7 @@ private fun DeviceHealthScreen(
                 "VPN permission and settings do not prove the service is running. Accessibility indicates enabled settings, not service health.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        SettingsBackupSection(app = app, preferences = preferences, hebrew = hebrew)
         Text(
             if (hebrew) "יומן DNS: עד 100 הרשומות האחרונות" else "DNS log: up to the 100 most recent entries",
             style = MaterialTheme.typography.titleMedium,
@@ -5881,9 +5899,7 @@ private fun CategoryScreen(category: Category, strings: UiStrings, onBack: () ->
             colors = manulCardColors(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(category.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(category.subtitle, style = MaterialTheme.typography.titleMedium)
-                Text(strings.categoryStage(category.stage))
                 Text(strings.categoryPreview)
                 Text(strings.defaultOff, color = ManulGreen, fontWeight = FontWeight.SemiBold)
             }
@@ -6488,7 +6504,7 @@ private fun AppCenterScreen(
             }
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -6796,6 +6812,7 @@ private fun PageShell(
     scrollable: Boolean = true,
     onSettings: (() -> Unit)? = null,
     settingsDescription: String = "Settings",
+    compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Header stays pinned so the back arrow is always reachable, even
@@ -6829,8 +6846,8 @@ private fun PageShell(
         }
         Column(
             (if (scrollable) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize())
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(if (compact) 12.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
             content()
         }
@@ -7519,7 +7536,7 @@ private fun LogsScreen(
         if (entries.isEmpty()) {
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(strings.emptyLogsTitle, fontWeight = FontWeight.SemiBold)

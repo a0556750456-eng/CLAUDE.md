@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -89,6 +90,7 @@ import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.exp
@@ -434,7 +436,7 @@ private fun StageTenContent(
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח / מצב אישי" else "+ Add schedule / personal mode") }
         if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
@@ -726,8 +728,19 @@ private fun StageTenContent(
             }
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
+        // Real "running now" state from the same resolver automation uses.
+        val activeScheduleIds = remember(schedules) {
+            runCatching {
+                resolveWeeklySchedules(
+                    schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                        .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
+                    Instant.now(),
+                    ZoneId.systemDefault(),
+                ).activeScheduleIds
+            }.getOrDefault(emptySet())
+        }
         schedules.forEach { stored ->
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
@@ -761,15 +774,10 @@ private fun StageTenContent(
                             }
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                if (stored.schedule.enabled) {
-                                    if (hebrew) "פעיל" else "ON"
-                                } else {
-                                    if (hebrew) "מושהה" else "PAUSED"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (stored.schedule.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
+                            ScheduleStatusBadge(
+                                enabled = stored.schedule.enabled,
+                                activeNow = stored.schedule.id in activeScheduleIds,
+                                hebrew = hebrew,
                             )
                             Switch(
                             colors = manulSwitchColors(),
@@ -850,7 +858,14 @@ private fun StageTenContent(
         presets.filter { preset -> schedules.none { it.schedule.presetId == preset.id } }.forEach { preset ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(preset.name)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(preset.name)
+                        ScheduleStatusBadge(
+                            enabled = activePresetId == preset.id,
+                            activeNow = activePresetId == preset.id,
+                            hebrew = hebrew,
+                        )
+                    }
                     Text(
                         "ID ${preset.id} · ${preset.packageNames}" +
                             preset.userRestrictions.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(),
@@ -940,9 +955,20 @@ private fun StageTenContent(
             status = ""
             showQuotaEditor = true
         }) { Text(if (hebrew) "+ הוסף מכסת זמן" else "+ Add time quota") }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 2,
+        ) {
         quotas.forEach { quota ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth(0.48f),
+                colors = manulCardColors(),
+                shape = ManulShapes.medium,
+                border = CardDefaults.outlinedCardBorder(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(quota.name)
@@ -996,8 +1022,9 @@ private fun StageTenContent(
                 }
             }
         }
+        }
         if (showQuotaEditor) Dialog(onDismissRequest = { showQuotaEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1104,7 +1131,7 @@ private fun StageTenContent(
             // on only when every place in the group is enabled.
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -1231,7 +1258,7 @@ private fun StageTenContent(
             }
         }
         if (showZoneEditor) Dialog(onDismissRequest = { showZoneEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1595,6 +1622,26 @@ private fun FloatingMenuIconsButton(
     }
 }
 
+/** Colored live status next to a schedule / personal mode. */
+@Composable
+private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
+    val (label, color) = when {
+        enabled && activeNow -> (if (hebrew) "פועל עכשיו" else "Running now") to ManulPalette.success
+        enabled -> (if (hebrew) "מחכה להפעלה" else "Waiting") to ManulPalette.warning
+        else -> (if (hebrew) "מושהה" else "Paused") to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .background(color.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(8.dp).background(color, CircleShape))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
 @Composable
 private fun ScheduleSection(
     title: String,
@@ -1604,7 +1651,7 @@ private fun ScheduleSection(
     showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showHeader) {
                 Row(

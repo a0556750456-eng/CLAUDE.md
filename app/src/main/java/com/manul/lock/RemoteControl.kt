@@ -263,7 +263,7 @@ internal class RemoteControlSignaling(private val preferences: SharedPreferences
         prefer: String? = null,
     ): Any = withContext(Dispatchers.IO) {
         check(accessToken.isNotBlank()) { "צריך להתחבר לחשבון Supabase לפני שליטה מרחוק." }
-        val connection = (URL(BuildConfig.SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
+        val connection = PermanentHttps.open(BuildConfig.SUPABASE_URL + path).apply {
             requestMethod = method
             connectTimeout = 10_000
             readTimeout = 15_000

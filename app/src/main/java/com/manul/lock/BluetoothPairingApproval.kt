@@ -1,13 +1,21 @@
 package com.manul.lock
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.admin.DevicePolicyManager
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.ComponentName
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -54,13 +62,23 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * Lock Task deliberately keeps LOCK_TASK_FEATURE_NONE and the status
  * bar disabled, so Android's Bluetooth pairing notification/heads-up
- * cannot appear and no other app's notifications are released. The
- * single exception is this in-launcher prompt: Manul intercepts the
- * ordered ACTION_PAIRING_REQUEST broadcast only while a launcher mode
- * is active, aborts it before Settings can post its hidden
- * notification, and answers the pairing request itself after the user
- * approves or rejects here. Outside a launcher mode the broadcast is
- * left untouched for Android's normal dialog.
+ * cannot appear and no other app's notifications are released.
+ *
+ * Exact Android split (verified against the Android API reference):
+ * PIN/passkey *entry* can be answered by Manul itself with
+ * setPin/setPasskey under BLUETOOTH_CONNECT, so Manul shows its own
+ * card and aborts the ordered broadcast. Passkey *confirmation*,
+ * consent, display and OOB variants are answered by
+ * setPairingConfirmation, which requires BLUETOOTH_CONNECT plus the
+ * signature-level BLUETOOTH_PRIVILEGED permission a normal/Device
+ * Owner app cannot hold. Aborting those and pretending the in-app
+ * card can approve them leaves pairing hanging, so Manul does NOT
+ * abort them: it temporarily allowlists Android Settings in Lock
+ * Task, enables HOME|NOTIFICATIONS and the status bar only for the
+ * pairing window, opens Settings' own BluetoothPairingDialog over
+ * the launcher, and restores the exact previous Lock Task packages,
+ * features and status-bar policy on bond/cancel/reject/timeout.
+ * Outside a launcher mode the broadcast is left untouched.
  */
 internal object BluetoothPairingApprovalCenter {
     // Hidden BluetoothDevice pairing variants (only PIN and
@@ -92,6 +110,10 @@ internal object BluetoothPairingApprovalCenter {
             get() = variant == VARIANT_PASSKEY_CONFIRMATION ||
                 variant == VARIANT_DISPLAY_PASSKEY ||
                 variant == VARIANT_DISPLAY_PIN
+        /** Confirmation/consent/display/OOB: only Android Settings
+         * (BLUETOOTH_PRIVILEGED) can answer; Manul must not abort. */
+        val needsSystemAnswer: Boolean
+            get() = !needsEntry
     }
 
     private val _request = MutableStateFlow<Request?>(null)
@@ -99,6 +121,10 @@ internal object BluetoothPairingApprovalCenter {
 
     private val started = AtomicBoolean(false)
     private val promptHosts = AtomicInteger(0)
+    @Volatile private var appContext: Context? = null
+    // Snapshot of the Lock Task policy before the temporary pairing
+    // window, restored exactly when pairing resolves.
+    @Volatile private var pairingWindowSnapshot: Pair<Set<String>, Int>? = null
 
     /** Single-kiosk overlay registers here so it can open its panel. */
     @Volatile
@@ -111,6 +137,7 @@ internal object BluetoothPairingApprovalCenter {
     }
 
     fun start(context: Context) {
+        appContext = context.applicationContext
         if (!started.compareAndSet(false, true)) return
         val filter = IntentFilter(BluetoothDevice.ACTION_PAIRING_REQUEST).apply {
             // Ordered broadcast: run before Settings' receiver so the
@@ -161,6 +188,10 @@ internal object BluetoothPairingApprovalCenter {
             else -> return
         }
         if (!launcherActive(context)) return
+        appContext = context.applicationContext
+        // BLUETOOTH_CONNECT is required to answer entry variants and
+        // to read the device; owners grant it silently first.
+        runCatching { grantRuntimePermissionsIfOwner(context) }
         @Suppress("DEPRECATION")
         val device = intent.getParcelableExtra<BluetoothDevice>(
             BluetoothDevice.EXTRA_DEVICE,
@@ -178,20 +209,34 @@ internal object BluetoothPairingApprovalCenter {
             existing.variant == variant && existing.key == key &&
             now - existing.receivedAtMillis < 10_000L
         ) {
-            abort(receiver)
+            if (existing.needsEntry) abort(receiver)
             return
         }
         val name = runCatching { device.name }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: address
-        _request.value = Request(device, address, name, variant, key, now)
-        abort(receiver)
-        present(context)
+        val request = Request(device, address, name, variant, key, now)
+        _request.value = request
+        if (request.needsEntry) {
+            // Manul answers PIN/passkey entry itself; stop Settings
+            // posting a duplicate hidden notification.
+            abort(receiver)
+            present(context)
+        } else if (!openSystemPairingWindow(context, request)) {
+            // Confirmation/consent/display/OOB must be answered by
+            // Android Settings itself. Do not abort. If its dialog
+            // could not open directly, show Manul's card pointing to
+            // the Bluetooth notification in the temporary window;
+            // bringing Home forward over a launched dialog would
+            // bury the only approval that can actually answer.
+            present(context)
+        }
     }
 
     private fun abort(receiver: BroadcastReceiver) {
         // Only ordered broadcasts can be aborted; on builds where this
         // is not ordered, Manul's prompt still answers the request and
         // Android dismisses its own dialog once pairing resolves.
+        if (!receiver.isOrderedBroadcast) return
         runCatching { receiver.abortBroadcast() }
             .onFailure { Log.i("ManulBluetooth", "Pairing broadcast not abortable", it) }
     }
@@ -224,7 +269,11 @@ internal object BluetoothPairingApprovalCenter {
 
     @SuppressLint("MissingPermission")
     private fun clearMatching(intent: Intent) {
-        val current = _request.value ?: return
+        val current = _request.value
+        if (current == null) {
+            appContext?.let { restoreSystemPairingWindow(it) }
+            return
+        }
         @Suppress("DEPRECATION")
         val device = intent.getParcelableExtra<BluetoothDevice>(
             BluetoothDevice.EXTRA_DEVICE,
@@ -232,12 +281,102 @@ internal object BluetoothPairingApprovalCenter {
         val address = runCatching { device?.address }.getOrNull()
         if (address.isNullOrBlank() || address == current.address) {
             _request.value = null
+            appContext?.let { restoreSystemPairingWindow(it) }
         }
     }
 
     fun clear(request: Request) {
         if (_request.value?.receivedAtMillis == request.receivedAtMillis) {
             _request.value = null
+            appContext?.let { restoreSystemPairingWindow(it) }
+        }
+    }
+
+    /**
+     * Opens Android Settings' own pairing dialog over the launcher.
+     * With Device/Profile Owner, Settings is temporarily allowlisted
+     * in Lock Task and notifications/status bar are enabled only for
+     * this window, so the system approval is reachable without
+     * permanently releasing other apps' notifications. Without
+     * ownership there is no Lock Task policy to relax and the direct
+     * dialog launch is attempted as-is.
+     */
+    fun openSystemPairingWindow(context: Context, request: Request): Boolean {
+        appContext = context.applicationContext
+        runCatching { grantRuntimePermissionsIfOwner(context) }
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager
+        val owner = dpm != null && (dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName))
+        if (owner && dpm != null && pairingWindowSnapshot == null) {
+            runCatching {
+                val admin = manulAdminComponent(context)
+                val previousPackages = dpm.getLockTaskPackages(admin).toSet()
+                val previousFeatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    dpm.getLockTaskFeatures(admin)
+                } else {
+                    DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+                }
+                pairingWindowSnapshot = previousPackages to previousFeatures
+                dpm.setLockTaskPackages(
+                    admin,
+                    (previousPackages + "com.android.settings").toTypedArray(),
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    dpm.setLockTaskFeatures(
+                        admin,
+                        DevicePolicyManager.LOCK_TASK_FEATURE_HOME or
+                            DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS,
+                    )
+                }
+                if (dpm.isDeviceOwnerApp(context.packageName)) {
+                    runCatching { dpm.setStatusBarDisabled(admin, false) }
+                }
+            }.onFailure {
+                Log.w("ManulBluetooth", "Cannot open pairing window policy", it)
+            }
+        }
+        // Settings' dialog activity (AOSP BluetoothPairingDialog).
+        // Some OEM builds do not export it; then the notification
+        // Settings already posted is reachable in the window above.
+        val dialog = Intent(BluetoothDevice.ACTION_PAIRING_REQUEST).apply {
+            component = ComponentName(
+                "com.android.settings",
+                "com.android.settings.bluetooth.BluetoothPairingDialog",
+            )
+            putExtra(BluetoothDevice.EXTRA_DEVICE, request.device)
+            putExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, request.variant)
+            putExtra(BluetoothDevice.EXTRA_PAIRING_KEY, request.key)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(dialog); true }
+            .onFailure {
+                Log.i("ManulBluetooth", "Settings pairing dialog not launchable; notification window stays open", it)
+            }
+            .getOrDefault(false)
+    }
+
+    /** Restores the exact pre-pairing Lock Task policy. */
+    fun restoreSystemPairingWindow(context: Context) {
+        val snapshot = pairingWindowSnapshot ?: return
+        pairingWindowSnapshot = null
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager ?: return
+        runCatching {
+            val admin = manulAdminComponent(context)
+            dpm.setLockTaskPackages(admin, snapshot.first.toTypedArray())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dpm.setLockTaskFeatures(admin, snapshot.second)
+            }
+            val preferences =
+                (context.applicationContext as? ManulApplication)?.securePreferences
+            if (preferences != null) {
+                LauncherSettingsProfile.applyStatusBar(
+                    context, preferences, launcherActive(context),
+                )
+            }
+        }.onFailure {
+            Log.w("ManulBluetooth", "Cannot restore pairing window policy", it)
         }
     }
 
@@ -256,7 +395,9 @@ internal object BluetoothPairingApprovalCenter {
                     )
                     method.invoke(device, enteredCode.toInt()) as? Boolean == true
                 }
-                else -> device.setPairingConfirmation(true)
+                // Confirmation/consent/display/OOB require
+                // BLUETOOTH_PRIVILEGED; only Settings can answer.
+                else -> false
             }
         }.onFailure {
             Log.w("ManulBluetooth", "Pairing approval denied", it)
@@ -265,23 +406,16 @@ internal object BluetoothPairingApprovalCenter {
 
     @SuppressLint("MissingPermission")
     fun reject(request: Request): Boolean {
-        val device = request.device
-        var answered = false
-        if (request.variant != VARIANT_PIN &&
-            request.variant != VARIANT_PASSKEY &&
-            request.variant != VARIANT_PIN_16_DIGITS
-        ) {
-            answered = runCatching { device.setPairingConfirmation(false) }
-                .getOrDefault(false)
-        }
-        // Cancelling also covers entry variants and a confirmation
-        // Android refused; rejection must never leave pairing hanging.
-        val cancelled = runCatching<Boolean> {
-            // cancelBondProcess is a hidden API; reflection keeps the
-            // rejection path working without a compile-time reference.
-            device.javaClass.getMethod("cancelBondProcess").invoke(device) as Boolean
+        // setPairingConfirmation(false) also requires
+        // BLUETOOTH_PRIVILEGED, so rejection is cancelBondProcess,
+        // which covers entry and confirmation variants alike and
+        // never leaves pairing hanging.
+        val cancelled = runCatching {
+            request.device.javaClass.getMethod("cancelBondProcess")
+                .invoke(request.device) as? Boolean == true
         }.getOrDefault(false)
-        return answered || cancelled
+        appContext?.let { restoreSystemPairingWindow(it) }
+        return cancelled
     }
 }
 
@@ -356,7 +490,12 @@ internal fun BluetoothPairingApprovalCard(
     val current = request ?: return
     var enteredCode by remember(current.receivedAtMillis) { mutableStateOf("") }
     var error by remember(current.receivedAtMillis) { mutableStateOf("") }
-
+    var permissionRevision by remember(current.receivedAtMillis) { mutableStateOf(0) }
+    val needsConnectPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        permissionRevision >= 0 &&
+        ContextCompat.checkSelfPermission(
+            context, Manifest.permission.BLUETOOTH_CONNECT,
+        ) != PackageManager.PERMISSION_GRANTED
     fun reject() {
         BluetoothPairingApprovalCenter.reject(current)
         BluetoothPairingApprovalCenter.clear(current)
@@ -395,11 +534,11 @@ internal fun BluetoothPairingApprovalCard(
                         current.needsEntry ->
                             "Enter the code shown on the Bluetooth device to approve pairing."
                         current.showsKey && hebrew ->
-                            "ודאו שהקוד זהה לקוד שמוצג במכשיר ה־Bluetooth, ואז אשרו."
+                            "ודאו שהקוד זהה לקוד שמוצג במכשיר ה־Bluetooth, ואז אשרו בחלון האישור של Android שנפתח מעל הלאונצ׳ר."
                         current.showsKey ->
-                            "Make sure this code matches the Bluetooth device, then approve."
-                        hebrew -> "המכשיר מבקש להתחבר ב־Bluetooth. לאשר את החיבור?"
-                        else -> "This device wants to pair over Bluetooth. Approve?"
+                            "Make sure this code matches the Bluetooth device, then approve in the Android approval dialog over the launcher."
+                        hebrew -> "המכשיר מבקש להתחבר ב־Bluetooth. אשרו בחלון האישור של Android שנפתח מעל הלאונצ׳ר; התראות אחרות נשארות חסומות."
+                        else -> "This device wants to pair over Bluetooth. Approve in the Android approval dialog over the launcher; other notifications stay blocked."
                     },
                     color = ManulPalette.text,
                 )
@@ -429,6 +568,38 @@ internal fun BluetoothPairingApprovalCard(
                 if (error.isNotBlank()) {
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }
+                if (needsConnectPermission) {
+                    // The single-kiosk overlay service hosts this card
+                    // without an ActivityResultRegistryOwner, and
+                    // rememberLauncherForActivityResult throws there.
+                    // Only compose the requesting button in an Activity
+                    // host; in the overlay, an owner grant is the only
+                    // in-place path and the error points to the panel.
+                    if (LocalActivityResultRegistryOwner.current != null) {
+                        BluetoothConnectPermissionButton(
+                            hebrew = hebrew,
+                            onRevision = { permissionRevision++ },
+                            onError = { error = it },
+                        )
+                    } else {
+                        Button(onClick = {
+                            runCatching { grantRuntimePermissionsIfOwner(context) }
+                            permissionRevision++
+                            if (ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.BLUETOOTH_CONNECT,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                error = if (hebrew) {
+                                    "אין הרשאת Bluetooth. אשרו אותה בחלון המכשירים ונסו שוב."
+                                } else {
+                                    "Bluetooth permission is missing. Approve it in the devices panel and retry."
+                                }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (hebrew) "אשר הרשאת Bluetooth" else "Approve Bluetooth permission")
+                        }
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -436,34 +607,92 @@ internal fun BluetoothPairingApprovalCard(
                     OutlinedButton(onClick = { reject() }) {
                         Text(if (hebrew) "דחה" else "Reject")
                     }
-                    Button(onClick = {
-                        val valid = when (current.variant) {
-                            1 -> enteredCode.length == 6
-                            7 -> enteredCode.length == 16
-                            0 -> enteredCode.length in 4..16
-                            else -> true
-                        }
-                        if (!valid) {
-                            error = if (hebrew) {
-                                "הקוד לא באורך הנדרש. בדקו את הקוד במכשיר ונסו שוב."
-                            } else {
-                                "The code has the wrong length. Check the device and try again."
+                    if (current.needsSystemAnswer) {
+                        Button(onClick = {
+                            if (!BluetoothPairingApprovalCenter
+                                    .openSystemPairingWindow(context, current)
+                            ) {
+                                error = if (hebrew) {
+                                    "חלון האישור של Android לא נפתח ישירות. משכו את שורת ההתראות מלמעלה ולחצו על התראת ה־Bluetooth; היא פתוחה רק עד סיום הצימוד."
+                                } else {
+                                    "The Android approval dialog did not open directly. Pull the notification shade down and tap the Bluetooth notification; it is open only until pairing ends."
+                                }
                             }
-                        } else if (
-                            BluetoothPairingApprovalCenter.approve(current, enteredCode)
-                        ) {
-                            BluetoothPairingApprovalCenter.clear(current)
-                        } else {
-                            error = if (hebrew) {
-                                "Android דחתה את אישור החיבור. נסו שוב, או דחו והתחילו צימוד מחדש."
-                            } else {
-                                "Android denied the pairing approval. Try again, or reject and pair again."
-                            }
+                        }) {
+                            Text(if (hebrew) "פתח אישור Bluetooth" else "Open Bluetooth approval")
                         }
-                    }) {
-                        Text(if (hebrew) "אשר חיבור" else "Approve")
+                    } else {
+                        Button(onClick = {
+                            val valid = when (current.variant) {
+                                1 -> enteredCode.length == 6
+                                7 -> enteredCode.length == 16
+                                0 -> enteredCode.length in 4..16
+                                else -> true
+                            }
+                            if (!valid) {
+                                error = if (hebrew) {
+                                    "הקוד לא באורך הנדרש. בדקו את הקוד במכשיר ונסו שוב."
+                                } else {
+                                    "The code has the wrong length. Check the device and try again."
+                                }
+                            } else if (
+                                BluetoothPairingApprovalCenter.approve(current, enteredCode)
+                            ) {
+                                BluetoothPairingApprovalCenter.clear(current)
+                            } else {
+                                error = if (hebrew) {
+                                    "Android דחתה את אישור החיבור. בדקו הרשאת Bluetooth ונסו שוב, או דחו והתחילו צימוד מחדש."
+                                } else {
+                                    "Android denied the pairing approval. Check Bluetooth permission and retry, or reject and pair again."
+                                }
+                            }
+                        }) {
+                            Text(if (hebrew) "אשר חיבור" else "Approve")
+                        }
                     }
                 }
         }
+    }
+}
+
+/**
+ * BLUETOOTH_CONNECT request button for Activity hosts only. Kept apart
+ * from the card so the kiosk overlay host, which has no
+ * ActivityResultRegistryOwner, never composes
+ * rememberLauncherForActivityResult (it throws without one).
+ */
+@Composable
+private fun BluetoothConnectPermissionButton(
+    hebrew: Boolean,
+    onRevision: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val requestConnectPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { onRevision() }
+    Button(onClick = {
+        runCatching { grantRuntimePermissionsIfOwner(context) }
+        onRevision()
+        if (ContextCompat.checkSelfPermission(
+                context, Manifest.permission.BLUETOOTH_CONNECT,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                requestConnectPermission.launch(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                )
+            }.onFailure {
+                onError(
+                    if (hebrew) {
+                        "אין הרשאת Bluetooth. אשרו אותה בחלון המכשירים ונסו שוב."
+                    } else {
+                        "Bluetooth permission is missing. Approve it in the devices panel and retry."
+                    },
+                )
+            }
+        }
+    }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (hebrew) "אשר הרשאת Bluetooth" else "Approve Bluetooth permission")
     }
 }

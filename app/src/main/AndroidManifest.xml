@@ -26,6 +26,15 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- WifiManager.setWifiApEnabled enforces CHANGE_NETWORK_STATE plus
+         the WRITE_SETTINGS app-op; without this declaration the hotspot
+         tile was denied before Android even checked the app-op. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Required declaration for setInterruptionFilter (Do Not Disturb
+         tile); the policy-access grant itself is still user-approved. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Close-app tile: killBackgroundProcesses is denied without it. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />

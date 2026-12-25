@@ -1,0 +1,588 @@
+package com.manul.lock
+
+import android.content.SharedPreferences
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.room.withTransaction
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Settings backup / restore as a plain JSON file chosen through SAF.
+ *
+ * Exported: non-sensitive SharedPreferences plus weekly schedules,
+ * personal presets, daily quotas and location zones from the database.
+ * Never exported (and rejected on import too): passwords, tokens,
+ * keys, accounts, remote-management/chat state, snapshots used to
+ * restore a previous policy, and error/log queues.
+ */
+private const val BACKUP_FORMAT = "manul-settings-backup"
+private const val BACKUP_VERSION = 1
+
+private val SENSITIVE_FRAGMENTS = listOf(
+    "password", "token", "secret", "credential", "supabase", "remote",
+    "chat", "fcm", "adb_", "_key", "api_key", "aas", "email",
+    "google_account", "snapshot", "restore_", "_restore", "hash",
+    "salt", "session", "pairing", "device_id", "user_id", "certificate",
+    "keystore", "encryption", "master_", "app_lock_", "error_report",
+    "crash", "pending_", "processed_", "private", "account_name",
+)
+
+private val SENSITIVE_EXACT = setOf("frp", "onboarding_done")
+
+internal fun isSensitiveBackupKey(key: String): Boolean {
+    val lower = key.lowercase()
+    return lower in SENSITIVE_EXACT || SENSITIVE_FRAGMENTS.any { it in lower }
+}
+
+private data class ParsedBackup(
+    val preferences: Map<String, Any>,
+    val schedules: List<StoredWeeklySchedule>,
+    val presets: List<AutomationPresetEntity>,
+    val quotas: List<DailyQuotaEntity>,
+    val zones: List<GeofenceZoneEntity>,
+    val skippedSensitiveKeys: Int,
+)
+
+private data class BackupPreview(
+    val changedPreferenceKeys: List<String>,
+    val currentSchedules: Int,
+    val currentPresets: Int,
+    val currentQuotas: Int,
+    val currentZones: Int,
+)
+
+private fun encodePreferenceValue(value: Any): JSONObject? = when (value) {
+    is Boolean -> JSONObject().put("t", "b").put("v", value)
+    is Int -> JSONObject().put("t", "i").put("v", value)
+    is Long -> JSONObject().put("t", "l").put("v", value)
+    is Float -> JSONObject().put("t", "f").put("v", value.toDouble())
+    is String -> JSONObject().put("t", "s").put("v", value)
+    is Set<*> -> JSONObject().put("t", "ss")
+        .put("v", JSONArray(value.filterIsInstance<String>().sorted()))
+    else -> null
+}
+
+private fun decodePreferenceValue(obj: JSONObject): Any? {
+    val raw = obj.opt("v") ?: return null
+    return when (obj.optString("t")) {
+        "b" -> raw as? Boolean
+        "i" -> (raw as? Number)?.toInt()
+        "l" -> (raw as? Number)?.toLong()
+        "f" -> (raw as? Number)?.toFloat()
+        "s" -> raw as? String
+        "ss" -> (raw as? JSONArray)?.let { array ->
+            (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }.toSet()
+        }
+        else -> null
+    }
+}
+
+private suspend fun buildBackupJson(app: ManulApplication, preferences: SharedPreferences): String {
+    val prefs = JSONObject()
+    preferences.all.entries
+        .filterNot { (key, _) -> isSensitiveBackupKey(key) }
+        .sortedBy { it.key }
+        .forEach { (key, value) ->
+            if (value != null) encodePreferenceValue(value)?.let { prefs.put(key, it) }
+        }
+    val schedules = JSONArray()
+    app.database.weeklyScheduleDao().getAll().forEach { stored ->
+        val s = stored.schedule
+        schedules.put(
+            JSONObject()
+                .put("name", s.name).put("enabled", s.enabled)
+                .put("daysMask", s.daysMask).put("appPolicy", s.appPolicy)
+                .put("appAction", s.appAction)
+                .put("homeMode", s.homeMode ?: JSONObject.NULL)
+                .put("presetId", s.presetId ?: JSONObject.NULL)
+                .put("ranges", JSONArray(stored.ranges.sortedBy { it.position }.map { range ->
+                    JSONObject().put("position", range.position)
+                        .put("startMinute", range.startMinute)
+                        .put("endMinute", range.endMinute)
+                }))
+                .put("apps", JSONArray(stored.apps.map { it.packageName }.sorted())),
+        )
+    }
+    val presets = JSONArray()
+    app.database.automationPresetDao().observeAll().first().forEach { preset ->
+        presets.put(
+            JSONObject()
+                .put("id", preset.id).put("name", preset.name)
+                .put("packageNames", preset.packageNames)
+                .put("appPolicy", preset.appPolicy)
+                .put("homeMode", preset.homeMode ?: JSONObject.NULL)
+                .put("userRestrictions", preset.userRestrictions)
+                .put("enabled", preset.enabled),
+        )
+    }
+    val quotas = JSONArray()
+    app.database.dailyQuotaDao().getAll().forEach { quota ->
+        quotas.put(
+            JSONObject()
+                .put("name", quota.name).put("packageNames", quota.packageNames)
+                .put("allowanceMinutes", quota.allowanceMinutes)
+                .put("enabled", quota.enabled)
+                .put("windowEnabled", quota.windowEnabled)
+                .put("windowStartMinute", quota.windowStartMinute)
+                .put("windowEndMinute", quota.windowEndMinute),
+        )
+    }
+    val zones = JSONArray()
+    app.database.geofenceZoneDao().getAll().forEach { zone ->
+        zones.put(
+            JSONObject()
+                .put("id", zone.id).put("name", zone.name)
+                .put("latitude", zone.latitude).put("longitude", zone.longitude)
+                .put("radiusMeters", zone.radiusMeters.toDouble())
+                .put("packageNames", zone.packageNames)
+                .put("homeMode", zone.homeMode ?: JSONObject.NULL)
+                .put("presetId", zone.presetId ?: JSONObject.NULL)
+                .put("enabled", zone.enabled)
+                .put("activeHoursEnabled", zone.activeHoursEnabled)
+                .put("activeStartMinute", zone.activeStartMinute)
+                .put("activeEndMinute", zone.activeEndMinute)
+                .put("groupId", zone.groupId).put("activeRanges", zone.activeRanges),
+        )
+    }
+    return JSONObject()
+        .put("format", BACKUP_FORMAT)
+        .put("version", BACKUP_VERSION)
+        .put("exportedAt", Instant.now().toString())
+        .put("appVersion", BuildConfig.VERSION_NAME)
+        .put("preferences", prefs)
+        .put("schedules", schedules)
+        .put("presets", presets)
+        .put("quotas", quotas)
+        .put("zones", zones)
+        .toString(2)
+}
+
+private fun JSONObject.optNullableString(key: String): String? =
+    if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+
+private fun JSONObject.optNullableLong(key: String): Long? =
+    if (isNull(key) || !has(key)) null else optLong(key)
+
+private fun parseBackupJson(text: String): ParsedBackup {
+    val root = JSONObject(text)
+    require(root.optString("format") == BACKUP_FORMAT) { "Not a Manul settings backup." }
+    require(root.optInt("version", 0) in 1..BACKUP_VERSION) { "Unsupported backup version." }
+
+    var skipped = 0
+    val prefs = linkedMapOf<String, Any>()
+    val prefsObj = root.optJSONObject("preferences") ?: JSONObject()
+    prefsObj.keys().forEach { key ->
+        if (isSensitiveBackupKey(key)) {
+            skipped++
+        } else {
+            prefsObj.optJSONObject(key)?.let(::decodePreferenceValue)?.let { prefs[key] = it }
+        }
+    }
+
+    val presets = mutableListOf<AutomationPresetEntity>()
+    val presetsArray = root.optJSONArray("presets") ?: JSONArray()
+    for (i in 0 until presetsArray.length()) {
+        val o = presetsArray.getJSONObject(i)
+        ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE"))
+        o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
+        presets += AutomationPresetEntity(
+            id = o.optLong("id"),
+            name = o.optString("name"),
+            packageNames = o.optString("packageNames"),
+            appPolicy = o.optString("appPolicy", "BLOCK_DURING_RANGE"),
+            homeMode = o.optNullableString("homeMode"),
+            userRestrictions = o.optString("userRestrictions"),
+            enabled = o.optBoolean("enabled"),
+        )
+    }
+
+    val schedules = mutableListOf<StoredWeeklySchedule>()
+    val schedulesArray = root.optJSONArray("schedules") ?: JSONArray()
+    for (i in 0 until schedulesArray.length()) {
+        val o = schedulesArray.getJSONObject(i)
+        val daysMask = o.optInt("daysMask")
+        require(daysMask and 0x7f.inv() == 0) { "Invalid weekday mask in backup." }
+        ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE"))
+        ScheduledAppAction.valueOf(o.optString("appAction", "HIDE"))
+        o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
+        val rangesArray = o.optJSONArray("ranges") ?: JSONArray()
+        val ranges = (0 until rangesArray.length()).map { index ->
+            val r = rangesArray.getJSONObject(index)
+            val start = r.optInt("startMinute")
+            val end = r.optInt("endMinute")
+            require(start in 0..1439 && end in 0..1439 && start != end) {
+                "Invalid schedule range in backup."
+            }
+            WeeklyScheduleRangeEntity(0, r.optInt("position", index), start, end)
+        }
+        val appsArray = o.optJSONArray("apps") ?: JSONArray()
+        val apps = (0 until appsArray.length())
+            .map { appsArray.optString(it) }
+            .filter(String::isNotBlank).distinct()
+            .map { WeeklyScheduleAppEntity(0, it) }
+        val enabled = o.optBoolean("enabled")
+        require(!enabled || (daysMask != 0 && ranges.isNotEmpty())) {
+            "Enabled schedule in backup has no days or ranges."
+        }
+        schedules += StoredWeeklySchedule(
+            schedule = WeeklyScheduleEntity(
+                id = 0,
+                name = o.optString("name"),
+                enabled = enabled,
+                daysMask = daysMask,
+                appPolicy = o.optString("appPolicy", "BLOCK_DURING_RANGE"),
+                appAction = o.optString("appAction", "HIDE"),
+                homeMode = o.optNullableString("homeMode"),
+                presetId = o.optNullableLong("presetId"),
+            ),
+            ranges = ranges,
+            apps = apps,
+        )
+    }
+
+    val quotas = mutableListOf<DailyQuotaEntity>()
+    val quotasArray = root.optJSONArray("quotas") ?: JSONArray()
+    for (i in 0 until quotasArray.length()) {
+        val o = quotasArray.getJSONObject(i)
+        val minutes = o.optInt("allowanceMinutes")
+        require(minutes > 0) { "Invalid quota duration in backup." }
+        quotas += DailyQuotaEntity(
+            id = 0,
+            name = o.optString("name"),
+            packageNames = o.optString("packageNames"),
+            allowanceMinutes = minutes,
+            enabled = o.optBoolean("enabled"),
+            windowEnabled = o.optBoolean("windowEnabled"),
+            windowStartMinute = o.optInt("windowStartMinute", 480).coerceIn(0, 1439),
+            windowEndMinute = o.optInt("windowEndMinute", 1200).coerceIn(0, 1439),
+        )
+    }
+
+    val zones = mutableListOf<GeofenceZoneEntity>()
+    val zonesArray = root.optJSONArray("zones") ?: JSONArray()
+    for (i in 0 until zonesArray.length()) {
+        val o = zonesArray.getJSONObject(i)
+        val latitude = o.optDouble("latitude")
+        val longitude = o.optDouble("longitude")
+        require(latitude in -90.0..90.0 && longitude in -180.0..180.0) {
+            "Invalid zone location in backup."
+        }
+        o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
+        zones += GeofenceZoneEntity(
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+            name = o.optString("name"),
+            latitude = latitude,
+            longitude = longitude,
+            radiusMeters = o.optDouble("radiusMeters", 500.0).toFloat().coerceAtLeast(1f),
+            packageNames = o.optString("packageNames"),
+            homeMode = o.optNullableString("homeMode"),
+            presetId = o.optNullableLong("presetId"),
+            enabled = o.optBoolean("enabled"),
+            activeHoursEnabled = o.optBoolean("activeHoursEnabled"),
+            activeStartMinute = o.optInt("activeStartMinute", 1320).coerceIn(0, 1439),
+            activeEndMinute = o.optInt("activeEndMinute", 420).coerceIn(0, 1439),
+            groupId = o.optString("groupId"),
+            activeRanges = o.optString("activeRanges"),
+        )
+    }
+    require(zones.map { it.id }.distinct().size == zones.size) { "Duplicate zone id in backup." }
+
+    return ParsedBackup(prefs, schedules, presets, quotas, zones, skipped)
+}
+
+private suspend fun previewBackup(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    parsed: ParsedBackup,
+): BackupPreview {
+    val current = preferences.all
+    val changed = parsed.preferences.entries
+        .filter { (key, value) -> current[key] != value }
+        .map { it.key }
+        .sorted()
+    return BackupPreview(
+        changedPreferenceKeys = changed,
+        currentSchedules = app.database.weeklyScheduleDao().getAll().size,
+        currentPresets = app.database.automationPresetDao().observeAll().first().size,
+        currentQuotas = app.database.dailyQuotaDao().getAll().size,
+        currentZones = app.database.geofenceZoneDao().getAll().size,
+    )
+}
+
+private suspend fun applyBackup(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    parsed: ParsedBackup,
+) {
+    app.database.withTransaction {
+        app.database.geofenceZoneDao().getAll().forEach { app.database.geofenceZoneDao().delete(it.id) }
+        app.database.dailyQuotaDao().getAll().forEach { app.database.dailyQuotaDao().delete(it.id) }
+        app.database.weeklyScheduleDao().getAll().forEach {
+            app.database.weeklyScheduleDao().delete(it.schedule.id)
+        }
+        app.database.automationPresetDao().observeAll().first().forEach {
+            app.database.automationPresetDao().delete(it.id)
+        }
+        val presetIdMap = mutableMapOf<Long, Long>()
+        parsed.presets.forEach { preset ->
+            presetIdMap[preset.id] =
+                app.database.automationPresetDao().insert(preset.copy(id = 0))
+        }
+        parsed.schedules.forEach { stored ->
+            app.database.weeklyScheduleDao().save(
+                stored.schedule.copy(
+                    id = 0,
+                    presetId = stored.schedule.presetId?.let(presetIdMap::get),
+                ),
+                stored.ranges,
+                stored.apps,
+            )
+        }
+        parsed.quotas.forEach { app.database.dailyQuotaDao().insert(it.copy(id = 0)) }
+        parsed.zones.forEach { zone ->
+            app.database.geofenceZoneDao().insert(
+                zone.copy(presetId = zone.presetId?.let(presetIdMap::get)),
+            )
+        }
+    }
+    val editor = preferences.edit()
+    parsed.preferences.forEach { (key, value) ->
+        when (value) {
+            is Boolean -> editor.putBoolean(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is Float -> editor.putFloat(key, value)
+            is String -> editor.putString(key, value)
+            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+        }
+    }
+    check(editor.commit()) { "Could not save restored preferences." }
+}
+
+@Composable
+internal fun SettingsBackupSection(
+    app: ManulApplication,
+    preferences: SharedPreferences,
+    hebrew: Boolean,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Pair<ParsedBackup, BackupPreview>?>(null) }
+
+    fun fail(error: Throwable) {
+        busy = false
+        status = error.localizedMessage
+            ?: if (hebrew) "הפעולה נכשלה." else "The operation failed."
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) { buildBackupJson(app, preferences) }
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: error(if (hebrew) "לא ניתן לפתוח את הקובץ לכתיבה." else "Could not open the file for writing.")
+                    stream.bufferedWriter().use { it.write(json) }
+                }
+                status = if (hebrew) {
+                    "הגיבוי נשמר. סיסמאות, טוקנים ותוכן צ׳אט לא נכללו."
+                } else {
+                    "Backup saved. Passwords, tokens and chat content were not included."
+                }
+            } catch (error: Exception) {
+                fail(error)
+                return@launch
+            }
+            busy = false
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error(if (hebrew) "לא ניתן לפתוח את הקובץ." else "Could not open the file.")
+                    parseBackupJson(stream.bufferedReader().use { it.readText() })
+                }
+                val preview = withContext(Dispatchers.IO) { previewBackup(app, preferences, parsed) }
+                pending = parsed to preview
+                status = ""
+            } catch (error: Exception) {
+                fail(error)
+                return@launch
+            }
+            busy = false
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = manulCardColors(),
+        shape = ManulShapes.medium,
+        border = CardDefaults.outlinedCardBorder(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                if (hebrew) "גיבוי ושחזור הגדרות (JSON)" else "Settings backup & restore (JSON)",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                if (hebrew) {
+                    "ייצוא הגדרות, לוחות, מכסות ואזורי מיקום לקובץ. בלי סיסמאות, טוקנים, מפתחות או תוכן צ׳אט. שחזור מציג תצוגה מקדימה ומחליף לוחות/מכסות/אזורים קיימים רק אחרי אישור."
+                } else {
+                    "Export settings, schedules, quotas and zones to a file. No passwords, tokens, keys or chat content. Restore shows a preview and replaces existing schedules/quotas/zones only after confirmation."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { exportLauncher.launch("manul-settings-backup.json") },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (hebrew) "ייצוא גיבוי" else "Export backup") }
+                Button(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (hebrew) "שחזור מגיבוי" else "Restore backup") }
+            }
+            if (status.isNotBlank()) {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    pending?.let { (parsed, preview) ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) pending = null },
+            title = { Text(if (hebrew) "תצוגה מקדימה לשחזור" else "Restore preview") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        if (hebrew) {
+                            "הגדרות שישתנו: ${preview.changedPreferenceKeys.size} מתוך ${parsed.preferences.size}"
+                        } else {
+                            "Preferences that will change: ${preview.changedPreferenceKeys.size} of ${parsed.preferences.size}"
+                        },
+                    )
+                    if (preview.changedPreferenceKeys.isNotEmpty()) {
+                        Text(
+                            preview.changedPreferenceKeys.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        if (hebrew) {
+                            "לוחות: ${preview.currentSchedules} ← ${parsed.schedules.size} · מצבים אישיים: ${preview.currentPresets} ← ${parsed.presets.size}"
+                        } else {
+                            "Schedules: ${preview.currentSchedules} → ${parsed.schedules.size} · Personal modes: ${preview.currentPresets} → ${parsed.presets.size}"
+                        },
+                    )
+                    Text(
+                        if (hebrew) {
+                            "מכסות: ${preview.currentQuotas} ← ${parsed.quotas.size} · אזורי מיקום: ${preview.currentZones} ← ${parsed.zones.size}"
+                        } else {
+                            "Quotas: ${preview.currentQuotas} → ${parsed.quotas.size} · Zones: ${preview.currentZones} → ${parsed.zones.size}"
+                        },
+                    )
+                    if (parsed.skippedSensitiveKeys > 0) {
+                        Text(
+                            if (hebrew) {
+                                "דולגו ${parsed.skippedSensitiveKeys} מפתחות רגישים בקובץ."
+                            } else {
+                                "Skipped ${parsed.skippedSensitiveKeys} sensitive keys in the file."
+                            },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(
+                        if (hebrew) {
+                            "אישור יחליף את הלוחות, המכסות והאזורים הקיימים. סיסמאות וטוקנים לא ישתנו."
+                        } else {
+                            "Confirming replaces existing schedules, quotas and zones. Passwords and tokens are untouched."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { applyBackup(app, preferences, parsed) }
+                                ScheduleBoundaryReceiver.requestRefresh(context)
+                                ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
+                                pending = null
+                                status = if (hebrew) {
+                                    "השחזור הוחל. ייתכן שיידרש להפעיל מחדש את מנעול כדי שכל ההגדרות ייכנסו לתוקף."
+                                } else {
+                                    "Restore applied. Restarting Manul may be needed for every setting to take effect."
+                                }
+                            } catch (error: Exception) {
+                                fail(error)
+                                return@launch
+                            }
+                            busy = false
+                        }
+                    },
+                ) { Text(if (hebrew) "אישור ושחזור" else "Confirm restore") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { pending = null }) {
+                    Text(if (hebrew) "ביטול" else "Cancel")
+                }
+            },
+        )
+    }
+}
