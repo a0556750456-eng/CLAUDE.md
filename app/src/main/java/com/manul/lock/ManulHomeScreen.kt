@@ -114,6 +114,13 @@ internal fun ManulHomeScreen(
     var settingsRequest by remember { mutableIntStateOf(0) }
     var exitRequest by remember { mutableIntStateOf(0) }
     var radioPanel by remember { mutableStateOf<String?>(null) }
+    // Calm launcher: one gentle, dismissible break reminder after a
+    // long continuous stretch in the launcher. Never blocks anything.
+    var showBreakReminder by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(45 * 60_000L)
+        showBreakReminder = true
+    }
     var flashlightOn by remember { mutableStateOf(false) }
     val androidTv = preferences.getBoolean("stage9_android_tv_mode", false)
     var flashlightError by remember { mutableStateOf<String?>(null) }
@@ -355,6 +362,25 @@ internal fun ManulHomeScreen(
                     TextButton(onClick = { flashlightError = null }) { Text(strings.close) }
                 },
             )
+        }
+        if (showBreakReminder) {
+            androidx.compose.material3.Card(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+            ) {
+                androidx.compose.foundation.layout.Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (hebrew) "כבר הרבה זמן במסך. אולי הפסקה קצרה?"
+                        else "You've been on screen a while. Maybe a short break?",
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { showBreakReminder = false }) {
+                        Text(if (hebrew) "בסדר" else "OK")
+                    }
+                }
+            }
         }
         ManulPairingPrompt(hebrew)
     }
