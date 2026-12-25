@@ -197,6 +197,8 @@ private fun StageTenContent(
     var quotaName by rememberSaveable { mutableStateOf("") }
     var quotaPackages by rememberSaveable { mutableStateOf("") }
     var quotaMinutes by rememberSaveable { mutableStateOf("90") }
+    var quotaHours by rememberSaveable { mutableStateOf("1") }
+    var quotaMinutesPart by rememberSaveable { mutableStateOf("30") }
     var showQuotaEditor by remember { mutableStateOf(false) }
     var editingQuotaId by remember { mutableStateOf<Long?>(null) }
     var editingQuotaEnabled by remember { mutableStateOf(false) }
@@ -952,6 +954,8 @@ private fun StageTenContent(
             quotaName = ""
             quotaPackages = ""
             quotaMinutes = "90"
+            quotaHours = "1"
+            quotaMinutesPart = "30"
             status = ""
             showQuotaEditor = true
         }) { Text(if (hebrew) "+ הוסף מכסת זמן" else "+ Add time quota") }
@@ -1001,7 +1005,9 @@ private fun StageTenContent(
                             editingQuotaEnabled = quota.enabled
                             quotaName = quota.name
                             quotaPackages = quota.packageNames
-                            quotaMinutes = listOf(60, 90, 120, 180).minByOrNull { kotlin.math.abs(it - quota.allowanceMinutes) }.toString()
+                            quotaMinutes = quota.allowanceMinutes.toString()
+                            quotaHours = (quota.allowanceMinutes / 60).toString()
+                            quotaMinutesPart = (quota.allowanceMinutes % 60).toString()
                             status = ""
                             showQuotaEditor = true
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
@@ -1037,8 +1043,41 @@ private fun StageTenContent(
                 AppPickerButton(quotaPackages.parsePackageList().size, hebrew) { picker = "quota" }
                 Text(if (hebrew) "משך ביום" else "Duration per day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        quotaHours,
+                        { value ->
+                            quotaHours = value.filter { it.isDigit() }.take(2)
+                            quotaMinutes = ((quotaHours.toIntOrNull() ?: 0) * 60 + (quotaMinutesPart.toIntOrNull() ?: 0)).toString()
+                        },
+                        label = { Text(if (hebrew) "שעות" else "Hours") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        quotaMinutesPart,
+                        { value ->
+                            quotaMinutesPart = value.filter { it.isDigit() }.take(3)
+                            quotaMinutes = ((quotaHours.toIntOrNull() ?: 0) * 60 + (quotaMinutesPart.toIntOrNull() ?: 0)).toString()
+                        },
+                        label = { Text(if (hebrew) "דקות" else "Minutes") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    if (hebrew) "סך הכול: ${(quotaMinutes.toIntOrNull() ?: 0) / 60} שעות ו-${(quotaMinutes.toIntOrNull() ?: 0) % 60} דקות ביום"
+                    else "Total: ${(quotaMinutes.toIntOrNull() ?: 0) / 60}h ${(quotaMinutes.toIntOrNull() ?: 0) % 60}m per day",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(60 to if (hebrew) "שעה" else "1 hour", 90 to if (hebrew) "שעה וחצי" else "1.5 hours", 120 to if (hebrew) "שעתיים" else "2 hours", 180 to if (hebrew) "שלוש שעות" else "3 hours").forEach { (minutes, label) ->
-                        FilterChip(selected = quotaMinutes == minutes.toString(), onClick = { quotaMinutes = minutes.toString() }, label = { Text(label) })
+                        FilterChip(selected = quotaMinutes == minutes.toString(), onClick = {
+                            quotaMinutes = minutes.toString()
+                            quotaHours = (minutes / 60).toString()
+                            quotaMinutesPart = (minutes % 60).toString()
+                        }, label = { Text(label) })
                     }
                 }
             }
@@ -1051,7 +1090,7 @@ private fun StageTenContent(
                         val minutes = quotaMinutes.toIntOrNull()
                         require(quotaName.isNotBlank()) { if (hebrew) "יש לתת שם למכסה." else "Give the quota a name." }
                         require(packages.isNotBlank()) { if (hebrew) "יש לבחור לפחות אפליקציה אחת." else "Choose at least one app." }
-                        require(minutes in setOf(60, 90, 120, 180)) { if (hebrew) "יש לבחור משך." else "Choose a duration." }
+                        require(minutes != null && minutes in 1..1440) { if (hebrew) "יש לרשום משך בין דקה אחת ל-24 שעות." else "Enter a duration between 1 minute and 24 hours." }
                         scope.launch {
                             try {
                                 val quota = DailyQuotaEntity(
@@ -1074,6 +1113,8 @@ private fun StageTenContent(
                                 quotaName = ""
                                 quotaPackages = ""
                                 quotaMinutes = "90"
+                                quotaHours = "1"
+                                quotaMinutesPart = "30"
                                 status = if (savedEnabled) {
                                     if (hebrew) "המכסה נשמרה ופעילה." else "Quota saved and on."
                                 } else if (hebrew) "המכסה נשמרה כבויה — הפעילו אותה במתג."

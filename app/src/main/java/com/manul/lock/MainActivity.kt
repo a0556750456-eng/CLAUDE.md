@@ -394,7 +394,7 @@ internal val devicePolicyProtections =
     categoryOneProtections + systemProtections + communicationProtections + appInstallProtections
 
 private val categories = listOf(
-    Category("network", "Network, NetFree & Firewall", "Wi-Fi, filtering, VPN and firewall", "◉", "1", "הגדרות בסיס", "רשתות, סינון, VPN וחומת אש"),
+    Category("network", "Basic network and hardware locks", "Wi-Fi, mobile data, USB and developer options", "◉", "1", "נעילות רשת וחומרה בסיסיות", "Wi-Fi, אינטרנט סלולרי, USB ומצב מפתחים"),
     Category("dns", "Content Filtering & DNS Rules", "DNS filtering and content controls", "⌁", "1", "סינון תוכן וכללי DNS", "סינון תוכן וכללי DNS"),
     Category("system", "Settings & Screen Hardening", "Device and screen restrictions", "▣", "2", "הקשחת הגדרות ומסך", "הגבלות מכשיר ומסך"),
     Category("accessibility", "Accessibility & Settings Guards", "Accessibility and Settings protections", "◉", "2", "בקרות נגישות והגדרות", "בקרות נגישות והגדרות"),
@@ -406,7 +406,7 @@ private val categories = listOf(
     Category("protection", "App Time Quotas", "Daily time limits for selected apps", "◷", "6", "מכסת זמן לאפליקציות", "מכסת זמן יומית לאפליקציות נבחרות"),
     Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
-    Category("frp", "Factory Reset Protection (FRP)", "Authorized Google accounts after reset", "🔒", "9", "הגנת FRP", "חשבונות Google מורשים לאחר איפוס"),
+    Category("frp", "Custom Factory Reset Protection", "Authorized Google accounts after reset", "🔒", "9", "הגנת FRP מותאמת", "חשבונות Google מורשים לאחר איפוס"),
 )
 
 private fun categoryIcon(categoryId: String): ImageVector = when (categoryId) {
@@ -4218,9 +4218,9 @@ private fun ManulApp(
                     strings = strings,
                     hebrew = hebrew,
                     owner = devicePolicyManager.isDeviceOwnerApp(context.packageName),
-                    activeProtectionCount = devicePolicyProtections.count { protectionStates[it.id] == true } +
+                    activeProtectionCount = devicePolicyProtections.filterNot { it.id == "frp" }.count { protectionStates[it.id] == true } +
                         stageFiveGuardRules.count { protectionStates[it.preferenceKey] == true },
-                    protectionItems = devicePolicyProtections.map { it to (protectionStates[it.id] == true) } +
+                    protectionItems = devicePolicyProtections.filterNot { it.id == "frp" }.map { it to (protectionStates[it.id] == true) } +
                         stageFiveGuardRules.map { stageFiveProtection(it) to (protectionStates[it.preferenceKey] == true) },
                     protectionListRequiresPassword = preferences.getBoolean("protection_list_requires_password", false),
                     protectionListUnlocked = protectionListUnlocked,
@@ -5257,7 +5257,7 @@ private fun DevicePolicyScreen(
 ) {
     val context = LocalContext.current
     var protectionQuery by rememberSaveable { mutableStateOf("") }
-    val visibleProtections = protections.filter { it.matchesProtectionQuery(protectionQuery) }
+    val visibleProtections = protections.filterNot { it.id == "frp" }.filter { it.matchesProtectionQuery(protectionQuery) }
     PageShell(title, strings.back, onBack) {
         ProtectionSearchField(
             query = protectionQuery,
