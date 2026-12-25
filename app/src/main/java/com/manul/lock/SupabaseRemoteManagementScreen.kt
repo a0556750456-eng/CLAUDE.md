@@ -611,7 +611,6 @@ internal fun SupabaseRemoteManagementScreen(
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
             }
             "sign_out" -> {
-                RemoteControlManager.requestEnd()
                 scope.launch {
                     repository.signOut()
                     signedIn = false
