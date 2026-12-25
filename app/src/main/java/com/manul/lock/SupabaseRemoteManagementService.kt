@@ -600,7 +600,7 @@ class SupabaseRemoteManagementService : Service() {
                             error("Remote screen sharing and touch control are disabled. Use the settings panel.")
                         } else if (command.optString("command_type") == "inventory_refresh") {
                             val issuedAt = payload.optLong("issuedAt", 0L)
-                            require(issuedAt in (System.currentTimeMillis() - 5 * 60_000L)..(System.currentTimeMillis() + 30_000L)) {
+                            require(issuedAt in (System.currentTimeMillis() - 48 * 60 * 60_000L)..(System.currentTimeMillis() + 5 * 60_000L)) {
                                 "Expired or invalid inventory refresh request."
                             }
                             val appRows = collectInstalledAppsSnapshot(this, dpm, admin)

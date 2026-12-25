@@ -860,10 +860,9 @@ internal fun SupabaseRemoteManagementScreen(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
-                Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+                Text(if (hebrew) "ניהול מרחוק" else "Remote management", style = MaterialTheme.typography.titleLarge)
             }
-            Text(if (hebrew) "התחברות לחשבון ניהול מאובטח" else "Sign in to your secure management account")
-            OutlinedTextField(publishableKey, { publishableKey = it.trim() }, label = { Text(if (hebrew) "מפתח Supabase Publishable" else "Supabase Publishable key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Text(if (hebrew) "התחברות לחשבון ניהול מאובטח. מכשיר מנוהל הוא הטלפון שמקבל הגדרות; מנהל הוא הטלפון ששולח אותן. אפשר להשתמש באותו חשבון בשני המכשירים." else "Sign in to your secure management account. The managed device receives settings; the administrator sends them. The same account can be used on both phones.")
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -878,7 +877,7 @@ internal fun SupabaseRemoteManagementScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
-            OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text(if (hebrew) "סיסמה" else "Password") }, supportingText = { Text(if (hebrew) "להתחברות לפחות 6 תווים; ליצירת חשבון לפחות 8." else "At least 6 characters to sign in; 8 to create an account.") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(
                 adminName,
                 { adminName = it },
@@ -980,7 +979,7 @@ internal fun SupabaseRemoteManagementScreen(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
-            Text(if (hebrew) "ניהול מרחוק · Supabase" else "Remote management · Supabase", style = MaterialTheme.typography.titleLarge)
+            Text(if (hebrew) "ניהול מרחוק" else "Remote management", style = MaterialTheme.typography.titleLarge)
         }
         Text(if (hebrew) "מחובר: ${repository.userId}" else "Signed in: ${repository.userId}", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -989,7 +988,7 @@ internal fun SupabaseRemoteManagementScreen(
                 preferences.edit().putString(SUPABASE_REMOTE_ROLE, role).apply()
                 androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SupabaseRemoteManagementService::class.java))
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנוהל." else "Device set as managed."
-            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מכשיר מנוהל" else "Managed device") }
+            }, modifier = Modifier.weight(1f)) { Text((if (role == "managed") "✓ " else "") + if (hebrew) "מכשיר מנוהל" else "Managed device") }
             Button(onClick = {
                 // Leaving the managed role stops the managed service, so
                 // with a manager paired (or not yet known) it needs the
@@ -999,9 +998,16 @@ internal fun SupabaseRemoteManagementScreen(
                 } else {
                     performProtectedManagerAction("switch_to_admin", "")
                 }
-            }, modifier = Modifier.weight(1f)) { Text(if (hebrew) "מנהל" else "Administrator") }
+            }, modifier = Modifier.weight(1f)) { Text((if (role == "admin") "✓ " else "") + if (hebrew) "מנהל" else "Administrator") }
         }
 
+        Text(
+            if (hebrew) "בחר את תפקיד הטלפון הזה: „מכשיר מנוהל” מקבל הגדרות ממנהל מאושר. „מנהל” שולח הגדרות למכשירים שאישרו אותו. מכשיר שרשום בשרת אינו בהכרח מחובר כרגע."
+            else "Choose this phone's role: a managed device receives settings from an approved administrator; an administrator sends settings to devices that approved it. A registered device is not necessarily connected now.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
         if (role in setOf("managed", "admin")) {
             RemoteCollapsibleCard(
                 title = if (hebrew) "התראות ניהול מרחוק" else "Remote management notifications",
@@ -1330,7 +1336,7 @@ internal fun SupabaseRemoteManagementScreen(
                 val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
                     "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
                 } else rawMessage
-                Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                Text("${if (item.optString("sender_role") == "ADMIN") (if (hebrew) "מנהל" else "Administrator") else (if (hebrew) "מכשיר מנוהל" else "Managed device")}: $messageText", style = MaterialTheme.typography.bodyMedium)
                 val messageId = item.optString("id")
                 if (item.optBoolean("is_pinned")) {
                     Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
@@ -1396,7 +1402,13 @@ internal fun SupabaseRemoteManagementScreen(
                 stateKey = "pair-device",
             ) {
                 Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "מזהה המכשיר" else "Device ID") }, modifier = Modifier.fillMaxWidth())
+                    Text(
+                        if (hebrew) "איך מצמדים: 1) במכשיר המנוהל בוחרים „מכשיר מנוהל” ורושמים אותו. 2) מעתיקים משם את קוד 20 הספרות לכאן. 3) שולחים בקשה ומאשרים אותה במכשיר המנוהל עם סיסמת המנהל שם. האישור נותן למנהל לשלוח הגדרות שיוחלו אוטומטית."
+                        else "How pairing works: 1) On the managed device choose Managed device and register it. 2) Copy its 20-digit code here. 3) Send the request and approve it on the managed device with its administrator password. Approval lets the administrator send settings that apply automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "קוד 20 הספרות מהמכשיר המנוהל" else "20-digit code from the managed device") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         adminName,
                         { adminName = it },
@@ -1412,7 +1424,7 @@ internal fun SupabaseRemoteManagementScreen(
                         singleLine = true,
                     )
                     Button(
-                        enabled = !busy && adminDeviceId.isNotBlank() && adminNameValid,
+                        enabled = !busy && adminDeviceId.length == 20 && adminDeviceId.all { it.isDigit() } && adminDeviceId != deviceId && adminNameValid,
                         onClick = {
                         scope.launch {
                             busy = true
@@ -1570,7 +1582,7 @@ internal fun SupabaseRemoteManagementScreen(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (hebrew) "מחיקת המכשיר" else "Delete device")
+                            Text(if (hebrew) "הסרת המכשיר מהרשימה שלי" else "Delete device")
                         }
                     }
                 }
@@ -1778,6 +1790,14 @@ internal fun SupabaseRemoteManagementScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text("${if (hebrew) "שינויים ממתינים" else "Pending changes"}: ${pendingChanges.length()}")
+                        if (pendingChanges.length() > 0) {
+                            Text(
+                                (if (hebrew) "מה יישלח: " else "What will be sent: ") +
+                                    pendingChanges.keys().asSequence().joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = !busy && pendingChanges.length() > 0,
@@ -2267,6 +2287,7 @@ internal fun SupabaseRemoteManagementScreen(
                                             try {
                                                 repository.decideUnlock(request.optString("id"), false)
                                                 unlockRequests = repository.unlockRequests(selectedDeviceId)
+                                                status = if (hebrew) "בקשת הפתיחה נדחתה." else "Unlock request rejected."
                                             } catch (error: Exception) { reportError(error) }
                                             finally { busy = false }
                                         }
@@ -2659,7 +2680,7 @@ internal fun SupabaseRemoteManagementScreen(
                         val messageText = if (rawMessage.startsWith("[DEVICE_SETTING_CHANGE]")) {
                         "⚙️ " + rawMessage.removePrefix("[DEVICE_SETTING_CHANGE]").trim()
                     } else rawMessage
-                    Text("${item.optString("sender_role")}: $messageText", style = MaterialTheme.typography.bodyMedium)
+                    Text("${if (item.optString("sender_role") == "ADMIN") (if (hebrew) "מנהל" else "Administrator") else (if (hebrew) "מכשיר מנוהל" else "Managed device")}: $messageText", style = MaterialTheme.typography.bodyMedium)
                     val messageId = item.optString("id")
                     if (item.optBoolean("is_pinned")) {
                         Text(if (hebrew) "📌 הודעה מוצמדת" else "📌 Pinned message", color = MaterialTheme.colorScheme.primary)
