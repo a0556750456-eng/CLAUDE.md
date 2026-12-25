@@ -5274,7 +5274,7 @@ private fun DevicePolicyScreen(
             if (hebrew) "הבקרות דורשות בעל מכשיר. זמינות ואכיפה תלויות ב-Android וביצרן." else
                 "Controls require Device Owner. Availability and enforcement depend on Android and the manufacturer.",
         )
-        Text(strings.protectionCount(listedProtections.count { protectionStates[it.id] == true }, listedProtections.size))
+        Text(strings.protectionCount(protections.count { protectionStates[it.id] == true }, protections.size))
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
         if (onAccessibility == null) {
             Text(
@@ -5639,7 +5639,7 @@ private fun WifiAllowlistScreen(
         allowedSsids.sorted().forEach { network ->
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
+                colors = manulCardColors(), shape = ManulShapes.medium,
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
@@ -6504,7 +6504,7 @@ private fun AppCenterScreen(
             }
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
+                colors = manulCardColors(), shape = ManulShapes.medium,
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -7536,7 +7536,7 @@ private fun LogsScreen(
         if (entries.isEmpty()) {
             Card(
                 border = CardDefaults.outlinedCardBorder(),
-                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
+                colors = manulCardColors(), shape = ManulShapes.medium,
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(strings.emptyLogsTitle, fontWeight = FontWeight.SemiBold)
