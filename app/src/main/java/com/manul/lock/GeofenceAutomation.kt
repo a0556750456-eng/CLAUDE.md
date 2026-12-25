@@ -153,10 +153,10 @@ internal object GeofenceAutomation {
                     .setCircularRegion(zone.latitude, zone.longitude, zone.radiusMeters)
                     .setExpirationDuration(Geofence.NEVER_EXPIRE)
                     .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                    // A shorter responsiveness window makes entry actions
-                    // noticeably quicker while remaining within Android's
-                    // power-aware geofence model.
-                    .setNotificationResponsiveness(60 * 1000)
+                    // Battery: five-minute responsiveness lets Android
+                    // batch location work instead of waking for every
+                    // small movement near a zone boundary.
+                    .setNotificationResponsiveness(5 * 60 * 1000)
                     .build()
             }
             val geofencingRequest = GeofencingRequest.Builder()

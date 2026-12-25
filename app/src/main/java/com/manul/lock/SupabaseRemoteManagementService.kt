@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,14 +92,19 @@ class SupabaseRemoteManagementService : Service() {
                 .setOngoing(true)
                 .build(),
         )
-        // Event-driven only: one sync on start, then idle (no polling, no
-        // wakelock, no network) until a push wake-up or an explicit sync
-        // request arrives. FCM data messages are the normal trigger.
+        // Event-driven only: one sync on start, then a short idle window
+        // for a burst of pushes. After two quiet minutes the foreground
+        // service stops instead of staying resident; FCM or opening the
+        // app starts it again. No polling and no wake lock.
         serviceScope.launch {
             if (!syncOnce()) return@launch
-            for (ignored in RemotePushWakeup.triggers) {
-                if (!syncOnce()) break
+            while (true) {
+                val trigger = withTimeoutOrNull(REMOTE_IDLE_STOP_MS) {
+                    RemotePushWakeup.triggers.receive()
+                } ?: break
+                if (!syncOnce()) return@launch
             }
+            stopSelf()
         }
     }
 
@@ -118,7 +124,6 @@ class SupabaseRemoteManagementService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        // Remote control never outlives the management service.
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -799,6 +804,7 @@ class SupabaseRemoteManagementService : Service() {
         const val ACTION_STOP = "com.manul.lock.action.STOP_SUPABASE_REMOTE"
         const val ACTION_SYNC = "com.manul.lock.action.SYNC_SUPABASE_REMOTE"
         private const val NOTIFICATION_ID = 7632
+        private const val REMOTE_IDLE_STOP_MS = 2 * 60_000L
         private const val APPS_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }
