@@ -14,9 +14,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +41,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -169,6 +174,11 @@ internal fun ManulHomeScreen(
     BackHandler(enabled = openUrl == null) {
         settingsRequest++
     }
+    // Single locked website: Back must open the password gate, never
+    // finish the Home activity and escape to the stock launcher.
+    BackHandler(enabled = openUrl != null && mode == "single") {
+        settingsRequest++
+    }
 
 
     Box(
@@ -202,7 +212,7 @@ internal fun ManulHomeScreen(
                 }
             }
             .pointerInput(preferences, homeSettingsRevision) {
-                if (!preferences.getBoolean(TOP_EDGE_SHADE, true)) return@pointerInput
+                // The top-edge gesture is always available in launcher mode.
                 var downwardDistance = 0f
                 detectVerticalDragGestures(
                     onDragStart = { downwardDistance = 0f },
@@ -264,7 +274,7 @@ internal fun ManulHomeScreen(
                 color = ManulPalette.text,
             )
         }
-        if (preferences.getBoolean(LEFT_EDGE_SHADE, false)) Box(
+        Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .width(18.dp).fillMaxHeight()
                     .pointerInput(homeSettingsRevision) {
@@ -279,7 +289,7 @@ internal fun ManulHomeScreen(
                         )
                     },
         )
-        if (preferences.getBoolean(TOP_EDGE_SHADE, true)) Box(
+        Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
                 .pointerInput(homeSettingsRevision) {
                     var drag = 0f
@@ -326,7 +336,8 @@ internal fun ManulHomeScreen(
             onOpenMainSettings = onOpenMainSettings,
             // Console top row already carries a small settings icon wired
             // to this same password gate, so no extra floating gear there.
-            showTopSettingsGear = mode != "console",
+            showTopSettingsGear = false,
+            showFloatingPill = false,
             settingsRequest = settingsRequest,
             exitRequest = exitRequest,
             expandRequest = floatingExpandRequest,
@@ -492,6 +503,12 @@ private fun MultiHome(
     val context = LocalContext.current
     var settingsRevision by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var openedFolder by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var selectedEntry by remember { mutableStateOf<HomeEntry?>(null) }
+    var draggedPackage by remember { mutableStateOf<String?>(null) }
+    var dragDistance by remember { mutableStateOf(0f) }
     var query by remember { mutableStateOf("") }
     // Back closes an open search first; the parent handler then keeps
     // Back inside the kiosk (password gate) instead of escaping Home.
@@ -517,17 +534,50 @@ private fun MultiHome(
     val tiles = remember(settingsRevision) {
         preferences.getStringSet("stage9_web_tiles", emptySet()).orEmpty().filter(::validLockedUrl).sorted()
     }
+    val drawerOnly = remember(settingsRevision) {
+        preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty()
+    }
+    val dockApps = remember(settingsRevision, apps) {
+        preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()
+            .filter { pkg -> apps.any { it.packageName == pkg } }
+            .mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+            .take(5)
+    }
+    val savedOrder = remember(settingsRevision) {
+        preferences.getString("stage9_multi_home_order", "").orEmpty().split("|").filter { it.isNotBlank() }
+    }
+    val orderedApps = remember(apps, savedOrder) {
+        apps.sortedWith(compareBy<LauncherApp> { app ->
+            val index = savedOrder.indexOf(app.packageName)
+            if (index < 0) Int.MAX_VALUE else index
+        }.thenBy { it.label.lowercase() })
+    }
     val grid = remember(settingsRevision) { preferences.getBoolean("stage9_multi_grid", true) }
     val columns = remember(settingsRevision) { preferences.getInt("stage9_multi_columns", 3).coerceIn(2, 4) }
     val folders = remember(settingsRevision) { loadKioskFolders(preferences) }
+    val iconScale = remember(settingsRevision) {
+        preferences.getInt("stage9_multi_icon_scale", 100).coerceIn(75, 125) / 100f
+    }
+    val gridSpacing = remember(settingsRevision) {
+        preferences.getInt("stage9_multi_grid_spacing", 10).coerceIn(6, 20)
+    }
+    val folderMembers = folders.values.flatten().toSet()
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
-    // an approved app or web tile here.
-    val entries = (apps.map { HomeEntry(it.label, it.packageName, null) } +
+    // an approved app or web tile here. Apps assigned to a folder are
+    // opened through that folder instead of being duplicated on Home.
+    val entries = (orderedApps.filter {
+        it.packageName !in drawerOnly && it.packageName !in folderMembers &&
+            dockApps.none { dock -> dock.packageName == it.packageName }
+    }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
             HomeEntry(Uri.parse(it).host.orEmpty().removePrefix("www.").ifBlank { it }, null, it)
         })
         .filter { query.isBlank() || it.label.contains(query, ignoreCase = true) }
+    // Keep the drag coroutine alive while order preferences trigger recomposition.
+    // The latest lists are read on every pointer event without restarting the gesture.
+    val latestEntries by rememberUpdatedState(entries)
+    val latestOrderedApps by rememberUpdatedState(orderedApps)
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) {
             onOpenUrl(entry.url)
@@ -536,17 +586,48 @@ private fun MultiHome(
             launchApp(context, entry.packageName.orEmpty(), androidTv, strings)
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
+    val bottomEdgePx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize()
+            .pointerInput(drawerOpen) {
+                var startedAtBottom = false
+                var upwardDistance = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { start ->
+                        startedAtBottom = start.y >= size.height - bottomEdgePx
+                        upwardDistance = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (startedAtBottom && !drawerOpen && dragAmount < 0f) {
+                            upwardDistance += -dragAmount
+                            if (upwardDistance >= 48.dp.toPx()) drawerOpen = true
+                        }
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        startedAtBottom = false
+                        upwardDistance = 0f
+                    },
+                    onDragCancel = {
+                        startedAtBottom = false
+                        upwardDistance = 0f
+                    },
+                )
+            }
+            .padding(horizontal = 12.dp).padding(top = 12.dp)
+    ) {
         // Clean, small top row (physical sides, forced LTR): no
-        // categories in the multi-app kiosk; right = clock, search and
-        // the Google account, with room for the floating settings gear
-        // in the corner. Nothing else up here.
+        // categories or settings shortcuts in the multi-app kiosk.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
-                Modifier.fillMaxWidth().padding(end = 48.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f))
+                IconButton(
+                    onClick = { editing = !editing },
+                    modifier = Modifier.size(30.dp).stageNineFocusRing().focusable(),
+                ) { Text(if (editing) "✓" else "✎", color = ManulPalette.text) }
                 if (showClock) {
                     Text(
                         clockText(),
@@ -555,6 +636,12 @@ private fun MultiHome(
                     )
                     Box(Modifier.width(14.dp))
                 }
+                Text(
+                    "▦",
+                    color = ManulPalette.text.copy(alpha = 0.82f),
+                    modifier = Modifier.padding(end = 12.dp).clickable { drawerOpen = true }.focusable(),
+                    style = MaterialTheme.typography.titleLarge,
+                )
                 Icon(
                     Icons.Default.Search,
                     contentDescription = strings.searchApps,
@@ -597,6 +684,88 @@ private fun MultiHome(
             showDate = showDate,
             showBattery = showBattery,
         )
+        if (editing) {
+            Text(
+                if (hebrew) "מצב עריכה פעיל · לחיצה על אפליקציה לפתיחת פעולות" else "Edit mode · select an app for actions",
+                color = ManulPalette.secondaryText,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                textAlign = TextAlign.Center,
+            )
+        }
+        // Home-screen feel, not a restriction list: a calm title and a
+        // one-tap continue shelf for the last opened approved app.
+        if (!searchOpen && !editing) {
+            Text(
+                if (hebrew) "האפליקציות שלי" else "My apps",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+            )
+            val lastEntry = entries.firstOrNull {
+                it.packageName != null &&
+                    it.packageName == preferences.getString(LAST_LAUNCHED_PACKAGE, null)
+            }
+            if (lastEntry != null) {
+                Card(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                        .stageNineFocusRing().clickable { open(lastEntry) }.focusable(),
+                    shape = ManulShapes.medium,
+                    colors = manulCardColors(),
+                    border = BorderStroke(1.dp, ManulPalette.border),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HomeEntryIcon(lastEntry, Modifier.size(44.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (hebrew) "המשך מאיפה שעצרת" else "Continue where you left off",
+                                color = ManulPalette.secondaryText,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                lastEntry.label,
+                                color = ManulPalette.text,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("›", color = ManulPalette.secondaryText, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+            }
+        }
+        if (folders.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(folders.keys.sorted(), key = { it }) { folderName ->
+                    val count = folders[folderName].orEmpty().count { pkg -> apps.any { it.packageName == pkg } }
+                    Card(
+                        Modifier.stageNineFocusRing().clickable { openedFolder = folderName }.focusable(),
+                        shape = ManulShapes.medium,
+                        colors = manulCardColors(),
+                        border = BorderStroke(1.dp, ManulPalette.border),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("▣", color = ManulPalette.text, style = MaterialTheme.typography.titleLarge)
+                            Text(folderName, color = ManulPalette.text, style = MaterialTheme.typography.labelMedium)
+                            Text("$count", color = ManulPalette.secondaryText, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
         if (searchOpen) {
             OutlinedTextField(
                 value = query,
@@ -611,19 +780,59 @@ private fun MultiHome(
         } else if (grid) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),
-                Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gridSpacing.dp),
+                verticalArrangement = Arrangement.spacedBy((gridSpacing + 2).dp),
             ) {
                 items(entries, key = { it.key }) { entry ->
                     Card(
-                        Modifier.fillMaxWidth().stageNineFocusRing().clickable { open(entry) }.focusable(),
+                        Modifier.fillMaxWidth().stageNineFocusRing()
+                            .pointerInput(entry.key) {
+                                var dragX = 0f
+                                var dragY = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { draggedPackage = entry.packageName; dragX = 0f; dragY = 0f },
+                                    onDragEnd = { draggedPackage = null; dragX = 0f; dragY = 0f },
+                                    onDragCancel = { draggedPackage = null; dragX = 0f; dragY = 0f },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val pkg = entry.packageName ?: return@detectDragGesturesAfterLongPress
+                                        dragX += amount.x
+                                        dragY += amount.y
+                                        val threshold = 42.dp.toPx()
+                                        if (kotlin.math.abs(dragX) >= threshold || kotlin.math.abs(dragY) >= threshold) {
+                                            val currentEntries = latestEntries
+                                            val currentIndex = currentEntries.indexOfFirst { it.packageName == pkg }
+                                            val step = if (kotlin.math.abs(dragX) > kotlin.math.abs(dragY)) {
+                                                if (dragX > 0f) 1 else -1
+                                            } else if (dragY > 0f) columns else -columns
+                                            val targetIndex = (currentIndex + step).coerceIn(0, currentEntries.lastIndex)
+                                            val targetPkg = currentEntries.getOrNull(targetIndex)?.packageName
+                                            if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
+                                                val reordered = latestOrderedApps.map { it.packageName }.toMutableList()
+                                                val from = reordered.indexOf(pkg)
+                                                val to = reordered.indexOf(targetPkg)
+                                                if (from >= 0 && to >= 0) {
+                                                    val moved = reordered.removeAt(from)
+                                                    reordered.add(to, moved)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                }
+                                            }
+                                            dragX = 0f
+                                            dragY = 0f
+                                        }
+                                    },
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = { if (editing) selectedEntry = entry else open(entry) },
+                            ).focusable(),
                         shape = ManulShapes.medium,
                         border = BorderStroke(1.dp, ManulPalette.border),
                         colors = manulCardColors(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            HomeEntryIcon(entry, Modifier.size(60.dp))
+                            HomeEntryIcon(entry, Modifier.size((60f * iconScale).dp))
                             if (!hideNames) {
                                 Text(entry.label, color = ManulPalette.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
@@ -636,10 +845,48 @@ private fun MultiHome(
                 }
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 items(entries, key = { it.key }) { entry ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { open(entry) }.padding(10.dp).stageNineFocusRing().focusable(),
+                        Modifier.fillMaxWidth()
+                            .pointerInput(entry.key) {
+                                var dragDistance = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { draggedPackage = entry.packageName; dragDistance = 0f },
+                                    onDragEnd = { draggedPackage = null; dragDistance = 0f },
+                                    onDragCancel = { draggedPackage = null; dragDistance = 0f },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val pkg = entry.packageName ?: return@detectDragGesturesAfterLongPress
+                                        dragDistance += amount.y
+                                        val threshold = 48.dp.toPx()
+                                        if (kotlin.math.abs(dragDistance) >= threshold) {
+                                            val currentEntries = latestEntries
+                                            val currentIndex = currentEntries.indexOfFirst { it.packageName == pkg }
+                                            val targetIndex = (currentIndex + if (dragDistance > 0f) 1 else -1)
+                                                .coerceIn(0, currentEntries.lastIndex)
+                                            val targetPkg = currentEntries.getOrNull(targetIndex)?.packageName
+                                            if (currentIndex >= 0 && targetPkg != null && targetPkg != pkg) {
+                                                val reordered = latestOrderedApps.map { it.packageName }.toMutableList()
+                                                val from = reordered.indexOf(pkg)
+                                                val to = reordered.indexOf(targetPkg)
+                                                if (from >= 0 && to >= 0) {
+                                                    val moved = reordered.removeAt(from)
+                                                    reordered.add(to, moved)
+                                                    preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                }
+                                            }
+                                            dragDistance = 0f
+                                        }
+                                    },
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = { if (editing) selectedEntry = entry else open(entry) },
+                            ).padding(10.dp).stageNineFocusRing().focusable(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -649,8 +896,162 @@ private fun MultiHome(
                 }
             }
         }
+        if (dockApps.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(dockApps, key = { "dock:" + it.packageName }) { app ->
+                    Column(
+                        Modifier.width(62.dp).stageNineFocusRing()
+                            .clickable {
+                                recordLastLaunched(preferences, app.packageName)
+                                launchApp(context, app.packageName, androidTv, strings)
+                            }
+                            .focusable(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        LauncherAppIcon(app, Modifier.size(42.dp))
+                        if (!hideNames) Text(
+                            app.label,
+                            color = ManulPalette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
     }
-}
+    selectedEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { selectedEntry = null },
+            title = { Text(entry.label, color = ManulPalette.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (entry.packageName != null) {
+                        TextButton(onClick = {
+                            val current = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty().toMutableSet()
+                            if (entry.packageName in current) current.remove(entry.packageName)
+                            else if (current.size < 5) current.add(entry.packageName)
+                            preferences.edit().putStringSet("stage9_multi_dock_apps", current).apply()
+                            selectedEntry = null
+                        }) { Text(if (entry.packageName in preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()) {
+                            if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
+                        } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
+                        TextButton(onClick = {
+                            val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
+                            preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
+                            selectedEntry = null
+                        }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
+                    }
+                    TextButton(onClick = {
+                        val next = (iconScale * 100).toInt()
+                        val value = if (next >= 125) 75 else next + 25
+                        preferences.edit().putInt("stage9_multi_icon_scale", value).apply()
+                        selectedEntry = null
+                    }) { Text(if (hebrew) "שנה גודל סמלים" else "Change icon size") }
+                    TextButton(onClick = {
+                        val value = when (gridSpacing) { in 6..9 -> 12; in 10..13 -> 16; else -> 8 }
+                        preferences.edit().putInt("stage9_multi_grid_spacing", value).apply()
+                        selectedEntry = null
+                    }) { Text(if (hebrew) "שנה ריווח סמלים" else "Change icon spacing") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedEntry = null }) { Text(if (hebrew) "סגירה" else "Close") }
+            },
+        )
+    }
+    openedFolder?.let { folderName ->
+        val folderApps = orderedApps.filter { it.packageName in folders[folderName].orEmpty() }
+        AlertDialog(
+            onDismissRequest = { openedFolder = null },
+            title = { Text(folderName, color = ManulPalette.text) },
+            text = {
+                if (folderApps.isEmpty()) {
+                    Text(
+                        if (hebrew) "אין בתיקייה אפליקציות מאושרות. אפשר לערוך את התיקייה בהגדרות מנעול."
+                        else "This folder has no approved apps. Edit it in Manul settings.",
+                        color = ManulPalette.secondaryText,
+                    )
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        folderApps.forEach { app ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .stageNineFocusRing()
+                                    .clickable {
+                                        openedFolder = null
+                                        recordLastLaunched(preferences, app.packageName)
+                                        launchApp(context, app.packageName, androidTv, strings)
+                                    }
+                                    .focusable()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                LauncherAppIcon(app, Modifier.size(38.dp))
+                                Text(app.label, color = ManulPalette.text)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openedFolder = null }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
+    }
+    if (drawerOpen) {
+        AlertDialog(
+            onDismissRequest = { drawerOpen = false; query = "" },
+            title = { Text(if (hebrew) "כל האפליקציות" else "All apps", color = ManulPalette.text) },
+            text = {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(orderedApps, key = { "drawer:" + it.packageName }) { app ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(ManulShapes.medium)
+                                .clickable {
+                                    drawerOpen = false
+                                    query = ""
+                                    recordLastLaunched(preferences, app.packageName)
+                                    launchApp(context, app.packageName, androidTv, strings)
+                                }
+                                .focusable()
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LauncherAppIcon(app, Modifier.size(48.dp))
+                            Text(
+                                app.label,
+                                color = ManulPalette.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { drawerOpen = false; query = "" }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
+    }}
 
 @Composable
 private fun HomeWallpaper(preferences: SharedPreferences) {
@@ -880,6 +1281,10 @@ private fun ConsoleHome(
             selectConsoleApp(apps.first().packageName)
         }
     }
+    BackHandler(enabled = drawer) {
+        drawer = false
+        query = ""
+    }
     val large = preferences.getBoolean(TV_TILES, false)
     val selected = apps.firstOrNull { it.packageName == selectedPackage } ?: apps.firstOrNull()
     Column(
@@ -944,7 +1349,10 @@ private fun ConsoleHome(
             strings = strings,
             filter = filter,
             onFilter = { filter = it },
-            onSearch = { drawer = true },
+            onSearch = {
+                drawer = !drawer
+                if (!drawer) query = ""
+            },
             showCategories = !drawer,
             // Settings in the top row goes through the floating menu's
             // password gate (master: kiosk or main; kiosk PIN: kiosk only).
@@ -968,11 +1376,74 @@ private fun ConsoleHome(
                 Text(strings.noApps, color = ManulPalette.text)
             }
         } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Console hero: the focused app large, like emulator
+            // frontends (Daijisho/ES-DE), with one clear next action.
+            // No Sony mark and no PS5 wording, per the approved style.
+            if (!drawer) {
+                val lastLaunched = preferences.getString(LAST_LAUNCHED_PACKAGE, null)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                        .clickable {
+                            recordLastLaunched(preferences, selected.packageName)
+                            launchApp(context, selected.packageName, androidTv, strings)
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        Modifier.size(96.dp).background(ManulPalette.surfaceSecondary, ManulShapes.large),
+                        contentAlignment = Alignment.Center,
+                    ) { LauncherAppIcon(selected, Modifier.size(80.dp)) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            selected.label,
+                            color = ManulPalette.text,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                selected.packageName == lastLaunched ->
+                                    if (hebrew) "המשך מאיפה שעצרת" else "Continue where you left off"
+                                filter == 1 -> if (hebrew) "משחקים" else "Games"
+                                else -> if (hebrew) "הכול" else "All"
+                            },
+                            color = ManulPalette.secondaryText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            if (hebrew) "לחץ כאן או על הכרטיס או Enter לכניסה · חצים למעבר"
+                            else "Press here, the card, or Enter to open · arrows to move",
+                            color = ManulPalette.secondaryText,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
+            ) {
                     items(apps, key = { it.packageName }) { app ->
                         val isSelected = app.packageName == selected?.packageName
                         Card(
-                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 176.dp else 150.dp)
+                            Modifier.width(
+                                when {
+                                    large && isSelected -> 156.dp
+                                    large -> 140.dp
+                                    isSelected -> 128.dp
+                                    else -> 110.dp
+                                },
+                            ).height(
+                                when {
+                                    large && isSelected -> 192.dp
+                                    large -> 176.dp
+                                    isSelected -> 168.dp
+                                    else -> 150.dp
+                                },
+                            )
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
                                 .clickable {
                                     if (isSelected) {

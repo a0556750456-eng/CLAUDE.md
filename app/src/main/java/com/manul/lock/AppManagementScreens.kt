@@ -124,11 +124,16 @@ private fun originalIntOrError(
     ?: error("לא נשמר המצב המקורי; לא שיניתי את ההגדרה.")).toInt()
 
 private fun playStoreDisabledActual(context: Context): Boolean = runCatching {
-    val setting = context.packageManager.getApplicationEnabledSetting("com.android.vending")
-    setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-        setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-        setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
-        !context.packageManager.getApplicationInfo("com.android.vending", 0).enabled
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val admin = manulAdminComponent(context)
+    dpm.isPackageSuspended(admin, "com.android.vending") ||
+        runCatching {
+            val setting = context.packageManager.getApplicationEnabledSetting("com.android.vending")
+            setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
+                !context.packageManager.getApplicationInfo("com.android.vending", 0).enabled
+        }.getOrDefault(false)
 }.getOrDefault(false)
 
 private fun playStoreHiddenActual(
@@ -209,8 +214,33 @@ internal fun UninstallProtectionScreen(
             )
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         }
+        val eligibleApps = apps.filter { app ->
+            // The picker is only for packages that Manul can individually
+            // protect. System packages are already protected by Android and
+            // must not be presented as user-selectable targets. Manul itself
+            // is also excluded because its uninstall protection is managed
+            // through the dedicated app/device-owner controls.
+            !app.system &&
+                app.packageName != context.packageName &&
+                (app.label.contains(query, true) || app.packageName.contains(query, true))
+        }
+        if (eligibleApps.isEmpty()) {
+            item {
+                Text(
+                    if (hebrew) {
+                        if (query.isBlank()) "לא נמצאו אפליקציות שניתן לבחור להגנת הסרה."
+                        else "לא נמצאו אפליקציות מתאימות לחיפוש."
+                    } else {
+                        if (query.isBlank()) "No apps are eligible for individual uninstall protection."
+                        else "No eligible apps match your search."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                )
+            }
+        }
         items(
-            apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) },
+            eligibleApps,
             key = { it.packageName },
         ) { app ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -479,7 +509,7 @@ fun AppCatalogScreen(
                         Text(strings.title, style = MaterialTheme.typography.titleLarge)
                     }
                     Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(if (owner) strings.adminActive else strings.adminInactive, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             Text(strings.adminInfo, style = MaterialTheme.typography.bodySmall)
@@ -490,7 +520,7 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (busy) strings.installing else strings.installApk) }
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 if (hebrew) "חסימה והסרה" else "Blocking and removal",
@@ -534,7 +564,7 @@ fun AppCatalogScreen(
                             }
                         },
                     )
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
                             HorizontalAppSwitch(
@@ -548,18 +578,38 @@ fun AppCatalogScreen(
                                     else {
                                         busy = true
                                         val result = runCatching {
-                                            val targetState = if (checked) {
-                                                val original = context.packageManager.getApplicationEnabledSetting("com.android.vending")
-                                                rememberOriginalIfAbsent(appStatePreferences, "com.android.vending", "disabled", original.toString())
-                                                AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                            } else {
-                                                originalIntOrError(appStatePreferences, "com.android.vending", "disabled")
+                                            val admin = manulAdminComponent(context)
+                                            val packageName = "com.android.vending"
+                                            // Use the Device Owner suspension API instead of changing
+                                            // PackageManager enabled state, which Android may reject
+                                            // for the protected Play Store package on OEM builds.
+                                            val originalSuspended = devicePolicyManager.isPackageSuspended(admin, packageName)
+                                            rememberOriginalIfAbsent(
+                                                appStatePreferences, packageName, "play_store_suspended",
+                                                originalSuspended.toString(),
+                                            )
+                                            // Migrate/restore any snapshot left by the previous
+                                            // PackageManager-based implementation before applying
+                                            // the new reversible suspension policy.
+                                            AppStateMemory.originalValue(appStatePreferences, packageName, "disabled")?.let { raw ->
+                                                context.packageManager.setApplicationEnabledSetting(packageName, raw.toInt(), 0)
+                                                check(context.packageManager.getApplicationEnabledSetting(packageName) == raw.toInt()) {
+                                                    strings.actionFailed
+                                                }
+                                                AppStateMemory.clearOriginalValue(appStatePreferences, packageName, "disabled")
                                             }
-                                            context.packageManager.setApplicationEnabledSetting("com.android.vending", targetState, 0)
-                                            check(context.packageManager.getApplicationEnabledSetting("com.android.vending") == targetState) {
+                                            val targetSuspended = if (checked) true else
+                                                originalBooleanOrError(appStatePreferences, packageName, "play_store_suspended")
+                                            val failures = devicePolicyManager.setPackagesSuspended(
+                                                admin, arrayOf(packageName), targetSuspended,
+                                            )
+                                            check(packageName !in failures) {
+                                                "Android could not suspend or restore Google Play Store."
+                                            }
+                                            check(devicePolicyManager.isPackageSuspended(admin, packageName) == targetSuspended) {
                                                 strings.actionFailed
                                             }
-                                            targetState
+                                            targetSuspended
                                         }
                                         busy = false
                                         // Switch follows Android's real
@@ -567,7 +617,7 @@ fun AppCatalogScreen(
                                         playStoreDisabled = playStoreDisabledActual(context)
                                         if (result.isSuccess) {
                                             preferences.edit().putBoolean("play_store_disabled", playStoreDisabled).commit()
-                                            if (!checked) AppStateMemory.clearOriginalValue(appStatePreferences, "com.android.vending", "disabled")
+                                            if (!checked) AppStateMemory.clearOriginalValue(appStatePreferences, "com.android.vending", "play_store_suspended")
                                             refreshApps()
                                         } else {
                                             status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
@@ -660,7 +710,7 @@ fun AppCatalogScreen(
                 app.packageName in parentalProtectedPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1487,7 +1537,7 @@ fun NetFreeCertificateScreen(
             Text(strings.title, style = MaterialTheme.typography.titleLarge)
         }
         Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.networkTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(
@@ -1540,7 +1590,7 @@ fun NetFreeCertificateScreen(
                 }
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.certificateTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(

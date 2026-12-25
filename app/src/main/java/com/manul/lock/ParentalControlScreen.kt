@@ -211,7 +211,7 @@ fun ParentalControlScreen(
             }
         }
         if (accessibilityWatchdogWarning) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(
                     Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -238,7 +238,7 @@ fun ParentalControlScreen(
             }
         }
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(
                     Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -376,7 +376,7 @@ fun ParentalControlScreen(
             )
         }
         if (hiddenSystemPackages.isNotEmpty()) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(
                     Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -475,7 +475,7 @@ fun ParentalControlScreen(
             val mediaBlocked = app.packageName in mediaPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
@@ -740,7 +740,7 @@ private fun CompactParentalAppRow(
 ) {
     Card(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),

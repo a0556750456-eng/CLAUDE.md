@@ -58,11 +58,12 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "1.3.8"
+        versionCode = manulConfigValue("manulVersionCode", "52").toInt()
+        versionName = manulConfigValue("manulVersionName", "1.3.8")
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
+        buildConfigField("boolean", "REMOTE_MANAGEMENT_UI_ENABLED", manulConfigValue("manulRemoteManagementUiEnabled", "false").toBoolean().toString())
     }
 
     signingConfigs {
@@ -84,8 +85,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -130,6 +135,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.kosherjava:zmanim:2.3.0")
     implementation("com.auroraoss:gplayapi:3.3.1")
     implementation("com.google.protobuf:protobuf-javalite:3.25.3")
@@ -139,11 +145,6 @@ dependencies {
     // the app runs with Google Play services. See REMOTE_PUSH_FCM.md.
     implementation("com.google.firebase:firebase-messaging:24.1.0")
 
-    // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the
-    // org.webrtc package; the old org.webrtc:google-webrtc artifact is gone
-    // from reachable repositories. Note the AAR is large (~47 MB) — revisit
-    // with the stripped/prefixed variant if APK size becomes a problem.
-    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

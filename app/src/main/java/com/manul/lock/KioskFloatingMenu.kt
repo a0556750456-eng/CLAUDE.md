@@ -3,6 +3,7 @@ package com.manul.lock
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.bluetooth.BluetoothAdapter
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -98,6 +100,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -193,6 +196,7 @@ internal val kioskFloatingIcons = listOf(
     KioskFloatingIcon("brightness", "בהירות", "Brightness"),
     KioskFloatingIcon("volume", "עוצמת שמע", "Volume"),
     KioskFloatingIcon("media", "מדיה", "Media"),
+    KioskFloatingIcon("notifications", "התראות", "Notifications"),
     KioskFloatingIcon("close_app", "סגירת אפליקציה", "Close app"),
     KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
 )
@@ -667,6 +671,60 @@ private data class QsTile(
     val onSecondary: (() -> Unit)? = null,
 )
 
+/**
+ * Wi-Fi/Bluetooth pairing and connection prompts are OS-level notices.
+ * They must remain visible even when the user filters ordinary app alerts.
+ */
+private fun isBluetoothPairingNotification(item: android.service.notification.StatusBarNotification): Boolean {
+    val pkg = item.packageName.lowercase()
+    val bluetoothSystemPackage = pkg == "android" ||
+        pkg == "com.android.systemui" ||
+        pkg.contains("bluetooth")
+    if (!bluetoothSystemPackage) return false
+
+    val extras = item.notification.extras
+    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+    val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+    val content = "$title $text".lowercase()
+    val pairingTerms = listOf(
+        "pair", "pairing", "bluetooth", "connect", "connection request",
+        "צימוד", "התאמה", "בלוטות", "bluetooth", "אישור חיבור", "בקשת חיבור",
+    )
+    return pairingTerms.any { content.contains(it) }
+}
+
+private fun isBluetoothApprovalAction(title: CharSequence?): Boolean {
+    val label = title?.toString()?.lowercase().orEmpty()
+    return listOf(
+        "pair", "allow", "accept", "connect", "yes",
+        "צמד", "צימוד", "אישור", "אשר", "התחבר", "אפשר", "כן",
+    ).any { label.contains(it) }
+}
+
+private fun isAlwaysVisibleRadioNotification(context: Context, packageName: String): Boolean {
+    val pkg = packageName.lowercase()
+    val knownRadioPackages = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.bluetooth",
+        "com.android.settings",
+        "com.android.wifi.resources",
+        "com.android.networkstack",
+        "com.google.android.networkstack",
+        "com.google.android.bluetooth",
+    )
+    if (pkg in knownRadioPackages) return true
+    if (pkg.contains("bluetooth") || pkg.contains("wifi") || pkg.contains("networkstack")) {
+        val isSystemApp = runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        }.getOrDefault(false)
+        return isSystemApp
+    }
+    return false
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 private fun QuickSettingsShade(
@@ -683,6 +741,8 @@ private fun QuickSettingsShade(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    var showNotificationCenter by remember { mutableStateOf(false) }
+    var notificationRevision by remember { mutableIntStateOf(0) }
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     // Cellular/location/DND can only be changed in Android Settings, and
     // opening Android Settings from the kiosk without an admin is an
@@ -830,38 +890,66 @@ private fun QuickSettingsShade(
                 title = "Wi-Fi",
                 detail = onOff(wifiOn),
                 active = wifiOn,
-                // Tap = on/off right here in the popup. The small
-                // secondary link opens the Wi-Fi-only panel (networks).
+                // Android 10+ blocks silent Wi-Fi toggles for apps
+                // targeting it; Device/Profile Owner and installer
+                // grants do not change that. The official path is
+                // Android's floating Wi-Fi Settings Panel above Manul
+                // outside Lock Task. Inside Lock Task the Settings
+                // package is deliberately not allowlisted, so explain
+                // the exact limit immediately instead of polling a
+                // setWifiEnabled call Android is guaranteed to refuse.
                 onClick = {
                     val target = !wifiOn
-                    try {
-                        @Suppress("DEPRECATION")
-                        wifi.setWifiEnabled(target)
-                    } catch (security: SecurityException) {
-                        toast(security.localizedMessage ?: "Wi-Fi change denied")
-                    }
-                    // Wi-Fi state changes asynchronously; only report
-                    // failure after polling the real state.
-                    Thread {
-                        val deadline = System.currentTimeMillis() + 5_000L
-                        while (System.currentTimeMillis() < deadline &&
-                            wifi.isWifiEnabled != target
-                        ) {
-                            Thread.sleep(250L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = true)) {
+                            QuickTileSupport.logFailure(
+                                context, "Wi-Fi", target,
+                                "הדלקה שקטה חסומה ב־Android 10+ ופאנל Wi-Fi לא נפתח בתוך Lock Task",
+                            )
+                            toast(
+                                if (hebrew) {
+                                    "Android חוסמת הדלקת/כיבוי Wi-Fi מאפליקציה בתוך הקיוסק. צאו עם סיסמת מנהל, ואז לחצו שוב כדי לפתוח את חלון ה־Wi-Fi של Android מעל מנעול."
+                                } else {
+                                    "Android blocks app Wi-Fi toggles inside the kiosk. Exit with the master password, then tap again to open Android's Wi-Fi panel above Manul."
+                                },
+                            )
                         }
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            if (wifi.isWifiEnabled != target) {
-                                toast(
-                                    if (hebrew) {
-                                        "Android לא אפשר לשנות Wi-Fi מכאן. בלי בעלות מכשיר Android 10+ חוסמת הדלקה/כיבוי מאפליקציה."
-                                    } else {
-                                        "Android denied the Wi-Fi change. Without ownership Android 10+ blocks app toggles."
-                                    },
-                                )
+                    } else {
+                        try {
+                            @Suppress("DEPRECATION")
+                            wifi.setWifiEnabled(target)
+                        } catch (security: SecurityException) {
+                            QuickTileSupport.logFailure(
+                                context, "Wi-Fi", target,
+                                "setWifiEnabled נדחה", security,
+                            )
+                            toast(
+                                if (hebrew) "Android דחתה את שינוי ה־Wi-Fi. הפרטים נרשמו ביומן התקלות."
+                                else "Android denied the Wi-Fi change. Details were logged.",
+                            )
+                        }
+                        Thread {
+                            val deadline = System.currentTimeMillis() + 5_000L
+                            while (System.currentTimeMillis() < deadline &&
+                                wifi.isWifiEnabled != target
+                            ) {
+                                Thread.sleep(250L)
                             }
-                            revision++
-                        }
-                    }.apply { isDaemon = true }.start()
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                if (wifi.isWifiEnabled != target) {
+                                    QuickTileSupport.logFailure(
+                                        context, "Wi-Fi", target,
+                                        "setWifiEnabled לא שינה מצב",
+                                    )
+                                    toast(
+                                        if (hebrew) "Android לא שינתה את ה־Wi-Fi. הפרטים נרשמו ביומן התקלות."
+                                        else "Android did not change Wi-Fi. Details were logged.",
+                                    )
+                                }
+                                revision++
+                            }
+                        }.apply { isDaemon = true }.start()
+                    }
                     revision++
                 },
                 secondaryLabel = if (hebrew) "רשתות ›" else "Networks ›",
@@ -907,12 +995,16 @@ private fun QuickSettingsShade(
                                     else "Bluetooth is blocked by an active protection. Turn the block off in settings with the master password.",
                                 )
                                 revision++
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                // Android 13+ apps cannot enable/disable
-                                // Bluetooth silently. Turning on goes to
-                                // the panel, which launches Android's
-                                // ACTION_REQUEST_ENABLE approval; turning
-                                // off is explained, never a raw error.
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !QuickTileSupport.isOwner(context)
+                            ) {
+                                // Android 13+ removed silent Bluetooth
+                                // enable()/disable() for ordinary apps,
+                                // but Device Owner, Profile Owner and
+                                // system apps are explicitly exempt.
+                                // Without ownership, turning on goes to
+                                // the panel for ACTION_REQUEST_ENABLE;
+                                // turning off is explained exactly.
                                 if (target) {
                                     onBluetooth()
                                 } else {
@@ -980,22 +1072,47 @@ private fun QuickSettingsShade(
                 // request path as the mobile-data protection. Android
                 // Settings never opens from the kiosk.
                 onClick = {
-                    val attempt = runCatching {
-                        if (mobileDataOn) requestMobileDataOff(context)
-                        else requestMobileDataOn(context)
-                    }.getOrDefault(MobileDataAttempt.UNAVAILABLE)
-                    toast(
+                    val target = !mobileDataOn
+                    val blocked = preferences.getBoolean("mobile_data", false) ||
+                        QuickTileSupport.hasRestriction(
+                            context, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                        )
+                    if (blocked && target) {
+                        toast(
+                            if (hebrew) "נתונים סלולריים חסומים בהגנה פעילה. כבו אותה בהגדרות עם סיסמת מנהל."
+                            else "Mobile data is blocked by an active protection. Turn it off in settings with the master password.",
+                        )
+                    } else {
+                        val attempt = runCatching {
+                            if (mobileDataOn) requestMobileDataOff(context)
+                            else requestMobileDataOn(context)
+                        }.getOrDefault(MobileDataAttempt.UNAVAILABLE)
                         when (attempt) {
-                            MobileDataAttempt.DISABLED ->
-                                if (hebrew) "הנתונים הסלולריים כובו." else "Mobile data is off."
-                            MobileDataAttempt.REQUESTED ->
+                            MobileDataAttempt.DISABLED -> toast(
+                                if (hebrew) "הנתונים הסלולריים עודכנו." else "Mobile data updated.",
+                            )
+                            MobileDataAttempt.REQUESTED -> toast(
                                 if (hebrew) "נשלחה בקשת שינוי נתונים; ודאו במכשיר."
-                                else "Mobile data change requested; verify on the device."
-                            MobileDataAttempt.UNAVAILABLE ->
-                                if (hebrew) "Android לא אפשר לשנות נתונים סלולריים."
-                                else "Android denied the mobile data change."
-                        },
-                    )
+                                else "Mobile data change requested; verify on the device.",
+                            )
+                            MobileDataAttempt.UNAVAILABLE -> {
+                                // setDataEnabled needs the signature
+                                // MODIFY_PHONE_STATE permission; owner
+                                // cannot grant it. Outside Lock Task
+                                // open Android's connectivity panel.
+                                QuickTileSupport.logFailure(
+                                    context, "רשת סלולרית", target,
+                                    "setDataEnabled נדחה (חסרה MODIFY_PHONE_STATE)",
+                                )
+                                if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = false)) {
+                                    toast(
+                                        if (hebrew) "Android לא נותנת לאפליקציה לשנות נתונים סלולריים. מחוץ לקיוסק ייפתח חלון החיבור של Android; בתוך קיוסק צריך לצאת עם סיסמת מנהל."
+                                        else "Android does not let an app toggle mobile data. Outside the kiosk Android's connectivity panel opens; inside, exit with the master password.",
+                                    )
+                                }
+                            }
+                        }
+                    }
                     revision++
                 },
             ),
@@ -1029,9 +1146,13 @@ private fun QuickSettingsShade(
                                         "Hotspot is blocked by an active protection (lock hotspot settings / block hotspot). Turn it off in settings to enable."
                                     },
                                 )
+                                HotspotToggleResult.MISSING_WRITE_SETTINGS -> toast(
+                                    if (hebrew) "חסרה למנעול הרשאת שינוי הגדרות מערכת, ולכן Android חוסמת נקודה חמה. צאו עם סיסמת מנהל > כל ההרשאות > שינוי הגדרות מערכת, אשרו וחזרו."
+                                    else "Manul lacks Modify system settings, so Android blocks the hotspot. Exit with the master password > All permissions > Modify system settings, grant it and return.",
+                                )
                                 HotspotToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android לא אפשר להדליק/לכבות נקודה חמה מכאן."
-                                    else "Android denied toggling the hotspot from here.",
+                                    if (hebrew) "Android או הספק חסמו את הנקודה החמה גם אחרי כל הניסיונות. הפרטים נרשמו ביומן התקלות."
+                                    else "Android or the carrier blocked the hotspot after every attempt. Details were logged.",
                                 )
                             }
                             revision++
@@ -1051,28 +1172,62 @@ private fun QuickSettingsShade(
                 // ownership Android only allows it in its Settings, which
                 // must not open from the kiosk without an admin.
                 onClick = {
+                    val target = !locationOn
                     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
                         as? DevicePolicyManager
-                    if (dpm != null && (dpm.isDeviceOwnerApp(context.packageName) ||
-                        dpm.isProfileOwnerApp(context.packageName))
-                    ) {
-                        try {
-                            dpm.setLocationEnabled(manulAdminComponent(context), !locationOn)
-                            val nowOn = runCatching {
-                                (context.getSystemService(Context.LOCATION_SERVICE)
-                                    as LocationManager).isLocationEnabled
-                            }.getOrDefault(locationOn)
-                            if (nowOn == locationOn) {
+                    when {
+                        QuickTileSupport.hasRestriction(
+                            context, UserManager.DISALLOW_CONFIG_LOCATION,
+                        ) -> toast(
+                            if (hebrew) "הגדרות מיקום נעולות בהגנה פעילה. כבו את נעילת המיקום בהגדרות עם סיסמת מנהל."
+                            else "Location settings are locked by an active protection. Turn the location lock off in settings with the master password.",
+                        )
+                        // setLocationEnabled is Device Owner only; a
+                        // Profile Owner call throws, which the old code
+                        // surfaced as a generic denial.
+                        dpm != null && dpm.isDeviceOwnerApp(context.packageName) -> {
+                            try {
+                                dpm.setLocationEnabled(manulAdminComponent(context), target)
+                                Thread {
+                                    val deadline = System.currentTimeMillis() + 5_000L
+                                    var nowOn = locationOn
+                                    while (System.currentTimeMillis() < deadline) {
+                                        nowOn = runCatching {
+                                            (context.getSystemService(Context.LOCATION_SERVICE)
+                                                as LocationManager).isLocationEnabled
+                                        }.getOrDefault(locationOn)
+                                        if (nowOn == target) break
+                                        Thread.sleep(250L)
+                                    }
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        if (nowOn != target) {
+                                            QuickTileSupport.logFailure(
+                                                context, "מיקום", target,
+                                                "setLocationEnabled לא שינה מצב",
+                                            )
+                                            toast(
+                                                if (hebrew) "Android לא אישרה את שינוי המיקום. הפרטים נרשמו ביומן התקלות."
+                                                else "Android did not apply the location change. Details were logged.",
+                                            )
+                                        }
+                                        revision++
+                                    }
+                                }.apply { isDaemon = true }.start()
+                            } catch (security: SecurityException) {
+                                QuickTileSupport.logFailure(
+                                    context, "מיקום", target,
+                                    "setLocationEnabled נדחה", security,
+                                )
                                 toast(
-                                    if (hebrew) "Android לא אישרה את שינוי המיקום."
-                                    else "Android did not apply the location change.",
+                                    if (hebrew) "Android דחתה את שינוי המיקום. הפרטים נרשמו ביומן התקלות."
+                                    else "Android denied the location change. Details were logged.",
                                 )
                             }
-                        } catch (security: SecurityException) {
-                            toast(security.localizedMessage ?: "Location change denied")
                         }
-                    } else {
-                        unavailableInKiosk()
+                        else -> toast(
+                            if (hebrew) "שינוי מיקום מכאן דורש שמנעול תהיה מנהל המכשיר (Device Owner). בלי זה צריך לצאת עם סיסמת מנהל ולהדליק בהגדרות Android."
+                            else "Toggling location here requires Manul to be Device Owner. Otherwise exit with the master password and toggle in Android Settings.",
+                        )
                     }
                     revision++
                 },
@@ -1083,24 +1238,37 @@ private fun QuickSettingsShade(
                 icon = Icons.Default.DoNotDisturb,
                 title = if (hebrew) "נא לא להפריע" else "Do Not Disturb",
                 detail = if (dndAccess) onOff(dndOn)
-                else if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk",
+                else if (hebrew) "חסרה גישה" else "Access missing",
                 active = dndOn,
                 onClick = {
                     if (!dndAccess) {
-                        // Granting policy access lives in Android Settings;
-                        // never open it from the kiosk without an admin.
-                        unavailableInKiosk()
+                        QuickTileSupport.logFailure(
+                            context, "נא לא להפריע", !dndOn,
+                            "חסרה גישת מדיניות התראות (Notification Policy Access)",
+                        )
+                        toast(
+                            if (hebrew) "חסרה למנעול גישת נא לא להפריע. צאו עם סיסמת מנהל > כל ההרשאות > גישת נא לא להפריע, אשרו וחזרו."
+                            else "Manul lacks Do Not Disturb access. Exit with the master password > All permissions > Do Not Disturb access, grant it and return.",
+                        )
                     } else try {
                         val targetFilter = if (dndOn) {
                             NotificationManager.INTERRUPTION_FILTER_ALL
                         } else {
                             NotificationManager.INTERRUPTION_FILTER_PRIORITY
                         }
+                        // With policy access this is the official path.
+                        // On Android 15+ / targetSdk 35 Android applies
+                        // it through Manul's implicit AutomaticZenRule
+                        // instead of changing the global filter directly.
                         notificationManager.setInterruptionFilter(targetFilter)
                         if (notificationManager.currentInterruptionFilter != targetFilter) {
+                            QuickTileSupport.logFailure(
+                                context, "נא לא להפריע", !dndOn,
+                                "setInterruptionFilter לא אומת (נוכחי=${notificationManager.currentInterruptionFilter}, יעד=$targetFilter)",
+                            )
                             toast(
-                                if (hebrew) "Android לא אישרה את שינוי נא לא להפריע."
-                                else "Android did not apply the Do Not Disturb change.",
+                                if (hebrew) "Android לא אישרה את שינוי נא לא להפריע. הפרטים נרשמו ביומן התקלות."
+                                else "Android did not apply the Do Not Disturb change. Details were logged.",
                             )
                         }
                     } catch (security: SecurityException) {
@@ -1129,9 +1297,10 @@ private fun QuickSettingsShade(
                     onOffUnknown(airplaneOn)
                 },
                 active = airplaneOn == true,
-                // Tap = airplane mode on/off right here. Owner
-                // setGlobalSetting first, then the WRITE_SECURE_SETTINGS
-                // write; success only after polling the real state.
+                // Tap = airplane mode on/off right here through the
+                // installer WRITE_SECURE_SETTINGS write; owner
+                // setGlobalSetting cannot set AIRPLANE_MODE_ON. Success
+                // only after polling the real state.
                 // Manul's own airplane lock is reported, never bypassed,
                 // and Android Settings never opens from the kiosk.
                 onClick = {
@@ -1150,9 +1319,13 @@ private fun QuickSettingsShade(
                                         "Airplane mode is blocked by an active protection (lock airplane mode). Turn it off in settings to change."
                                     },
                                 )
+                                QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
+                                    if (hebrew) "חסרה למנעול הרשאת מערכת מהמתקין, ולכן Android חוסמת מצב טיסה מכאן. צריך להריץ את מתקין מנעול או לאשר מהחלון של Android מחוץ לקיוסק."
+                                    else "Manul lacks the installer system grant, so Android blocks airplane mode here. Run the Manul installer or toggle from Android's panel outside the kiosk.",
+                                )
                                 QuickToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android לא אפשר לשנות מצב טיסה מכאן."
-                                    else "Android denied toggling airplane mode from here.",
+                                    if (hebrew) "Android לא שינתה את מצב הטיסה. הפרטים נרשמו ביומן התקלות."
+                                    else "Android did not change airplane mode. Details were logged.",
                                 )
                             }
                             revision++
@@ -1191,23 +1364,7 @@ private fun QuickSettingsShade(
                             },
                         )
                     } else {
-                        if (!Settings.System.canWrite(context)) {
-                            runCatching {
-                                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                                    as DevicePolicyManager
-                                if (dpm.isDeviceOwnerApp(context.packageName) ||
-                                    dpm.isProfileOwnerApp(context.packageName)
-                                ) {
-                                    dpm.setPermissionGrantState(
-                                        manulAdminComponent(context),
-                                        context.packageName,
-                                        Manifest.permission.WRITE_SETTINGS,
-                                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
-                                    )
-                                }
-                            }
-                        }
-                        val changed = Settings.System.canWrite(context) && runCatching {
+                        val changed = QuickTileSupport.ensureWriteSettings(context) && runCatching {
                             Settings.System.putInt(
                                 context.contentResolver,
                                 Settings.System.ACCELEROMETER_ROTATION,
@@ -1218,9 +1375,13 @@ private fun QuickSettingsShade(
                             ) == if (rotationOn) 0 else 1
                         }.getOrDefault(false)
                         if (!changed) {
+                            QuickTileSupport.logFailure(
+                                context, "סיבוב מסך", !rotationOn,
+                                "חסרה הרשאת שינוי הגדרות מערכת או שהכתיבה לא אומתה",
+                            )
                             toast(
-                                if (hebrew) "אין למנעול הרשאה לשנות סיבוב מסך."
-                                else "Manul has no permission to change auto-rotate.",
+                                if (hebrew) "חסרה למנעול הרשאת שינוי הגדרות מערכת. צאו עם סיסמת מנהל > כל ההרשאות > שינוי הגדרות מערכת, אשרו וחזרו."
+                                else "Manul lacks Modify system settings. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                             )
                         }
                     }
@@ -1250,10 +1411,15 @@ private fun QuickSettingsShade(
                             context, batterySaverOn != true,
                         ) { result ->
                             batterySaverBusy = false
-                            if (result != QuickToggleResult.SUCCESS) {
-                                toast(
-                                    if (hebrew) "Android לא אפשר לשנות חיסכון סוללה מכאן."
-                                    else "Android denied toggling battery saver from here.",
+                            when (result) {
+                                QuickToggleResult.SUCCESS -> Unit
+                                QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
+                                    if (hebrew) "חסרה למנעול הרשאת מערכת מהמתקין, ולכן Android חוסמת חיסכון סוללה מכאן. צריך להריץ את מתקין מנעול כדי לתת אותה."
+                                    else "Manul lacks the installer system grant, so Android blocks battery saver here. Run the Manul installer to grant it.",
+                                )
+                                else -> toast(
+                                    if (hebrew) "Android לא שינתה את חיסכון הסוללה. הפרטים נרשמו ביומן התקלות."
+                                    else "Android did not change battery saver. Details were logged.",
                                 )
                             }
                             revision++
@@ -1275,6 +1441,10 @@ private fun QuickSettingsShade(
                     if (!runCatching { AppLockAccessibilityService.takeScreenshot() }
                             .getOrDefault(false)
                     ) {
+                        QuickTileSupport.logFailure(
+                            context, "צילום מסך", true,
+                            "שירות הנגישות של מנעול לא פעיל או דחה את הצילום",
+                        )
                         toast(
                             if (hebrew) "צילום מסך דורש ששירות הנגישות של מנעול יהיה פעיל."
                             else "Screenshot requires Manul's accessibility service to be on.",
@@ -1369,9 +1539,35 @@ private fun QuickSettingsShade(
             QsMediaCard(hebrew)
         }
 
+        if (tileEnabled["notifications"] == true) {
+            QsActionRow(
+                icon = Icons.Default.NotificationsActive,
+                title = if (hebrew) "מרכז התראות" else "Notification center",
+                detail = if (ManulMediaNotificationListener.hasAccess(context)) {
+                    val count = ManulMediaNotificationListener.activeSnapshot().size
+                    if (hebrew) "$count התראות פעילות" else "$count active notifications"
+                } else {
+                    if (hebrew) "נדרשת הרשאת גישה להתראות" else "Notification access required"
+                },
+                danger = false,
+                locked = false,
+                onClick = {
+                    if (ManulMediaNotificationListener.hasAccess(context)) {
+                        notificationRevision++
+                        showNotificationCenter = true
+                    } else {
+                        toast(
+                            if (hebrew) "יש לאשר למנעול גישה להתראות בהגדרות Android מחוץ לקיוסק."
+                            else "Allow Manul notification access in Android Settings outside kiosk mode.",
+                        )
+                    }
+                },
+            )
+        }
+
         if (tiles.isEmpty() && tileEnabled["volume"] != true && tileEnabled["brightness"] != true &&
-            tileEnabled["media"] != true && tileEnabled["close_app"] != true &&
-            tileEnabled["power"] != true
+            tileEnabled["media"] != true && tileEnabled["notifications"] != true &&
+            tileEnabled["close_app"] != true && tileEnabled["power"] != true
         ) {
             Text(
                 if (hebrew) "כל הבקרות כבויות בהגדרות הקיוסק."
@@ -1423,6 +1619,127 @@ private fun QuickSettingsShade(
             )
         }
 
+    }
+
+    if (showNotificationCenter) {
+        val allActive = remember(notificationRevision) {
+            ManulMediaNotificationListener.activeSnapshot()
+                .filter { it.packageName != context.packageName }
+                .sortedByDescending { it.postTime }
+        }
+        var allowedPackages by remember(notificationRevision) {
+            mutableStateOf(preferences.getStringSet("stage9_notification_allowed_packages", emptySet()).orEmpty())
+        }
+        var filterConfigured by remember(notificationRevision) {
+            mutableStateOf(preferences.getBoolean("stage9_notification_filter_configured", false))
+        }
+        // Radio/system prompts bypass the app filter and are not offered as
+        // removable filter entries. This keeps pairing and Wi-Fi approval
+        // notices visible even when the selected-app list is empty.
+        val alwaysVisibleRadio = allActive.filter {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val filterableNotifications = allActive.filterNot {
+            isAlwaysVisibleRadioNotification(context, it.packageName)
+        }
+        val knownPackages = filterableNotifications.map { it.packageName }.distinct()
+        val active = (alwaysVisibleRadio + filterableNotifications.filter {
+            !filterConfigured || it.packageName in allowedPackages
+        }).distinctBy { it.key }.sortedByDescending { it.postTime }
+        AlertDialog(
+            onDismissRequest = { showNotificationCenter = false },
+            title = { Text(if (hebrew) "מרכז התראות" else "Notification center") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (knownPackages.isNotEmpty()) {
+                        Text(if (hebrew) "סינון לפי אפליקציה" else "Filter by app")
+                        knownPackages.forEach { packageName ->
+                            val appLabel = runCatching {
+                                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(packageName, 0)).toString()
+                            }.getOrDefault(packageName)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(appLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = !filterConfigured || packageName in allowedPackages,
+                                    onCheckedChange = { enabled ->
+                                        val current = if (filterConfigured) allowedPackages else knownPackages.toSet()
+                                        val next = if (enabled) current + packageName else current - packageName
+                                        allowedPackages = next
+                                        filterConfigured = true
+                                        preferences.edit()
+                                            .putStringSet("stage9_notification_allowed_packages", next)
+                                            .putBoolean("stage9_notification_filter_configured", true)
+                                            .apply()
+                                    },
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                    if (active.isEmpty()) {
+                        Text(if (hebrew) "אין התראות פעילות מהאפליקציות שנבחרו." else "No active notifications from selected apps.")
+                    } else active.forEach { item ->
+                        val extras = item.notification.extras
+                        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                            ?.takeIf { it.isNotBlank() } ?: item.packageName
+                        val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                        val bluetoothApproval = isBluetoothPairingNotification(item)
+                        val approvalActions = item.notification.actions.orEmpty()
+                            .filter { isBluetoothApprovalAction(it.title) }
+                        Column(
+                            Modifier.fillMaxWidth().clip(ManulShapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(
+                                    if (bluetoothApproval && item.notification.contentIntent != null) {
+                                        Modifier.clickable {
+                                            runCatching { item.notification.contentIntent?.send() }
+                                        }
+                                    } else Modifier
+                                )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, fontWeight = FontWeight.SemiBold)
+                            if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                runCatching {
+                                    context.packageManager.getApplicationLabel(
+                                        context.packageManager.getApplicationInfo(item.packageName, 0),
+                                    ).toString()
+                                }.getOrDefault(item.packageName),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            if (bluetoothApproval && approvalActions.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    approvalActions.forEach { action ->
+                                        TextButton(onClick = {
+                                            runCatching { action.actionIntent.send() }
+                                        }) {
+                                            Text(action.title?.toString().orEmpty())
+                                        }
+                                    }
+                                }
+                            } else if (bluetoothApproval && item.notification.contentIntent != null) {
+                                Text(
+                                    if (hebrew) "לחץ לפתיחת אישור החיבור" else "Tap to open the connection approval",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNotificationCenter = false }) {
+                    Text(if (hebrew) "סגירה" else "Close")
+                }
+            },
+        )
     }
 }
 
@@ -1481,10 +1798,14 @@ private fun closeKioskApp(context: Context, preferences: SharedPreferences, hebr
             Toast.LENGTH_SHORT,
         ).show()
     } catch (security: SecurityException) {
+        QuickTileSupport.logFailure(
+            context, "סגירת אפליקציה", false,
+            "killBackgroundProcesses נדחה", security,
+        )
         Toast.makeText(
             context,
-            security.localizedMessage
-                ?: if (hebrew) "Android לא אפשר לסגור את האפליקציה." else "Android denied closing the app.",
+            if (hebrew) "Android דחתה את סגירת האפליקציה. הפרטים נרשמו ביומן התקלות."
+            else "Android denied closing the app. Details were logged.",
             Toast.LENGTH_LONG,
         ).show()
     }
@@ -1691,25 +2012,74 @@ private fun QsVolumeSlider(hebrew: Boolean) {
         enabled = true,
     ) { value ->
         val target = (value * maxVolume / 100f).toInt().coerceIn(0, maxVolume)
-        val applied = runCatching {
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-            audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        }.getOrNull()
-        volume = if (applied != null) applied * 100f / maxVolume else volume
+        if (QuickTileSupport.hasRestriction(context, UserManager.DISALLOW_ADJUST_VOLUME)) {
+            QuickTileSupport.logFailure(
+                context, "עוצמת שמע", null,
+                "DISALLOW_ADJUST_VOLUME פעיל (נעילת עוצמת קול)",
+            )
+            Toast.makeText(
+                context,
+                if (hebrew) "שינוי עוצמת קול נעול בהגנה פעילה. כבו את נעילת העוצמה בהגדרות עם סיסמת מנהל."
+                else "Volume adjustment is locked by an active protection. Turn the volume lock off in settings with the master password.",
+                Toast.LENGTH_LONG,
+            ).show()
+        } else {
+            val applied = runCatching {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }.onFailure { error ->
+                QuickTileSupport.logFailure(
+                    context, "עוצמת שמע", null, "setStreamVolume נדחה", error,
+                )
+            }.getOrNull()
+            if (applied != null && applied != target) {
+                QuickTileSupport.logFailure(
+                    context, "עוצמת שמע", null,
+                    "העוצמה לא אומתה אחרי השינוי ($applied במקום $target)",
+                )
+            }
+            volume = if (applied != null) applied * 100f / maxVolume else volume
+        }
     }
 }
 
 private fun restoreBrightnessSnapshot(context: Context, mode: Int?, value: Int?) {
-    runCatching {
+    // Restore through the same owner path that may have written the
+    // snapshot; Settings.System.putInt alone silently fails for an owner
+    // without the WRITE_SETTINGS app-op.
+    val ownerRestored = QuickTileSupport.isOwner(context) && runCatching {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as DevicePolicyManager
         if (value != null) {
-            Settings.System.putInt(
-                context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value,
+            dpm.setSystemSetting(
+                manulAdminComponent(context),
+                Settings.System.SCREEN_BRIGHTNESS,
+                value.coerceIn(1, 255).toString(),
             )
         }
         if (mode != null) {
-            Settings.System.putInt(
-                context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode,
+            dpm.setSystemSetting(
+                manulAdminComponent(context),
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                mode.toString(),
             )
+        }
+        true
+    }.getOrDefault(false)
+    if (!ownerRestored) {
+        runCatching {
+            if (value != null) {
+                Settings.System.putInt(
+                    context.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS,
+                    value.coerceIn(1, 255),
+                )
+            }
+            if (mode != null) {
+                Settings.System.putInt(
+                    context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode,
+                )
+            }
         }
     }
 }
@@ -1724,24 +2094,19 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
             }.getOrDefault(50f),
         )
     }
-    var canWrite by remember { mutableStateOf(Settings.System.canWrite(context)) }
+    // Brightness is in the DevicePolicyManager.setSystemSetting
+    // whitelist, so an owner can set it with no WRITE_SETTINGS grant.
+    // The old tile only tried to grant itself WRITE_SETTINGS (a special
+    // app-op the owner API cannot give) and stayed disabled.
+    var canWrite by remember {
+        mutableStateOf(
+            Settings.System.canWrite(context) || QuickTileSupport.isOwner(context),
+        )
+    }
     LaunchedEffect(Unit) {
         if (!canWrite) {
-            runCatching {
-                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                    as DevicePolicyManager
-                if (dpm.isDeviceOwnerApp(context.packageName) ||
-                    dpm.isProfileOwnerApp(context.packageName)
-                ) {
-                    dpm.setPermissionGrantState(
-                        manulAdminComponent(context),
-                        context.packageName,
-                        Manifest.permission.WRITE_SETTINGS,
-                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
-                    )
-                }
-            }
-            canWrite = Settings.System.canWrite(context)
+            canWrite = QuickTileSupport.ensureWriteSettings(context) ||
+                QuickTileSupport.isOwner(context)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1751,7 +2116,7 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
             value = brightness,
             enabled = canWrite,
         ) { value ->
-            if (Settings.System.canWrite(context)) {
+            if (Settings.System.canWrite(context) || QuickTileSupport.isOwner(context)) {
                 // Snapshot mode+value first: forcing manual mode and then
                 // failing the brightness write used to leave auto
                 // brightness permanently off with no way back.
@@ -1766,22 +2131,40 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
                     )
                 }.getOrNull()
                 try {
-                    // Manual mode, or auto-brightness would immediately
-                    // override the slider — same as system Quick Settings.
-                    check(
-                        Settings.System.putInt(
-                            context.contentResolver,
+                    val target = (value * 255f / 100f).toInt().coerceIn(1, 255)
+                    val ownerWrite = QuickTileSupport.isOwner(context) && runCatching {
+                        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                            as DevicePolicyManager
+                        dpm.setSystemSetting(
+                            manulAdminComponent(context),
                             Settings.System.SCREEN_BRIGHTNESS_MODE,
-                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
-                        ),
-                    ) { "Brightness mode not applied" }
-                    val target = (value * 255f / 100f).toInt().coerceIn(0, 255)
-                    val written = Settings.System.putInt(
-                        context.contentResolver,
-                        Settings.System.SCREEN_BRIGHTNESS,
-                        target,
-                    )
-                    check(written) { "Brightness not applied" }
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL.toString(),
+                        )
+                        dpm.setSystemSetting(
+                            manulAdminComponent(context),
+                            Settings.System.SCREEN_BRIGHTNESS,
+                            target.toString(),
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (!ownerWrite) {
+                        // Manual mode, or auto-brightness would immediately
+                        // override the slider — same as system Quick Settings.
+                        check(
+                            Settings.System.putInt(
+                                context.contentResolver,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                            ),
+                        ) { "Brightness mode not applied" }
+                        check(
+                            Settings.System.putInt(
+                                context.contentResolver,
+                                Settings.System.SCREEN_BRIGHTNESS,
+                                target,
+                            ),
+                        ) { "Brightness not applied" }
+                    }
                     // Read-back before claiming the new value.
                     check(
                         Settings.System.getInt(
@@ -1810,16 +2193,11 @@ private fun QsBrightnessSlider(hebrew: Boolean) {
             // Granting write access lives in Android Settings; never open
             // it from the kiosk without an admin.
             Text(
-                if (hebrew) "שינוי בהירות לא זמין בקיוסק בלי אישור מנהל."
-                else "Brightness changes are unavailable in kiosk without admin approval.",
+                if (hebrew) "חסרה הרשאת שינוי הגדרות מערכת. צאו עם סיסמת מנהל > כל ההרשאות > שינוי הגדרות מערכת, אשרו וחזרו."
+                else "Modify system settings is missing. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                 color = ManulPalette.secondaryText,
                 style = MaterialTheme.typography.bodySmall,
             )
-            TextButton(onClick = {
-                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
-            }) {
-                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
-            }
         }
     }
 }
@@ -1927,18 +2305,11 @@ private fun QsMediaCard(hebrew: Boolean) {
         }
         if (!mediaAccess) {
             Text(
-                if (hebrew) "גישה למדיה לא זמינה בקיוסק בלי אישור מנהל."
-                else "Media access is unavailable in kiosk without admin approval.",
+                if (hebrew) "חסרה גישת התראות למדיה. צאו עם סיסמת מנהל > כל ההרשאות > גישת התראות, אשרו את מנעול וחזרו."
+                else "Notification access for media is missing. Exit with the master password > All permissions > Notification access, grant Manul and return.",
                 color = ManulPalette.secondaryText,
                 style = MaterialTheme.typography.bodySmall,
             )
-            TextButton(onClick = {
-                // Granting listener access lives in Android Settings; never
-                // open it from the kiosk without an admin.
-                Toast.makeText(context, kioskUnavailableMessage(hebrew), Toast.LENGTH_LONG).show()
-            }) {
-                Text(if (hebrew) "לא זמין בקיוסק" else "Unavailable in kiosk")
-            }
         } else {
             val controller = mediaController
             if (controller == null) {

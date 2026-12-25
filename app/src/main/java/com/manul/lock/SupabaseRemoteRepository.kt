@@ -10,6 +10,32 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
+ * Basic address validation for the remote-management account form.
+ * Ownership is verified separately by Supabase email confirmation.
+ */
+internal fun isValidRemoteEmailAddress(value: String): Boolean {
+    val email = value.trim()
+    if (email.length !in 3..254 || email.count { it == '@' } != 1 || email.contains("..")) {
+        return false
+    }
+    val parts = email.split('@', limit = 2)
+    val local = parts[0]
+    val domain = parts[1]
+    if (local.isBlank() || local.length > 64 || local.startsWith('.') || local.endsWith('.')) {
+        return false
+    }
+    if (domain.length !in 3..253 || !domain.contains('.')) return false
+    val labels = domain.split('.')
+    if (labels.any { label ->
+            label.isEmpty() || label.length > 63 ||
+                !label.first().isLetterOrDigit() || !label.last().isLetterOrDigit() ||
+                label.any { !it.isLetterOrDigit() && it != '-' }
+        }) return false
+    if (labels.last().length < 2 || labels.last().none { it.isLetter() }) return false
+    return local.all { it.isLetterOrDigit() || it in ".!#$%&'*+/=?^`{|}~-" }
+}
+
+/**
  * The manager access request row was created, but the email notification to the
  * Root Admin failed. Carries the created [requestId] so the UI can offer a
  * notification retry for that same request instead of creating a duplicate.
@@ -30,6 +56,9 @@ internal class ManagerNotificationException(
  * Uses only the publishable key and the signed-in user's access token.
  * No service_role/secret key is ever accepted by this class.
  */
+/** Longest flexible unlock a managed device may request / a manager may grant. */
+internal const val MAX_UNLOCK_MINUTES = 24 * 60
+
 internal class SupabaseRemoteRepository(
     private val preferences: SharedPreferences,
 ) {
@@ -47,18 +76,28 @@ internal class SupabaseRemoteRepository(
     val pendingManagerNotificationDeviceId
         get() = preferences.getString(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID, "").orEmpty()
 
-    suspend fun signIn(email: String, password: String): JSONObject =
-        (request("POST", "/auth/v1/token?grant_type=password",
+    suspend fun signIn(email: String, password: String): JSONObject {
+        require(isValidRemoteEmailAddress(email)) { "יש להזין כתובת דוא״ל תקינה." }
+        return (request("POST", "/auth/v1/token?grant_type=password",
             JSONObject().put("email", email.trim()).put("password", password), authenticated = false) as JSONObject)
             .also(::saveSession)
+    }
 
     suspend fun signUp(email: String, password: String, displayName: String): JSONObject {
+        require(isValidRemoteEmailAddress(email)) { "יש להזין כתובת דוא״ל תקינה." }
         val result = request("POST", "/auth/v1/signup",
             JSONObject().put("email", email.trim()).put("password", password)
                 .put("data", JSONObject().put("display_name", displayName.trim())),
             authenticated = false)
         val json = result as JSONObject
-        if (json.has("access_token")) saveSession(json)
+        val user = json.optJSONObject("user")
+            ?: error("Supabase לא החזיר פרטי חשבון לאחר ההרשמה.")
+        val emailAlreadyConfirmed = listOf("email_confirmed_at", "confirmed_at").any { field ->
+            user.has(field) && !user.isNull(field) && user.optString(field).isNotBlank()
+        }
+        check(!json.has("access_token") && !emailAlreadyConfirmed) {
+            "אימות דוא״ל חובה עדיין אינו מופעל בפרויקט Supabase. יש להפעיל Auth → Providers → Email → Confirm email לפני יצירת חשבונות."
+        }
         return json
     }
 
@@ -480,10 +519,11 @@ internal class SupabaseRemoteRepository(
         rpc("mark_chat_messages_read", JSONObject().put("_device_id", deviceId))
     }
 
-    suspend fun createUnlockRequest(deviceId: String) {
+    suspend fun createUnlockRequest(deviceId: String, durationMinutes: Int) {
+        require(durationMinutes in 1..MAX_UNLOCK_MINUTES) { "Invalid unlock duration." }
         request("POST", "/rest/v1/unlock_requests",
             JSONObject().put("device_id", deviceId).put("status", "PENDING")
-                .put("duration_minutes", 15), prefer = "return=minimal")
+                .put("duration_minutes", durationMinutes), prefer = "return=minimal")
     }
 
     suspend fun unlockRequests(deviceId: String): JSONArray =
@@ -492,8 +532,17 @@ internal class SupabaseRemoteRepository(
     suspend fun approvedUnlockRequests(deviceId: String): JSONArray =
         getArray("/rest/v1/unlock_requests?device_id=eq.${enc(deviceId)}&status=eq.APPROVED&expires_at=gt.${enc(java.time.Instant.now().toString())}&select=*&order=decided_at.asc")
 
-    suspend fun decideUnlock(requestId: String, approve: Boolean) {
-        rpc("decide_unlock_request", JSONObject().put("_request_id", requestId).put("_approve", approve))
+    suspend fun decideUnlock(requestId: String, approve: Boolean, durationMinutes: Int? = null) {
+        if (approve) {
+            require(durationMinutes != null && durationMinutes in 1..MAX_UNLOCK_MINUTES) {
+                "Invalid unlock duration."
+            }
+        }
+        rpc(
+            "decide_unlock_request",
+            JSONObject().put("_request_id", requestId).put("_approve", approve)
+                .put("_duration_minutes", durationMinutes ?: JSONObject.NULL),
+        )
     }
 
     private suspend fun rpc(name: String, body: JSONObject) {
@@ -567,7 +616,7 @@ internal class SupabaseRemoteRepository(
         if (authenticated && tokenUsed.isBlank()) {
             throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
         }
-        val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+        val connection = PermanentHttps.open(baseUrl + path).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 20_000

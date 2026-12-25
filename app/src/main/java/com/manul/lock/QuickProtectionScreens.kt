@@ -270,7 +270,7 @@ fun QuickProtectionScreen(
             },
         )
         if (status.isNotBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Text(status, modifier = Modifier.fillMaxWidth().padding(14.dp))
             }
         }
@@ -296,7 +296,7 @@ private fun QuickSetupButton(
     hebrew: Boolean,
     action: () -> Unit,
 ) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

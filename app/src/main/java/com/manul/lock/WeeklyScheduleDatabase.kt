@@ -25,6 +25,7 @@ data class WeeklyScheduleEntity(
     val enabled: Boolean = false,
     val daysMask: Int,
     val appPolicy: String,
+    @ColumnInfo(defaultValue = "'HIDE'") val appAction: String = "HIDE",
     val homeMode: String?,
     val presetId: Long?,
 )
@@ -134,6 +135,11 @@ data class GeofenceZoneEntity(
     // above mirror the first range for older readers.
     @ColumnInfo(defaultValue = "''") val groupId: String = "",
     @ColumnInfo(defaultValue = "''") val activeRanges: String = "",
+    // Same two choices as weekly schedules: block inside the zone, or
+    // allow only inside it; applied by hiding or temporary suspension.
+    // Defaults keep the previous zone behavior (block + suspension).
+    @ColumnInfo(defaultValue = "'BLOCK_DURING_RANGE'") val appPolicy: String = "BLOCK_DURING_RANGE",
+    @ColumnInfo(defaultValue = "'DISABLE'") val appAction: String = "DISABLE",
 )
 
 /** Group identity of a zone row; legacy rows are their own group. */
@@ -241,6 +247,7 @@ abstract class WeeklyScheduleDao {
             "Invalid or duplicate app."
         }
         ScheduledAppPolicy.valueOf(schedule.appPolicy)
+        ScheduledAppAction.valueOf(schedule.appAction)
         schedule.homeMode?.let(ScheduledHomeMode::valueOf)
         val id = if (schedule.id == 0L) insert(schedule) else {
             check(update(schedule) == 1) { "Schedule no longer exists." }
@@ -339,6 +346,7 @@ internal fun StoredWeeklySchedule.toWeeklyScheduleRule(): WeeklyScheduleRule =
         },
         packages = apps.mapTo(mutableSetOf()) { it.packageName },
         appPolicy = ScheduledAppPolicy.valueOf(schedule.appPolicy),
+        appAction = ScheduledAppAction.valueOf(schedule.appAction),
         homeMode = schedule.homeMode?.let(ScheduledHomeMode::valueOf),
         presetId = schedule.presetId,
     )

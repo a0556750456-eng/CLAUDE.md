@@ -108,7 +108,7 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
     "sms" to UserManager.DISALLOW_SMS,
     "airplane" to UserManager.DISALLOW_AIRPLANE_MODE,
-    "assist" to "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */,
+    "assist" to UserManager.DISALLOW_ASSIST_CONTENT,
     "vpn" to UserManager.DISALLOW_CONFIG_VPN,
     "private_dns" to "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */,
     // No "password_change": it is now the local password-settings entry
@@ -414,8 +414,7 @@ private suspend fun applyManagedCommandInternal(
                         }
                         val targetFlags = resolveKeyguardDisabledFeatures(
                             currentFlags = currentFlags,
-                            secureNotificationsFlag =
-                                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                            notificationFlags = lockscreenNotificationFlags(),
                             blocked = true,
                         )
                         dpm.setKeyguardDisabledFeatures(admin, targetFlags)
@@ -436,8 +435,7 @@ private suspend fun applyManagedCommandInternal(
                         } else {
                             resolveKeyguardDisabledFeatures(
                                 currentFlags = currentFlags,
-                                secureNotificationsFlag =
-                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                notificationFlags = lockscreenNotificationFlags(),
                                 blocked = false,
                             )
                         }
@@ -954,10 +952,13 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")
         }
         "maintenance" -> {
-            check(payload.reqString("value") == "15") { "Unsupported maintenance duration." }
+            val minutes = payload.reqString("value").toIntOrNull()
+            check(minutes != null && minutes in 1..MAX_UNLOCK_MINUTES) {
+                "Unsupported maintenance duration."
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
             val previousEnd = preferences.getLong("supabase_remote_maintenance_end", 0L)
-            val end = System.currentTimeMillis() + 15 * 60_000L
+            val end = System.currentTimeMillis() + minutes * 60_000L
             check(preferences.edit().putLong("supabase_remote_maintenance_end", end).commit()) {
                 "Could not save maintenance mode state."
             }
@@ -976,7 +977,7 @@ private suspend fun applyManagedCommandInternal(
                 runCatching { applySupabaseRemoteRestrictions(context, preferences) }
                 throw error
             }
-            app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
+            app.recordLog("INFO", "SUPABASE $minutes-minute maintenance mode started.")
         }
         "setting_value" -> {
             // Mirrored whole-app setting (see RemoteSettingsMirror catalog).

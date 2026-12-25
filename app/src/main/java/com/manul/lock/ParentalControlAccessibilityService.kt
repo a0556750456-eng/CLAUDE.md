@@ -190,6 +190,29 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         settingsGuardEnabled = enabledSections.isNotEmpty() || legacySettingsGuardEnabled ||
             systemUiTreeGuardEnabled || listOf("nfc", "guard_reset_options", "guard_quick_settings_gear")
                 .any { preferences.getBoolean(it, false) }
+        // Battery: a guard whose protections are all off receives no
+        // accessibility events at all until a preference turns it back on.
+        when (scope) {
+            GuardScope.SETTINGS -> {
+                val info = serviceInfo
+                info.eventTypes = if (settingsGuardEnabled) {
+                    settingsEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
+                } else {
+                    0
+                }
+                setServiceInfo(info)
+            }
+            GuardScope.WHATSAPP -> {
+                val info = serviceInfo
+                info.eventTypes = if (whatsappFilterEnabled || channelsEnabled || statusEnabled) {
+                    contentEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
+                } else {
+                    0
+                }
+                setServiceInfo(info)
+            }
+            GuardScope.MEDIA -> Unit
+        }
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {
@@ -233,7 +256,22 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         val clicked = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         if (sourcePackage == SYSTEM_UI_PACKAGE && !clicked && !systemUiTreeGuardEnabled) return
         val source = event.source
-        val sourceLabels = source?.let(::nodeText).orEmpty()
+        val sourceLabels = mutableListOf<String>()
+        val sourceIds = mutableListOf<String>()
+        val sourceClasses = mutableListOf<String>()
+        var sourceClickable = false
+        var ancestor: AccessibilityNodeInfo? = source
+        var ancestorDepth = 0
+        while (ancestor != null && ancestorDepth < 4) {
+            sourceLabels += nodeText(ancestor)
+            ancestor.viewIdResourceName?.let(sourceIds::add)
+            ancestor.className?.toString()?.let(sourceClasses::add)
+            sourceClickable = sourceClickable || ancestor.isClickable
+            val parent = ancestor.parent
+            if (ancestor !== source) ancestor.recycle()
+            ancestor = parent
+            ancestorDepth++
+        }
         val labels = buildList {
             addAll(event.text.map(CharSequence::toString))
             event.contentDescription?.let { add(it.toString()) }
@@ -255,11 +293,21 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
             val gear = shouldBlockSettingsGear(
                 enabled = prefs.getBoolean("guard_quick_settings_gear", false),
                 clicked = clicked,
-                sourceId = sourceId,
-                sourceClass = sourceClass,
+                sourceIds = sourceIds,
+                sourceClasses = sourceClasses,
                 sourceLabels = sourceLabels,
+                clickable = sourceClickable,
             )
-            if (gear) {
+            val quickSettingsEdit = shouldBlockQuickSettingsEdit(
+                enabled = prefs.getBoolean("guard_quick_settings_edit", false),
+                clicked = clicked,
+                sourceIds = sourceIds,
+                sourceLabels = sourceLabels,
+                windowClass = event.className?.toString().orEmpty(),
+                screenText = "",
+                viewIds = emptyList(),
+            )
+            if (gear || quickSettingsEdit) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 showBlockOverlay("הפעולה חסומה לפי הגדרות מנעול", "This action is blocked by Manul.")
                 return
@@ -589,8 +637,15 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         val text = (collectText(root) + eventLabels).joinToString(" ").normalizeControlText()
         val prefs = preferences ?: return
         val blocked = when {
-            prefs.getBoolean("guard_quick_settings_edit", false) &&
-                matchesAny(text, quickSettingsEditLabels) -> true
+            shouldBlockQuickSettingsEdit(
+                enabled = prefs.getBoolean("guard_quick_settings_edit", false),
+                clicked = false,
+                sourceIds = emptyList(),
+                sourceLabels = emptyList(),
+                windowClass = event.className?.toString().orEmpty(),
+                screenText = text,
+                viewIds = collectViewIds(root),
+            ) -> true
             prefs.getBoolean("guard_status_bar", false) &&
                 matchesAny(text, shadeLabels) -> true
             prefs.getBoolean("guard_hardware_power", false) &&

@@ -8,11 +8,16 @@ import android.os.Looper
 import android.os.UserManager
 import android.provider.Settings
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class HotspotToggleResult {
     SUCCESS,
     BLOCKED_BY_RESTRICTION,
+    MISSING_WRITE_SETTINGS,
     DENIED,
 }
 
@@ -78,7 +83,22 @@ internal object HotspotToggle {
 
         val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
         if (userManager?.hasUserRestriction(UserManager.DISALLOW_CONFIG_TETHERING) == true) {
+            QuickTileSupport.logFailure(
+                context, "נקודה חמה", target,
+                "DISALLOW_CONFIG_TETHERING פעיל (הגנת מנעול או מנהל אחר)",
+            )
             return HotspotToggleResult.BLOCKED_BY_RESTRICTION
+        }
+        // setWifiApEnabled enforces CHANGE_NETWORK_STATE (now declared)
+        // and the WRITE_SETTINGS app-op. Owner grant of that app-op is
+        // attempted and verified by canWrite read-back; if it is still
+        // missing, say exactly that instead of a generic denial.
+        if (!QuickTileSupport.ensureWriteSettings(context)) {
+            QuickTileSupport.logFailure(
+                context, "נקודה חמה", target,
+                "חסרה הרשאת שינוי הגדרות מערכת (WRITE_SETTINGS)",
+            )
+            return HotspotToggleResult.MISSING_WRITE_SETTINGS
         }
 
         if (attempt(context, target) && awaitState(context, target)) {
@@ -107,11 +127,12 @@ internal object HotspotToggle {
                 }
             }
         }
-        return if (read(context) == target) {
-            HotspotToggleResult.SUCCESS
-        } else {
-            HotspotToggleResult.DENIED
-        }
+        if (read(context) == target) return HotspotToggleResult.SUCCESS
+        QuickTileSupport.logFailure(
+            context, "נקודה חמה", target,
+            "כל נתיבי ההפעלה נדחו או לא שינו את מצב ה־AP (ייתכן חסימת ספק/יצרן)",
+        )
+        return HotspotToggleResult.DENIED
     }
 
     /** One round of every available request path. True if any was accepted. */
@@ -127,7 +148,12 @@ internal object HotspotToggle {
         runCatching {
             val manager = context.getSystemService("tethering") ?: return false
             val builderClass = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
-            // TetheringManager.TETHERING_WIFI == 0.
+            // TetheringManager.TETHERING_WIFI == 0. No custom
+            // SoftApConfiguration is supplied: setting one requires
+            // TETHER_PRIVILEGED, while the public API 36 start/stop
+            // request itself accepts WRITE_SETTINGS. Android therefore
+            // uses the persistent hotspot configuration, and carrier/OEM
+            // provisioning can still reject the request.
             val request = builderClass.getConstructor(Int::class.javaPrimitiveType)
                 .newInstance(0)
                 .let { builder -> builderClass.getMethod("build").invoke(builder) }
@@ -138,10 +164,35 @@ internal object HotspotToggle {
                     "android.net.TetheringManager\$StopTetheringCallback"
                 },
             )
+            val completed = CountDownLatch(1)
+            val succeeded = AtomicBoolean(false)
+            val errorCode = AtomicInteger(Int.MIN_VALUE)
             val callback = Proxy.newProxyInstance(
                 callbackClass.classLoader,
                 arrayOf(callbackClass),
-            ) { _, _, _ -> null }
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "onTetheringStarted", "onStopTetheringSucceeded" -> {
+                        succeeded.set(true)
+                        completed.countDown()
+                        null
+                    }
+                    "onTetheringFailed", "onStopTetheringFailed" -> {
+                        errorCode.set((args?.firstOrNull() as? Int) ?: -1)
+                        completed.countDown()
+                        null
+                    }
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.firstOrNull()
+                    "toString" -> "ManulTetheringCallback(target=$target)"
+                    else -> when (method.returnType) {
+                        java.lang.Boolean.TYPE -> false
+                        Integer.TYPE -> 0
+                        java.lang.Long.TYPE -> 0L
+                        else -> null
+                    }
+                }
+            }
             val executor = Executor { command -> command.run() }
             manager.javaClass.getMethod(
                 if (target) "startTethering" else "stopTethering",
@@ -149,7 +200,38 @@ internal object HotspotToggle {
                 Executor::class.java,
                 callbackClass,
             ).invoke(manager, request, executor, callback)
-            true
+
+            // The old code ignored this callback and treated merely
+            // invoking startTethering as acceptance, so a provisioning
+            // failure blocked every fallback path for eight seconds.
+            // Wait briefly for the real callback; on failure return
+            // false immediately so WifiManager/global-setting fallbacks
+            // still run. On timeout, only claim acceptance if the AP
+            // state already reached the target.
+            val callbackArrived = completed.await(3, TimeUnit.SECONDS)
+            when {
+                callbackArrived && succeeded.get() -> true
+                callbackArrived -> {
+                    QuickTileSupport.logFailure(
+                        context, "נקודה חמה", target,
+                        "TetheringManager דחה את הבקשה (קוד שגיאה ${errorCode.get()})",
+                    )
+                    false
+                }
+                read(context) == target -> true
+                else -> {
+                    QuickTileSupport.logFailure(
+                        context, "נקודה חמה", target,
+                        "TetheringManager לא החזיר callback תוך 3 שניות; מנסה נתיב גיבוי",
+                    )
+                    false
+                }
+            }
+        }.onFailure { error ->
+            QuickTileSupport.logFailure(
+                context, "נקודה חמה", target,
+                "TetheringManager לא זמין או דחה את הקריאה", error,
+            )
         }.getOrDefault(false)
 
     private fun requestViaWifiManager(context: Context, target: Boolean): Boolean {
@@ -159,12 +241,21 @@ internal object HotspotToggle {
                 wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi)
                     as? android.net.wifi.WifiConfiguration
             }.getOrNull()
-            wifi.javaClass.getMethod(
+            val result = wifi.javaClass.getMethod(
                 "setWifiApEnabled",
                 android.net.wifi.WifiConfiguration::class.java,
                 Boolean::class.javaPrimitiveType,
-            ).invoke(wifi, config, target) as? Boolean
-        }.getOrNull() == true
+            ).invoke(wifi, config, target)
+            // Older builds return Boolean; newer ones return void, which
+            // reflection surfaces as null. Treating null as rejection
+            // reported accepted requests as denied.
+            result == null || result == true
+        }.onFailure { error ->
+            QuickTileSupport.logFailure(
+                context, "נקודה חמה", target,
+                "setWifiApEnabled נדחה", error,
+            )
+        }.getOrDefault(false)
     }
 
     private fun requestViaGlobalSetting(context: Context, target: Boolean): Boolean =
