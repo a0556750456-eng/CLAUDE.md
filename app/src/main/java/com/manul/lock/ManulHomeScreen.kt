@@ -714,6 +714,54 @@ private fun MultiHome(
                 textAlign = TextAlign.Center,
             )
         }
+        // Home-screen feel, not a restriction list: a calm title and a
+        // one-tap continue shelf for the last opened approved app.
+        if (!searchOpen && !editing) {
+            Text(
+                if (hebrew) "האפליקציות שלי" else "My apps",
+                color = ManulPalette.text,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+            )
+            val lastEntry = entries.firstOrNull {
+                it.packageName != null &&
+                    it.packageName == preferences.getString(LAST_LAUNCHED_PACKAGE, null)
+            }
+            if (lastEntry != null) {
+                Card(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                        .stageNineFocusRing().clickable { open(lastEntry) }.focusable(),
+                    shape = ManulShapes.medium,
+                    colors = manulCardColors(),
+                    border = BorderStroke(1.dp, ManulPalette.border),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HomeEntryIcon(lastEntry, Modifier.size(44.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (hebrew) "המשך מאיפה שעצרת" else "Continue where you left off",
+                                color = ManulPalette.secondaryText,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                lastEntry.label,
+                                color = ManulPalette.text,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("›", color = ManulPalette.secondaryText, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+            }
+        }
         if (folders.isNotEmpty()) {
             LazyRow(
                 Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -1342,11 +1390,70 @@ private fun ConsoleHome(
                 Text(strings.noApps, color = ManulPalette.text)
             }
         } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Console hero: the focused app large, like emulator
+            // frontends (Daijisho/ES-DE), with one clear next action.
+            // No Sony mark and no PS5 wording, per the approved style.
+            if (!drawer) {
+                val lastLaunched = preferences.getString(LAST_LAUNCHED_PACKAGE, null)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        Modifier.size(96.dp).background(ManulPalette.surfaceSecondary, ManulShapes.large),
+                        contentAlignment = Alignment.Center,
+                    ) { LauncherAppIcon(selected, Modifier.size(80.dp)) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            selected.label,
+                            color = ManulPalette.text,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                selected.packageName == lastLaunched ->
+                                    if (hebrew) "המשך מאיפה שעצרת" else "Continue where you left off"
+                                filter == 1 -> if (hebrew) "משחקים" else "Games"
+                                else -> if (hebrew) "הכול" else "All"
+                            },
+                            color = ManulPalette.secondaryText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            if (hebrew) "לחץ שוב על הכרטיס או Enter לכניסה · חצים למעבר"
+                            else "Press the card again or Enter to open · arrows to move",
+                            color = ManulPalette.secondaryText,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
+            ) {
                     items(apps, key = { it.packageName }) { app ->
                         val isSelected = app.packageName == selected?.packageName
                         Card(
-                            Modifier.width(if (large) 140.dp else 110.dp).height(if (large) 176.dp else 150.dp)
+                            Modifier.width(
+                                when {
+                                    large && isSelected -> 156.dp
+                                    large -> 140.dp
+                                    isSelected -> 128.dp
+                                    else -> 110.dp
+                                },
+                            ).height(
+                                when {
+                                    large && isSelected -> 192.dp
+                                    large -> 176.dp
+                                    isSelected -> 168.dp
+                                    else -> 150.dp
+                                },
+                            )
                                 .onFocusChanged { if (it.isFocused) selectConsoleApp(app.packageName) }
                                 .clickable {
                                     if (isSelected) {
