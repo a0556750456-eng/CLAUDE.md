@@ -110,6 +110,14 @@ internal object AppLockStore {
     const val MAX_TIMER_MINUTES = 24 * 60
     private const val KEY_UNLOCK_PREFIX = "app_lock_unlocked_until_"
 
+    // UsageEvents.Event.ACTIVITY_DESTROYED is a hidden platform
+    // constant (value 24, right after the public ACTIVITY_STOPPED=23),
+    // so it cannot be referenced by name against the public SDK.
+    // The numeric event type is what queryEvents reports; if a device
+    // never surfaces it, until-close sessions simply persist until
+    // relock/reboot, as documented on onAppReturned.
+    private const val EVENT_ACTIVITY_DESTROYED = 24
+
     fun unlockMode(preferences: SharedPreferences): AppLockUnlockMode =
         AppLockUnlockMode.fromKey(preferences.getString(KEY_UNLOCK_MODE, null))
 
@@ -304,7 +312,7 @@ internal object AppLockStore {
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.packageName == packageName &&
-                event.eventType == UsageEvents.Event.ACTIVITY_DESTROYED
+                event.eventType == EVENT_ACTIVITY_DESTROYED
             ) {
                 return true
             }
