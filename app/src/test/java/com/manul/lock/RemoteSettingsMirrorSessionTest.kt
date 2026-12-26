@@ -82,18 +82,21 @@ class RemoteSettingsMirrorSessionTest {
             alwaysOnVpn, state(deviceOwner = false, vpnConsent = true), true, true,
         )
         assertFalse(noOwner.supported)
-        assertTrue(noOwner.reason.orEmpty().contains("בעל מכשיר"))
+        assertTrue(noOwner.reason.orEmpty().contains("מרחוק"))
 
         val noVpnConsent = RemoteSettingsMirror.capability(
             alwaysOnVpn, state(deviceOwner = true, vpnConsent = false), true, true,
         )
         assertFalse(noVpnConsent.supported)
-        assertTrue(noVpnConsent.reason.orEmpty().contains("VPN"))
+        assertTrue(noVpnConsent.reason.orEmpty().contains("מרחוק"))
 
+        // Even with every prerequisite present, Always-on VPN cannot be
+        // enabled remotely: it can sever remote management itself.
         val ready = RemoteSettingsMirror.capability(
             alwaysOnVpn, state(deviceOwner = true, vpnConsent = true), true, true,
         )
-        assertTrue(ready.supported)
+        assertFalse(ready.supported)
+        assertTrue(ready.reason.orEmpty().contains("מרחוק"))
 
         // Turning an existing policy OFF remains a recovery path even if
         // its prerequisites are no longer present on the managed device.
