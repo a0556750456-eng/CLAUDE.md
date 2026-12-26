@@ -22,6 +22,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +31,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -41,6 +43,12 @@ fun FrpAccountsScreen(
     verifiedGoogleEmail: String?,
     hebrew: Boolean,
     onBack: () -> Unit,
+    // Same desired state + applyProtection path as the former
+    // Protection switch; turning on snapshots the old policy and the
+    // accounts below are then applied, turning off restores it.
+    frpEnabled: Boolean = false,
+    onFrpToggle: (Boolean) -> Unit = {},
+    onPolicyApplied: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var accountInput by remember { mutableStateOf("") }
@@ -77,6 +85,35 @@ fun FrpAccountsScreen(
             if (hebrew) "יש להזין מזהה Google מספרי (User ID), לא כתובת אימייל. מזהה שגוי עלול לנעול את המכשיר לאחר איפוס; ודאו אותו לפני החלת המדיניות." else "Enter a numeric Google User ID, not an email address. An incorrect ID can lock the device after reset; verify it before applying the policy.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = manulCardColors(),
+            shape = ManulShapes.medium,
+            border = CardDefaults.outlinedCardBorder(),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        if (hebrew) "הגנת FRP מותאמת" else "Custom Factory Reset Protection",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (frpEnabled) {
+                            if (hebrew) "פעילה — כיבוי משחזר את מדיניות ה-FRP הקודמת." else "On — turning off restores the previous FRP policy."
+                        } else {
+                            if (hebrew) "כבויה — הפעלה, בחירת חשבונות ואז החלת המדיניות למטה." else "Off — turn on, choose accounts, then apply the policy below."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = frpEnabled, onCheckedChange = onFrpToggle, colors = manulSwitchColors())
+            }
+        }
         if (verifiedGoogleEmail.isNullOrBlank()) {
             Text(
                 if (hebrew) "יש להתחבר לחשבון Google מאומת במרכז האפליקציות לפני הפעלת FRP." else
@@ -105,7 +142,7 @@ fun FrpAccountsScreen(
             enabled = policyLoaded,
         ) { Text(if (hebrew) "הוספה" else "Add") }
         accounts.forEach { account ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(account, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
@@ -151,6 +188,7 @@ fun FrpAccountsScreen(
                                 actual.factoryResetProtectionAccounts.toSet() == accounts
                             ) { "Android did not retain the requested FRP policy." }
                             status = if (hebrew) "מדיניות FRP נשמרה ב-Android." else "FRP policy saved by Android."
+                            onPolicyApplied()
                         } catch (error: SecurityException) {
                             status = error.localizedMessage ?: "Android rejected the FRP policy."
                         } catch (error: IllegalArgumentException) {

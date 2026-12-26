@@ -1,6 +1,7 @@
 package com.manul.lock
 
 import android.util.Log
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
@@ -20,6 +21,17 @@ import com.google.firebase.messaging.RemoteMessage
  */
 class ManulFirebaseMessagingService : FirebaseMessagingService() {
 
+    override fun onCreate() {
+        super.onCreate()
+        // Proactively fetch the current token: onNewToken alone can miss a
+        // token issued before the app was ready or a failed store.
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) onNewToken(token)
+            }
+        }.onFailure { Log.w("ManulRemotePush", "Could not fetch FCM token", it) }
+    }
+
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["type"] == "remote_sync") {
             RemotePushWakeup.wake(this)
@@ -34,7 +46,7 @@ class ManulFirebaseMessagingService : FirebaseMessagingService() {
             (application as ManulApplication).securePreferences.edit()
                 .putString(RemotePushWakeup.PREF_FCM_TOKEN, token)
                 .remove(RemotePushWakeup.PREF_FCM_TOKEN_REGISTERED)
-                .apply()
+                .commit()
         }.onFailure { Log.w("ManulRemotePush", "Could not store FCM token", it) }
         RemotePushWakeup.wake(this)
     }

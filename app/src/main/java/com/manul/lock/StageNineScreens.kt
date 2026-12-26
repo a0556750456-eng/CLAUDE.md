@@ -3567,10 +3567,15 @@ internal fun setFlashlight(context: Context, enabled: Boolean, strings: StageNin
             break
         }
     }
+    QuickTileSupport.logFailure(
+        context, "פנס", enabled,
+        "setTorchMode נכשל (הרשאת מצלמה/מצלמה תפוסה/אין פלאש)",
+        lastFailure,
+    )
     if (enabled) {
         android.widget.Toast.makeText(
             context,
-            lastFailure?.localizedMessage ?: strings.flashlightUnavailable,
+            strings.flashlightUnavailable,
             android.widget.Toast.LENGTH_LONG,
         ).show()
     }

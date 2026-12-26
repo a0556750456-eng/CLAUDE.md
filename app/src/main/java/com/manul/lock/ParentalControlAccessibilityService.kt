@@ -190,6 +190,29 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         settingsGuardEnabled = enabledSections.isNotEmpty() || legacySettingsGuardEnabled ||
             systemUiTreeGuardEnabled || listOf("nfc", "guard_reset_options", "guard_quick_settings_gear")
                 .any { preferences.getBoolean(it, false) }
+        // Battery: a guard whose protections are all off receives no
+        // accessibility events at all until a preference turns it back on.
+        when (scope) {
+            GuardScope.SETTINGS -> {
+                val info = serviceInfo
+                info.eventTypes = if (settingsGuardEnabled) {
+                    settingsEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
+                } else {
+                    0
+                }
+                setServiceInfo(info)
+            }
+            GuardScope.WHATSAPP -> {
+                val info = serviceInfo
+                info.eventTypes = if (whatsappFilterEnabled || channelsEnabled || statusEnabled) {
+                    contentEventTypes.reduce { accumulated, eventType -> accumulated or eventType }
+                } else {
+                    0
+                }
+                setServiceInfo(info)
+            }
+            GuardScope.MEDIA -> Unit
+        }
         if (scope == GuardScope.MEDIA) {
             val info = serviceInfo
             info.packageNames = when {

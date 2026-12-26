@@ -73,7 +73,10 @@ begin
       'restriction',
       'schedule',
       'mode',
-      'maintenance'
+      'maintenance',
+      'setting_value',
+      'schedule_toggle',
+      'app_lock_password_delete'
     ) then
       raise exception 'Unsupported command type';
     end if;

@@ -5,6 +5,14 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import java.lang.reflect.InvocationTargetException
 
+/**
+ * TelephonyManager.setDataEnabled requires the signature
+ * MODIFY_PHONE_STATE permission or carrier privileges. Device/Profile
+ * Owner and installer WRITE_SECURE_SETTINGS do not grant either one, so
+ * this is only a best-effort request for carrier-privileged builds; the
+ * quick tile falls back to Android's official Internet Connectivity
+ * Settings Panel outside Lock Task when Android rejects it.
+ */
 internal enum class MobileDataAttempt { DISABLED, REQUESTED, UNAVAILABLE }
 
 internal fun requestMobileDataOff(context: Context): MobileDataAttempt = requestMobileData(context, false)
