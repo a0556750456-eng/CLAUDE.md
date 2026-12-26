@@ -101,6 +101,41 @@ internal class SupabaseRemoteRepository(
         return json
     }
 
+    /**
+     * Deletes this device from the server (migration 024 RPC, owner only).
+     * The devices row delete cascades to approved admins, pairing and
+     * manager-access requests, commands, chat, state, installed apps,
+     * push tokens and NFC tags. Returns "DELETED", "NOT_REGISTERED" (this
+     * phone was never registered as a device, e.g. manager-only), or
+     * "OTHER_ACCOUNT" (registered to a different account, not deleted).
+     * Throws with a clear message while the server migration is missing,
+     * so the app never claims the device was deleted when it was not.
+     */
+    suspend fun deleteOwnDevice(deviceId: String): String {
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/delete_own_device",
+                JSONObject().put("_device_id", deviceId),
+            )
+            (result as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "DELETED"
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            val rpcMissing = message.contains("delete_own_device") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (rpcMissing) {
+                throw IllegalStateException(
+                    "מחיקת המכשיר מהמאגר דורשת עדכון שרת שעדיין לא הוחל, ולכן לא התנתקת " +
+                        "והמכשיר עדיין רשום. יש לאשר את עדכון השרת ואז לנסות שוב.",
+                )
+            }
+            throw error
+        }
+    }
+
     suspend fun signOut() {
         runCatching { request("POST", "/auth/v1/logout", JSONObject(), authenticated = true) }
         // A pending notification retry belongs to the signed-out account; never

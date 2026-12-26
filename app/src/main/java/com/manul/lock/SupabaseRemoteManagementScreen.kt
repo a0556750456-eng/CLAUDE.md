@@ -260,12 +260,17 @@ internal fun SupabaseRemoteManagementScreen(
             .remove("remote_management_key")
             .apply()
     }
-    val deviceId = remember {
-        // Keep an existing ID stable so already-registered devices do not lose
-        // their Supabase relations. New installations receive a 20-digit code.
-        preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: generateNumericDeviceId()
-            .also { preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply() }
+    var deviceId by remember {
+        mutableStateOf(
+            // Keep an existing ID stable so already-registered devices do not lose
+            // their Supabase relations. New installations receive a 20-digit code.
+            // After a full sign-out deletes the device from the server, a fresh
+            // numeric code is generated for the next registration.
+            preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: generateNumericDeviceId()
+                .also { preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply() },
+        )
     }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     // The public pairing code shown to the user is always 20 digits and
     // unique to this device. New installs already use it as their ID;
     // older installs with letters in their internal ID receive a separate
@@ -656,14 +661,52 @@ internal fun SupabaseRemoteManagementScreen(
                 status = if (hebrew) "המכשיר מוגדר כמכשיר מנהל." else "Device set as administrator."
             }
             "sign_out" -> {
+                // Full sign-out: delete this device from the server first,
+                // then clean every local trace of the connection. If the
+                // server delete fails, stay signed in and say so plainly
+                // instead of pretending the device was deleted.
                 scope.launch {
-                    repository.signOut()
-                    signedIn = false
-                    role = ""
-                    approvedAdmins = JSONArray()
-                    approvedAdminsLoaded = false
-                    preferences.edit().remove(SUPABASE_REMOTE_ROLE).apply()
-                    context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                    busy = true
+                    try {
+                        val deleteStatus = repository.deleteOwnDevice(deviceId)
+                        repository.signOut()
+                        signedIn = false
+                        role = ""
+                        approvedAdmins = JSONArray()
+                        approvedAdminsLoaded = false
+                        pairingRequests = JSONArray()
+                        devices = JSONArray()
+                        selectedDeviceId = ""
+                        displayName = ""
+                        rootAdminAccessAllowed = false
+                        rootAdminAccessChosen = false
+                        preferences.edit()
+                            .remove(SUPABASE_REMOTE_ROLE)
+                            .remove(SUPABASE_REMOTE_DEVICE_ID)
+                            .remove(SUPABASE_REMOTE_NUMERIC_CODE)
+                            .remove(PREF_REMOTE_CUSTOM_DEVICE_NAME)
+                            .remove(PREF_ROOT_ADMIN_ACCESS_ALLOWED)
+                            .remove(PREF_ROOT_ADMIN_ACCESS_CHOSEN)
+                            .remove("supabase_account_email")
+                            .apply()
+                        // Next registration is a brand-new device with a
+                        // fresh unique 20-digit numeric code.
+                        deviceId = generateNumericDeviceId()
+                        preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, deviceId).apply()
+                        numericDeviceCode = deviceId
+                        context.stopService(Intent(context, SupabaseRemoteManagementService::class.java))
+                        status = when {
+                            deleteStatus == "OTHER_ACCOUNT" && hebrew ->
+                                "התנתקת מהחשבון. המכשיר רשום לחשבון אחר ולכן לא נמחק מהמאגר."
+                            deleteStatus == "OTHER_ACCOUNT" ->
+                                "Signed out. The device is registered to another account, so it was not deleted from the server."
+                            hebrew ->
+                                "התנתקת לגמרי והמכשיר נמחק מהמאגר. לחיבור מחדש צריך להירשם ולצמד מחדש."
+                            else ->
+                                "Fully signed out and the device was deleted from the server. Reconnecting requires registering and pairing again."
+                        }
+                    } catch (error: Exception) { reportError(error) }
+                    finally { busy = false }
                 }
             }
         }
@@ -2834,16 +2877,49 @@ internal fun SupabaseRemoteManagementScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = {
-                // Signing out on a managed device cuts the manager off, so
-                // with a manager paired (or not yet known) it needs the
-                // master password on this phone first.
-                if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
-                    requireMasterForManagerChange("sign_out")
-                } else {
-                    performProtectedManagerAction("sign_out", "")
-                }
-            }) { Text(if (hebrew) "התנתקות" else "Sign out") }
+            TextButton(onClick = { showSignOutConfirm = true }) {
+                Text(if (hebrew) "התנתקות" else "Sign out")
+            }
+            if (showSignOutConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showSignOutConfirm = false },
+                    title = {
+                        Text(if (hebrew) "להתנתק ולמחוק את המכשיר?" else "Sign out and delete this device?")
+                    },
+                    text = {
+                        Text(
+                            if (hebrew) {
+                                "ההתנתקות תמחק את המכשיר הזה לגמרי מהמאגר בשרת: המנהלים יאבדו גישה אליו, " +
+                                    "והצ׳אט, הפקודות וההיסטוריה שלו יימחקו. החיבור המקומי ינוקה, " +
+                                    "ולחיבור מחדש יהיה צריך להירשם ולצמד מחדש עם קוד מספרי חדש."
+                            } else {
+                                "Signing out deletes this device completely from the server: managers lose " +
+                                    "access to it, and its chat, commands and history are deleted. The local " +
+                                    "connection is cleaned, and reconnecting requires registering and pairing " +
+                                    "again with a new numeric code."
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showSignOutConfirm = false
+                            // Signing out on a managed device cuts the manager
+                            // off, so with a manager paired (or not yet known)
+                            // it needs the master password on this phone first.
+                            if (role == "managed" && (!approvedAdminsLoaded || approvedAdmins.length() > 0)) {
+                                requireMasterForManagerChange("sign_out")
+                            } else {
+                                performProtectedManagerAction("sign_out", "")
+                            }
+                        }) { Text(if (hebrew) "התנתק ומחק" else "Sign out and delete") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSignOutConfirm = false }) {
+                            Text(if (hebrew) "ביטול" else "Cancel")
+                        }
+                    },
+                )
+            }
             TextButton(onClick = {
                 scope.launch {
                     try {
