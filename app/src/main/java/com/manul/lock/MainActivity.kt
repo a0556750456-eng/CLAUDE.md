@@ -45,9 +45,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -4820,7 +4822,7 @@ private fun HomeScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(ManulGradient)
+                .background(manulHomeGradient(darkMode))
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = ManulSpacing.screen, vertical = ManulSpacing.section)
@@ -4835,8 +4837,8 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
-                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
+                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = if (darkMode) ManulPalette.steelLight else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Password shortcut and info remain lightweight, without framed tiles.
                 IconButton(
@@ -4856,7 +4858,7 @@ private fun HomeScreen(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = ManulPalette.text)
+                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = MaterialTheme.colorScheme.onBackground)
                 }
             }
 
@@ -4909,7 +4911,7 @@ private fun HomeScreen(
                             if (hebrew) "נספרות רק הגנות שמצב האכיפה שלהן אומת." else
                                 "Only protections with verified enforcement are counted.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ManulPalette.steelLight,
+                            color = if (darkMode) ManulPalette.steelLight else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -4974,23 +4976,28 @@ private fun HomeScreen(
             // Manul's own visual language: two compact, asymmetrical action
             // panels with the Navy & Steel palette. This is intentionally
             // not modeled on Switch's layouts or visual assets.
+            // Intrinsic height + fillMaxHeight keeps the Settings and
+            // Favorites panels exactly the same size even though the
+            // Favorites subtitle wraps to more lines.
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ManulHomeActionCard(
                     title = if (hebrew) "הגדרות" else "Settings",
                     subtitle = if (hebrew) "כל אפשרויות הניהול" else "Management options",
                     vectorIcon = Icons.Default.Settings,
+                    darkMode = darkMode,
                     onClick = onPreferences,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 ManulHomeActionCard(
                     title = strings.favorites,
                     subtitle = strings.favoritesDescription,
                     vectorIcon = Icons.Default.Star,
+                    darkMode = darkMode,
                     onClick = onFavorites,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
 
@@ -5012,9 +5019,13 @@ private fun ManulHomeActionCard(
     title: String,
     subtitle: String,
     vectorIcon: ImageVector,
+    darkMode: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Scheme colors, not fixed dark palette values, so the Settings and
+    // Favorites panels follow light/dark mode like every other card.
+    // In dark mode these resolve to the exact colors used before.
     Card(
         modifier = modifier
             .heightIn(min = 118.dp)
@@ -5023,7 +5034,8 @@ private fun ManulHomeActionCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(
-            containerColor = ManulPalette.surface.copy(alpha = 0.96f),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         shape = RoundedCornerShape(
             topStart = 22.dp,
@@ -5031,7 +5043,11 @@ private fun ManulHomeActionCard(
             bottomEnd = 22.dp,
             bottomStart = 10.dp,
         ),
-        border = BorderStroke(1.dp, ManulPalette.steel.copy(alpha = 0.72f)),
+        border = BorderStroke(
+            1.dp,
+            if (darkMode) ManulPalette.steel.copy(alpha = 0.72f)
+            else MaterialTheme.colorScheme.outline,
+        ),
     ) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -5040,7 +5056,7 @@ private fun ManulHomeActionCard(
             Box(
                 Modifier.size(38.dp)
                     .background(
-                        ManulPalette.primaryContainer.copy(alpha = 0.82f),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
                         RoundedCornerShape(11.dp),
                     ),
                 contentAlignment = Alignment.Center,
@@ -5048,21 +5064,22 @@ private fun ManulHomeActionCard(
                 Icon(
                     vectorIcon,
                     contentDescription = null,
-                    tint = ManulPalette.steelLight,
+                    tint = if (darkMode) ManulPalette.steelLight
+                    else MaterialTheme.colorScheme.primary,
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = ManulPalette.text,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = ManulPalette.secondaryText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

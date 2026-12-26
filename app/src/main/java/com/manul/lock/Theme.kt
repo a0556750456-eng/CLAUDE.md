@@ -332,6 +332,16 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
 internal val ManulGradient = Brush.linearGradient(
     listOf(Color(0xFF03051A), Color(0xFF0A1B5C), Color(0xFF1B2A7A), Color(0xFF3B2A7A))
 )
+
+// Light counterpart of the home gradient, so switching to light mode
+// actually lightens the home screen instead of leaving it navy.
+internal val ManulLightGradient = Brush.linearGradient(
+    listOf(Color(0xFFEEF2FF), Color(0xFFDDE6FF), Color(0xFFC7D2FE), Color(0xFFDDD6FE))
+)
+
+internal fun manulHomeGradient(darkMode: Boolean): Brush =
+    if (darkMode) ManulGradient else ManulLightGradient
+
 internal val ManulGlassBorder = Color(0xFF7C9BFF).copy(alpha = 0.45f)
 
 @Composable
