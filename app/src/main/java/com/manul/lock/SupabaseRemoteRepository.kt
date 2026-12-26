@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 
 /**
  * Basic address validation for the remote-management account form.
@@ -50,6 +51,72 @@ internal class ManagerNotificationException(
         (cause.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "."),
     cause,
 )
+
+/** Session can no longer be refreshed; UI must ask the user to sign in again. */
+internal class SupabaseSessionExpiredException : IllegalStateException(
+    "ההתחברות פגה. יש להתחבר מחדש לחשבון הניהול מרחוק.",
+)
+
+internal class SupabaseHttpException(
+    val statusCode: Int,
+    val detail: String,
+) : IllegalStateException(detail.ifBlank { "Supabase HTTP $statusCode" })
+
+/** Expiry (epoch seconds) from a JWT payload, without trusting it for auth. */
+internal fun supabaseJwtExpiresAtSeconds(token: String): Long? {
+    val parts = token.trim().split('.')
+    if (parts.size != 3) return null
+    return runCatching {
+        val payload = String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
+        JSONObject(payload).optLong("exp", 0L).takeIf { it > 0L }
+    }.getOrNull()
+}
+
+internal fun isSupabaseAccessTokenExpiring(
+    token: String,
+    nowEpochSeconds: Long = System.currentTimeMillis() / 1000L,
+    skewSeconds: Long = 120L,
+): Boolean {
+    val expiresAt = supabaseJwtExpiresAtSeconds(token) ?: return false
+    return expiresAt <= nowEpochSeconds + skewSeconds
+}
+
+internal fun isSupabaseSessionExpiredError(statusCode: Int, detail: String): Boolean {
+    val text = detail.lowercase()
+    return statusCode == 401 ||
+        "jwt expired" in text ||
+        "token is expired" in text ||
+        "invalid jwt" in text ||
+        "invalid token" in text ||
+        "pgrst303" in text
+}
+
+internal fun isSupabaseRefreshTokenRejected(statusCode: Int, detail: String): Boolean {
+    val text = detail.lowercase()
+    return statusCode in setOf(400, 401, 403) && (
+        "refresh token" in text ||
+            "invalid_grant" in text ||
+            "session_not_found" in text ||
+            "session not found" in text
+        )
+}
+
+internal fun supabaseAuthErrorMessage(detail: String): String? {
+    val text = detail.lowercase()
+    return when {
+        "invalid login credentials" in text ->
+            "המייל או הסיסמה אינם נכונים. יש לבדוק ולנסות שוב."
+        "email not confirmed" in text ->
+            "המייל עדיין לא אומת. יש לאשר את הודעת האימות ואז להתחבר."
+        "user already registered" in text || "already been registered" in text ->
+            "כבר קיים חשבון עם המייל הזה. יש להתחבר במקום ליצור חשבון חדש."
+        "password should be" in text || "weak password" in text ->
+            "הסיסמה חלשה מדי. יש לבחור סיסמה ארוכה יותר."
+        "rate limit" in text || "too many requests" in text ->
+            "נעשו יותר מדי ניסיונות. יש להמתין מעט ולנסות שוב."
+        else -> null
+    }
+}
 
 /**
  * Small first-party Supabase Auth + PostgREST client.
@@ -140,7 +207,8 @@ internal class SupabaseRemoteRepository(
         runCatching { request("POST", "/auth/v1/logout", JSONObject(), authenticated = true) }
         // A pending notification retry belongs to the signed-out account; never
         // offer to resend it under a different account.
-        preferences.edit().remove(KEY_ACCESS_TOKEN).remove(KEY_REFRESH_TOKEN).remove(KEY_USER_ID)
+        clearSession()
+        preferences.edit()
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID)
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).apply()
     }
@@ -169,10 +237,48 @@ internal class SupabaseRemoteRepository(
                 true
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
+            } catch (error: SupabaseHttpException) {
+                if (isSupabaseRefreshTokenRejected(error.statusCode, error.detail)) {
+                    clearSession()
+                }
+                false
             } catch (error: Exception) {
                 false
             }
         }
+
+    /**
+     * Refreshes before the access token expires instead of waiting for a
+     * server 401. A network failure while the old token is still valid is
+     * not a sign-out; once it has actually expired, fail with a clear
+     * Hebrew re-login message rather than a raw "JWT expired".
+     */
+    suspend fun ensureFreshSession() {
+        val token = accessToken
+        if (token.isBlank()) throw SupabaseSessionExpiredException()
+        if (!isSupabaseAccessTokenExpiring(token)) return
+        if (refreshSession(staleAccessToken = token)) return
+        val expiresAt = supabaseJwtExpiresAtSeconds(token)
+        if (expiresAt != null && expiresAt <= System.currentTimeMillis() / 1000L) {
+            throw SupabaseSessionExpiredException()
+        }
+    }
+
+    /** Fresh access token for direct callers such as NFC verification. */
+    suspend fun freshAccessTokenOrNull(): String? =
+        runCatching {
+            ensureFreshSession()
+            accessToken.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+    private fun clearSession() {
+        preferences.edit()
+            .remove(KEY_ACCESS_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
+            .remove(KEY_USER_ID)
+            .remove(KEY_EXPIRES_AT)
+            .apply()
+    }
 
     suspend fun registerDevice(
         deviceId: String,
@@ -748,12 +854,15 @@ internal class SupabaseRemoteRepository(
         retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(isConfigured) { "יש להדביק מפתח Supabase Publishable שמתחיל ב-sb_publishable_ לפני ההתחברות." }
+        if (authenticated && retryAfterRefresh && !path.startsWith("/auth/v1/logout")) {
+            ensureFreshSession()
+        }
         // Capture the token this attempt uses, so a 401 can tell whether
         // another caller already refreshed it (then just retry) instead of
         // refreshing again with a rotated refresh token.
         val tokenUsed = accessToken
         if (authenticated && tokenUsed.isBlank()) {
-            throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
+            throw SupabaseSessionExpiredException()
         }
         val connection = PermanentHttps.open(baseUrl + path).apply {
             requestMethod = method
@@ -779,7 +888,13 @@ internal class SupabaseRemoteRepository(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && authenticated && retryAfterRefresh &&
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                val detail = listOf("message", "msg", "error_description", "error", "code", "hint")
+                    .mapNotNull { field -> json?.optString(field)?.takeIf { it.isNotBlank() } }
+                    .joinToString(" ")
+                val sessionExpired = authenticated &&
+                    isSupabaseSessionExpiredError(code, "$detail $raw")
+                if (sessionExpired && retryAfterRefresh &&
                     refreshSession(staleAccessToken = tokenUsed)
                 ) {
                     return@withContext request(
@@ -791,8 +906,23 @@ internal class SupabaseRemoteRepository(
                         retryAfterRefresh = false,
                     )
                 }
-                val detail = runCatching { JSONObject(raw).optString("message").ifBlank { JSONObject(raw).optString("msg") } }.getOrDefault("")
-                throw IllegalStateException(detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" })
+                if (sessionExpired) {
+                    // Refresh was rejected or the retried request still
+                    // says the session is expired. Clear only the local
+                    // session (device registration and role stay), and
+                    // never surface the raw server text to the user.
+                    if (accessToken == tokenUsed) clearSession()
+                    throw SupabaseSessionExpiredException()
+                }
+                val authMessage = if (path.startsWith("/auth/v1/")) {
+                    supabaseAuthErrorMessage(detail)
+                } else {
+                    null
+                }
+                throw SupabaseHttpException(
+                    code,
+                    authMessage ?: detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" },
+                )
             }
             when {
                 raw.isBlank() -> JSONObject()
@@ -817,9 +947,15 @@ internal class SupabaseRemoteRepository(
         check(access.isNotBlank() && user != null && user.optString("id").isNotBlank()) {
             "Supabase לא החזיר session פעיל. ייתכן שנדרש אימות דוא״ל."
         }
-        preferences.edit().putString(KEY_ACCESS_TOKEN, access)
-            .putString(KEY_REFRESH_TOKEN, refresh)
-            .putString(KEY_USER_ID, user.getString("id")).apply()
+        val editor = preferences.edit().putString(KEY_ACCESS_TOKEN, access)
+            .putString(KEY_USER_ID, user.getString("id"))
+        if (refresh.isNotBlank()) editor.putString(KEY_REFRESH_TOKEN, refresh)
+        val expiresAt = result.optLong("expires_at", 0L).takeIf { it > 0L }
+            ?: supabaseJwtExpiresAtSeconds(access)
+            ?: result.optLong("expires_in", 0L).takeIf { it > 0L }
+                ?.let { System.currentTimeMillis() / 1000L + it }
+        if (expiresAt != null) editor.putLong(KEY_EXPIRES_AT, expiresAt)
+        editor.apply()
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -828,6 +964,7 @@ internal class SupabaseRemoteRepository(
         private const val KEY_ACCESS_TOKEN = "supabase_access_token"
         private const val KEY_REFRESH_TOKEN = "supabase_refresh_token"
         private const val KEY_USER_ID = "supabase_user_id"
+        private const val KEY_EXPIRES_AT = "supabase_session_expires_at"
         private const val KEY_PUBLISHABLE_KEY = "supabase_publishable_key"
         private const val KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID =
             "supabase_pending_manager_notification_request_id"

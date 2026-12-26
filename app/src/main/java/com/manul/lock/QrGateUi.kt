@@ -302,7 +302,7 @@ internal fun NfcGateButton(
                 onStatus(nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew))
                 return@OutlinedButton
             }
-            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
+            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).freshAccessTokenOrNull() }
                 .takeIf { it.isConfigured } ?: UnconfiguredNfcSunVerifier
             val nonce = NfcChallenge.newNonce()
             onStatus(

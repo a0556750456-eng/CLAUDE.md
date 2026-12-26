@@ -418,7 +418,20 @@ internal fun SupabaseRemoteManagementScreen(
     var pendingDeleteManagedDevice by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun reportError(error: Throwable) {
-        status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
+        val sessionExpired = error is SupabaseSessionExpiredException ||
+            error.message.orEmpty().contains("JWT expired", ignoreCase = true)
+        if (sessionExpired) {
+            // Back to the sign-in form with a clear Hebrew message; the
+            // device registration and role are kept for after re-login.
+            signedIn = false
+            status = if (hebrew) {
+                "ההתחברות פגה. יש להתחבר מחדש לחשבון הניהול מרחוק."
+            } else {
+                "Your sign-in expired. Sign in again to remote management."
+            }
+        } else {
+            status = error.localizedMessage ?: if (hebrew) "הפעולה נכשלה." else "Operation failed."
+        }
         app.recordLog(
             "ERROR",
             "SUPABASE remote operation failed (${error.javaClass.simpleName}): ${error.message.orEmpty().take(140)}",
