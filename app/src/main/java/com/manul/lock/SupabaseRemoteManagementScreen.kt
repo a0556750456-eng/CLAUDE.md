@@ -79,10 +79,11 @@ internal fun RemoteCollapsibleCard(
     hebrew: Boolean,
     stateKey: String = title,
     forceExpanded: Boolean = false,
+    initiallyExpanded: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     key(stateKey) {
-        var expanded by remember { mutableStateOf(false) }
+        var expanded by remember { mutableStateOf(initiallyExpanded) }
         val effectiveExpanded = forceExpanded || expanded
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
@@ -665,14 +666,22 @@ internal fun SupabaseRemoteManagementScreen(
                         rootAdminAccessAllowed,
                     )
                     // Assign/confirm this device's unique 20-digit code.
-                    repository.ensureNumericDeviceCode(deviceId)?.let { code ->
-                        numericDeviceCode = code
-                        preferences.edit().putString(SUPABASE_REMOTE_NUMERIC_CODE, code).apply()
+                    val assignedCode = repository.ensureNumericDeviceCode(deviceId)
+                    if (assignedCode != null) {
+                        numericDeviceCode = assignedCode
+                        preferences.edit().putString(SUPABASE_REMOTE_NUMERIC_CODE, assignedCode).apply()
                     }
                     repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     approvedAdminsLoaded = true
-                    status = if (hebrew) "המכשיר נרשם בהצלחה לחשבון." else "Device registered to this account."
+                    status = when {
+                        numericDeviceCode == null && hebrew ->
+                            "המכשיר נרשם לחשבון, אבל הקוד המספרי עדיין לא התקבל מהשרת. יש ללחוץ שוב על רישום המכשיר."
+                        numericDeviceCode == null ->
+                            "Device registered, but the numeric code was not received from the server yet. Tap register again."
+                        hebrew -> "המכשיר נרשם בהצלחה לחשבון. קוד המכשיר: $numericDeviceCode"
+                        else -> "Device registered to this account. Device code: $numericDeviceCode"
+                    }
                 } catch (error: Exception) { reportError(error) }
                 finally { busy = false }
             }
@@ -1552,6 +1561,32 @@ internal fun SupabaseRemoteManagementScreen(
             }
             Text(if (hebrew) "המכשיר מדווח את ההגדרות, ההגנות, האפליקציות ולוחות הזמנים שלו. מנהל מאושר יכול לשנות רק פעולות שנתמכות ומאושרות במכשיר." else "The device reports its settings, protections, apps and schedules. Approved administrators can change only supported actions authorized on the device.")
         } else if (role == "admin") {
+            if (selectedDeviceId.isNotBlank() && !selectedDeviceAccessExpired()) {
+                Button(
+                    onClick = {
+                        adminPanel = "settings"
+                        remoteDestination = RemoteMirrorDestination.SETTINGS
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (hebrew) "עריכת הגדרות של ${selectedDeviceName()}"
+                        else "Edit settings of ${selectedDeviceName()}",
+                    )
+                }
+                Text(
+                    if (hebrew) "ההגדרות של המכשיר הנבחר נמצאות למטה, באותו סדר כמו באפליקציה אצלו. שינוי נכנס לטיוטה ונשלח בשמירה."
+                    else "The selected device's settings are below, in the same order as in its app. Edits enter a draft and send on save.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (devices.length() == 0) {
+                Text(
+                    if (hebrew) "עדיין אין מכשיר שאישר אותך כמנהל, ולכן אין הגדרות של מכשיר אחר לערוך. יש לצמד מכשיר עם קוד 20 הספרות שלו ולאשר את הבקשה במכשיר המנוהל."
+                    else "No device has approved you as administrator yet, so there are no other-device settings to edit. Pair a device with its 20-digit code and approve the request on the managed device.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             RemoteCollapsibleCard(
                 title = if (hebrew) "אישור מנהל ראשי — מושהה זמנית" else "Root Admin approval — temporarily paused",
                 hebrew = hebrew,
@@ -1626,6 +1661,7 @@ internal fun SupabaseRemoteManagementScreen(
                 title = "${if (hebrew) "מכשירים שאישרו אותך" else "Devices that approved you"} · ${devices.length()}",
                 hebrew = hebrew,
                 stateKey = "approved-devices",
+                initiallyExpanded = true,
             ) {
                 Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (devices.length() == 0) Text(if (hebrew) "עדיין אין מכשירים מאושרים." else "No approved devices yet.")
@@ -1642,6 +1678,7 @@ internal fun SupabaseRemoteManagementScreen(
                         } else "",
                     hebrew = hebrew,
                     stateKey = "approved-device:$id",
+                    initiallyExpanded = selectedDeviceId == id,
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(id, style = MaterialTheme.typography.bodySmall)
@@ -1677,6 +1714,16 @@ internal fun SupabaseRemoteManagementScreen(
                                     "יש טיוטה שלא נשלחה במכשיר הנוכחי. אפשר לשמור ולשלוח אותה או לבטל אותה לפני מעבר למכשיר אחר."
                                 } else {
                                     "The current device has an unsent draft. Save and send it, or discard it, before switching devices."
+                                }
+                            } else if (selectedDeviceId == id) {
+                                // Already selected (auto-selected on refresh):
+                                // open its settings instead of doing nothing.
+                                adminPanel = "settings"
+                                remoteDestination = RemoteMirrorDestination.SETTINGS
+                                status = if (hebrew) {
+                                    "הגדרות המכשיר נמצאות למטה. שינוי נכנס לטיוטה ונשלח בשמירה."
+                                } else {
+                                    "The device settings are below. Edits enter a draft and send on save."
                                 }
                             } else if (selectedDeviceId != id) {
                                 val wasWaitingForAck = awaitingAcknowledgementIds.isNotEmpty()
@@ -1752,7 +1799,7 @@ internal fun SupabaseRemoteManagementScreen(
                             Text(
                                 if (accessExpired) {
                                     if (hebrew) "הרשאת המנהל פגה" else "Manager access expired"
-                                } else if (hebrew) "ניהול המכשיר" else "Manage device",
+                                } else if (hebrew) "עריכת הגדרות המכשיר" else "Edit device settings",
                             )
                         }
                         TextButton(

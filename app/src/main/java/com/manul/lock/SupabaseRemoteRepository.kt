@@ -52,6 +52,26 @@ internal class ManagerNotificationException(
     cause,
 )
 
+/**
+ * Parses a PostgREST response body. Scalar RPCs (text/boolean) return a
+ * JSON scalar such as `"12345678901234567890"` or `true`; the quotes are
+ * part of the JSON encoding, not of the value. Returning the raw body
+ * made the 20-digit device code 22 characters long, so it was silently
+ * rejected and never shown, and pairing resolved to a quoted device id
+ * that matches no device.
+ */
+internal fun parseSupabaseResponseBody(raw: String): Any {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isBlank() -> JSONObject()
+        trimmed.startsWith("[") -> JSONArray(trimmed)
+        trimmed.startsWith("{") -> JSONObject(trimmed)
+        trimmed.startsWith("\"") ->
+            runCatching { JSONArray("[$trimmed]").getString(0) }.getOrDefault(trimmed)
+        else -> trimmed
+    }
+}
+
 /** Session can no longer be refreshed; UI must ask the user to sign in again. */
 internal class SupabaseSessionExpiredException : IllegalStateException(
     "ההתחברות פגה. יש להתחבר מחדש לחשבון הניהול מרחוק.",
@@ -924,12 +944,7 @@ internal class SupabaseRemoteRepository(
                     authMessage ?: detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" },
                 )
             }
-            when {
-                raw.isBlank() -> JSONObject()
-                raw.trimStart().startsWith("[") -> JSONArray(raw)
-                raw.trimStart().startsWith("{") -> JSONObject(raw)
-                else -> raw
-            }
+            parseSupabaseResponseBody(raw)
         } catch (error: Exception) {
             // Body was fully read on the normal/error paths above, so
             // the socket returns to the keep-alive pool for the next
