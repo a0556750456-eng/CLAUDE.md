@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -263,7 +262,24 @@ internal fun SupabaseRemoteManagementScreen(
             .also { preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply() }
     }
 
-    var email by remember { mutableStateOf("") }
+    // One shared account: the Google account connected in the update center
+    // is the account used here too. Only its email/name are reused; the
+    // Google token/password never leave the update center, and remote sign-in
+    // still uses the separate Manul remote-management password.
+    val googleAccountEmail = remember {
+        if (preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_MODE, UpdateCenterManager.MODE_ANONYMOUS) == UpdateCenterManager.MODE_GOOGLE) {
+            preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_EMAIL, "").orEmpty().trim()
+        } else ""
+    }
+    val googleAccountName = remember {
+        if (googleAccountEmail.isNotBlank()) {
+            preferences.getString(UpdateCenterManager.GOOGLE_ACCOUNT_NAME, "").orEmpty().trim()
+        } else ""
+    }
+    var remoteAccountEmail by remember {
+        mutableStateOf(preferences.getString("supabase_account_email", "").orEmpty().trim())
+    }
+    var email by remember { mutableStateOf(googleAccountEmail.ifBlank { remoteAccountEmail }) }
     val emailValid = isValidRemoteEmailAddress(email)
     var publishableKey by remember { mutableStateOf(preferences.getString("supabase_publishable_key", "").orEmpty().ifBlank { BuildConfig.SUPABASE_PUBLISHABLE_KEY }) }
     var password by remember { mutableStateOf("") }
@@ -274,7 +290,10 @@ internal fun SupabaseRemoteManagementScreen(
         mutableStateOf(validSavedRegistrationName(preferences.getString(PREF_REMOTE_CUSTOM_DEVICE_NAME, null), phoneNames))
     }
     var adminName by remember {
-        mutableStateOf(validSavedRegistrationName(preferences.getString(PREF_REMOTE_CUSTOM_ADMIN_NAME, null), phoneNames))
+        mutableStateOf(
+            validSavedRegistrationName(preferences.getString(PREF_REMOTE_CUSTOM_ADMIN_NAME, null), phoneNames)
+                .ifBlank { validSavedRegistrationName(googleAccountName, phoneNames) },
+        )
     }
     var rootAdminAccessAllowed by remember {
         mutableStateOf(preferences.getBoolean(PREF_ROOT_ADMIN_ACCESS_ALLOWED, false))
@@ -864,6 +883,13 @@ internal fun SupabaseRemoteManagementScreen(
                 Text(if (hebrew) "ניהול מרחוק" else "Remote management", style = MaterialTheme.typography.titleLarge)
             }
             Text(if (hebrew) "התחברות לחשבון ניהול מאובטח. מכשיר מנוהל הוא הטלפון שמקבל הגדרות; מנהל הוא הטלפון ששולח אותן. אפשר להשתמש באותו חשבון בשני המכשירים." else "Sign in to your secure management account. The managed device receives settings; the administrator sends them. The same account can be used on both phones.")
+            if (googleAccountEmail.isNotBlank()) {
+                Text(
+                    if (hebrew) "משתמש בחשבון Google מהעדכונים: $googleAccountEmail. הזן את סיסמת הניהול מרחוק של מנעול לאותו מייל, לא את סיסמת Google. אם עוד אין חשבון ניהול למייל הזה, צור אותו כאן עם אותו מייל."
+                    else "Using the Google account from updates: $googleAccountEmail. Enter the Manul remote-management password for that email, not your Google password. If no management account exists for this email yet, create it here with the same email.",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -901,6 +927,8 @@ internal fun SupabaseRemoteManagementScreen(
                         try {
                             preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
                             repository.signIn(email, password)
+                            remoteAccountEmail = email.trim().lowercase()
+                            preferences.edit().putString("supabase_account_email", remoteAccountEmail).apply()
                             signedIn = repository.isSignedIn
                             status = if (hebrew) "התחברת בהצלחה." else "Signed in successfully."
                         } catch (error: Exception) { reportError(error) }
@@ -917,6 +945,8 @@ internal fun SupabaseRemoteManagementScreen(
                         try {
                             preferences.edit().putString("supabase_publishable_key", publishableKey).apply()
                             val result = repository.signUp(email, password, adminName.trim())
+                            remoteAccountEmail = email.trim().lowercase()
+                            preferences.edit().putString("supabase_account_email", remoteAccountEmail).apply()
                             signedIn = repository.isSignedIn
                             status = if (signedIn) {
                                 if (hebrew) "החשבון נוצר והתחברת." else "Account created and signed in."
@@ -982,7 +1012,20 @@ internal fun SupabaseRemoteManagementScreen(
             TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
             Text(if (hebrew) "ניהול מרחוק" else "Remote management", style = MaterialTheme.typography.titleLarge)
         }
-        Text(if (hebrew) "מחובר: ${repository.userId}" else "Signed in: ${repository.userId}", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (hebrew) "מחובר: ${remoteAccountEmail.ifBlank { repository.userId }}"
+            else "Signed in: ${remoteAccountEmail.ifBlank { repository.userId }}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (googleAccountEmail.isNotBlank() && remoteAccountEmail.isNotBlank() &&
+            !googleAccountEmail.equals(remoteAccountEmail, ignoreCase = true)
+        ) {
+            Text(
+                if (hebrew) "שים לב: חשבון Google בעדכונים הוא $googleAccountEmail, אבל הניהול מרחוק מחובר כ־$remoteAccountEmail. כדי לאחד, התנתק והתחבר שוב עם חשבון Google מהעדכונים."
+                else "Note: the Google account in updates is $googleAccountEmail, but remote management is signed in as $remoteAccountEmail. To unify them, sign out and sign in again with the Google account from updates.",
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 role = "managed"
