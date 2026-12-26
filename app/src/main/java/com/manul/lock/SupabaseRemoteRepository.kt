@@ -196,6 +196,67 @@ internal class SupabaseRemoteRepository(
         }
     }
 
+    /**
+     * The device's public pairing code: exactly 20 digits, unique per
+     * device, assigned and collision-checked by the server (migration
+     * 023, unique index on devices.numeric_code). Older installs whose
+     * internal device_id contains letters keep that ID for their existing
+     * relations and receive a separate numeric code. Returns null while
+     * the server migration has not been applied yet.
+     */
+    suspend fun ensureNumericDeviceCode(deviceId: String): String? {
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/ensure_numeric_device_code",
+                JSONObject().put("_device_id", deviceId),
+            )
+            (result as? String)?.trim()?.takeIf { it.length == 20 && it.all(Char::isDigit) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            val rpcMissing = message.contains("ensure_numeric_device_code") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (rpcMissing) null else throw error
+        }
+    }
+
+    /**
+     * Resolves a 20-digit pairing code to the internal device_id.
+     * Falls back to treating the code itself as the device_id, which is
+     * correct for newer installs (their ID is already the numeric code)
+     * and keeps pairing working before migration 023 is applied.
+     */
+    suspend fun resolveNumericDeviceCode(code: String): String {
+        val trimmed = code.trim()
+        require(trimmed.length == 20 && trimmed.all(Char::isDigit)) {
+            "קוד המכשיר חייב להיות בדיוק 20 ספרות."
+        }
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/resolve_numeric_device_code",
+                JSONObject().put("_code", trimmed),
+            )
+            (result as? String)?.trim()?.takeIf { it.isNotBlank() } ?: trimmed
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            when {
+                message.contains("DEVICE_CODE_NOT_FOUND") -> throw IllegalStateException(
+                    "לא נמצא מכשיר עם הקוד הזה. יש לבדוק את 20 הספרות ולנסות שוב.",
+                )
+                message.contains("resolve_numeric_device_code") &&
+                    (message.contains("Could not find") || message.contains("does not exist") ||
+                        message.contains("PGRST202") || message.contains("404")) -> trimmed
+                else -> throw error
+            }
+        }
+    }
+
     /** The managed device's explicit yes/no choice for Root Admin access. */
     suspend fun deviceRootAdminAccessAllowed(deviceId: String): Boolean {
         val result = request(

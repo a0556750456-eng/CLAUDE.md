@@ -173,6 +173,11 @@ private fun RemoteCollapsibleHeader(
 }
 
 internal const val SUPABASE_REMOTE_DEVICE_ID = "supabase_remote_device_id"
+internal const val SUPABASE_REMOTE_NUMERIC_CODE = "supabase_remote_numeric_code"
+
+/** A pairing code is exactly 20 digits, never letters. */
+internal fun isNumericDeviceCode(value: String?): Boolean =
+    value != null && value.length == 20 && value.all { it.isDigit() }
 internal const val SUPABASE_REMOTE_ROLE = "supabase_remote_role"
 
 /** A draft keeps only the latest intent for each setting, not contradictory commands. */
@@ -260,6 +265,18 @@ internal fun SupabaseRemoteManagementScreen(
         // their Supabase relations. New installations receive a 20-digit code.
         preferences.getString(SUPABASE_REMOTE_DEVICE_ID, null) ?: generateNumericDeviceId()
             .also { preferences.edit().putString(SUPABASE_REMOTE_DEVICE_ID, it).apply() }
+    }
+    // The public pairing code shown to the user is always 20 digits and
+    // unique to this device. New installs already use it as their ID;
+    // older installs with letters in their internal ID receive a separate
+    // server-assigned numeric code at registration (migration 023), so
+    // their existing relations keep working.
+    var numericDeviceCode by remember {
+        mutableStateOf(
+            preferences.getString(SUPABASE_REMOTE_NUMERIC_CODE, null)
+                ?.takeIf { isNumericDeviceCode(it) }
+                ?: deviceId.takeIf { isNumericDeviceCode(it) },
+        )
     }
 
     // One shared account: the Google account connected in the update center
@@ -617,6 +634,11 @@ internal fun SupabaseRemoteManagementScreen(
                         BuildConfig.VERSION_NAME,
                         rootAdminAccessAllowed,
                     )
+                    // Assign/confirm this device's unique 20-digit code.
+                    repository.ensureNumericDeviceCode(deviceId)?.let { code ->
+                        numericDeviceCode = code
+                        preferences.edit().putString(SUPABASE_REMOTE_NUMERIC_CODE, code).apply()
+                    }
                     repository.updateDeviceHeartbeat(deviceId, BuildConfig.VERSION_NAME)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     approvedAdminsLoaded = true
@@ -990,6 +1012,14 @@ internal fun SupabaseRemoteManagementScreen(
         while (isActive) {
             try {
                 if (role == "managed") {
+                    if (numericDeviceCode == null) {
+                        runCatching { repository.ensureNumericDeviceCode(deviceId) }
+                            .getOrNull()?.let { code ->
+                                numericDeviceCode = code
+                                preferences.edit()
+                                    .putString(SUPABASE_REMOTE_NUMERIC_CODE, code).apply()
+                            }
+                    }
                     pairingRequests = repository.pairingRequests(deviceId)
                     approvedAdmins = repository.approvedAdmins(deviceId)
                     approvedAdminsLoaded = true
@@ -1130,7 +1160,16 @@ internal fun SupabaseRemoteManagementScreen(
                 stateKey = "managed-device-details",
             ) {
                 Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (hebrew) "קוד מכשיר לבקשת ניהול (20 ספרות): $deviceId" else "Device code for management requests (20 digits): $deviceId")
+                    Text(
+                        if (numericDeviceCode != null) {
+                            if (hebrew) "קוד מכשיר לבקשת ניהול (20 ספרות): $numericDeviceCode"
+                            else "Device code for management requests (20 digits): $numericDeviceCode"
+                        } else if (hebrew) {
+                            "קוד המכשיר המספרי יופיע כאן אחרי רישום המכשיר לחשבון."
+                        } else {
+                            "The numeric device code will appear here after registering this device."
+                        },
+                    )
                     OutlinedTextField(
                         displayName,
                         { displayName = it },
@@ -1452,7 +1491,16 @@ internal fun SupabaseRemoteManagementScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedTextField(adminDeviceId, { adminDeviceId = it.trim() }, label = { Text(if (hebrew) "קוד 20 הספרות מהמכשיר המנוהל" else "20-digit code from the managed device") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        adminDeviceId,
+                        { adminDeviceId = it.filter(Char::isDigit).take(20) },
+                        label = { Text(if (hebrew) "קוד 20 הספרות מהמכשיר המנוהל" else "20-digit code from the managed device") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                        ),
+                    )
                     OutlinedTextField(
                         adminName,
                         { adminName = it },
@@ -1474,7 +1522,14 @@ internal fun SupabaseRemoteManagementScreen(
                             busy = true
                             try {
                                 preferences.edit().putString(PREF_REMOTE_CUSTOM_ADMIN_NAME, adminName.trim()).apply()
-                                repository.createPairingRequest(adminDeviceId, adminName.trim())
+                                // The code is numeric and unique per device;
+                                // resolve it to that device before pairing.
+                                val targetDeviceId = repository.resolveNumericDeviceCode(adminDeviceId)
+                                require(targetDeviceId != deviceId) {
+                                    if (hebrew) "זה הקוד של המכשיר הזה עצמו."
+                                    else "This is this device's own code."
+                                }
+                                repository.createPairingRequest(targetDeviceId, adminName.trim())
                                 status = if (hebrew) "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל." else "Pairing request sent. Approve it on the managed device."
                             } catch (error: Exception) { reportError(error) }
                             finally { busy = false }
