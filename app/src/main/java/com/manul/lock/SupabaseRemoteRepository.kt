@@ -146,11 +146,54 @@ internal class SupabaseRemoteRepository(
         rootAdminAccessAllowed: Boolean,
     ) {
         require(displayName.trim().length >= 2) { "A custom registration name is required." }
+        // Register through the server RPC (migration 022): it inserts a
+        // new device, updates this account's own device, and refuses a
+        // device already registered to a different account with a clear
+        // error. A plain upsert instead dies inside RLS with
+        // "new row violates row-level security policy (USING expression)"
+        // because the conflict update is checked against the old owner.
+        // Ownership is never transferred silently: knowing the device
+        // code (which is shared for pairing) must not steal the device.
+        try {
+            rpc(
+                "register_device",
+                JSONObject().put("_device_id", deviceId)
+                    .put("_display_name", displayName.trim())
+                    .put("_app_version", appVersion)
+                    .put("_root_admin_access_allowed", rootAdminAccessAllowed),
+            )
+            return
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            if (message.contains("DEVICE_REGISTERED_TO_OTHER_ACCOUNT")) {
+                throw IllegalStateException(
+                    "המכשיר הזה כבר רשום בשרת לחשבון אחר, ולכן אי אפשר לרשום אותו לחשבון הנוכחי. " +
+                        "יש להתחבר עם החשבון המקורי שאיתו המכשיר נרשם, או ליצור קוד מכשיר חדש. " +
+                        "אישור מנהל או מנהל ראשי לא משנה את בעלות המכשיר.",
+                )
+            }
+            // Older server without migration 022: fall back to the upsert
+            // so registration keeps working until the migration is applied.
+            val rpcMissing = message.contains("register_device") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (!rpcMissing) throw error
+        }
         val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
             .put("display_name", displayName.trim()).put("app_version", appVersion)
             .put("display_name_is_custom", true)
             .put("root_admin_access_allowed", rootAdminAccessAllowed)
-        request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+        try {
+            request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+        } catch (error: Exception) {
+            if (error.message.orEmpty().contains("row-level security")) {
+                throw IllegalStateException(
+                    "המכשיר הזה כבר רשום בשרת לחשבון אחר, ולכן אי אפשר לרשום אותו לחשבון הנוכחי. " +
+                        "יש להתחבר עם החשבון המקורי שאיתו המכשיר נרשם, או ליצור קוד מכשיר חדש.",
+                )
+            }
+            throw error
+        }
     }
 
     /** The managed device's explicit yes/no choice for Root Admin access. */
