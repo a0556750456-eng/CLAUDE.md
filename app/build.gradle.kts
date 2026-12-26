@@ -58,8 +58,8 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = manulConfigValue("manulVersionCode", "2200").toInt()
-        versionName = manulConfigValue("manulVersionName", "1.4.1")
+        versionCode = manulConfigValue("manulVersionCode", "2201").toInt()
+        versionName = manulConfigValue("manulVersionName", "1.4.2")
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
@@ -85,8 +85,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -141,11 +145,6 @@ dependencies {
     // the app runs with Google Play services. See REMOTE_PUSH_FCM.md.
     implementation("com.google.firebase:firebase-messaging:24.1.0")
 
-    // On-demand remote control (WebRTC). Maintained prebuilt fork keeping the
-    // org.webrtc package; the old org.webrtc:google-webrtc artifact is gone
-    // from reachable repositories. Note the AAR is large (~47 MB) — revisit
-    // with the stripped/prefixed variant if APK size becomes a problem.
-    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

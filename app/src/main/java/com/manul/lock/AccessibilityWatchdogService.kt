@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -39,7 +40,16 @@ class AccessibilityWatchdogService : Service() {
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = scheduleCheck()
     }
-    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> scheduleCheck() }
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        // Battery: unrelated preference writes do not wake the watchdog.
+        if (key == null || key == ENABLED || key == TARGETS ||
+            key.startsWith("guard_") || key in watchdogPreferenceKeys
+        ) {
+            scheduleCheck()
+        }
+    }
+    @Volatile private var checkScheduled = false
+    @Volatile private var lastNotificationText: String? = null
     private var registered = false
 
     override fun onCreate() {
@@ -83,8 +93,13 @@ class AccessibilityWatchdogService : Service() {
     }
 
     private fun scheduleCheck() {
-        if (!registered) return
+        if (!registered || checkScheduled) return
+        checkScheduled = true
         scope.launch {
+            // Battery: coalesce bursts of settings/preference changes
+            // into one evaluation instead of one wake-up per change.
+            delay(750L)
+            checkScheduled = false
             lock.withLock {
                 if (!preferences.getBoolean(ENABLED, false)) return@withLock
                 val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -167,6 +182,8 @@ class AccessibilityWatchdogService : Service() {
     }
 
     private fun updateNotification(text: String) {
+        if (text == lastNotificationText) return
+        lastNotificationText = text
         try {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
         } catch (error: SecurityException) {
@@ -194,5 +211,8 @@ class AccessibilityWatchdogService : Service() {
         private const val TAG = "ManulWatchdog"
         private const val CHANNEL_ID = "manul_watchdog"
         private const val NOTIFICATION_ID = 603
+        private val watchdogPreferenceKeys = setOf(
+            "nfc", "mobile_data", "disable_archive", "force_stop_clear", "open_app",
+        )
     }
 }

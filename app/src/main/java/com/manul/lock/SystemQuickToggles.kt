@@ -1,6 +1,5 @@
 package com.manul.lock
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
@@ -8,35 +7,30 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
-import android.app.admin.DevicePolicyManager
 
 internal enum class QuickToggleResult {
     SUCCESS,
     BLOCKED_BY_RESTRICTION,
+    MISSING_WRITE_SECURE_SETTINGS,
     DENIED,
 }
 
 /**
- * Best-effort airplane-mode / battery-saver toggles for the quick shade.
+ * Airplane-mode / battery-saver toggles for the quick shade.
  *
- * Neither has a public API for ordinary apps:
- *  - Airplane mode: the old tile wrote Settings.Global.AIRPLANE_MODE_ON
- *    from the UI thread and immediately read it back. Without
- *    WRITE_SECURE_SETTINGS (granted by the installer / ADB) the write is
- *    silently refused, and even a successful write needs the system to
- *    react. As Device/Profile Owner, DevicePolicyManager.setGlobalSetting
- *    is the supported path for AIRPLANE_MODE_ON.
- *  - Battery saver: the old tile only tried the hidden
- *    PowerManager.setPowerSaveModeEnabled reflection, which is blocked by
- *    hidden-API enforcement and needs the signature DEVICE_POWER
- *    permission, so it always reported "Android denied". The system
- *    itself observes Settings.Global "low_power" (the same setting the
- *    shell/QS path flips), writable with WRITE_SECURE_SETTINGS.
+ * Official Android research (2026-12-21):
+ *  - DevicePolicyManager.setGlobalSetting is mostly deprecated and its
+ *    whitelist does not include Settings.Global.AIRPLANE_MODE_ON or
+ *    "low_power", so Device/Profile Owner alone cannot flip either tile.
+ *  - Settings.Global is read-only for ordinary apps. The installer/ADB
+ *    WRITE_SECURE_SETTINGS grant is therefore the working path: Android
+ *    observes AIRPLANE_MODE_ON, and BatterySaverStateMachine observes
+ *    low_power / low_power_sticky.
  *
- * Both therefore try every path Android/OEMs expose, run off the UI
- * thread, and only report success after polling the real state to the
- * target. Manul's own airplane lock (DISALLOW_AIRPLANE_MODE) is never
- * bypassed; it is reported separately so the UI can say what to turn off.
+ * When that grant is missing, return immediately with the exact missing
+ * grant instead of trying a doomed owner/reflection path and polling for
+ * eight seconds. Manul's own airplane restriction is never bypassed.
+ * Success is reported only after polling the real state to the target.
  */
 internal object SystemQuickToggles {
 
@@ -80,40 +74,31 @@ internal object SystemQuickToggles {
 
         val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
         if (userManager?.hasUserRestriction(UserManager.DISALLOW_AIRPLANE_MODE) == true) {
+            QuickTileSupport.logFailure(
+                context, "מצב טיסה", target,
+                "DISALLOW_AIRPLANE_MODE פעיל (הגנת מנעול או מנהל אחר)",
+            )
             return QuickToggleResult.BLOCKED_BY_RESTRICTION
         }
 
-        // Supported owner path first, then the secure-settings write the
-        // installer-granted WRITE_SECURE_SETTINGS allows.
-        if (writeAirplaneViaOwner(context, target) && awaitAirplane(context, target)) {
-            return QuickToggleResult.SUCCESS
+        val blocker = secureSettingTileBlocker(
+            QuickTileSupport.hasWriteSecureSettings(context), false,
+        )
+        if (blocker != null) {
+            QuickTileSupport.logFailure(context, "מצב טיסה", target, blocker)
+            return QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS
         }
+
         if (writeAirplaneViaSetting(context, target) && awaitAirplane(context, target)) {
             return QuickToggleResult.SUCCESS
         }
-        return if (readAirplane(context) == target) {
-            QuickToggleResult.SUCCESS
-        } else {
-            QuickToggleResult.DENIED
-        }
+        if (readAirplane(context) == target) return QuickToggleResult.SUCCESS
+        QuickTileSupport.logFailure(
+            context, "מצב טיסה", target,
+            "Android לא שינתה את מצב הטיסה אחרי כתיבת AIRPLANE_MODE_ON עם WRITE_SECURE_SETTINGS",
+        )
+        return QuickToggleResult.DENIED
     }
-
-    private fun writeAirplaneViaOwner(context: Context, target: Boolean): Boolean =
-        runCatching {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                as DevicePolicyManager
-            if (!dpm.isDeviceOwnerApp(context.packageName) &&
-                !dpm.isProfileOwnerApp(context.packageName)
-            ) {
-                return false
-            }
-            dpm.setGlobalSetting(
-                adminComponent(context),
-                Settings.Global.AIRPLANE_MODE_ON,
-                if (target) "1" else "0",
-            )
-            true
-        }.getOrDefault(false)
 
     private fun writeAirplaneViaSetting(context: Context, target: Boolean): Boolean {
         val wrote = runCatching {
@@ -125,7 +110,8 @@ internal object SystemQuickToggles {
         }.getOrDefault(false)
         if (wrote) {
             // Protected broadcast: system apps only, but some OEM builds
-            // accept it from WRITE_SECURE_SETTINGS holders. Best effort.
+            // accept it from WRITE_SECURE_SETTINGS holders. Best effort;
+            // the setting write above is the actual request.
             runCatching {
                 context.sendBroadcast(
                     Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED)
@@ -142,51 +128,30 @@ internal object SystemQuickToggles {
     ): QuickToggleResult {
         if (readBatterySaver(context) == target) return QuickToggleResult.SUCCESS
 
-        // The system observes the low_power global setting; this is the
-        // path that actually flips battery saver with
-        // WRITE_SECURE_SETTINGS. Turning off must also clear the sticky
-        // flag, or the system re-enables saver on its own.
-        if (writeLowPowerViaOwner(context, target) && awaitBatterySaver(context, target)) {
-            return QuickToggleResult.SUCCESS
+        val blocker = secureSettingTileBlocker(
+            QuickTileSupport.hasWriteSecureSettings(context), false,
+        )
+        if (blocker != null) {
+            QuickTileSupport.logFailure(context, "חיסכון סוללה", target, blocker)
+            return QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS
         }
+
         if (writeLowPowerSetting(context, target) && awaitBatterySaver(context, target)) {
             return QuickToggleResult.SUCCESS
         }
-        if (requestViaPowerManagerReflection(context, target) &&
-            awaitBatterySaver(context, target)
-        ) {
-            return QuickToggleResult.SUCCESS
-        }
-        return if (readBatterySaver(context) == target) {
-            QuickToggleResult.SUCCESS
-        } else {
-            QuickToggleResult.DENIED
-        }
+        if (readBatterySaver(context) == target) return QuickToggleResult.SUCCESS
+        QuickTileSupport.logFailure(
+            context, "חיסכון סוללה", target,
+            "Android לא שינתה את חיסכון הסוללה אחרי כתיבת low_power עם WRITE_SECURE_SETTINGS",
+        )
+        return QuickToggleResult.DENIED
     }
-
-    private fun writeLowPowerViaOwner(context: Context, target: Boolean): Boolean =
-        runCatching {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                as DevicePolicyManager
-            if (!dpm.isDeviceOwnerApp(context.packageName) &&
-                !dpm.isProfileOwnerApp(context.packageName)
-            ) {
-                return false
-            }
-            if (!target) {
-                runCatching {
-                    dpm.setGlobalSetting(adminComponent(context), "low_power_sticky", "0")
-                }
-            }
-            dpm.setGlobalSetting(
-                adminComponent(context), "low_power", if (target) "1" else "0",
-            )
-            true
-        }.getOrDefault(false)
 
     private fun writeLowPowerSetting(context: Context, target: Boolean): Boolean =
         runCatching {
             if (!target) {
+                // Clear sticky first, or BatterySaverStateMachine can
+                // turn saver back on by itself.
                 Settings.Global.putInt(context.contentResolver, "low_power_sticky", 0)
             }
             Settings.Global.putInt(
@@ -195,18 +160,6 @@ internal object SystemQuickToggles {
                 if (target) 1 else 0,
             )
         }.getOrDefault(false)
-
-    private fun requestViaPowerManagerReflection(
-        context: Context,
-        target: Boolean,
-    ): Boolean = runCatching {
-        val powerManager =
-            context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        powerManager.javaClass
-            .getMethod("setPowerSaveModeEnabled", Boolean::class.javaPrimitiveType)
-            .invoke(powerManager, target)
-        true
-    }.getOrDefault(false)
 
     private fun awaitAirplane(context: Context, target: Boolean): Boolean =
         awaitState(target) { readAirplane(context) }
@@ -222,7 +175,4 @@ internal object SystemQuickToggles {
         }
         return read() == target
     }
-
-    private fun adminComponent(context: Context): ComponentName =
-        manulAdminComponent(context)
 }

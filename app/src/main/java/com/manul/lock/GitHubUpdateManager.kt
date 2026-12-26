@@ -39,7 +39,7 @@ object GitHubUpdateManager {
             "GitHub owner or repository name is invalid."
         }
         val releasesUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=30"
-        val connection = (URL(releasesUrl).openConnection() as HttpURLConnection).apply {
+        val connection = PermanentHttps.open(releasesUrl).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             requestMethod = "GET"
@@ -216,7 +216,7 @@ object GitHubUpdateManager {
             ) {
                 throw IllegalStateException("APK download redirected to an untrusted host")
             }
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            val connection = PermanentHttps.open(url).apply {
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 requestMethod = "GET"

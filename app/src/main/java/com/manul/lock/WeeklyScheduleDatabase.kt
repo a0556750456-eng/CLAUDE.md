@@ -135,6 +135,11 @@ data class GeofenceZoneEntity(
     // above mirror the first range for older readers.
     @ColumnInfo(defaultValue = "''") val groupId: String = "",
     @ColumnInfo(defaultValue = "''") val activeRanges: String = "",
+    // Same two choices as weekly schedules: block inside the zone, or
+    // allow only inside it; applied by hiding or temporary suspension.
+    // Defaults keep the previous zone behavior (block + suspension).
+    @ColumnInfo(defaultValue = "'BLOCK_DURING_RANGE'") val appPolicy: String = "BLOCK_DURING_RANGE",
+    @ColumnInfo(defaultValue = "'DISABLE'") val appAction: String = "DISABLE",
 )
 
 /** Group identity of a zone row; legacy rows are their own group. */

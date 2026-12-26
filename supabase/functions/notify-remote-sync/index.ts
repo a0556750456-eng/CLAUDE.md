@@ -71,7 +71,8 @@ async function recipientUserIds(table: string, record: Record<string, unknown>):
   const owner = device?.owner_uid as string | undefined;
   if (table === "chat_messages" && record.sender_role === "MANAGED") {
     const { data: admins } = await supabase
-      .from("approved_admins").select("admin_uid").eq("device_id", deviceId);
+      .from("approved_admins").select("admin_uid").eq("device_id", deviceId)
+      .gt("expires_at", new Date().toISOString());
     return (admins ?? []).map((a) => a.admin_uid as string);
   }
   if (table === "unlock_requests" && record.status !== "APPROVED") return [];
