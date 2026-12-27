@@ -239,7 +239,8 @@ internal fun ManulWifiPopupDialog(
                     Text(if (hebrew) "Wi-Fi" else "Wi-Fi")
                     Switch(checked = enabled, colors = manulSwitchColors(), onCheckedChange = { desired ->
                         try {
-                            if (!wifi.setWifiEnabled(desired)) {
+                            val accepted = wifi.setWifiEnabled(desired)
+                            if (!accepted && wifi.isWifiEnabled != desired) {
                                 // Android 10+ silent-toggle limit: open
                                 // Android's floating Wi-Fi panel above
                                 // Manul outside Lock Task, else explain.
@@ -714,6 +715,7 @@ internal fun ManulBluetoothPopupDialog(
                     // alias/system name. Address-only rows were numbers.
                     val advertisedName = runCatching { result.scanRecord?.deviceName }
                         .getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: parseBleLocalName(result.scanRecord?.bytes)
                         ?: runCatching {
                             if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
                         }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -879,6 +881,20 @@ internal fun ManulBluetoothPopupDialog(
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (popupDisposed.get()) return
+                if ((intent.action == BluetoothDevice.ACTION_NAME_CHANGED ||
+                        intent.action == "android.bluetooth.device.action.ALIAS_CHANGED") &&
+                    permissions.all(context::hasPermission)
+                ) {
+                    @Suppress("DEPRECATION")
+                    val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    val changedName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: runCatching { device?.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val address = runCatching { device?.address }.getOrNull()
+                    if (!address.isNullOrBlank() && changedName != null) {
+                        nearbyNames = nearbyNames + (address to changedName)
+                    }
+                }
                 if (intent.action == BluetoothDevice.ACTION_FOUND &&
                     permissions.all(context::hasPermission)
                 ) {
@@ -995,6 +1011,8 @@ internal fun ManulBluetoothPopupDialog(
             addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_NAME_CHANGED)
+            if (android.os.Build.VERSION.SDK_INT >= 30) addAction(BluetoothDevice.ACTION_ALIAS_CHANGED)
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose {
@@ -1338,4 +1356,25 @@ private fun invokeBluetoothRemoveBond(device: BluetoothDevice): Boolean = try {
 } catch (error: Exception) {
     android.util.Log.w("ManulBluetooth", "removeBond unavailable", error)
     false
+}
+
+/** Complete/shortened local name from raw BLE advertising structures. */
+private fun parseBleLocalName(bytes: ByteArray?): String? {
+    if (bytes == null) return null
+    var i = 0
+    var shortened: String? = null
+    while (i < bytes.size) {
+        val length = bytes[i].toInt() and 0xFF
+        if (length == 0 || i + length >= bytes.size + 1) break
+        val type = bytes[i + 1].toInt() and 0xFF
+        if (type == 0x09 || type == 0x08) {
+            val name = runCatching {
+                String(bytes, i + 2, length - 1, Charsets.UTF_8).trim()
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (type == 0x09 && name != null) return name
+            if (shortened == null) shortened = name
+        }
+        i += length + 1
+    }
+    return shortened
 }
