@@ -900,7 +900,29 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     private fun raiseGate(packageName: String) {
-        raiseGate(packageName)
+        // Debounce per package on the monotonic clock: window-state
+        // events repeat while the gate opens, and each one must not
+        // stack another gate. (This body once called itself, which
+        // crashed with StackOverflowError on entering a locked app --
+        // Issue #150, Android 10.)
+        val now = SystemClock.elapsedRealtime()
+        val last = lastGateAtElapsedMs[packageName] ?: 0L
+        if (now - last < 1_500L) return
+        lastGateAtElapsedMs[packageName] = now
+        try {
+            startActivity(
+                Intent(this, AppLockGateActivity::class.java)
+                    .putExtra(AppLockGateActivity.EXTRA_PACKAGE, packageName)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    ),
+            )
+        } catch (error: RuntimeException) {
+            android.util.Log.e("ManulAppLock", "Cannot raise app-lock gate", error)
+            lastGateAtElapsedMs.remove(packageName)
+        }
     }
 
     // Per-package gate debounce on the monotonic clock. A single
