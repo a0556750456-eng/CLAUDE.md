@@ -3765,6 +3765,7 @@ private fun ManulApp(
                     // Settings menu (nothing deleted): appearance and
                     // language. They also remain in the unchanged
                     // top-left gear menu, as in 1.3.2.
+                    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
                     ToggleRow(
                         if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
                         if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
