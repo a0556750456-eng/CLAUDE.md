@@ -512,6 +512,7 @@ internal fun ManulBluetoothPopupDialog(
     var profileRevision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
     var nearby by remember { mutableStateOf<Map<String, Pair<BluetoothDevice, Int>>>(emptyMap()) }
+    var nearbyNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var connected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var discovering by remember { mutableStateOf(false) }
     var bleScanning by remember { mutableStateOf(false) }
@@ -709,6 +710,17 @@ internal fun ManulBluetoothPopupDialog(
                 val device = result?.device ?: return
                 try {
                     val address = device.address ?: return
+                    // Real advertised name first: BLE scan record, then
+                    // alias/system name. Address-only rows were numbers.
+                    val advertisedName = runCatching { result.scanRecord?.deviceName }
+                        .getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: runCatching {
+                            if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                        }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                    if (advertisedName != null) {
+                        nearbyNames = nearbyNames + (address to advertisedName)
+                    }
                     nearby = nearby + (address to (device to result.rssi))
                 } catch (error: SecurityException) {
                     android.util.Log.w("ManulBluetooth", "BLE result denied", error)
@@ -786,6 +798,7 @@ internal fun ManulBluetoothPopupDialog(
             return
         }
         nearby = emptyMap()
+        nearbyNames = emptyMap()
         var classicStarted = false
         var bleStarted = false
         try {
@@ -876,6 +889,17 @@ internal fun ManulBluetoothPopupDialog(
                         try {
                             val address = device.address
                             if (!address.isNullOrBlank()) {
+                                val foundName = intent
+                                    .getStringExtra(BluetoothDevice.EXTRA_NAME)
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: runCatching {
+                                        if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                                    ?: runCatching { device.name }.getOrNull()
+                                        ?.takeIf { it.isNotBlank() }
+                                if (foundName != null) {
+                                    nearbyNames = nearbyNames + (address to foundName)
+                                }
                                 nearby = nearby + (address to (device to rssi))
                             }
                         } catch (error: SecurityException) {
@@ -1144,7 +1168,12 @@ internal fun ManulBluetoothPopupDialog(
                     Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
                     bonded.forEach { device ->
                         val address = runCatching { device.address }.getOrDefault("")
-                        val name = runCatching { device.name }.getOrNull() ?: address
+                        val name = nearbyNames[address]
+                            ?: runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
+                            ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                            ?: if (hebrew) "מכשיר Bluetooth" else "Bluetooth device"
                         Column {
                             Text("${bluetoothIcon(device)} $name · ${if (address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
                             // Stay inside the launcher popup: never route to Android Settings.
@@ -1186,7 +1215,12 @@ internal fun ManulBluetoothPopupDialog(
                         bonded.none { runCatching { it.address }.getOrNull() == address }
                     }.forEach { (device, rssi) ->
                         val address = runCatching { device.address }.getOrDefault("")
-                        val name = runCatching { device.name }.getOrNull() ?: address
+                        val name = nearbyNames[address]
+                            ?: runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
+                            ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                            ?: if (hebrew) "מכשיר Bluetooth" else "Bluetooth device"
                         OutlinedButton(onClick = {
                             try {
                                 stopDiscovery()

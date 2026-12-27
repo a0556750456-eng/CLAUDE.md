@@ -1502,6 +1502,45 @@ private fun QuickSettingsShade(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            // Settings and Safe exit are small top buttons next to the
+            // quick-settings title, before the X -- not half-screen rows.
+            // Both stay password-gated exactly as before.
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(
+                    onClick = onSettings,
+                    modifier = Modifier.size(38.dp).stageNineFocusRing().focusable(),
+                ) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = if (hebrew) "הגדרות" else "Settings",
+                        tint = ManulPalette.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    if (hebrew) "הגדרות" else "Settings",
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(
+                    onClick = onExit,
+                    modifier = Modifier.size(38.dp).stageNineFocusRing().focusable(),
+                ) {
+                    Icon(
+                        Icons.Default.ExitToApp,
+                        contentDescription = if (hebrew) "יציאה בטוחה" else "Safe exit",
+                        tint = ManulPalette.danger,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    if (hebrew) "יציאה בטוחה" else "Safe exit",
+                    color = ManulPalette.secondaryText,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             IconButton(onClick = onClose, modifier = Modifier.stageNineFocusRing().focusable()) {
                 Icon(
                     Icons.Default.Close,
@@ -1515,25 +1554,6 @@ private fun QuickSettingsShade(
         // below can never push Settings/Safe-exit off-screen or trap
         // the admin behind scrolling.
         HorizontalDivider(color = ManulGlassBorder.copy(alpha = 0.6f))
-
-        QsActionRow(
-            icon = Icons.Default.Settings,
-            title = if (hebrew) "הגדרות" else "Settings",
-            detail = if (hebrew) "מנהל בוחר קיוסק או ראשי · קיוסק רק קיוסק"
-            else "Admin chooses kiosk or main · Kiosk only kiosk",
-            danger = false,
-            locked = true,
-            onClick = onSettings,
-        )
-        QsActionRow(
-            icon = Icons.Default.ExitToApp,
-            title = if (hebrew) "יציאה בטוחה" else "Safe exit",
-            detail = if (hebrew) "סיסמת מנהל בלבד · חזרה לבית הרגיל"
-            else "Master password only · Return to normal Home",
-            danger = true,
-            locked = true,
-            onClick = onExit,
-        )
 
         if (tileEnabled["media"] == true) {
             QsMediaCard(hebrew)
