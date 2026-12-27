@@ -1202,12 +1202,19 @@ internal fun setManulAppDisabled(context: Context, packageName: String, disabled
             (packageName in current).toString(),
         )
     }
-    runCatching {
+    if (disabled) {
         PolicyEnforcementManager.setSourcePackages(
-            context,
-            RestrictionSource.DISABLED,
-            if (disabled) current + packageName else current - packageName,
+            context, RestrictionSource.DISABLED, current + packageName,
         )
+    } else {
+        // Enabling must fully restore: clear every Manul source that
+        // could keep the app grey/suspended, not only DISABLED.
+        PolicyEnforcementManager.clearPackageFromAllSources(context, packageName)
+        runCatching {
+            context.packageManager.setApplicationEnabledSetting(
+                packageName, AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0,
+            )
+        }
     }
     val applied = packageName in
         PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
@@ -1238,7 +1245,12 @@ internal fun setManulAppDisabled(context: Context, packageName: String, disabled
         runCatching { context.packageManager.getApplicationEnabledSetting(packageName) }
             .getOrDefault(AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT),
     )
-    if (!disabled) AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
+    if (!disabled) {
+        AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
+        check(!runCatching { context.packageManager.isPackageSuspended(packageName) }.getOrDefault(false)) {
+            "האפליקציה עדיין מושעית (אפורה) אחרי הפעלה."
+        }
+    }
 }
 
 private suspend fun loadManagedApps(
