@@ -1,46 +1,24 @@
 #!/usr/bin/env python3
-"""Read the Android app version from supported literal or manulConfigValue defaults."""
+"""Read a literal Android app version for GitHub Actions outputs."""
 
 import re
 import sys
 from pathlib import Path
 
 
-def _single_assignment(text, key):
-    matches = re.findall(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*)$", text)
-    if len(matches) != 1:
-        raise ValueError(f"Expected exactly one {key} assignment.")
-    return matches[0].strip()
-
-
-def _read_default(expression, key):
-    if key == "manulVersionCode":
-        numeric = re.fullmatch(r"[0-9]+", expression)
-        if numeric:
-            return numeric.group(0)
-    else:
-        literal = re.fullmatch(r'"([0-9]+(?:\.[0-9]+)*)"', expression)
-        if literal:
-            return literal.group(1)
-    configured = re.fullmatch(
-        rf'manulConfigValue\("{key}",[ \t]*"([0-9]+(?:\.[0-9]+)*)"\)(?:\.toInt\(\))?',
-        expression,
-    )
-    if configured:
-        return configured.group(1)
-    raise ValueError(f"Unsupported {key} expression; expected a numeric literal or manulConfigValue default.")
-
-
 def read_version(text):
-    name_expr = _single_assignment(text, "versionName")
-    code_expr = _single_assignment(text, "versionCode")
-    name = _read_default(name_expr, "manulVersionName")
-    code = _read_default(code_expr, "manulVersionCode")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name):
-        raise ValueError("Expected a numeric x.y.z versionName.")
-    if int(code) < 1:
-        raise ValueError("Expected a positive versionCode.")
-    return name, code
+    names = re.findall(r"(?m)^[ \t]*versionName[ \t]*=[ \t]*(.*)$", text)
+    codes = re.findall(r"(?m)^[ \t]*versionCode[ \t]*=[ \t]*(.*)$", text)
+    if len(names) != 1 or not re.fullmatch(r'"[0-9]+\.[0-9]+\.[0-9]+"[ \t]*(//.*)?', names[0]):
+        raise ValueError("Expected exactly one numeric x.y.z versionName.")
+    if len(codes) != 1:
+        raise ValueError("Expected exactly one positive versionCode.")
+    code_match = re.fullmatch(r'([0-9]+)[ \t]*', codes[0]) or re.fullmatch(
+        r'manulConfigValue\("manulVersionCode",\s*"([0-9]+)"\)\.toInt\(\)[ \t]*', codes[0]
+    )
+    if not code_match or int(code_match.group(1)) < 1:
+        raise ValueError("Expected exactly one positive versionCode.")
+    return re.search(r"[0-9]+\.[0-9]+\.[0-9]+", names[0]).group(0), code_match.group(1)
 
 
 def main():
