@@ -235,6 +235,16 @@ internal object RemoteSettingsMirror {
             else -> false
         }
         if (!enabling) return RemoteSettingsMirrorSession.Capability(supported = true)
+        if (RemoteManagementSafety.mirrorEnableBlocked(entry.id, true)) {
+            return RemoteSettingsMirrorSession.Capability(
+                supported = false,
+                reason = if (hebrew) {
+                    "אי אפשר להפעיל את הגדרת הרשת הזאת מרחוק, כי היא עלולה לנתק את הניהול מרחוק. כיבוי שלה מרחוק נשאר אפשרי."
+                } else {
+                    "This network setting cannot be enabled remotely because it can disconnect remote management. Turning it off remotely remains available."
+                },
+            )
+        }
 
         val missing = when (entry.id) {
             "dns_master", "dns_strict_netfree" ->
@@ -309,6 +319,15 @@ internal object RemoteSettingsMirror {
      */
     fun apply(context: Context, preferences: SharedPreferences, settingId: String, value: Any?) {
         val entry = requireNotNull(byId[settingId]) { "Unsupported mirrored setting: $settingId" }
+        val requestedBoolean = when (value) {
+            is Boolean -> value
+            is String -> value.toBooleanStrictOrNull()
+            is Number -> value.toInt() != 0
+            else -> null
+        }
+        check(!RemoteManagementSafety.mirrorEnableBlocked(settingId, requestedBoolean)) {
+            "This network setting cannot be enabled remotely because it can disconnect remote management."
+        }
         when (entry.id) {
             "app_lock_enabled" -> {
                 val enabled = coerceBoolean(entry, value)

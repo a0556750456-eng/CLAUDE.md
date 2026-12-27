@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -171,13 +172,18 @@ internal fun PasswordModal(
         @Composable
         fun gateContent() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                     OutlinedTextField(
                         value = secret,
                         onValueChange = { secret = it; error = null },
                         label = { Text(if (hebrew) "סיסמה או קוד" else "Password or PIN") },
                         singleLine = true,
                         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                        modifier = Modifier.focusRequester(secretFocus),
+                        modifier = Modifier.weight(1f).focusRequester(secretFocus),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
                             imeAction = if (setup) ImeAction.Next else ImeAction.Done,
@@ -197,6 +203,17 @@ internal fun PasswordModal(
                             }
                         },
                     )
+                    IconButton(onClick = { numeric = !numeric }) {
+                        Icon(
+                            Icons.Default.Keyboard,
+                            contentDescription = if (numeric) {
+                                if (hebrew) "הסיסמה כוללת אותיות" else "Password has letters"
+                            } else {
+                                if (hebrew) "מקלדת מספרים" else "Numeric keyboard"
+                            },
+                        )
+                    }
+                    }
                     if (setup) {
                         OutlinedTextField(
                             value = confirmation,
@@ -211,9 +228,6 @@ internal fun PasswordModal(
                             ),
                             keyboardActions = KeyboardActions(onDone = { submit() }),
                         )
-                    }
-                    OutlinedButton(onClick = { numeric = !numeric }) {
-                        Text(if (numeric) (if (hebrew) "הסיסמה כוללת אותיות? ABC" else "Password has letters? ABC") else "123")
                     }
                     if (!setup) gateAlternatives?.invoke()
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -515,7 +529,7 @@ internal fun PasswordSettings(
         )
         // No fully-locked option: updates must stay reachable without a
         // password. A legacy LOCKED value reads as UPDATES_ONLY.
-        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY).forEach { mode ->
+        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED).forEach { mode ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
                     selected = access == mode,
@@ -533,9 +547,12 @@ internal fun PasswordSettings(
                 )
                 Text(when (mode) {
                     AppCenterAccess.OPEN -> if (hebrew) "פתוח, כולל ניהול" else "Open, including management"
-                    AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED ->
+                    AppCenterAccess.UPDATES_ONLY ->
                         if (hebrew) "עדכונים בלי סיסמה, ניהול מוגן בסיסמת מנהל"
                         else "Updates without password, management protected"
+                    AppCenterAccess.LOCKED ->
+                        if (hebrew) "סגור תמיד, כניסה רק עם סיסמת מנהל"
+                        else "Always closed, entry only with master password"
                 })
             }
         }

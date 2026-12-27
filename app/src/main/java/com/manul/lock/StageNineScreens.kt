@@ -1563,6 +1563,15 @@ internal fun ConsoleHud(
                     .clickable { onSearch() }.focusable(),
             )
             Spacer(Modifier.width(16.dp))
+            Icon(
+                Icons.Default.Settings,
+                contentDescription = if (strings.hebrew) "הגדרות" else "Settings",
+                tint = ManulPalette.text.copy(alpha = 0.75f),
+                modifier = Modifier.size(22.dp).clip(CircleShape)
+                    .controllerActivation(onSettings).stageNineFocusRing()
+                    .clickable { onSettings() }.focusable(),
+            )
+            Spacer(Modifier.width(16.dp))
             // Google account at the right edge: avatar initial when
             // connected, "G" to connect otherwise.
             Box(
@@ -3346,7 +3355,7 @@ internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<S
     }
 }
 
-private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
+internal fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
     val previousNames = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
     val editor = preferences.edit().putStringSet(KIOSK_FOLDERS, folders.keys.toSet())
     (previousNames - folders.keys).forEach { editor.remove(kioskFolderPreferenceKey(it)) }

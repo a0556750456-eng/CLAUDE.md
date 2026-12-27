@@ -80,6 +80,20 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
     private var customHostnameVerifier: HostnameVerifier? = null
     private var customSocketFactory: SSLSocketFactory? = null
 
+    // HttpURLConnection.setRequestMethod rejects PATCH (and any other
+    // extension method) with ProtocolException "Invalid HTTP method".
+    // Supabase PostgREST updates need PATCH, so the method is kept here
+    // and PATCH is sent through the manual TLS client, which writes the
+    // request line itself.
+    private var customRequestMethod: String = "GET"
+
+    override fun setRequestMethod(method: String) {
+        check(!executed) { "Already connected" }
+        customRequestMethod = method.uppercase(Locale.ROOT)
+    }
+
+    override fun getRequestMethod(): String = customRequestMethod
+
     init {
         doInput = true
         instanceFollowRedirects = true
@@ -215,6 +229,12 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
         if (disconnected) throw IOException("החיבור נסגר.")
         executed = true
         val body = requestBody.toByteArray()
+        // Methods HttpURLConnection cannot send (PATCH above all) go
+        // straight to the manual client instead of failing locally.
+        if (customRequestMethod !in DELEGATE_METHODS) {
+            executeManual(body)
+            return
+        }
         try {
             executeDelegate(body)
         } catch (error: IOException) {
@@ -280,6 +300,11 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
         responseHeaders = response.headers
     }
 
+    private companion object {
+        /** The only methods java.net.HttpURLConnection accepts. */
+        val DELEGATE_METHODS = setOf("GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
+    }
+
     private fun isRetryableNetworkFailure(error: Throwable): Boolean {
         var current: Throwable? = error
         while (current != null) {
@@ -328,18 +353,33 @@ internal object ManualHttpsClient {
     ): ManualHttpsResponse {
         require(url.protocol == "https") { "Only HTTPS is supported" }
         require(allowedHost(url.host)) { "Host is not allowed: ${url.host}" }
-        val addresses = if (isIpLiteral(url.host)) {
+        // Normal resolver first (this client is also the PATCH path, not
+        // only the DNS-blocked fallback); DoH on 443 is the fallback when
+        // the router blocks DNS on 53/853.
+        val systemAddresses = if (isIpLiteral(url.host)) {
             listOf(InetAddress.getByName(url.host))
         } else {
-            DohClient.resolveAddresses(
-                host = url.host,
-                timeoutMillis = connectTimeoutMillis.coerceAtLeast(1_000),
-                protectSocket = protectSocket,
-                bindNetwork = bindNetwork,
-            )
+            runCatching { InetAddress.getAllByName(url.host).toList() }.getOrDefault(emptyList())
+        }
+        fun dohAddresses(): List<InetAddress> = if (isIpLiteral(url.host)) {
+            emptyList()
+        } else {
+            runCatching {
+                DohClient.resolveAddresses(
+                    host = url.host,
+                    timeoutMillis = connectTimeoutMillis.coerceAtLeast(1_000),
+                    protectSocket = protectSocket,
+                    bindNetwork = bindNetwork,
+                )
+            }.getOrDefault(emptyList())
         }
         var lastError: Exception? = null
-        for (address in addresses) {
+        // DoH is only queried after every system-resolved address failed.
+        val candidates = sequence {
+            yieldAll(systemAddresses)
+            yieldAll(dohAddresses())
+        }.distinct()
+        for (address in candidates) {
             try {
                 val response = executeAtAddress(
                     url = url,

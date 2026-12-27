@@ -45,9 +45,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -404,7 +406,6 @@ private val categories = listOf(
     // Internal id stays "protection" for saved navigation state; the
     // category itself is now the direct app time-quota screen.
     Category("protection", "App Time Quotas", "Daily time limits for selected apps", "◷", "6", "מכסת זמן לאפליקציות", "מכסת זמן יומית לאפליקציות נבחרות"),
-    Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
     Category("frp", "Custom Factory Reset Protection", "Authorized Google accounts after reset", "🔒", "9", "הגנת FRP מותאמת", "חשבונות Google מורשים לאחר איפוס"),
 )
@@ -699,7 +700,11 @@ private fun ManulApp(
             },
         )
     }
-    var updatesDisabled by remember { mutableStateOf(preferences.getBoolean("updates_disabled", false)) }
+    // Updates are always open: no category, no disable switch.
+    val updatesDisabled = false
+    LaunchedEffect(Unit) {
+        preferences.edit().remove("updates_disabled").remove("updates_access_mode").apply()
+    }
     var updateBusy by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
     var downloadProgress by remember { mutableStateOf<Int?>(null) }
@@ -799,8 +804,12 @@ private fun ManulApp(
         // behind the in-screen master-password unlock.
         when (passwordManager.appCenterAccess) {
             AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
-            AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED -> {
+            AppCenterAccess.UPDATES_ONLY -> {
                 appCenterAdmin = isAdminSessionUnlocked
+                screen = "app_center"
+            }
+            AppCenterAccess.LOCKED -> requireMaster {
+                appCenterAdmin = true
                 screen = "app_center"
             }
         }
@@ -3756,27 +3765,7 @@ private fun ManulApp(
                     // Settings menu (nothing deleted): appearance and
                     // language. They also remain in the unchanged
                     // top-left gear menu, as in 1.3.2.
-                    SettingsSectionHeader(
-                        title = if (hebrew) "מראה ושפה" else "Appearance and language",
-                        subtitle = if (hebrew) "ערכת נושא, שפה ונגישות ממשק." else "Theme, language, and interface accessibility.",
-                    )
                     var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
-                    ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight) {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark_mode", it).apply()
-                    }
-                    ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight) {
-                        checkboxMode = it
-                        preferences.edit().putBoolean("checkbox_mode", it).apply()
-                    }
-                    ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight) {
-                        hebrew = it
-                        preferences.edit().putBoolean("hebrew", it).apply()
-                    }
-                    ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight) {
-                        controlsOnRight = it
-                        preferences.edit().putBoolean("controls_on_right", it).apply()
-                    }
                     ToggleRow(
                         if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
                         if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
@@ -4337,12 +4326,6 @@ private fun ManulApp(
                                 availableRelease = null
                             }
                         },
-                        onUpdatesDisabled = { disabled ->
-                            openSettings {
-                                updatesDisabled = disabled
-                                preferences.edit().putBoolean("updates_disabled", disabled).apply()
-                            }
-                        },
                         onCheckUpdates = { checkForUpdates() },
                         onInstallUpdate = { installAvailableUpdate() },
                         onNetFree = {
@@ -4820,7 +4803,7 @@ private fun HomeScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(ManulGradient)
+                .background(manulHomeGradient(darkMode))
                 .padding(insets)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = ManulSpacing.screen, vertical = ManulSpacing.section)
@@ -4835,8 +4818,8 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ManulPalette.text)
-                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = ManulPalette.steelLight)
+                    Text(strings.appName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+                    Text(strings.brandDescription, style = MaterialTheme.typography.labelMedium, color = if (darkMode) ManulPalette.steelLight else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Password shortcut and info remain lightweight, without framed tiles.
                 IconButton(
@@ -4856,7 +4839,7 @@ private fun HomeScreen(
                     onClick = onInfo,
                     modifier = Modifier.controllerActivation(onInfo).focusRing().focusable(),
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = ManulPalette.text)
+                    Icon(Icons.Default.Info, contentDescription = strings.info, tint = MaterialTheme.colorScheme.onBackground)
                 }
             }
 
@@ -4909,7 +4892,7 @@ private fun HomeScreen(
                             if (hebrew) "נספרות רק הגנות שמצב האכיפה שלהן אומת." else
                                 "Only protections with verified enforcement are counted.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ManulPalette.steelLight,
+                            color = if (darkMode) ManulPalette.steelLight else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -4974,23 +4957,28 @@ private fun HomeScreen(
             // Manul's own visual language: two compact, asymmetrical action
             // panels with the Navy & Steel palette. This is intentionally
             // not modeled on Switch's layouts or visual assets.
+            // Intrinsic height + fillMaxHeight keeps the Settings and
+            // Favorites panels exactly the same size even though the
+            // Favorites subtitle wraps to more lines.
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ManulHomeActionCard(
                     title = if (hebrew) "הגדרות" else "Settings",
                     subtitle = if (hebrew) "כל אפשרויות הניהול" else "Management options",
                     vectorIcon = Icons.Default.Settings,
+                    darkMode = darkMode,
                     onClick = onPreferences,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 ManulHomeActionCard(
                     title = strings.favorites,
                     subtitle = strings.favoritesDescription,
                     vectorIcon = Icons.Default.Star,
+                    darkMode = darkMode,
                     onClick = onFavorites,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
 
@@ -5012,9 +5000,13 @@ private fun ManulHomeActionCard(
     title: String,
     subtitle: String,
     vectorIcon: ImageVector,
+    darkMode: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Scheme colors, not fixed dark palette values, so the Settings and
+    // Favorites panels follow light/dark mode like every other card.
+    // In dark mode these resolve to the exact colors used before.
     Card(
         modifier = modifier
             .heightIn(min = 118.dp)
@@ -5023,7 +5015,8 @@ private fun ManulHomeActionCard(
             .focusRing()
             .focusable(),
         colors = CardDefaults.cardColors(
-            containerColor = ManulPalette.surface.copy(alpha = 0.96f),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         shape = RoundedCornerShape(
             topStart = 22.dp,
@@ -5031,7 +5024,11 @@ private fun ManulHomeActionCard(
             bottomEnd = 22.dp,
             bottomStart = 10.dp,
         ),
-        border = BorderStroke(1.dp, ManulPalette.steel.copy(alpha = 0.72f)),
+        border = BorderStroke(
+            1.dp,
+            if (darkMode) ManulPalette.steel.copy(alpha = 0.72f)
+            else MaterialTheme.colorScheme.outline,
+        ),
     ) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -5040,7 +5037,7 @@ private fun ManulHomeActionCard(
             Box(
                 Modifier.size(38.dp)
                     .background(
-                        ManulPalette.primaryContainer.copy(alpha = 0.82f),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
                         RoundedCornerShape(11.dp),
                     ),
                 contentAlignment = Alignment.Center,
@@ -5048,21 +5045,22 @@ private fun ManulHomeActionCard(
                 Icon(
                     vectorIcon,
                     contentDescription = null,
-                    tint = ManulPalette.steelLight,
+                    tint = if (darkMode) ManulPalette.steelLight
+                    else MaterialTheme.colorScheme.primary,
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = ManulPalette.text,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = ManulPalette.secondaryText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -6280,6 +6278,9 @@ private fun AppCenterScreen(
     val allUpdates = updateItems + listOfNotNull(selfUpdate)
     val availableUpdates = allUpdates.filterNot { it.packageName in ignoredPackages }
     val visibleUpdates = availableUpdates.filter { update ->
+        // Hidden/disabled apps never appear in updates; they live only
+        // in the hidden/disabled list according to what was done.
+        if (update.hidden) return@filter false
         val query = searchText.trim()
         query.isEmpty() || update.appName.contains(query, ignoreCase = true) ||
             update.packageName.contains(query, ignoreCase = true)
@@ -6426,66 +6427,6 @@ private fun AppCenterScreen(
                 embedded = true,
             )
         } else {
-            if (!updatesOnly && hiddenAppRecords.isNotEmpty()) {
-                Text(
-                    if (hebrew) "אפליקציות מוסתרות" else "Hidden apps",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (hiddenAppStatus.isNotBlank()) Text(hiddenAppStatus)
-                hiddenAppRecords.forEach { record ->
-                    Card(
-                        border = CardDefaults.outlinedCardBorder(),
-                        colors = manulCardColors(),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(record.label, fontWeight = FontWeight.SemiBold)
-                                    HiddenAppBadge(hebrew)
-                                }
-                                Text(record.packageName, style = MaterialTheme.typography.bodySmall)
-                            }
-                            ManulButton(
-                                if (hebrew) "הצגה" else "Unhide",
-                                onClick = {
-                                    scope.launch {
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                setManulApplicationHidden(
-                                                    context,
-                                                    record.packageName,
-                                                    hidden = false,
-                                                    label = record.label,
-                                                    source = HiddenAppSources.MANUAL,
-                                                )
-                                            }
-                                            hiddenAppRecords = withContext(Dispatchers.IO) {
-                                                manulHiddenAppRecords(context)
-                                            }
-                                            hiddenAppStatus = if (hebrew) {
-                                                "האפליקציה מוצגת מחדש."
-                                            } else {
-                                                "The app is visible again."
-                                            }
-                                        } catch (failure: Exception) {
-                                            hiddenAppStatus = failure.localizedMessage
-                                                ?: if (hebrew) "הצגת האפליקציה נכשלה." else "Unhiding failed."
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
             if (release?.hasUpdate == true && context.packageName !in ignoredPackages) {
                 SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate, updateStatus)
             }
@@ -7284,7 +7225,6 @@ private fun InfoSheet(
     onRemoteManagement: () -> Unit,
     remoteManagementVisible: Boolean,
     onUpdateChannel: (UpdateChannel) -> Unit,
-    onUpdatesDisabled: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
@@ -7330,24 +7270,6 @@ private fun InfoSheet(
         ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
     }
 
-    ToggleRow(
-        strings.updatesDisabled,
-        strings.updatesDisabledDescription,
-        updatesDisabled,
-        checkboxMode,
-        controlsOnRight,
-        onUpdatesDisabled,
-    )
-    Text(
-        if (updatesDisabled) {
-            if (hebrew) "מצב עדכונים כרגע: כבוי — בדיקה והתקנה אוטומטית וידנית חסומות." else "Updates are OFF — automatic and manual checks/installs are blocked."
-        } else {
-            if (hebrew) "מצב עדכונים כרגע: פעיל — אפשר לבדוק ולהתקין עדכונים." else "Updates are ON — you can check and install updates."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = if (updatesDisabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.SemiBold,
-    )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.updateChannelTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.updateChannelDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

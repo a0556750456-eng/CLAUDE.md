@@ -93,7 +93,9 @@ internal object HotspotToggle {
         // and the WRITE_SETTINGS app-op. Owner grant of that app-op is
         // attempted and verified by canWrite read-back; if it is still
         // missing, say exactly that instead of a generic denial.
-        if (!QuickTileSupport.ensureWriteSettings(context)) {
+        if (!QuickTileSupport.ensureWriteSettings(context) &&
+            !(attempt(context, target) && awaitState(context, target))
+        ) {
             QuickTileSupport.logFailure(
                 context, "נקודה חמה", target,
                 "חסרה הרשאת שינוי הגדרות מערכת (WRITE_SETTINGS)",

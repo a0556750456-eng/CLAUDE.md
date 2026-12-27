@@ -15,11 +15,17 @@ import java.io.IOException
 class CrashFallbackActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A missing/empty trace is not a crash to report: never block
+        // startup on it, go straight back into Manul.
         val report = try {
             openFileInput(ManulApplication.CRASH_FILE).bufferedReader().use { it.readText() }
         } catch (error: IOException) {
-            Log.e("ManulCrash", "Could not read crash trace", error)
-            "Could not read crash trace: $error"
+            Log.w("ManulCrash", "No crash trace to show", error)
+            ""
+        }
+        if (report.isBlank()) {
+            restartManul()
+            return
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -51,6 +57,20 @@ class CrashFallbackActivity : Activity() {
                 )
             }
         })
+        root.addView(Button(this).apply {
+            text = "פתיחת מנעול מחדש"
+            setOnClickListener { restartManul() }
+        })
         setContentView(root)
+    }
+
+    private fun restartManul() {
+        runCatching {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+            )
+        }
+        finish()
     }
 }

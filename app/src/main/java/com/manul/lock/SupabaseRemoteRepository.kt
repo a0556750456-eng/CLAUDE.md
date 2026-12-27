@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 
 /**
  * Basic address validation for the remote-management account form.
@@ -50,6 +51,92 @@ internal class ManagerNotificationException(
         (cause.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "."),
     cause,
 )
+
+/**
+ * Parses a PostgREST response body. Scalar RPCs (text/boolean) return a
+ * JSON scalar such as `"12345678901234567890"` or `true`; the quotes are
+ * part of the JSON encoding, not of the value. Returning the raw body
+ * made the 20-digit device code 22 characters long, so it was silently
+ * rejected and never shown, and pairing resolved to a quoted device id
+ * that matches no device.
+ */
+internal fun parseSupabaseResponseBody(raw: String): Any {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isBlank() -> JSONObject()
+        trimmed.startsWith("[") -> JSONArray(trimmed)
+        trimmed.startsWith("{") -> JSONObject(trimmed)
+        trimmed.startsWith("\"") ->
+            runCatching { JSONArray("[$trimmed]").getString(0) }.getOrDefault(trimmed)
+        else -> trimmed
+    }
+}
+
+/** Session can no longer be refreshed; UI must ask the user to sign in again. */
+internal class SupabaseSessionExpiredException : IllegalStateException(
+    "ההתחברות פגה. יש להתחבר מחדש לחשבון הניהול מרחוק.",
+)
+
+internal class SupabaseHttpException(
+    val statusCode: Int,
+    val detail: String,
+) : IllegalStateException(detail.ifBlank { "Supabase HTTP $statusCode" })
+
+/** Expiry (epoch seconds) from a JWT payload, without trusting it for auth. */
+internal fun supabaseJwtExpiresAtSeconds(token: String): Long? {
+    val parts = token.trim().split('.')
+    if (parts.size != 3) return null
+    return runCatching {
+        val payload = String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
+        JSONObject(payload).optLong("exp", 0L).takeIf { it > 0L }
+    }.getOrNull()
+}
+
+internal fun isSupabaseAccessTokenExpiring(
+    token: String,
+    nowEpochSeconds: Long = System.currentTimeMillis() / 1000L,
+    skewSeconds: Long = 120L,
+): Boolean {
+    val expiresAt = supabaseJwtExpiresAtSeconds(token) ?: return false
+    return expiresAt <= nowEpochSeconds + skewSeconds
+}
+
+internal fun isSupabaseSessionExpiredError(statusCode: Int, detail: String): Boolean {
+    val text = detail.lowercase()
+    return statusCode == 401 ||
+        "jwt expired" in text ||
+        "token is expired" in text ||
+        "invalid jwt" in text ||
+        "invalid token" in text ||
+        "pgrst303" in text
+}
+
+internal fun isSupabaseRefreshTokenRejected(statusCode: Int, detail: String): Boolean {
+    val text = detail.lowercase()
+    return statusCode in setOf(400, 401, 403) && (
+        "refresh token" in text ||
+            "invalid_grant" in text ||
+            "session_not_found" in text ||
+            "session not found" in text
+        )
+}
+
+internal fun supabaseAuthErrorMessage(detail: String): String? {
+    val text = detail.lowercase()
+    return when {
+        "invalid login credentials" in text ->
+            "המייל או הסיסמה אינם נכונים. יש לבדוק ולנסות שוב."
+        "email not confirmed" in text ->
+            "המייל עדיין לא אומת. יש לאשר את הודעת האימות ואז להתחבר."
+        "user already registered" in text || "already been registered" in text ->
+            "כבר קיים חשבון עם המייל הזה. יש להתחבר במקום ליצור חשבון חדש."
+        "password should be" in text || "weak password" in text ->
+            "הסיסמה חלשה מדי. יש לבחור סיסמה ארוכה יותר."
+        "rate limit" in text || "too many requests" in text ->
+            "נעשו יותר מדי ניסיונות. יש להמתין מעט ולנסות שוב."
+        else -> null
+    }
+}
 
 /**
  * Small first-party Supabase Auth + PostgREST client.
@@ -101,11 +188,47 @@ internal class SupabaseRemoteRepository(
         return json
     }
 
+    /**
+     * Deletes this device from the server (migration 024 RPC, owner only).
+     * The devices row delete cascades to approved admins, pairing and
+     * manager-access requests, commands, chat, state, installed apps,
+     * push tokens and NFC tags. Returns "DELETED", "NOT_REGISTERED" (this
+     * phone was never registered as a device, e.g. manager-only), or
+     * "OTHER_ACCOUNT" (registered to a different account, not deleted).
+     * Throws with a clear message while the server migration is missing,
+     * so the app never claims the device was deleted when it was not.
+     */
+    suspend fun deleteOwnDevice(deviceId: String): String {
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/delete_own_device",
+                JSONObject().put("_device_id", deviceId),
+            )
+            (result as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "DELETED"
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            val rpcMissing = message.contains("delete_own_device") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (rpcMissing) {
+                throw IllegalStateException(
+                    "מחיקת המכשיר מהמאגר דורשת עדכון שרת שעדיין לא הוחל, ולכן לא התנתקת " +
+                        "והמכשיר עדיין רשום. יש לאשר את עדכון השרת ואז לנסות שוב.",
+                )
+            }
+            throw error
+        }
+    }
+
     suspend fun signOut() {
         runCatching { request("POST", "/auth/v1/logout", JSONObject(), authenticated = true) }
         // A pending notification retry belongs to the signed-out account; never
         // offer to resend it under a different account.
-        preferences.edit().remove(KEY_ACCESS_TOKEN).remove(KEY_REFRESH_TOKEN).remove(KEY_USER_ID)
+        clearSession()
+        preferences.edit()
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID)
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).apply()
     }
@@ -134,10 +257,48 @@ internal class SupabaseRemoteRepository(
                 true
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
+            } catch (error: SupabaseHttpException) {
+                if (isSupabaseRefreshTokenRejected(error.statusCode, error.detail)) {
+                    clearSession()
+                }
+                false
             } catch (error: Exception) {
                 false
             }
         }
+
+    /**
+     * Refreshes before the access token expires instead of waiting for a
+     * server 401. A network failure while the old token is still valid is
+     * not a sign-out; once it has actually expired, fail with a clear
+     * Hebrew re-login message rather than a raw "JWT expired".
+     */
+    suspend fun ensureFreshSession() {
+        val token = accessToken
+        if (token.isBlank()) throw SupabaseSessionExpiredException()
+        if (!isSupabaseAccessTokenExpiring(token)) return
+        if (refreshSession(staleAccessToken = token)) return
+        val expiresAt = supabaseJwtExpiresAtSeconds(token)
+        if (expiresAt != null && expiresAt <= System.currentTimeMillis() / 1000L) {
+            throw SupabaseSessionExpiredException()
+        }
+    }
+
+    /** Fresh access token for direct callers such as NFC verification. */
+    suspend fun freshAccessTokenOrNull(): String? =
+        runCatching {
+            ensureFreshSession()
+            accessToken.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+    private fun clearSession() {
+        preferences.edit()
+            .remove(KEY_ACCESS_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
+            .remove(KEY_USER_ID)
+            .remove(KEY_EXPIRES_AT)
+            .apply()
+    }
 
     suspend fun registerDevice(
         deviceId: String,
@@ -146,11 +307,115 @@ internal class SupabaseRemoteRepository(
         rootAdminAccessAllowed: Boolean,
     ) {
         require(displayName.trim().length >= 2) { "A custom registration name is required." }
+        // Register through the server RPC (migration 022): it inserts a
+        // new device, updates this account's own device, and refuses a
+        // device already registered to a different account with a clear
+        // error. A plain upsert instead dies inside RLS with
+        // "new row violates row-level security policy (USING expression)"
+        // because the conflict update is checked against the old owner.
+        // Ownership is never transferred silently: knowing the device
+        // code (which is shared for pairing) must not steal the device.
+        try {
+            rpc(
+                "register_device",
+                JSONObject().put("_device_id", deviceId)
+                    .put("_display_name", displayName.trim())
+                    .put("_app_version", appVersion)
+                    .put("_root_admin_access_allowed", rootAdminAccessAllowed),
+            )
+            return
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            if (message.contains("DEVICE_REGISTERED_TO_OTHER_ACCOUNT")) {
+                throw IllegalStateException(
+                    "המכשיר הזה כבר רשום בשרת לחשבון אחר, ולכן אי אפשר לרשום אותו לחשבון הנוכחי. " +
+                        "יש להתחבר עם החשבון המקורי שאיתו המכשיר נרשם, או ליצור קוד מכשיר חדש. " +
+                        "אישור מנהל או מנהל ראשי לא משנה את בעלות המכשיר.",
+                )
+            }
+            // Older server without migration 022: fall back to the upsert
+            // so registration keeps working until the migration is applied.
+            val rpcMissing = message.contains("register_device") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (!rpcMissing) throw error
+        }
         val body = JSONObject().put("device_id", deviceId).put("owner_uid", userId)
             .put("display_name", displayName.trim()).put("app_version", appVersion)
             .put("display_name_is_custom", true)
             .put("root_admin_access_allowed", rootAdminAccessAllowed)
-        request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+        try {
+            request("POST", "/rest/v1/devices?on_conflict=device_id", body, prefer = "resolution=merge-duplicates,return=minimal")
+        } catch (error: Exception) {
+            if (error.message.orEmpty().contains("row-level security")) {
+                throw IllegalStateException(
+                    "המכשיר הזה כבר רשום בשרת לחשבון אחר, ולכן אי אפשר לרשום אותו לחשבון הנוכחי. " +
+                        "יש להתחבר עם החשבון המקורי שאיתו המכשיר נרשם, או ליצור קוד מכשיר חדש.",
+                )
+            }
+            throw error
+        }
+    }
+
+    /**
+     * The device's public pairing code: exactly 20 digits, unique per
+     * device, assigned and collision-checked by the server (migration
+     * 023, unique index on devices.numeric_code). Older installs whose
+     * internal device_id contains letters keep that ID for their existing
+     * relations and receive a separate numeric code. Returns null while
+     * the server migration has not been applied yet.
+     */
+    suspend fun ensureNumericDeviceCode(deviceId: String): String? {
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/ensure_numeric_device_code",
+                JSONObject().put("_device_id", deviceId),
+            )
+            (result as? String)?.trim()?.takeIf { it.length == 20 && it.all(Char::isDigit) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            val rpcMissing = message.contains("ensure_numeric_device_code") &&
+                (message.contains("Could not find") || message.contains("does not exist") ||
+                    message.contains("PGRST202") || message.contains("404"))
+            if (rpcMissing) null else throw error
+        }
+    }
+
+    /**
+     * Resolves a 20-digit pairing code to the internal device_id.
+     * Falls back to treating the code itself as the device_id, which is
+     * correct for newer installs (their ID is already the numeric code)
+     * and keeps pairing working before migration 023 is applied.
+     */
+    suspend fun resolveNumericDeviceCode(code: String): String {
+        val trimmed = code.trim()
+        require(trimmed.length == 20 && trimmed.all(Char::isDigit)) {
+            "קוד המכשיר חייב להיות בדיוק 20 ספרות."
+        }
+        return try {
+            val result = request(
+                "POST",
+                "/rest/v1/rpc/resolve_numeric_device_code",
+                JSONObject().put("_code", trimmed),
+            )
+            (result as? String)?.trim()?.takeIf { it.isNotBlank() } ?: trimmed
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val message = error.message.orEmpty()
+            when {
+                message.contains("DEVICE_CODE_NOT_FOUND") -> throw IllegalStateException(
+                    "לא נמצא מכשיר עם הקוד הזה. יש לבדוק את 20 הספרות ולנסות שוב.",
+                )
+                message.contains("resolve_numeric_device_code") &&
+                    (message.contains("Could not find") || message.contains("does not exist") ||
+                        message.contains("PGRST202") || message.contains("404")) -> trimmed
+                else -> throw error
+            }
+        }
     }
 
     /** The managed device's explicit yes/no choice for Root Admin access. */
@@ -290,10 +555,35 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun createPairingRequest(deviceId: String, adminName: String) {
-        request("POST", "/rest/v1/pairing_requests",
-            JSONObject().put("device_id", deviceId).put("admin_uid", userId)
-                .put("admin_name", adminName).put("status", "PENDING"),
-            prefer = "return=minimal")
+        // One pending request per manager/device: re-tapping send must
+        // not stack duplicates on the managed device.
+        val existing = getArray(
+            "/rest/v1/pairing_requests?device_id=eq.${enc(deviceId)}" +
+                "&admin_uid=eq.${enc(userId)}&status=eq.PENDING&select=id&limit=1",
+        )
+        if (existing.length() > 0) return
+        try {
+            request("POST", "/rest/v1/pairing_requests",
+                JSONObject().put("device_id", deviceId).put("admin_uid", userId)
+                    .put("admin_name", adminName).put("status", "PENDING"),
+                prefer = "return=minimal")
+        } catch (error: SupabaseHttpException) {
+            // 42501 here is a server policy rejection, not a wrong
+            // device code. Migrations 025+026 are applied, so do not
+            // blame a missing migration; keep the server detail for
+            // diagnosis instead of the raw RLS text alone.
+            if (error.statusCode == 403 || "42501" in error.detail ||
+                "row-level security" in error.detail
+            ) {
+                throw IllegalStateException(
+                    "השרת חסם את בקשת הצימוד. ודא שהשם שהזנת הוא לפחות " +
+                        "שתי אותיות ושהמכשיר המנוהל רשום, ונסה שוב. " +
+                        "אם זה חוזר, שלח לוג שגיאות. (${error.detail})",
+                    error,
+                )
+            }
+            throw error
+        }
     }
 
     suspend fun pairingRequests(deviceId: String): JSONArray =
@@ -609,12 +899,15 @@ internal class SupabaseRemoteRepository(
         retryAfterRefresh: Boolean = true,
     ): Any = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(isConfigured) { "יש להדביק מפתח Supabase Publishable שמתחיל ב-sb_publishable_ לפני ההתחברות." }
+        if (authenticated && retryAfterRefresh && !path.startsWith("/auth/v1/logout")) {
+            ensureFreshSession()
+        }
         // Capture the token this attempt uses, so a 401 can tell whether
         // another caller already refreshed it (then just retry) instead of
         // refreshing again with a rotated refresh token.
         val tokenUsed = accessToken
         if (authenticated && tokenUsed.isBlank()) {
-            throw IllegalStateException("צריך להתחבר לחשבון Supabase לפני ביצוע הפעולה.")
+            throw SupabaseSessionExpiredException()
         }
         val connection = PermanentHttps.open(baseUrl + path).apply {
             requestMethod = method
@@ -640,7 +933,13 @@ internal class SupabaseRemoteRepository(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && authenticated && retryAfterRefresh &&
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                val detail = listOf("message", "msg", "error_description", "error", "code", "hint")
+                    .mapNotNull { field -> json?.optString(field)?.takeIf { it.isNotBlank() } }
+                    .joinToString(" ")
+                val sessionExpired = authenticated &&
+                    isSupabaseSessionExpiredError(code, "$detail $raw")
+                if (sessionExpired && retryAfterRefresh &&
                     refreshSession(staleAccessToken = tokenUsed)
                 ) {
                     return@withContext request(
@@ -652,15 +951,25 @@ internal class SupabaseRemoteRepository(
                         retryAfterRefresh = false,
                     )
                 }
-                val detail = runCatching { JSONObject(raw).optString("message").ifBlank { JSONObject(raw).optString("msg") } }.getOrDefault("")
-                throw IllegalStateException(detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" })
+                if (sessionExpired) {
+                    // Refresh was rejected or the retried request still
+                    // says the session is expired. Clear only the local
+                    // session (device registration and role stay), and
+                    // never surface the raw server text to the user.
+                    if (accessToken == tokenUsed) clearSession()
+                    throw SupabaseSessionExpiredException()
+                }
+                val authMessage = if (path.startsWith("/auth/v1/")) {
+                    supabaseAuthErrorMessage(detail)
+                } else {
+                    null
+                }
+                throw SupabaseHttpException(
+                    code,
+                    authMessage ?: detail.ifBlank { "Supabase HTTP $code: ${raw.take(180)}" },
+                )
             }
-            when {
-                raw.isBlank() -> JSONObject()
-                raw.trimStart().startsWith("[") -> JSONArray(raw)
-                raw.trimStart().startsWith("{") -> JSONObject(raw)
-                else -> raw
-            }
+            parseSupabaseResponseBody(raw)
         } catch (error: Exception) {
             // Body was fully read on the normal/error paths above, so
             // the socket returns to the keep-alive pool for the next
@@ -678,9 +987,15 @@ internal class SupabaseRemoteRepository(
         check(access.isNotBlank() && user != null && user.optString("id").isNotBlank()) {
             "Supabase לא החזיר session פעיל. ייתכן שנדרש אימות דוא״ל."
         }
-        preferences.edit().putString(KEY_ACCESS_TOKEN, access)
-            .putString(KEY_REFRESH_TOKEN, refresh)
-            .putString(KEY_USER_ID, user.getString("id")).apply()
+        val editor = preferences.edit().putString(KEY_ACCESS_TOKEN, access)
+            .putString(KEY_USER_ID, user.getString("id"))
+        if (refresh.isNotBlank()) editor.putString(KEY_REFRESH_TOKEN, refresh)
+        val expiresAt = result.optLong("expires_at", 0L).takeIf { it > 0L }
+            ?: supabaseJwtExpiresAtSeconds(access)
+            ?: result.optLong("expires_in", 0L).takeIf { it > 0L }
+                ?.let { System.currentTimeMillis() / 1000L + it }
+        if (expiresAt != null) editor.putLong(KEY_EXPIRES_AT, expiresAt)
+        editor.apply()
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -689,6 +1004,7 @@ internal class SupabaseRemoteRepository(
         private const val KEY_ACCESS_TOKEN = "supabase_access_token"
         private const val KEY_REFRESH_TOKEN = "supabase_refresh_token"
         private const val KEY_USER_ID = "supabase_user_id"
+        private const val KEY_EXPIRES_AT = "supabase_session_expires_at"
         private const val KEY_PUBLISHABLE_KEY = "supabase_publishable_key"
         private const val KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID =
             "supabase_pending_manager_notification_request_id"
