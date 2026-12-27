@@ -103,14 +103,27 @@ internal class RemoteSettingsMirrorSession(
         return batch
     }
 
-    /** Call only after the device reports its newly acknowledged snapshot. */
-    fun acknowledge(newSnapshot: JSONObject) {
-        draft.clear()
+    /**
+     * Periodic refresh: adopt the newest reported snapshot and its state
+     * version WITHOUT discarding the administrator's draft. The preview
+     * keeps showing staged values (e.g. calls/SMS turned off) on top of
+     * the fresh snapshot, and Save uses the fresh base version instead
+     * of being rejected as stale. Absolute-value commands make this
+     * safe: re-applying "off" against a newer snapshot is still "off".
+     */
+    fun refreshReported(newSnapshot: JSONObject) {
+        if (newSnapshot.length() == 0) return
         baseStateVersion = newSnapshot.optLong("state_version", baseStateVersion)
         reportedSnapshot.keys().asSequence().toList().forEach(reportedSnapshot::remove)
         newSnapshot.keys().forEach { key ->
             reportedSnapshot.put(key, newSnapshot.opt(key))
         }
+    }
+
+    /** Call only after the device reports its newly acknowledged snapshot. */
+    fun acknowledge(newSnapshot: JSONObject) {
+        draft.clear()
+        refreshReported(newSnapshot)
     }
 
     private fun writePath(root: JSONObject, path: String, value: Any?) {
