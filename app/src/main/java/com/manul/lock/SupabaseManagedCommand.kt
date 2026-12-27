@@ -230,6 +230,13 @@ private suspend fun applyManagedCommandInternal(
         "protection_toggle" -> {
             val key = payload.reqString("key")
             val enabled = payload.reqBoolean("enabled")
+            // Device-side hard boundary: even a command queued by an
+            // older manager build cannot enable a protection that cuts
+            // connectivity, account changes or credential recovery.
+            // Turning one OFF remains the rescue path below.
+            check(!RemoteManagementSafety.protectionEnableBlocked(key, enabled)) {
+                "This protection cannot be enabled remotely because it can block connectivity or account recovery."
+            }
             if (key in setOf(
                     ParentalControlPreferences.WHATSAPP_CHANNELS,
                     ParentalControlPreferences.WHATSAPP_STATUS,
@@ -628,16 +635,27 @@ private suspend fun applyManagedCommandInternal(
                     val restriction = requireNotNull(remoteProtectionRestriction(key)) {
                         "Unsupported remote protection."
                     }
-                    val desired = preferences.getStringSet(
-                        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
-                        emptySet(),
-                    ).orEmpty().toMutableSet()
-                    if (enabled) desired += restriction else desired -= restriction
-                    SettingPolicyEnforcementManager.setSourceRestrictions(
-                        context,
-                        SettingRestrictionSource.REMOTE_PROTECTION,
-                        desired,
-                    )
+                    if (enabled) {
+                        val desired = preferences.getStringSet(
+                            SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                            emptySet(),
+                        ).orEmpty().toMutableSet()
+                        desired += restriction
+                        SettingPolicyEnforcementManager.setSourceRestrictions(
+                            context,
+                            SettingRestrictionSource.REMOTE_PROTECTION,
+                            desired,
+                        )
+                        check(SettingPolicyEnforcementManager.isRestrictionEnabled(context, restriction)) {
+                            "Android did not apply the protection restriction."
+                        }
+                    } else {
+                        SettingPolicyEnforcementManager.clearRestrictionFromAllManulSources(context, restriction)
+                        check(
+                            !(context.getSystemService(Context.USER_SERVICE) as UserManager)
+                                .hasUserRestriction(restriction),
+                        ) { "Android still enforces this restriction from another administrator." }
+                    }
                 }
             }
             app.recordLog("INFO", "SUPABASE protection $key updated.")
@@ -647,6 +665,9 @@ private suspend fun applyManagedCommandInternal(
             val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
                 ?: error("Unsupported remote guard setting.")
             val enabled = payload.reqBoolean("enabled")
+            check(!RemoteManagementSafety.guardEnableBlocked(rule.id, enabled)) {
+                "Self-protection can only be enabled on the device itself, not remotely."
+            }
             // Guard rules are enforced by the Settings/shade
             // Accessibility service (keyword guard also by the media
             // service). Enabling one remotely while its service is off

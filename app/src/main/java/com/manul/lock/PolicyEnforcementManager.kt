@@ -8,6 +8,7 @@ import android.util.Log
 
 internal enum class RestrictionSource(val preferenceKey: String) {
     MANUAL("policy_manual_packages"),
+    DISABLED("policy_disabled_packages"),
     REMOTE("policy_remote_packages"),
     AUTO_INSTALL("policy_auto_install_packages"),
     ACCESSIBILITY_WATCHDOG("policy_watchdog_packages"),
@@ -54,12 +55,42 @@ internal object PolicyEnforcementManager {
         reconcile(context, preferences)
     }
 
+    /** Remove a package from every Manul suspension source and unsuspend. */
+    @Synchronized
+    fun clearPackageFromAllSources(context: Context, packageName: String) {
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        RestrictionSource.values().forEach { source ->
+            val current = sourcePackages(preferences, source)
+            if (packageName in current) {
+                check(preferences.edit().putStringSet(source.preferenceKey, current - packageName).commit()) {
+                    "Could not clear $source for $packageName."
+                }
+            }
+        }
+        reconcile(context, preferences)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (isOwner(dpm, context) && isSuspended(dpm, manulAdminComponent(context), packageName)) {
+            val rejected = dpm.setPackagesSuspended(manulAdminComponent(context), arrayOf(packageName), false)
+            check(rejected.isEmpty() && !isSuspended(dpm, manulAdminComponent(context), packageName)) {
+                "Android refused to unsuspend $packageName (another administrator may own it)."
+            }
+        }
+    }
+
     @Synchronized
     fun reconcile(context: Context, preferences: SharedPreferences = (context.applicationContext as ManulApplication).securePreferences) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!isOwner(dpm, context)) return
         val admin = manulAdminComponent(context)
-        val sourceSets = RestrictionSource.values().map { sourcePackages(preferences, it) }
+        // Inside a Manul launcher, regular-screen blocks (schedule,
+        // quota, zone, preset) do not apply; the launcher has its own
+        // allowed/blocked lists. Full app blocks (manual, disabled,
+        // remote) still apply everywhere.
+        val launcherActive = runCatching { ManulHomeLauncher.isActive(preferences) }.getOrDefault(false)
+        val fullBlockSources = setOf(RestrictionSource.MANUAL, RestrictionSource.DISABLED, RestrictionSource.REMOTE)
+        val sourceSets = RestrictionSource.values()
+            .filter { !launcherActive || it in fullBlockSources }
+            .map { sourcePackages(preferences, it) }
         val allDesired = sourceSets.flatten().toSet()
         // Essential apps are never suspended, even if an older version
         // or a restored selection put them in a source: they drop out of

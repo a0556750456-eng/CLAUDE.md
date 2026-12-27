@@ -217,6 +217,7 @@ private fun StageTenContent(
     var zoneAppAction by remember { mutableStateOf(ScheduledAppAction.DISABLE) }
     // Optional active hours: off = always, on = clock-wheel ranges.
     var zoneActiveHoursEnabled by rememberSaveable { mutableStateOf(false) }
+    var zoneCellOnly by rememberSaveable { mutableStateOf(false) }
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
     // Range index + isStart for the active-hours clock wheel.
     var zoneTimePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
@@ -1415,6 +1416,13 @@ private fun StageTenContent(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
+                        Text(if (hebrew) "סלולר בלבד, בלי Wi-Fi" else "Cellular only, no Wi-Fi")
+                        Text(if (hebrew) "האזור יזוהה לפי תאי הסלולר שנקלטים כאן בעת השמירה, גם בלי מיקום רגיל. בחלק מהמכשירים אנדרואיד לא נותן תא כשמיקום כבוי." else "Zone is detected by cellular cells captured here on save, without regular location. Some devices hide cell identity while Location is off.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = zoneCellOnly, colors = manulSwitchColors(), onCheckedChange = { zoneCellOnly = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
                         Text(if (hebrew) "שעות פעילות" else "Active hours")
                         Text(
                             if (zoneActiveHoursEnabled) {
@@ -1476,7 +1484,7 @@ private fun StageTenContent(
                                 (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
                                     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
                         val locationServicesEnabled = hasLocationServices()
-                        val savedEnabled = editingZoneEnabled && hasLocationPermission && locationServicesEnabled
+                        val savedEnabled = editingZoneEnabled && hasLocationPermission && (locationServicesEnabled || zoneCellOnly)
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
                             require(place.latitude.isFinite() && place.latitude in -90.0..90.0)
@@ -1504,6 +1512,10 @@ private fun StageTenContent(
                         scope.launch {
                             try {
                                 app.database.geofenceZoneDao().saveGroup(groupId, newZones)
+                                preferences.edit()
+                                    .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
+                                    .putStringSet(CellZoneManager.prefKey(groupId), if (zoneCellOnly) CellZoneManager.currentCells(context) else emptySet())
+                                    .apply()
                                 val oldGroup = zones.filter { it.effectiveGroupId == groupId }
                                 val oldById = oldGroup.associateBy { it.id }
                                 val newIds = newZones.mapTo(mutableSetOf()) { it.id }

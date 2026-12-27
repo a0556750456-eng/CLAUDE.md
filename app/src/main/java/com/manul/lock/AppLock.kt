@@ -334,6 +334,9 @@ internal object AppLockStore {
 
     fun shouldGate(preferences: SharedPreferences, packageName: String?): Boolean {
         if (packageName.isNullOrBlank() || packageName == "com.manul.lock") return false
+        // Regular app-lock does not gate inside Manul launchers; launcher
+        // lists govern there. Full blocks still suspend the app itself.
+        if (runCatching { ManulHomeLauncher.isActive(preferences) }.getOrDefault(false)) return false
         return isEnabled(preferences) &&
             packageName in lockedPackages(preferences) &&
             !isUnlocked(preferences, packageName)
@@ -514,6 +517,35 @@ internal fun AppLockScreen(
                         },
                     )
                     Text(if (hebrew) "להפעלה: הגדרות ← כל ההרשאות והגדרות החובה." else "Enable it in Settings → All required permissions & settings.")
+                }
+            }
+        }
+        if (!Settings.canDrawOverlays(context)) {
+            // Android 10+ background-activity-launch rules: an
+            // accessibility service alone may not raise the gate over
+            // another app; SYSTEM_ALERT_WINDOW is the documented
+            // exemption (also on Android 15).
+            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (hebrew) {
+                            "חסרה הרשאת הצגה מעל אפליקציות אחרות, אז מסך הסיסמה עלול לא לקפוץ באנדרואיד 10 ומעלה."
+                        } else {
+                            "Display-over-other-apps is missing, so the password gate may not appear on Android 10+."
+                        },
+                    )
+                    Button(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:" + context.packageName),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }) {
+                        Text(if (hebrew) "אישור הצגה מעל אפליקציות" else "Allow display over apps")
+                    }
                 }
             }
         }
@@ -900,7 +932,29 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     private fun raiseGate(packageName: String) {
-        raiseGate(packageName)
+        // Debounce per package on the monotonic clock: window-state
+        // events repeat while the gate opens, and each one must not
+        // stack another gate. (This body once called itself, which
+        // crashed with StackOverflowError on entering a locked app --
+        // Issue #150, Android 10.)
+        val now = SystemClock.elapsedRealtime()
+        val last = lastGateAtElapsedMs[packageName] ?: 0L
+        if (now - last < 1_500L) return
+        lastGateAtElapsedMs[packageName] = now
+        try {
+            startActivity(
+                Intent(this, AppLockGateActivity::class.java)
+                    .putExtra(AppLockGateActivity.EXTRA_PACKAGE, packageName)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    ),
+            )
+        } catch (error: RuntimeException) {
+            android.util.Log.e("ManulAppLock", "Cannot raise app-lock gate", error)
+            lastGateAtElapsedMs.remove(packageName)
+        }
     }
 
     // Per-package gate debounce on the monotonic clock. A single

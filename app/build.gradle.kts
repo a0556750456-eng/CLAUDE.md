@@ -58,12 +58,13 @@ android {
         applicationId = "com.manul.lock"
         minSdk = 26
         targetSdk = 35
-        versionCode = manulConfigValue("manulVersionCode", "2201").toInt()
-        versionName = manulConfigValue("manulVersionName", "1.4.2")
+        versionCode = manulConfigValue("manulVersionCode", "52").toInt()
+        versionName = "1.4.3" // Regular build: ignore test version property
+        val regularBaseVersion = manulConfigValue("manulVersionName", "1.4.3")
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
-        buildConfigField("boolean", "REMOTE_MANAGEMENT_UI_ENABLED", manulConfigValue("manulRemoteManagementUiEnabled", "false").toBoolean().toString())
+        buildConfigField("boolean", "REMOTE_MANAGEMENT_UI_ENABLED", "false") // Regular build: remote management always off
     }
 
     signingConfigs {

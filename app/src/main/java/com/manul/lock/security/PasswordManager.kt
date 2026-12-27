@@ -66,8 +66,8 @@ class PasswordManager(
      */
     val appCenterAccess: AppCenterAccess
         get() = when (store.getString("app_center_access")) {
-            AppCenterAccess.UPDATES_ONLY.name, AppCenterAccess.LOCKED.name ->
-                AppCenterAccess.UPDATES_ONLY
+            AppCenterAccess.UPDATES_ONLY.name -> AppCenterAccess.UPDATES_ONLY
+            AppCenterAccess.LOCKED.name -> AppCenterAccess.LOCKED
             else -> AppCenterAccess.OPEN
         }
 
@@ -217,14 +217,7 @@ class PasswordManager(
 
     fun setAppCenterAccess(access: AppCenterAccess) {
         require(access == AppCenterAccess.OPEN || hasMasterPassword) { "Set a master password first." }
-        // LOCKED is legacy only; updates themselves stay open (see
-        // appCenterAccess), so it is stored as UPDATES_ONLY.
-        val effective = if (access == AppCenterAccess.LOCKED) {
-            AppCenterAccess.UPDATES_ONLY
-        } else {
-            access
-        }
-        store.putStrings(mapOf("app_center_access" to effective.name))
+        store.putStrings(mapOf("app_center_access" to access.name))
     }
 
     private fun save(prefix: String, secret: String) {
