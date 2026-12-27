@@ -81,7 +81,18 @@ internal object StageTenAutomation {
         }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
-        val activeZoneIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
+        val geofenceActiveIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
+        // Cellular-only zones: match serving/neighbour cells captured for
+        // the group. No Wi-Fi is consulted. Android may return no cell
+        // identity while device Location is off on some models; regular
+        // geofence zones above remain the fallback.
+        val currentCells = CellZoneManager.currentCells(app)
+        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
+            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
+                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
+                    .orEmpty().any { it in currentCells }
+        }.map { it.id }.toSet()
+        val activeZoneIds = geofenceActiveIds + cellActiveIds
         // A zone inside its geofence only applies during its optional
         // active-hours window; with the toggle off it applies always.
         val activeZones = zones.filter {
