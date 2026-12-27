@@ -1,11 +1,16 @@
 package com.manul.lock
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -207,7 +212,7 @@ internal fun GateAlternatives(
         }
     }
 
-    val activity = context as? Activity
+    val activity = context.findActivity()
     val cameraLauncher = rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -223,40 +228,70 @@ internal fun GateAlternatives(
     }
 
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
-            onClick = {
-                status = null
-                val host = activity
-                if (host == null) {
-                    status = if (hebrew) "לא ניתן לפתוח את המצלמה במסך הזה." else "Camera is unavailable on this screen."
-                } else {
-                    try {
-                        val intent = com.google.zxing.integration.android.IntentIntegrator(host)
-                            .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
-                            .setPrompt(if (hebrew) "כוונו את המצלמה אל קוד ה־QR" else "Point the camera at the QR code")
-                            .setBeepEnabled(false)
-                            .setOrientationLocked(false)
-                            .createScanIntent()
-                        cameraLauncher.launch(intent)
-                    } catch (error: Exception) {
-                        status = if (hebrew) "לא ניתן לפתוח את סורק המצלמה." else "Could not open the camera scanner."
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-            Text(if (hebrew) " סריקת QR במצלמה" else " Scan QR with camera")
+    fun launchScanner() {
+        val host = activity
+        if (host == null) {
+            status = if (hebrew) "לא ניתן לפתוח את המצלמה במסך הזה." else "Camera is unavailable on this screen."
+            return
         }
-        NfcGateButton(
-            preferences = preferences,
-            hebrew = hebrew,
-            nfcScope = nfcScope,
-            allowed = allowed,
-            onStatus = { status = it },
-            onVerified = { credential -> status = onCredential(credential) },
-        )
+        try {
+            val intent = com.google.zxing.integration.android.IntentIntegrator(host)
+                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                .setPrompt(if (hebrew) "כוונו את המצלמה אל קוד ה־QR" else "Point the camera at the QR code")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+                .createScanIntent()
+            cameraLauncher.launch(intent)
+        } catch (error: Exception) {
+            status = if (hebrew) "לא ניתן לפתוח את סורק המצלמה." else "Could not open the camera scanner."
+        }
+    }
+    // CAMERA is a runtime permission: launching ZXing without it fails
+    // silently on a fresh install. Ask first, scan on grant.
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) launchScanner()
+        else status = if (hebrew) {
+            "בלי הרשאת מצלמה אי אפשר לסרוק QR."
+        } else {
+            "Camera permission is required to scan QR."
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    status = null
+                    if (ContextCompat.checkSelfPermission(
+                            context, android.Manifest.permission.CAMERA,
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        launchScanner()
+                    } else {
+                        cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(if (hebrew) " QR" else " QR")
+            }
+            Box(Modifier.weight(1f)) {
+                NfcGateButton(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    nfcScope = nfcScope,
+                    allowed = allowed,
+                    onStatus = { status = it },
+                    onVerified = { credential -> status = onCredential(credential) },
+                )
+            }
+        }
         status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -271,7 +306,7 @@ internal fun NfcGateButton(
     onVerified: (PasswordCredential) -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = context.findActivity()
     val scope = rememberCoroutineScope()
     val reader = remember(activity) { activity?.let { Ntag424SunReader(it) } }
     var listening by remember { mutableStateOf(false) }
@@ -412,11 +447,11 @@ internal fun NfcGateButton(
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Icon(Icons.Default.Nfc, contentDescription = null)
+        Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
         Text(
             when {
-                listening -> if (hebrew) " ביטול המתנה לתג" else " Cancel waiting for tag"
-                else -> if (hebrew) " פתיחה בתג NFC" else " Unlock with NFC tag"
+                listening -> if (hebrew) " ביטול NFC" else " Cancel NFC"
+                else -> " NFC"
             },
         )
     }
@@ -577,4 +612,14 @@ private fun encodeQrBitmap(payload: String, sizePx: Int): Bitmap? = try {
     Bitmap.createBitmap(pixels, sizePx, sizePx, Bitmap.Config.ARGB_8888)
 } catch (error: Exception) {
     null
+}
+
+
+internal fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
 }
