@@ -517,6 +517,35 @@ internal fun AppLockScreen(
                 }
             }
         }
+        if (!Settings.canDrawOverlays(context)) {
+            // Android 10+ background-activity-launch rules: an
+            // accessibility service alone may not raise the gate over
+            // another app; SYSTEM_ALERT_WINDOW is the documented
+            // exemption (also on Android 15).
+            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (hebrew) {
+                            "חסרה הרשאת הצגה מעל אפליקציות אחרות, אז מסך הסיסמה עלול לא לקפוץ באנדרואיד 10 ומעלה."
+                        } else {
+                            "Display-over-other-apps is missing, so the password gate may not appear on Android 10+."
+                        },
+                    )
+                    Button(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:" + context.packageName),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }) {
+                        Text(if (hebrew) "אישור הצגה מעל אפליקציות" else "Allow display over apps")
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
