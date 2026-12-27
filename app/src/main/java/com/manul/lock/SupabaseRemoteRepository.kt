@@ -555,10 +555,34 @@ internal class SupabaseRemoteRepository(
     }
 
     suspend fun createPairingRequest(deviceId: String, adminName: String) {
-        request("POST", "/rest/v1/pairing_requests",
-            JSONObject().put("device_id", deviceId).put("admin_uid", userId)
-                .put("admin_name", adminName).put("status", "PENDING"),
-            prefer = "return=minimal")
+        // One pending request per manager/device: re-tapping send must
+        // not stack duplicates on the managed device.
+        val existing = getArray(
+            "/rest/v1/pairing_requests?device_id=eq.${enc(deviceId)}" +
+                "&admin_uid=eq.${enc(userId)}&status=eq.PENDING&select=id&limit=1",
+        )
+        if (existing.length() > 0) return
+        try {
+            request("POST", "/rest/v1/pairing_requests",
+                JSONObject().put("device_id", deviceId).put("admin_uid", userId)
+                    .put("admin_name", adminName).put("status", "PENDING"),
+                prefer = "return=minimal")
+        } catch (error: SupabaseHttpException) {
+            // 42501 here means the server pairing policy still requires
+            // Root Admin pre-approval (pre-migration 025), not that the
+            // device code is wrong. Say so instead of the raw RLS text.
+            if (error.statusCode == 403 || "42501" in error.detail ||
+                "row-level security" in error.detail
+            ) {
+                throw IllegalStateException(
+                    "השרת חסם את בקשת הצימוד (מדיניות צימוד ישנה). " +
+                        "צריך להחיל את מיגרציה 025 ב־Supabase באישור המנהל הראשי, " +
+                        "ואז לשלוח שוב. הקוד עצמו תקין.",
+                    error,
+                )
+            }
+            throw error
+        }
     }
 
     suspend fun pairingRequests(deviceId: String): JSONArray =
