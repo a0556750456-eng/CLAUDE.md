@@ -490,3 +490,19 @@ internal fun HiddenAppBadge(hebrew: Boolean, modifier: Modifier = Modifier) {
         )
     }
 }
+
+@Composable
+internal fun DisabledAppBadge(hebrew: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = androidx.compose.ui.graphics.Color(0xFF1B5E20),
+        contentColor = androidx.compose.ui.graphics.Color.White,
+    ) {
+        Text(
+            if (hebrew) "מושבתת" else "Disabled",
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}

@@ -468,18 +468,16 @@ fun AppCatalogScreen(
     }
 
     val filteredApps = apps.filter { app ->
-        val matchesFilter = app.hidden || when (filter) {
-            // Hidden apps stay in Manul's own menu, marked as hidden;
-            // only the real Android Home screen excludes them.
-            AppFilter.LAUNCHER -> app.launcher
+        // Each category shows only its own apps: hidden only in Hidden,
+        // disabled only in Disabled, uninstall-protected only there.
+        val matchesFilter = when (filter) {
+            AppFilter.LAUNCHER -> app.launcher && !app.hidden
             AppFilter.ALL -> true
-            AppFilter.USER -> app.userInstalled
-            AppFilter.SYSTEM -> app.system
-            AppFilter.BLOCKED -> app.uninstallBlocked == true
-            AppFilter.DISABLED -> app.disabled || app.suspended == true
-            AppFilter.PROTECTED ->
-                app.suspended == true || app.uninstallBlocked == true || app.hidden ||
-                    app.packageName in parentalProtectedPackages
+            AppFilter.USER -> app.userInstalled && !app.hidden
+            AppFilter.SYSTEM -> app.system && !app.hidden
+            AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
+            AppFilter.DISABLED -> (app.disabled || app.suspended == true) && !app.hidden
+            AppFilter.PROTECTED -> app.packageName in parentalProtectedPackages && !app.hidden
             AppFilter.HIDDEN -> app.hidden
         }
         matchesFilter && (
@@ -778,7 +776,8 @@ fun AppCatalogScreen(
                             )
                         }
                         if (app.hidden) HiddenAppBadge(hebrew)
-                        if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
+                        if (app.disabled || app.suspended == true) DisabledAppBadge(hebrew)
+                        if (app.uninstallBlocked == true) StatusBadge(if (hebrew) "מוגנת מהסרה" else "Uninstall protected")
                     }
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
