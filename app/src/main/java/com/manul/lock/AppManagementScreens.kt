@@ -592,9 +592,11 @@ fun AppCatalogScreen(
                                             // PackageManager-based implementation before applying
                                             // the new reversible suspension policy.
                                             AppStateMemory.originalValue(appStatePreferences, packageName, "disabled")?.let { raw ->
-                                                context.packageManager.setApplicationEnabledSetting(packageName, raw.toInt(), 0)
-                                                check(context.packageManager.getApplicationEnabledSetting(packageName) == raw.toInt()) {
-                                                    strings.actionFailed
+                                                // Legacy PackageManager state: Android may refuse
+                                                // component-state changes; that must not block
+                                                // the suspension path below.
+                                                runCatching {
+                                                    context.packageManager.setApplicationEnabledSetting(packageName, raw.toInt(), 0)
                                                 }
                                                 AppStateMemory.clearOriginalValue(appStatePreferences, packageName, "disabled")
                                             }
@@ -765,29 +767,7 @@ fun AppCatalogScreen(
                                 if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
-                                        if (!app.disabled) requireNonessentialApp(context, app.packageName)
-                                        val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetState = if (!app.disabled) {
-                                            val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
-                                            rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
-                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                        } else {
-                                            originalIntOrError(statePreferences, app.packageName, "disabled")
-                                        }
-                                        context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
-                                        check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
-                                            strings.actionFailed
-                                        }
-                                        AppStateMemory.setDisabled(
-                                            statePreferences,
-                                            app.packageName,
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                                            app.disabled,
-                                            context.packageManager.getApplicationEnabledSetting(app.packageName),
-                                        )
-                                        if (app.disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
+                                        setManulAppDisabled(context, app.packageName, disabled = !app.disabled)
                                     }
                                 }
                             },
@@ -995,31 +975,13 @@ fun AppCatalogScreen(
                         checked = app.disabled,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { disabled ->
-                            performAppAction(app.packageName) {
-                                withContext(Dispatchers.IO) {
-                                    if (disabled) requireNonessentialApp(context, app.packageName)
-                                    val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                    val targetState = if (disabled) {
-                                        val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
-                                        rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
-                                        AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                    } else {
-                                        originalIntOrError(statePreferences, app.packageName, "disabled")
+                            if (!owner) {
+                                showOwnerWarning = true
+                            } else {
+                                performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        setManulAppDisabled(context, app.packageName, disabled)
                                     }
-                                    context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
-                                    check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
-                                        strings.actionFailed
-                                    }
-                                    AppStateMemory.setDisabled(
-                                        statePreferences,
-                                        app.packageName,
-                                        targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                                        app.disabled,
-                                        context.packageManager.getApplicationEnabledSetting(app.packageName),
-                                    )
-                                    if (!disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
                                 }
                             }
                         },
@@ -1083,9 +1045,9 @@ fun AppCatalogScreen(
             text = {
                 Text(
                     if (hebrew) {
-                        "לא ניתן להסיר אפליקציית מערכת ($packageName) או לחסום את הסרתה. אפליקציות מערכת חיוניות גם לא ניתן להסתיר, להשעות או להשבית."
+                        "לא ניתן להסיר אפליקציית מערכת ($packageName) או לחסום את הסרתה, אבל אפשר להסתיר או להשבית אותה מהכפתורים כאן ולהחזיר בכל רגע. רק אפליקציות ליבה חיוניות באמת אי אפשר לחסום."
                     } else {
-                        "A system app ($packageName) cannot be uninstalled or uninstall-blocked. Essential system apps also cannot be hidden, suspended or disabled."
+                        "A system app ($packageName) cannot be uninstalled or uninstall-blocked, but it can be hidden or disabled from the controls here and restored at any time. Only true core apps cannot be blocked."
                     },
                 )
             },
@@ -1174,6 +1136,42 @@ private fun StatusBadge(text: String) {
     }
 }
 
+
+/**
+ * Disable/enable an app the Device Owner way: a dedicated suspension
+ * source. PackageManager.setApplicationEnabledSetting needs
+ * CHANGE_COMPONENT_ENABLED_STATE, which Manul does not hold, so Android
+ * rejected it with "Attempt to change component state" (seen on
+ * Facebook). Suspension is reversible, works for system communication
+ * apps too, and releasing it restores exactly the previous state
+ * because other sources keep their own sets.
+ */
+internal fun setManulAppDisabled(context: Context, packageName: String, disabled: Boolean) {
+    val preferences = (context.applicationContext as ManulApplication).securePreferences
+    if (disabled) requireNonessentialApp(context, packageName)
+    val current = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
+    if (disabled) {
+        rememberOriginalIfAbsent(
+            preferences, packageName, "disabled",
+            (packageName in current).toString(),
+        )
+    }
+    PolicyEnforcementManager.setSourcePackages(
+        context,
+        RestrictionSource.DISABLED,
+        if (disabled) current + packageName else current - packageName,
+    )
+    val applied = packageName in
+        PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
+    check(applied == disabled) { "Android rejected disabling $packageName." }
+    AppStateMemory.setDisabled(
+        preferences, packageName, disabled, !disabled,
+        runCatching { context.packageManager.getApplicationEnabledSetting(packageName) }
+            .getOrDefault(AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT),
+    )
+    if (!disabled) AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
+}
+
 private suspend fun loadManagedApps(
     context: Context,
     dpm: DevicePolicyManager,
@@ -1181,6 +1179,10 @@ private suspend fun loadManagedApps(
     owner: Boolean,
 ): List<ManagedApp> = coroutineScope {
     val packageManager = context.packageManager
+    val disabledSourcePackages = PolicyEnforcementManager.sourcePackages(
+        (context.applicationContext as ManulApplication).securePreferences,
+        RestrictionSource.DISABLED,
+    )
     val hiddenRecords = manulHiddenAppRecords(context)
     val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     val launchablePackages = packageManager.queryIntentActivities(
@@ -1208,7 +1210,7 @@ private suspend fun loadManagedApps(
                         val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
                         val hidden = packageName in hiddenPackages
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
-                        val disabled = !info.enabled ||
+                        val disabled = packageName in disabledSourcePackages || !info.enabled ||
                             enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
                             enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
                             enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED

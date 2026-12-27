@@ -142,4 +142,14 @@ class PolicyOwnershipRulesTest {
         assertEquals(setOf("app"), bothReleased.release)
     }
 
+
+    @Test
+    fun dialerContactsAndSmsAreBlockableCommunicationApps() {
+        assertTrue("com.google.android.dialer" in blockableCommunicationPackages)
+        assertTrue("com.android.contacts" in blockableCommunicationPackages)
+        assertTrue("com.google.android.apps.messaging" in blockableCommunicationPackages)
+        assertFalse("com.android.phone" in blockableCommunicationPackages)
+        assertFalse("com.android.incallui" in blockableCommunicationPackages)
+        assertFalse("com.android.settings" in blockableCommunicationPackages)
+    }
 }

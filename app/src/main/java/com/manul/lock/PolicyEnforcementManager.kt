@@ -8,6 +8,7 @@ import android.util.Log
 
 internal enum class RestrictionSource(val preferenceKey: String) {
     MANUAL("policy_manual_packages"),
+    DISABLED("policy_disabled_packages"),
     REMOTE("policy_remote_packages"),
     AUTO_INSTALL("policy_auto_install_packages"),
     ACCESSIBILITY_WATCHDOG("policy_watchdog_packages"),

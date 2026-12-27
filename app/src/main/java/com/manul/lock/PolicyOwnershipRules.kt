@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -39,10 +40,6 @@ private val essentialSystemPackages = setOf(
     "com.android.server.telecom",
     "com.android.telecom",
     "com.android.incallui",
-    "com.google.android.dialer",
-    "com.android.dialer",
-    "com.android.mms",
-    "com.google.android.apps.messaging",
     "com.android.providers.settings",
     "com.android.providers.telephony",
     "com.android.providers.media",
@@ -68,7 +65,7 @@ private fun essentialDefaultPackages(context: Context): Set<String> {
         if (now - cachedAt < 30_000L) return packages
     }
     val defaults = buildSet {
-        // Current Home, dialer, SMS app and keyboard are essential even
+        // Current Home and keyboard are essential even
         // when they are user-installed replacements.
         runCatching {
             context.packageManager.resolveActivity(
@@ -76,12 +73,6 @@ private fun essentialDefaultPackages(context: Context): Set<String> {
                 PackageManager.MATCH_ALL,
             )?.activityInfo?.packageName
         }.getOrNull()?.let(::add)
-        runCatching {
-            (context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)
-                ?.defaultDialerPackage
-        }.getOrNull()?.let(::add)
-        runCatching { Telephony.Sms.getDefaultSmsPackage(context) }
-            .getOrNull()?.let(::add)
         runCatching {
             Settings.Secure.getString(
                 context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD,
@@ -93,15 +84,58 @@ private fun essentialDefaultPackages(context: Context): Set<String> {
 }
 
 /**
+ * Communication apps the admin may hide, suspend or disable on purpose:
+ * the dialer (calls), contacts and SMS/messaging, including whichever
+ * app currently holds the default dialer/SMS role. Core telephony
+ * services (com.android.phone, telecom, incallui, providers) stay
+ * essential, so incoming calls still ring; only the user-facing apps
+ * are blockable, and every block is reversible from the same screen
+ * and by full restore.
+ */
+internal val blockableCommunicationPackages = setOf(
+    "com.google.android.dialer",
+    "com.android.dialer",
+    "com.samsung.android.dialer",
+    "com.google.android.contacts",
+    "com.android.contacts",
+    "com.samsung.android.app.contacts",
+    "com.android.mms",
+    "com.google.android.apps.messaging",
+    "com.samsung.android.messaging",
+)
+
+internal fun isBlockableCommunicationPackage(context: Context, packageName: String): Boolean {
+    if (packageName in blockableCommunicationPackages) return true
+    val defaultDialer = runCatching {
+        (context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)
+            ?.defaultDialerPackage
+    }.getOrNull()
+    if (packageName == defaultDialer) return true
+    if (packageName == runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()) {
+        return true
+    }
+    val contactsApp = runCatching {
+        context.packageManager.resolveActivity(
+            Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI),
+            PackageManager.MATCH_ALL,
+        )?.activityInfo?.packageName
+    }.getOrNull()
+    return packageName == contactsApp
+}
+
+/**
  * Essential apps must never be hidden, suspended or disabled by Manul:
  * Manul itself, core Android packages, persistent system apps, and the
- * current Home/dialer/SMS/keyboard. Classification failure fails closed.
+ * current Home/keyboard. Dialer, contacts and SMS apps are explicitly
+ * blockable (see [isBlockableCommunicationPackage]).
+ * Classification failure fails closed.
  * MATCH_ALL keeps an already hidden/disabled app classifying, so a
  * legacy block can still be released instead of being re-applied.
  */
 internal fun isEssentialPackage(context: Context, packageName: String): Boolean {
-    if (packageName.isBlank() || packageName == context.packageName ||
-        packageName in essentialSystemPackages ||
+    if (packageName.isBlank() || packageName == context.packageName) return true
+    if (isBlockableCommunicationPackage(context, packageName)) return false
+    if (packageName in essentialSystemPackages ||
         packageName in essentialDefaultPackages(context)
     ) return true
     return try {

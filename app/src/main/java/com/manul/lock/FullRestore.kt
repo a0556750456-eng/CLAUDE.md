@@ -222,6 +222,8 @@ internal object FullRestore {
 
     private fun suspensionSources(): List<RestrictionSource> = listOf(
         RestrictionSource.MANUAL,
+        RestrictionSource.DISABLED,
+        RestrictionSource.AUTO_INSTALL,
         RestrictionSource.SCHEDULE,
         RestrictionSource.PRESET,
         RestrictionSource.QUOTA,
@@ -866,12 +868,17 @@ internal object FullRestore {
                 val original = AppStateMemory.originalValue(preferences, packageName, "disabled")
                     ?: return@forEach
                 try {
+                    // Disable is a Manul suspension source now; clearing
+                    // every source below re-enables the app. Legacy
+                    // PackageManager state is restored best-effort only:
+                    // Android refuses component-state changes without a
+                    // privileged permission, and that refusal must not
+                    // fail full restore or block deactivation.
                     val targetState = original.toIntOrNull()
-                        ?: throw IllegalStateException("ledger value is not a state: $original")
-                    appContext.packageManager.setApplicationEnabledSetting(packageName, targetState, 0)
-                    check(
-                        appContext.packageManager.getApplicationEnabledSetting(packageName) == targetState,
-                    ) { "enabled state not restored" }
+                        ?: android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    runCatching {
+                        appContext.packageManager.setApplicationEnabledSetting(packageName, targetState, 0)
+                    }
                     AppStateMemory.setDisabled(
                         preferences, packageName, false, true, targetState,
                     )
