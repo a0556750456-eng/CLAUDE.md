@@ -188,13 +188,20 @@ internal object StageTenAutomation {
         // inside the zone, or allow only inside it (blocked outside).
         // Unknown location (registration failure) enforces nothing.
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
-        val activeGroupIds = activeZones.mapTo(mutableSetOf()) { it.effectiveGroupId }
-        val blockingZones = if (geofenceFailed) emptyList() else zoneGroups.map { it.first() }.filter { zone ->
+        val placeActiveGroupIds = zones.filter { it.id in activeZoneIds }
+            .mapTo(mutableSetOf()) { it.effectiveGroupId }
+        val blockingZones = zoneGroups.map { it.first() }.filter { zone ->
+            // Cell-only groups do not depend on geofence registration.
+            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
+            if (geofenceFailed && !cellOnly) return@filter false
+            // Outside the active-hours window the zone enforces nothing,
+            // in both policies (allow-only must not block at night).
+            if (!zone.isWithinActiveHours(now.atZone(ZoneId.systemDefault()).toLocalTime())) return@filter false
             val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
                 .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
             when (policy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> zone.effectiveGroupId in activeGroupIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in activeGroupIds
+                ScheduledAppPolicy.BLOCK_DURING_RANGE -> zone.effectiveGroupId in placeActiveGroupIds
+                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in placeActiveGroupIds
             }
         }
         val zoneSuspendedPackages = blockingZones
