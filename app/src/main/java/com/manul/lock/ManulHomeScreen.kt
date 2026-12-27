@@ -44,7 +44,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -1144,15 +1143,13 @@ private fun MultiHome(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item {
-                            FilterChip(
-                                selected = drawerFolder == null,
+                            TextButton(
                                 onClick = { drawerFolder = null },
                                 label = { Text(if (hebrew) "הכול" else "All") },
                             )
                         }
                         items(folders.keys.sorted(), key = { "drawer-folder:$it" }) { folderName ->
-                            FilterChip(
-                                selected = drawerFolder == folderName,
+                            TextButton(
                                 onClick = {
                                     drawerFolder = if (drawerFolder == folderName) null else folderName
                                 },

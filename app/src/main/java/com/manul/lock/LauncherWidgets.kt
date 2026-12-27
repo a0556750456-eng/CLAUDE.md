@@ -204,11 +204,9 @@ internal fun LauncherWidgetShelf(
     }
 
     if (pickerOpen) {
-        val providers = remember(approvedPackages, timeRestrictedPackages) {
-            manager.installedProviders.filter { info ->
-                info.provider.packageName in approvedPackages &&
-                    info.provider.packageName !in timeRestrictedPackages
-            }
+        val providers = manager.installedProviders.filter { info ->
+            info.provider.packageName in approvedPackages &&
+                info.provider.packageName !in timeRestrictedPackages
         }
         AlertDialog(
             onDismissRequest = { pickerOpen = false },
