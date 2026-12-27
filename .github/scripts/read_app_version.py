@@ -9,7 +9,12 @@ from pathlib import Path
 def read_version(text):
     names = re.findall(r"(?m)^[ \t]*versionName[ \t]*=[ \t]*(.*)$", text)
     codes = re.findall(r"(?m)^[ \t]*versionCode[ \t]*=[ \t]*(.*)$", text)
-    if len(names) != 1 or not re.fullmatch(r'"[0-9]+\.[0-9]+\.[0-9]+"[ \t]*(//.*)?', names[0]):
+    if len(names) != 1:
+        raise ValueError("Expected exactly one numeric x.y.z versionName.")
+    name_match = re.fullmatch(r'"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*(//.*)?', names[0]) or re.fullmatch(
+        r'manulConfigValue\("manulVersionName",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\)[ \t]*(//.*)?', names[0]
+    )
+    if not name_match:
         raise ValueError("Expected exactly one numeric x.y.z versionName.")
     if len(codes) != 1:
         raise ValueError("Expected exactly one positive versionCode.")
@@ -18,7 +23,7 @@ def read_version(text):
     )
     if not code_match or int(code_match.group(1)) < 1:
         raise ValueError("Expected exactly one positive versionCode.")
-    return re.search(r"[0-9]+\.[0-9]+\.[0-9]+", names[0]).group(0), code_match.group(1)
+    return name_match.group(1), code_match.group(1)
 
 
 def main():
