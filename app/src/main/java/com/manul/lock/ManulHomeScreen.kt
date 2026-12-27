@@ -514,7 +514,6 @@ private fun hebrewDate(hebrew: Boolean): String {
     return HebrewDateFormatter().apply { setHebrewFormat(hebrew) }.format(calendar)
 }
 
-@Composable
 /** Packages time management is restricting right now (schedule/quota/location/Shabbat). */
 internal fun timeRestrictedPackages(preferences: SharedPreferences): Set<String> =
     listOf(
@@ -524,6 +523,7 @@ internal fun timeRestrictedPackages(preferences: SharedPreferences): Set<String>
         RestrictionSource.SHABBAT,
     ).flatMap { PolicyEnforcementManager.sourcePackages(preferences, it) }.toSet()
 
+@Composable
 private fun MultiHome(
     preferences: SharedPreferences,
     hebrew: Boolean,
