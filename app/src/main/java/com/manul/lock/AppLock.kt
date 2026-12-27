@@ -334,6 +334,9 @@ internal object AppLockStore {
 
     fun shouldGate(preferences: SharedPreferences, packageName: String?): Boolean {
         if (packageName.isNullOrBlank() || packageName == "com.manul.lock") return false
+        // Regular app-lock does not gate inside Manul launchers; launcher
+        // lists govern there. Full blocks still suspend the app itself.
+        if (runCatching { ManulHomeLauncher.isActive(preferences) }.getOrDefault(false)) return false
         return isEnabled(preferences) &&
             packageName in lockedPackages(preferences) &&
             !isUnlocked(preferences, packageName)

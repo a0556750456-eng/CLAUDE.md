@@ -60,7 +60,15 @@ internal object PolicyEnforcementManager {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!isOwner(dpm, context)) return
         val admin = manulAdminComponent(context)
-        val sourceSets = RestrictionSource.values().map { sourcePackages(preferences, it) }
+        // Inside a Manul launcher, regular-screen blocks (schedule,
+        // quota, zone, preset) do not apply; the launcher has its own
+        // allowed/blocked lists. Full app blocks (manual, disabled,
+        // remote) still apply everywhere.
+        val launcherActive = runCatching { ManulHomeLauncher.isActive(preferences) }.getOrDefault(false)
+        val fullBlockSources = setOf(RestrictionSource.MANUAL, RestrictionSource.DISABLED, RestrictionSource.REMOTE)
+        val sourceSets = RestrictionSource.values()
+            .filter { !launcherActive || it in fullBlockSources }
+            .map { sourcePackages(preferences, it) }
         val allDesired = sourceSets.flatten().toSet()
         // Essential apps are never suspended, even if an older version
         // or a restored selection put them in a source: they drop out of
