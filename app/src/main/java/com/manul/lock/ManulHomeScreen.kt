@@ -1143,18 +1143,18 @@ private fun MultiHome(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item {
-                            TextButton(
-                                onClick = { drawerFolder = null },
-                                label = { Text(if (hebrew) "הכול" else "All") },
-                            )
+                            TextButton(onClick = { drawerFolder = null }) {
+                                Text(if (hebrew) "הכול" else "All")
+                            }
                         }
                         items(folders.keys.sorted(), key = { "drawer-folder:$it" }) { folderName ->
                             TextButton(
                                 onClick = {
                                     drawerFolder = if (drawerFolder == folderName) null else folderName
                                 },
-                                label = { Text("▣ $folderName") },
-                            )
+                            ) {
+                                Text("▣ $folderName")
+                            }
                         }
                     }
                 }
