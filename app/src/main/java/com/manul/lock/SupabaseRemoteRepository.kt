@@ -568,16 +568,17 @@ internal class SupabaseRemoteRepository(
                     .put("admin_name", adminName).put("status", "PENDING"),
                 prefer = "return=minimal")
         } catch (error: SupabaseHttpException) {
-            // 42501 here means the server pairing policy still requires
-            // Root Admin pre-approval (pre-migration 025), not that the
-            // device code is wrong. Say so instead of the raw RLS text.
+            // 42501 here is a server policy rejection, not a wrong
+            // device code. Migrations 025+026 are applied, so do not
+            // blame a missing migration; keep the server detail for
+            // diagnosis instead of the raw RLS text alone.
             if (error.statusCode == 403 || "42501" in error.detail ||
                 "row-level security" in error.detail
             ) {
                 throw IllegalStateException(
-                    "השרת חסם את בקשת הצימוד (מדיניות צימוד ישנה). " +
-                        "צריך להחיל את מיגרציה 025 ב־Supabase באישור המנהל הראשי, " +
-                        "ואז לשלוח שוב. הקוד עצמו תקין.",
+                    "השרת חסם את בקשת הצימוד. ודא שהשם שהזנת הוא לפחות " +
+                        "שתי אותיות ושהמכשיר המנוהל רשום, ונסה שוב. " +
+                        "אם זה חוזר, שלח לוג שגיאות. (${error.detail})",
                     error,
                 )
             }
