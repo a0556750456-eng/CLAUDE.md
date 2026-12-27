@@ -406,7 +406,6 @@ private val categories = listOf(
     // Internal id stays "protection" for saved navigation state; the
     // category itself is now the direct app time-quota screen.
     Category("protection", "App Time Quotas", "Daily time limits for selected apps", "◷", "6", "מכסת זמן לאפליקציות", "מכסת זמן יומית לאפליקציות נבחרות"),
-    Category("updates", "App Center & Updates", "Updates and app sources", "↓", "7", "מרכז האפליקציות ועדכונים", "עדכונים ומקורות אפליקציות"),
     Category("schedules", "Schedules, Routes & Location", "Limits, calendars and location", "◷", "8", "לוחות זמנים, מסלולים ומיקום", "מגבלות, לוחות שנה ומיקום"),
     Category("frp", "Custom Factory Reset Protection", "Authorized Google accounts after reset", "🔒", "9", "הגנת FRP מותאמת", "חשבונות Google מורשים לאחר איפוס"),
 )
@@ -701,7 +700,11 @@ private fun ManulApp(
             },
         )
     }
-    var updatesDisabled by remember { mutableStateOf(preferences.getBoolean("updates_disabled", false)) }
+    // Updates are always open: no category, no disable switch.
+    val updatesDisabled = false
+    LaunchedEffect(Unit) {
+        preferences.edit().remove("updates_disabled").remove("updates_access_mode").apply()
+    }
     var updateBusy by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
     var downloadProgress by remember { mutableStateOf<Int?>(null) }
@@ -801,8 +804,12 @@ private fun ManulApp(
         // behind the in-screen master-password unlock.
         when (passwordManager.appCenterAccess) {
             AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
-            AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED -> {
+            AppCenterAccess.UPDATES_ONLY -> {
                 appCenterAdmin = isAdminSessionUnlocked
+                screen = "app_center"
+            }
+            AppCenterAccess.LOCKED -> requireMaster {
+                appCenterAdmin = true
                 screen = "app_center"
             }
         }
@@ -3758,27 +3765,6 @@ private fun ManulApp(
                     // Settings menu (nothing deleted): appearance and
                     // language. They also remain in the unchanged
                     // top-left gear menu, as in 1.3.2.
-                    SettingsSectionHeader(
-                        title = if (hebrew) "מראה ושפה" else "Appearance and language",
-                        subtitle = if (hebrew) "ערכת נושא, שפה ונגישות ממשק." else "Theme, language, and interface accessibility.",
-                    )
-                    var autoCloseUi by remember { mutableStateOf(preferences.getBoolean("auto_close_ui", false)) }
-                    ToggleRow(strings.darkTheme, strings.darkThemeDescription, darkMode, checkboxMode, controlsOnRight) {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark_mode", it).apply()
-                    }
-                    ToggleRow(strings.checkboxMode, strings.checkboxModeDescription, checkboxMode, checkboxMode, controlsOnRight) {
-                        checkboxMode = it
-                        preferences.edit().putBoolean("checkbox_mode", it).apply()
-                    }
-                    ToggleRow(strings.hebrew, strings.hebrewDescription, hebrew, checkboxMode, controlsOnRight) {
-                        hebrew = it
-                        preferences.edit().putBoolean("hebrew", it).apply()
-                    }
-                    ToggleRow(strings.controlsOnRight, strings.controlsOnRightDescription, controlsOnRight, checkboxMode, controlsOnRight) {
-                        controlsOnRight = it
-                        preferences.edit().putBoolean("controls_on_right", it).apply()
-                    }
                     ToggleRow(
                         if (hebrew) "סגור ממשק 'מנעול' אוטומטית ביציאה" else "Automatically close the Manul interface on exit",
                         if (hebrew) "מסיר את הממשק מהיישומים האחרונים כשעוברים לאפליקציה אחרת; שירותי הרקע אינם נסגרים." else "Removes the interface from Recents when switching apps; background services are not stopped.",
@@ -4337,30 +4323,6 @@ private fun ManulApp(
                                 updateChannel = channel
                                 preferences.edit().putString("update_channel", channel.name).apply()
                                 availableRelease = null
-                            }
-                        },
-                        onUpdatesDisabled = { disabled ->
-                            openSettings {
-                                updatesDisabled = disabled
-                                preferences.edit().putBoolean("updates_disabled", disabled).apply()
-                            }
-                        },
-                        updatesAccessMode = preferences.getString("updates_access_mode", "controlled") ?: "controlled",
-                        onUpdatesAccessMode = { mode ->
-                            // Changing the updates category mode is a
-                            // settings action: master password gate.
-                            openSettings {
-                                preferences.edit().putString("updates_access_mode", mode).apply()
-                                when (mode) {
-                                    "open" -> {
-                                        updatesDisabled = false
-                                        preferences.edit().putBoolean("updates_disabled", false).apply()
-                                    }
-                                    "locked" -> {
-                                        updatesDisabled = true
-                                        preferences.edit().putBoolean("updates_disabled", true).apply()
-                                    }
-                                }
                             }
                         },
                         onCheckUpdates = { checkForUpdates() },
@@ -7262,9 +7224,6 @@ private fun InfoSheet(
     onRemoteManagement: () -> Unit,
     remoteManagementVisible: Boolean,
     onUpdateChannel: (UpdateChannel) -> Unit,
-    onUpdatesDisabled: (Boolean) -> Unit,
-    updatesAccessMode: String = "controlled",
-    onUpdatesAccessMode: (String) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
@@ -7310,67 +7269,6 @@ private fun InfoSheet(
         ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(
-            if (hebrew) "קטגוריית עדכונים" else "Updates category",
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ManulButton(
-                if (hebrew) "פתוח" else "Open",
-                onClick = { onUpdatesAccessMode("open") },
-                modifier = Modifier.weight(1f),
-                enabled = updatesAccessMode != "open",
-            )
-            ManulButton(
-                if (hebrew) "שליטה סגור/פתוח" else "Controlled",
-                onClick = { onUpdatesAccessMode("controlled") },
-                modifier = Modifier.weight(1f),
-                enabled = updatesAccessMode != "controlled",
-            )
-            ManulButton(
-                if (hebrew) "סגור לגמרי" else "Fully closed",
-                onClick = { onUpdatesAccessMode("locked") },
-                modifier = Modifier.weight(1f),
-                enabled = updatesAccessMode != "locked",
-            )
-        }
-        Text(
-            when (updatesAccessMode) {
-                "open" -> if (hebrew) "עדכונים פתוחים לכולם." else "Updates are open to everyone."
-                "locked" -> if (hebrew) {
-                    "עדכונים סגורים לגמרי; פתיחה רק בסיסמת מנהל בהגדרות."
-                } else {
-                    "Updates are fully closed; opening needs the master password in settings."
-                }
-                else -> if (hebrew) {
-                    "שליטה: המנהל סוגר או פותח עדכונים במתג שלמטה."
-                } else {
-                    "Controlled: the admin closes or opens updates with the switch below."
-                }
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    ToggleRow(
-        strings.updatesDisabled,
-        strings.updatesDisabledDescription,
-        updatesDisabled,
-        checkboxMode,
-        controlsOnRight,
-        onUpdatesDisabled,
-    )
-    Text(
-        if (updatesDisabled) {
-            if (hebrew) "מצב עדכונים כרגע: כבוי — בדיקה והתקנה אוטומטית וידנית חסומות." else "Updates are OFF — automatic and manual checks/installs are blocked."
-        } else {
-            if (hebrew) "מצב עדכונים כרגע: פעיל — אפשר לבדוק ולהתקין עדכונים." else "Updates are ON — you can check and install updates."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = if (updatesDisabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.SemiBold,
-    )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(strings.updateChannelTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.updateChannelDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

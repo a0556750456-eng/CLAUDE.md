@@ -411,9 +411,6 @@ fun FactoryResetQrScreen(hebrew: Boolean, onBack: () -> Unit) {
 
 private fun createProvisioningQr(context: Context): Triple<String, Bitmap, String> {
     val preferences = (context.applicationContext as ManulApplication).securePreferences
-    check(!preferences.getBoolean("updates_disabled", false)) {
-        "All updates are disabled in Manul settings."
-    }
     val token = preferences.getString("github_pat", null)
     val release = GitHubUpdateManager.checkForUpdate(UpdateChannel.STABLE, GitHubUpdateManager.DEFAULT_OWNER, GitHubUpdateManager.DEFAULT_REPO, token)
     val apkFile = File(context.cacheDir, "manul-provisioning.apk")

@@ -529,7 +529,7 @@ internal fun PasswordSettings(
         )
         // No fully-locked option: updates must stay reachable without a
         // password. A legacy LOCKED value reads as UPDATES_ONLY.
-        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY).forEach { mode ->
+        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED).forEach { mode ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
                     selected = access == mode,
@@ -547,9 +547,12 @@ internal fun PasswordSettings(
                 )
                 Text(when (mode) {
                     AppCenterAccess.OPEN -> if (hebrew) "פתוח, כולל ניהול" else "Open, including management"
-                    AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED ->
+                    AppCenterAccess.UPDATES_ONLY ->
                         if (hebrew) "עדכונים בלי סיסמה, ניהול מוגן בסיסמת מנהל"
                         else "Updates without password, management protected"
+                    AppCenterAccess.LOCKED ->
+                        if (hebrew) "סגור תמיד, כניסה רק עם סיסמת מנהל"
+                        else "Always closed, entry only with master password"
                 })
             }
         }

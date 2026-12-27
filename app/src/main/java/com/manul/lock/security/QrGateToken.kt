@@ -124,15 +124,11 @@ internal class QrGateTokenManager(
      */
     @Synchronized
     fun consume(granted: Result.Granted): Boolean {
-        val issued = loadIssued().toMutableSet()
-        if (!issued.remove(granted.record)) return false
-        return try {
-            saveIssued(prune(issued))
-            resetFailures()
-            true
-        } catch (error: IllegalStateException) {
-            false
-        }
+        // QR stays on the device and is reusable until its written
+        // duration expires or it is revoked; use does not burn it.
+        if (granted.record !in loadIssued()) return false
+        resetFailures()
+        return true
     }
 
     /** Verify and immediately burn; only for gates with no refusal path. */
@@ -279,7 +275,7 @@ internal class QrGateTokenManager(
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     internal companion object {
-        const val MAX_TTL_MINUTES = 60
+        const val MAX_TTL_MINUTES = 525_600
         private const val PREFIX = "manul://gate/v1?"
         private const val SCOPE_MASTER = "master"
         private const val SCOPE_KIOSK = "kiosk"

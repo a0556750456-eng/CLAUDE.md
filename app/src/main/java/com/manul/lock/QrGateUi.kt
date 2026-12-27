@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -471,7 +472,7 @@ internal fun QrGateIssueSection(
 ) {
     val tokens = remember(preferences) { QrGateTokenManager(preferences) }
     var credential by remember { mutableStateOf(PasswordCredential.MASTER) }
-    var ttlMinutes by remember { mutableIntStateOf(15) }
+    var ttlMinutesText by remember { mutableStateOf("60") }
     var issued by remember { mutableStateOf<QrGateTokenManager.Issued?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -479,7 +480,7 @@ internal fun QrGateIssueSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            if (hebrew) "פתיחה בקוד QR חד־פעמי" else "One-time QR unlock",
+            if (hebrew) "פתיחה בקוד QR קבוע במכשיר" else "Device QR unlock",
             style = MaterialTheme.typography.titleMedium,
         )
         Text(
@@ -509,19 +510,17 @@ internal fun QrGateIssueSection(
             )
             Text(if (hebrew) "קיוסק" else "Kiosk")
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            listOf(5, 15, 60).forEach { minutes ->
-                RadioButton(
-                    selected = ttlMinutes == minutes,
-                    onClick = { ttlMinutes = minutes },
-                )
-                Text(if (hebrew) "$minutes דק׳" else "$minutes min")
-            }
-        }
+        OutlinedTextField(
+            value = ttlMinutesText,
+            onValueChange = { ttlMinutesText = it.filter { c -> c.isDigit() }.take(7) },
+            label = { Text(if (hebrew) "משך פתיחה בדקות (רשמו מספר)" else "Open duration in minutes (write a number)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         OutlinedButton(
             onClick = {
                 failure = try {
-                    issued = tokens.issue(credential, ttlMinutes)
+                    issued = tokens.issue(credential, ttlMinutesText.toIntOrNull() ?: 0)
                     revision++
                     null
                 } catch (error: Exception) {
