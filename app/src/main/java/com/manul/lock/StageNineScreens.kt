@@ -3355,7 +3355,7 @@ internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<S
     }
 }
 
-private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
+internal fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
     val previousNames = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
     val editor = preferences.edit().putStringSet(KIOSK_FOLDERS, folders.keys.toSet())
     (previousNames - folders.keys).forEach { editor.remove(kioskFolderPreferenceKey(it)) }
