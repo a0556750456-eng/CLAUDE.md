@@ -54,7 +54,6 @@ private val essentialSystemPackages = setOf(
     "com.android.shell",
     "com.google.android.gms",
     "com.google.android.gsf",
-    "com.android.vending",
 )
 
 @Volatile private var essentialDefaultsCache: Pair<Long, Set<String>>? = null
@@ -143,7 +142,11 @@ internal fun isEssentialPackage(context: Context, packageName: String): Boolean 
             packageName,
             PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
         )
-        info.flags and ApplicationInfo.FLAG_PERSISTENT != 0
+        // Persistent alone does not make an app essential: only the
+        // core list above plus current Home/keyboard are unchangeable,
+        // so the phone cannot get stuck. Every other system app may be
+        // hidden/disabled reversibly by the admin.
+        false
     } catch (error: Exception) {
         // A package Manul itself hid was classified non-essential before
         // hiding and is in the durable ledger. If PackageManager no

@@ -6297,6 +6297,9 @@ private fun AppCenterScreen(
     val allUpdates = updateItems + listOfNotNull(selfUpdate)
     val availableUpdates = allUpdates.filterNot { it.packageName in ignoredPackages }
     val visibleUpdates = availableUpdates.filter { update ->
+        // Hidden/disabled apps never appear in updates; they live only
+        // in the hidden/disabled list according to what was done.
+        if (update.hidden) return@filter false
         val query = searchText.trim()
         query.isEmpty() || update.appName.contains(query, ignoreCase = true) ||
             update.packageName.contains(query, ignoreCase = true)
@@ -6443,66 +6446,6 @@ private fun AppCenterScreen(
                 embedded = true,
             )
         } else {
-            if (!updatesOnly && hiddenAppRecords.isNotEmpty()) {
-                Text(
-                    if (hebrew) "אפליקציות מוסתרות" else "Hidden apps",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (hiddenAppStatus.isNotBlank()) Text(hiddenAppStatus)
-                hiddenAppRecords.forEach { record ->
-                    Card(
-                        border = CardDefaults.outlinedCardBorder(),
-                        colors = manulCardColors(),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(record.label, fontWeight = FontWeight.SemiBold)
-                                    HiddenAppBadge(hebrew)
-                                }
-                                Text(record.packageName, style = MaterialTheme.typography.bodySmall)
-                            }
-                            ManulButton(
-                                if (hebrew) "הצגה" else "Unhide",
-                                onClick = {
-                                    scope.launch {
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                setManulApplicationHidden(
-                                                    context,
-                                                    record.packageName,
-                                                    hidden = false,
-                                                    label = record.label,
-                                                    source = HiddenAppSources.MANUAL,
-                                                )
-                                            }
-                                            hiddenAppRecords = withContext(Dispatchers.IO) {
-                                                manulHiddenAppRecords(context)
-                                            }
-                                            hiddenAppStatus = if (hebrew) {
-                                                "האפליקציה מוצגת מחדש."
-                                            } else {
-                                                "The app is visible again."
-                                            }
-                                        } catch (failure: Exception) {
-                                            hiddenAppStatus = failure.localizedMessage
-                                                ?: if (hebrew) "הצגת האפליקציה נכשלה." else "Unhiding failed."
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
             if (release?.hasUpdate == true && context.packageName !in ignoredPackages) {
                 SelfUpdateAction(release, hebrew, updatesDisabled || updateBusy, downloadProgress, onInstallUpdate, updateStatus)
             }
