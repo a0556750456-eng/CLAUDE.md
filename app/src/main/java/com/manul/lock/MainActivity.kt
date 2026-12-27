@@ -4345,6 +4345,24 @@ private fun ManulApp(
                                 preferences.edit().putBoolean("updates_disabled", disabled).apply()
                             }
                         },
+                        updatesAccessMode = preferences.getString("updates_access_mode", "controlled") ?: "controlled",
+                        onUpdatesAccessMode = { mode ->
+                            // Changing the updates category mode is a
+                            // settings action: master password gate.
+                            openSettings {
+                                preferences.edit().putString("updates_access_mode", mode).apply()
+                                when (mode) {
+                                    "open" -> {
+                                        updatesDisabled = false
+                                        preferences.edit().putBoolean("updates_disabled", false).apply()
+                                    }
+                                    "locked" -> {
+                                        updatesDisabled = true
+                                        preferences.edit().putBoolean("updates_disabled", true).apply()
+                                    }
+                                }
+                            }
+                        },
                         onCheckUpdates = { checkForUpdates() },
                         onInstallUpdate = { installAvailableUpdate() },
                         onNetFree = {
@@ -7245,6 +7263,8 @@ private fun InfoSheet(
     remoteManagementVisible: Boolean,
     onUpdateChannel: (UpdateChannel) -> Unit,
     onUpdatesDisabled: (Boolean) -> Unit,
+    updatesAccessMode: String = "controlled",
+    onUpdatesAccessMode: (String) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onNetFree: () -> Unit,
@@ -7290,6 +7310,49 @@ private fun InfoSheet(
         ManulButton(if (hebrew) "ניהול מרחוק" else "Remote management", onClick = onRemoteManagement, modifier = Modifier.fillMaxWidth())
     }
 
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            if (hebrew) "קטגוריית עדכונים" else "Updates category",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ManulButton(
+                if (hebrew) "פתוח" else "Open",
+                onClick = { onUpdatesAccessMode("open") },
+                modifier = Modifier.weight(1f),
+                enabled = updatesAccessMode != "open",
+            )
+            ManulButton(
+                if (hebrew) "שליטה סגור/פתוח" else "Controlled",
+                onClick = { onUpdatesAccessMode("controlled") },
+                modifier = Modifier.weight(1f),
+                enabled = updatesAccessMode != "controlled",
+            )
+            ManulButton(
+                if (hebrew) "סגור לגמרי" else "Fully closed",
+                onClick = { onUpdatesAccessMode("locked") },
+                modifier = Modifier.weight(1f),
+                enabled = updatesAccessMode != "locked",
+            )
+        }
+        Text(
+            when (updatesAccessMode) {
+                "open" -> if (hebrew) "עדכונים פתוחים לכולם." else "Updates are open to everyone."
+                "locked" -> if (hebrew) {
+                    "עדכונים סגורים לגמרי; פתיחה רק בסיסמת מנהל בהגדרות."
+                } else {
+                    "Updates are fully closed; opening needs the master password in settings."
+                }
+                else -> if (hebrew) {
+                    "שליטה: המנהל סוגר או פותח עדכונים במתג שלמטה."
+                } else {
+                    "Controlled: the admin closes or opens updates with the switch below."
+                }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     ToggleRow(
         strings.updatesDisabled,
         strings.updatesDisabledDescription,
