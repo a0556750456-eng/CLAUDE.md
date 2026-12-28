@@ -298,6 +298,10 @@ internal object DnsFilterPolicy {
         "play-lh.googleusercontent.com",
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
+        // Address search for location zones (one search line for every
+        // street). Blocking it would leave the search empty whenever
+        // filtering is on, exactly when zones are being set up.
+        "nominatim.openstreetmap.org",
     )
 
     /**

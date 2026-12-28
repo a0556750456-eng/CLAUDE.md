@@ -85,8 +85,12 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
 import kotlin.math.exp
 import kotlin.math.ln
 
@@ -1933,8 +1937,8 @@ private fun StageTenContent(
                         require(zoneName.isNotBlank()) { if (hebrew) "יש לתת שם לאזור." else "Give the zone a name." }
                         require(zonePlaces.isNotEmpty()) { if (hebrew) "יש להוסיף לפחות מקום אחד." else "Add at least one place." }
                         require(zonePlaces.all { it.locationChosen }) {
-                            if (hebrew) "יש לרשום עיר, רחוב ומספר בית ולבחור את הכתובת מהרשימה עבור כל מקום לפני השמירה."
-                            else "Type city, street and house number and choose the address from the list for every place before saving."
+                            if (hebrew) "יש לרשום כתובת בשורת החיפוש ולבחור אותה מהרשימה עבור כל מקום לפני השמירה."
+                            else "Type an address in the search line and choose it from the list for every place before saving."
                         }
                         val parsedRanges = zoneRanges.map { (startText, endText) ->
                             val start = parseMinuteOfDay(startText)
@@ -2637,12 +2641,137 @@ private val hebrewDayOrder = listOf(
     DayOfWeek.SATURDAY,
 )
 
-private data class PlaceSuggestion(val label: String, val latitude: Double, val longitude: Double)
+private data class PlaceSuggestion(
+    val label: String,
+    val latitude: Double,
+    val longitude: Double,
+    val score: Int = 0,
+)
+
+private val addressHonorifics = setOf("רבי", "הרב", "רב", "רחוב", "ישראל", "israel")
+
+internal fun addressTokens(text: String): List<String> =
+    text.lowercase(Locale.ROOT)
+        .split(Regex("[^\\p{L}\\p{N}]+"))
+        .filter { it.isNotBlank() && it !in addressHonorifics }
 
 /**
- * Address registration only -- no map. Type city, street and house
- * number, then choose the exact address from the list; that choice
- * sets the zone center. Radius entry stays below.
+ * One free-form line must find every street, including streets whose
+ * official name carries a title the user did not type -- for example
+ * "יהודה הנשיא 92 אלעד" is officially "רבי יהודה הנשיא 92, אלעד",
+ * which the device geocoder missed entirely (it returned the same
+ * street in Herzliya and the city of Elad separately). Extra variants
+ * are tried only until a result matches the typed words.
+ */
+internal fun addressQueryVariants(query: String): List<String> {
+    val base = query.trim().replace(Regex("\\s+"), " ").trim(',', ' ')
+    if (base.isBlank()) return emptyList()
+    val variants = mutableListOf(base)
+    val tokens = base.split(' ')
+    if (tokens.none { it in setOf("רבי", "הרב", "רב") }) {
+        variants += "רבי $base"
+        variants += "הרב $base"
+    }
+    // Street centre as a last resort when the house number itself is
+    // not mapped: same words without the number still land on the street.
+    val withoutNumber = tokens.filterNot { it.all(Char::isDigit) }.joinToString(" ")
+    if (withoutNumber.isNotBlank() && withoutNumber != base) variants += withoutNumber
+    return variants.distinct()
+}
+
+internal fun addressMatchScore(query: String, label: String): Int {
+    val labelTokens = addressTokens(label).toSet()
+    var score = 0
+    for (token in addressTokens(query)) {
+        if (token in labelTokens) {
+            // House numbers and city/street words all matter; a result
+            // in the wrong city must never outrank the typed city.
+            score += if (token.all(Char::isDigit)) 3 else 2
+        }
+    }
+    return score
+}
+
+private fun searchNominatim(query: String, hebrew: Boolean): List<PlaceSuggestion> {
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val url = URL(
+        "https://nominatim.openstreetmap.org/search?q=$encoded" +
+            "&format=jsonv2&addressdetails=1&countrycodes=il&limit=8" +
+            "&accept-language=${if (hebrew) "he" else "en"}",
+    )
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+        connectTimeout = 6_000
+        readTimeout = 6_000
+        setRequestProperty("User-Agent", "Manul/1.4.6 (Android; location zone address search)")
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        if (connection.responseCode !in 200..299) return emptyList()
+        val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val array = JSONArray(body)
+        return buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val latitude = item.optString("lat").toDoubleOrNull() ?: continue
+                val longitude = item.optString("lon").toDoubleOrNull() ?: continue
+                val address = item.optJSONObject("address")
+                val road = address?.optString("road")?.takeIf { it.isNotBlank() }
+                val house = address?.optString("house_number")?.takeIf { it.isNotBlank() }
+                val city = listOf("city", "town", "village", "municipality", "county")
+                    .firstNotNullOfOrNull { key ->
+                        address?.optString(key)?.takeIf { it.isNotBlank() }
+                    }
+                val postcode = address?.optString("postcode")?.takeIf { it.isNotBlank() }
+                val label = listOfNotNull(
+                    listOfNotNull(road, house).joinToString(" ").takeIf { it.isNotBlank() },
+                    city,
+                    postcode,
+                ).distinct().joinToString(", ").ifBlank {
+                    item.optString("display_name").trim()
+                }
+                if (label.isNotBlank()) {
+                    add(PlaceSuggestion(label, latitude, longitude, addressMatchScore(query, label)))
+                }
+            }
+        }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun searchDeviceGeocoder(
+    context: Context,
+    query: String,
+    hebrew: Boolean,
+): List<PlaceSuggestion> {
+    if (!Geocoder.isPresent()) return emptyList()
+    return runCatching {
+        @Suppress("DEPRECATION")
+        Geocoder(context, if (hebrew) Locale("he", "IL") else Locale("en", "IL"))
+            .getFromLocationName("$query, Israel", 6, 29.3, 34.0, 33.5, 36.1)
+            .orEmpty()
+            .mapNotNull { address ->
+                val streetLine = address.getAddressLine(0)?.trim().orEmpty()
+                val label = listOfNotNull(
+                    streetLine.takeIf { it.isNotBlank() },
+                    address.locality?.takeIf { streetLine.isBlank() },
+                    address.postalCode?.takeIf { it.isNotBlank() && !streetLine.contains(it) },
+                ).distinct().joinToString(", ")
+                label.takeIf { it.isNotBlank() }?.let {
+                    PlaceSuggestion(it, address.latitude, address.longitude, addressMatchScore(query, it))
+                }
+            }
+    }.getOrDefault(emptyList())
+}
+
+/**
+ * Address registration only -- no map and no separate city/street/house
+ * fields: one search line for the whole address, then choose the exact
+ * address from the list; that choice sets the zone center. OpenStreetMap
+ * (Nominatim) is searched first because it knows the streets the device
+ * geocoder misses; the device geocoder remains as a fallback. Results
+ * are ranked by how many typed words they actually match, so a street
+ * in the wrong city never wins over the typed city.
  */
 @Composable
 private fun StreetAddressPicker(
@@ -2654,53 +2783,48 @@ private fun StreetAddressPicker(
     onRadius: (Float) -> Unit,
 ) {
     val context = LocalContext.current
-    var city by remember(placeLabel) { mutableStateOf("") }
-    var street by remember(placeLabel) { mutableStateOf("") }
-    var houseNumber by remember(placeLabel) { mutableStateOf("") }
+    var queryText by remember(placeLabel) { mutableStateOf("") }
     var edited by remember(placeLabel) { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchMessage by remember { mutableStateOf("") }
 
-    LaunchedEffect(city, street, houseNumber) {
+    LaunchedEffect(queryText) {
         suggestions = emptyList()
         searching = false
         searchMessage = ""
-        if (city.isBlank() || street.isBlank() || houseNumber.isBlank()) {
-            return@LaunchedEffect
-        }
-        delay(650)
-        if (!Geocoder.isPresent()) {
-            searchMessage = if (hebrew) "חיפוש כתובת אינו זמין במכשיר הזה."
-            else "Address search is not available on this device."
-            return@LaunchedEffect
-        }
+        val query = queryText.trim()
+        if (query.length < 3) return@LaunchedEffect
+        delay(800)
         searching = true
-        val query = "${street.trim()} ${houseNumber.trim()}, ${city.trim()}, Israel"
         val results = withContext(Dispatchers.IO) {
-            runCatching {
-                @Suppress("DEPRECATION")
-                Geocoder(context, if (hebrew) Locale("he", "IL") else Locale("en", "IL"))
-                    .getFromLocationName(query, 6, 29.3, 34.0, 33.5, 36.1)
-                    .orEmpty()
-                    .mapNotNull { address ->
-                        val streetLine = address.getAddressLine(0)?.trim().orEmpty()
-                        val label = listOfNotNull(
-                            streetLine.takeIf { it.isNotBlank() },
-                            address.locality?.takeIf { streetLine.isBlank() },
-                            address.postalCode?.takeIf { it.isNotBlank() && !streetLine.contains(it) }
-                                ?.let { if (hebrew) "מיקוד $it" else "Postal code $it" },
-                        ).distinct().joinToString(", ").ifBlank { query }
-                        PlaceSuggestion(label, address.latitude, address.longitude)
-                    }
-                    .distinctBy { "${it.label}|${it.latitude}|${it.longitude}" }
-            }.getOrDefault(emptyList())
+            val found = mutableListOf<PlaceSuggestion>()
+            val wantedScore = addressTokens(query).sumOf {
+                if (it.all(Char::isDigit)) 3 else 2
+            }
+            for (variant in addressQueryVariants(query)) {
+                found += runCatching { searchNominatim(variant, hebrew) }
+                    .getOrDefault(emptyList())
+                    .map { it.copy(score = addressMatchScore(query, it.label)) }
+                if (found.any { it.score >= wantedScore }) break
+            }
+            if (found.none { it.score >= wantedScore }) {
+                for (variant in addressQueryVariants(query)) {
+                    found += searchDeviceGeocoder(context, variant, hebrew)
+                    if (found.any { it.score >= wantedScore }) break
+                }
+            }
+            found
+                .filter { it.score > 0 }
+                .distinctBy { "${it.label}|${it.latitude}|${it.longitude}" }
+                .sortedByDescending { it.score }
+                .take(8)
         }
         searching = false
         suggestions = results
         if (results.isEmpty()) {
-            searchMessage = if (hebrew) "לא נמצאה כתובת. בדקו עיר, רחוב ומספר בית."
-            else "No address found. Check city, street and house number."
+            searchMessage = if (hebrew) "לא נמצאה כתובת. נסו לכתוב רחוב, מספר בית ועיר בשורה אחת."
+            else "No address found. Try street, house number and city in one line."
         }
     }
 
@@ -2713,32 +2837,15 @@ private fun StreetAddressPicker(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
-            value = city,
-            onValueChange = { city = it; editedAddress() },
-            label = { Text(if (hebrew) "עיר" else "City") },
+            value = queryText,
+            onValueChange = { queryText = it; editedAddress() },
+            label = { Text(if (hebrew) "חיפוש כתובת" else "Address search") },
+            placeholder = {
+                Text(if (hebrew) "למשל: יהודה הנשיא 92 אלעד" else "e.g. Yehuda Hanasi 92 Elad")
+            },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = street,
-                onValueChange = { street = it; editedAddress() },
-                label = { Text(if (hebrew) "רחוב" else "Street") },
-                modifier = Modifier.weight(2f),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = houseNumber,
-                onValueChange = { houseNumber = it; editedAddress() },
-                label = { Text(if (hebrew) "מספר בית" else "House number") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-            )
-        }
         if (searching) {
             Text(
                 if (hebrew) "מחפש כתובת…" else "Searching address…",
@@ -2764,8 +2871,8 @@ private fun StreetAddressPicker(
             when {
                 placeLabel.isNotBlank() && !edited ->
                     if (hebrew) "נבחר: $placeLabel" else "Selected: $placeLabel"
-                else -> if (hebrew) "רשמו עיר, רחוב ומספר בית ובחרו את הכתובת מהרשימה"
-                else "Type city, street and house number and choose the address from the list"
+                else -> if (hebrew) "רשמו כתובת בשורה אחת ובחרו אותה מהרשימה"
+                else "Type the address in one line and choose it from the list"
             },
             style = MaterialTheme.typography.titleSmall,
         )
