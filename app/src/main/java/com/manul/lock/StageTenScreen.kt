@@ -15,7 +15,6 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
@@ -143,8 +142,12 @@ private fun StageTenContent(
     // across a start boundary kept saying "waiting" inside the hours.
     var scheduleNow by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) {
+        // Battery: badges are minute-resolution, so wake once at each
+        // minute boundary instead of recomposing the whole screen
+        // every second while it stays open.
         while (true) {
-            delay(1_000L)
+            val nowMillis = System.currentTimeMillis()
+            delay(60_000L - (nowMillis % 60_000L) + 50L)
             scheduleNow = Instant.now()
         }
     }
@@ -552,7 +555,7 @@ private fun StageTenContent(
                         ).apply()
                         refreshAutomationNow()
                     },
-                    label = { Text(if (hebrew) "✓ מיקום חזק יותר" else "✓ Location stronger") },
+                    label = { Text((if (timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER) "✓ " else "") + if (hebrew) "מיקום חזק יותר" else "Location stronger") },
                 )
                 FilterChip(
                     selected = timeLocationPriority == TimeLocationPriority.TIME_STRONGER,
@@ -564,7 +567,7 @@ private fun StageTenContent(
                         ).apply()
                         refreshAutomationNow()
                     },
-                    label = { Text(if (hebrew) "✓ זמן חזק יותר" else "✓ Time stronger") },
+                    label = { Text((if (timeLocationPriority == TimeLocationPriority.TIME_STRONGER) "✓ " else "") + if (hebrew) "זמן חזק יותר" else "Time stronger") },
                 )
             }
             Text(
@@ -593,7 +596,7 @@ private fun StageTenContent(
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח / מצב אישי" else "+ Add schedule / personal mode") }
         if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.large, border = BorderStroke(2.dp, ManulPalette.success)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.large) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
@@ -1036,7 +1039,6 @@ private fun StageTenContent(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
                 shape = ManulShapes.large,
-                border = liveStateBorder(stored.schedule.enabled, blockingNow),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1180,10 +1182,6 @@ private fun StageTenContent(
         presets.filter { preset -> schedules.none { it.schedule.presetId == preset.id } }.forEach { preset ->
             Row(
                 Modifier.fillMaxWidth()
-                    .border(
-                        liveStateBorder(activePresetId == preset.id, activePresetId == preset.id),
-                        ManulShapes.medium,
-                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1315,7 +1313,6 @@ private fun StageTenContent(
                 modifier = Modifier.fillMaxWidth(0.48f),
                 colors = manulCardColors(),
                 shape = ManulShapes.medium,
-                border = liveStateBorder(quota.enabled, blockingNow = false),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1385,7 +1382,7 @@ private fun StageTenContent(
         }
         }
         if (showQuotaEditor) Dialog(onDismissRequest = { showQuotaEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = null) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1550,7 +1547,6 @@ private fun StageTenContent(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
                 shape = ManulShapes.large,
-                border = liveStateBorder(groupEnabled || groupPartial, zoneBlockingNow),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1701,7 +1697,7 @@ private fun StageTenContent(
             }
         }
         if (showZoneEditor) Dialog(onDismissRequest = { showZoneEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = null) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -2106,7 +2102,6 @@ private fun StageTenContent(
                     Modifier.fillMaxWidth(),
                     colors = manulCardColors(),
                     shape = ManulShapes.large,
-                    border = liveStateBorder(enabled = true, blockingNow = runningNow),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -2116,13 +2111,7 @@ private fun StageTenContent(
                             Text(rowName, style = MaterialTheme.typography.titleMedium)
                             Text(rowDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(
-                            if (runningNow) (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now")
-                            else (if (hebrew) "מחכה" else "Waiting"),
-                            color = if (runningNow) ManulPalette.success else ManulPalette.warning,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        ScheduleStatusBadge(enabled = true, activeNow = runningNow, hebrew = hebrew)
                     }
                 }
             }
@@ -2282,36 +2271,6 @@ private fun FloatingMenuIconsButton(
 }
 
 /**
- * Frame color by live state, in the approved mockup style:
- * green = restricting now, amber = on and waiting, gray = off.
- */
-@Composable
-private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke =
-    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-
-/**
- * Colored live status next to a schedule / zone / personal mode.
- * Check mark only, never an X: a green ✓ when the block is live now,
- * a plain pill while waiting or off.
- */
-@Composable
-private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
-    val (label, color) = when {
-        enabled && activeNow -> (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now") to ManulPalette.success
-        enabled -> (if (hebrew) "מחכה" else "Waiting") to ManulPalette.warning
-        else -> (if (hebrew) "כבוי" else "Off") to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Row(
-        modifier = Modifier
-            .background(color.copy(alpha = 0.16f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
-/**
  * One large selectable priority card. The selected card gets a thick
  * green frame and a green ✓ pill; the other stays quiet gray. Text
  * wraps inside the card so it fits small and large screens alike.
@@ -2327,13 +2286,12 @@ private fun PriorityChoiceCard(
 ) {
     Card(
         modifier = modifier.clickable(onClick = onClick),
-        colors = manulCardColors(),
-        shape = ManulShapes.large,
-        border = if (selected) {
-            BorderStroke(3.dp, ManulPalette.success)
+        colors = if (selected) {
+            CardDefaults.cardColors(containerColor = ManulPalette.success.copy(alpha = 0.18f))
         } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            manulCardColors()
         },
+        shape = ManulShapes.large,
     ) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -2348,14 +2306,14 @@ private fun PriorityChoiceCard(
             if (selected) {
                 Row(
                     modifier = Modifier
-                        .background(ManulPalette.success.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .background(ManulPalette.success, RoundedCornerShape(50))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         if (hebrew) "✓ נבחר" else "✓ Selected",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ManulPalette.success,
+                        color = ManulPalette.onPrimary,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )

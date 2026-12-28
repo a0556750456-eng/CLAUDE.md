@@ -745,7 +745,7 @@ internal fun ManulBluetoothPopupDialog(
             }
         }
         val settings = android.bluetooth.le.ScanSettings.Builder()
-            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED)
             .build()
         return try {
             scanner.startScan(null, settings, callback)
@@ -841,7 +841,12 @@ internal fun ManulBluetoothPopupDialog(
     // show a final result.
     LaunchedEffect(discovering) {
         if (discovering) {
-            kotlinx.coroutines.delay(30_000L)
+            // Battery: BLE only helps find devices early; stop it
+            // after 12 seconds and let classic discovery deliver the
+            // real names for the rest of the window.
+            kotlinx.coroutines.delay(12_000L)
+            if (discovering) stopBleScan()
+            kotlinx.coroutines.delay(18_000L)
             if (discovering) {
                 stopDiscovery()
                 showMessage(
