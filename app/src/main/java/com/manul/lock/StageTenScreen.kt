@@ -715,6 +715,7 @@ private fun StageTenContent(
                                 ranges = listOf("" to "")
                                 showScheduleEditor = false
                                 status = if (savedEnabled) (if (hebrew) "לוח הזמנים נשמר ופעיל." else "Schedule saved and on.") else (if (hebrew) "לוח הזמנים נשמר כבוי — הפעילו אותו במתג." else "Schedule saved off — turn it on with the switch.")
+                                StageTenAutomation.reconcileScheduleRestrictions(app)
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save schedule."
@@ -1185,6 +1186,12 @@ private fun StageTenContent(
                                     if (hebrew) "המכסה נשמרה ופעילה." else "Quota saved and on."
                                 } else if (hebrew) "המכסה נשמרה כבויה — הפעילו אותה במתג."
                                 else "Quota saved off — turn it on with the switch."
+                                if (!savedEnabled) {
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.QUOTA, null,
+                                        packages.parsePackageList(),
+                                    )
+                                }
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save quota."
@@ -1700,6 +1707,12 @@ private fun StageTenContent(
                                         if (hebrew) "האזור נשמר כבוי — יש להפעיל את שירותי המיקום במכשיר ואז להפעיל אותו מחדש."
                                         else "Zone saved off — turn on device Location services, then enable the zone again."
                                     else -> if (hebrew) "האזור נשמר כבוי — הפעילו אותו במתג." else "Zone saved off — turn it on with the switch."
+                                }
+                                if (!savedEnabled) {
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                        newZones.firstOrNull()?.packageNames.parsePackageList(),
+                                    )
                                 }
                                 if (hasLocationPermission) {
                                     val updatedZones = zones.filter { it.effectiveGroupId != groupId && it.enabled } +
