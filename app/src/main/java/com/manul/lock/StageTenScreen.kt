@@ -17,13 +17,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -69,10 +66,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1759,12 +1752,15 @@ private fun StageTenContent(
                             TextButton(onClick = { zonePlaces = zonePlaces.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                         }
                     }
-                    IsraelMapPicker(
+                    StreetAddressPicker(
                         hebrew = hebrew,
-                        latitude = place.latitude,
-                        longitude = place.longitude,
                         radiusMeters = place.radiusMeters,
                         placeLabel = place.label,
+                        onAddressEdited = {
+                            zonePlaces = zonePlaces.mapIndexed { i, old ->
+                                if (i == index) old.copy(locationChosen = false) else old
+                            }
+                        },
                         onPoint = { lat, lon, label ->
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
                                 if (i == index) old.copy(
@@ -1937,8 +1933,8 @@ private fun StageTenContent(
                         require(zoneName.isNotBlank()) { if (hebrew) "יש לתת שם לאזור." else "Give the zone a name." }
                         require(zonePlaces.isNotEmpty()) { if (hebrew) "יש להוסיף לפחות מקום אחד." else "Add at least one place." }
                         require(zonePlaces.all { it.locationChosen }) {
-                            if (hebrew) "יש לבחור מיקום במפה או בחיפוש עבור כל מקום לפני השמירה."
-                            else "Choose a map or search location for every place before saving."
+                            if (hebrew) "יש לרשום עיר, רחוב ומספר בית ולבחור את הכתובת מהרשימה עבור כל מקום לפני השמירה."
+                            else "Type city, street and house number and choose the address from the list for every place before saving."
                         }
                         val parsedRanges = zoneRanges.map { (startText, endText) ->
                             val start = parseMinuteOfDay(startText)
@@ -2641,275 +2637,111 @@ private val hebrewDayOrder = listOf(
     DayOfWeek.SATURDAY,
 )
 
-private data class CityPlace(
-    val hebrewName: String,
-    val englishName: String,
-    val latitude: Double,
-    val longitude: Double,
-    val major: Boolean = false,
-    val aliases: List<String> = emptyList(),
-)
-
-/**
- * Offline Israeli locality catalog for instant search. Coordinates are
- * locality centers; Android Geocoder is used as a fallback for streets
- * and smaller places that are not in this list.
- */
-private val israelCities = listOf(
-    CityPlace("ירושלים", "Jerusalem", 31.7767, 35.2345, true),
-    CityPlace("תל אביב-יפו", "Tel Aviv-Yafo", 32.0853, 34.7818, true, listOf("תל אביב", "יפו", "תא")),
-    CityPlace("חיפה", "Haifa", 32.7940, 34.9896, true),
-    CityPlace("ראשון לציון", "Rishon LeZion", 31.9730, 34.7925, true),
-    CityPlace("פתח תקווה", "Petah Tikva", 32.0840, 34.8878, true, listOf("פת")),
-    CityPlace("אשדוד", "Ashdod", 31.8044, 34.6553, true),
-    CityPlace("נתניה", "Netanya", 32.3215, 34.8532, true),
-    CityPlace("באר שבע", "Beer Sheva", 31.2520, 34.7915, true, listOf("בש")),
-    CityPlace("בני ברק", "Bnei Brak", 32.0809, 34.8338, true),
-    CityPlace("חולון", "Holon", 32.0117, 34.7748),
-    CityPlace("רמת גן", "Ramat Gan", 32.0684, 34.8248),
-    CityPlace("אשקלון", "Ashkelon", 31.6688, 34.5743, true),
-    CityPlace("רחובות", "Rehovot", 31.8928, 34.8113),
-    CityPlace("בת ים", "Bat Yam", 32.0171, 34.7454),
-    CityPlace("הרצליה", "Herzliya", 32.1624, 34.8447),
-    CityPlace("כפר סבא", "Kfar Saba", 32.1782, 34.9076),
-    CityPlace("חדרה", "Hadera", 32.4340, 34.9197, true),
-    CityPlace("מודיעין-מכבים-רעות", "Modiin", 31.8980, 35.0105, true, listOf("מודיעין")),
-    CityPlace("נצרת", "Nazareth", 32.6996, 35.3035, true),
-    CityPlace("רמלה", "Ramla", 31.9275, 34.8625),
-    CityPlace("לוד", "Lod", 31.9515, 34.8953),
-    CityPlace("רעננה", "Raanana", 32.1848, 34.8713),
-    CityPlace("נהריה", "Nahariya", 33.0059, 35.0981, true),
-    CityPlace("בית שמש", "Beit Shemesh", 31.7470, 34.9880),
-    CityPlace("אילת", "Eilat", 29.5577, 34.9519, true),
-    CityPlace("עכו", "Acre", 32.9275, 35.0833),
-    CityPlace("עפולה", "Afula", 32.6091, 35.2892, true),
-    CityPlace("כרמיאל", "Karmiel", 32.9197, 35.2956),
-    CityPlace("טבריה", "Tiberias", 32.7940, 35.5300, true),
-    CityPlace("צפת", "Safed", 32.9646, 35.4960),
-    CityPlace("קרית גת", "Kiryat Gat", 31.6100, 34.7642),
-    CityPlace("דימונה", "Dimona", 31.0686, 35.0334),
-    CityPlace("ערד", "Arad", 31.2588, 35.2126),
-    CityPlace("שדרות", "Sderot", 31.5250, 34.5960),
-    CityPlace("נתיבות", "Netivot", 31.4239, 34.5880),
-    CityPlace("אופקים", "Ofakim", 31.3145, 34.6202),
-    CityPlace("יבנה", "Yavne", 31.8780, 34.7397),
-    CityPlace("גדרה", "Gedera", 31.8127, 34.7792),
-    CityPlace("קרית אונו", "Kiryat Ono", 32.0631, 34.8553),
-    CityPlace("אור יהודה", "Or Yehuda", 32.0294, 34.8570),
-    CityPlace("יהוד-מונוסון", "Yehud", 32.0322, 34.8897, aliases = listOf("יהוד")),
-    CityPlace("ראש העין", "Rosh HaAyin", 32.0956, 34.9566),
-    CityPlace("הוד השרון", "Hod HaSharon", 32.1500, 34.8883),
-    CityPlace("רמת השרון", "Ramat HaSharon", 32.1461, 34.8394),
-    CityPlace("גבעתיים", "Givatayim", 32.0718, 34.8123),
-    CityPlace("קרית ביאליק", "Kiryat Bialik", 32.8277, 35.0844),
-    CityPlace("קרית מוצקין", "Kiryat Motzkin", 32.8382, 35.0781),
-    CityPlace("קרית ים", "Kiryat Yam", 32.8483, 35.0708),
-    CityPlace("קרית אתא", "Kiryat Ata", 32.8089, 35.1100),
-    CityPlace("נשר", "Nesher", 32.7717, 35.0396),
-    CityPlace("טירת כרמל", "Tirat Carmel", 32.7603, 34.9717),
-    CityPlace("יקנעם עילית", "Yokneam Illit", 32.6590, 35.1094, aliases = listOf("יקנעם")),
-    CityPlace("מגדל העמק", "Migdal HaEmek", 32.6765, 35.2412),
-    CityPlace("נוף הגליל", "Nof HaGalil", 32.7090, 35.3220),
-    CityPlace("מעלות-תרשיחא", "Maalot-Tarshiha", 33.0167, 35.2725, aliases = listOf("מעלות")),
-    CityPlace("קצרין", "Katzrin", 32.9925, 35.6910),
-    CityPlace("בית שאן", "Beit Shean", 32.4975, 35.4969),
-    CityPlace("פרדס חנה-כרכור", "Pardes Hanna-Karkur", 32.4736, 34.9698, aliases = listOf("פרדס חנה", "כרכור")),
-    CityPlace("זכרון יעקב", "Zikhron Yaakov", 32.5733, 34.9533),
-    CityPlace("בנימינה-גבעת עדה", "Binyamina", 32.5142, 34.9456, aliases = listOf("בנימינה")),
-    CityPlace("אור עקיבא", "Or Akiva", 32.5083, 34.9170),
-    CityPlace("חריש", "Harish", 32.4597, 35.0414),
-    CityPlace("קרית מלאכי", "Kiryat Malakhi", 31.7300, 34.7460),
-    CityPlace("מזכרת בתיה", "Mazkeret Batya", 31.8528, 34.8436),
-    CityPlace("שהם", "Shoham", 31.9975, 34.9431),
-    CityPlace("אלעד", "Elad", 32.0520, 34.9510),
-    CityPlace("אריאל", "Ariel", 32.1060, 35.1720),
-    CityPlace("מעלה אדומים", "Maale Adumim", 31.7770, 35.2980),
-    CityPlace("ביתר עילית", "Beitar Illit", 31.6970, 35.1180),
-    CityPlace("מודיעין עילית", "Modiin Illit", 31.9320, 35.0410),
-    CityPlace("גבעת שמואל", "Givat Shmuel", 32.0780, 34.8470),
-    CityPlace("רהט", "Rahat", 31.3920, 34.7540),
-    CityPlace("אום אל-פחם", "Umm al-Fahm", 32.5160, 35.1530),
-    CityPlace("סחנין", "Sakhnin", 32.8640, 35.2970),
-    CityPlace("שפרעם", "Shfaram", 32.8050, 35.1700),
-    CityPlace("טמרה", "Tamra", 32.8530, 35.1990),
-    CityPlace("טייבה", "Tayibe", 32.2660, 35.0090),
-    CityPlace("קלנסווה", "Qalansawe", 32.2890, 34.9800),
-    CityPlace("כפר קאסם", "Kfar Qasim", 32.1140, 34.9760),
-    CityPlace("גני תקווה", "Ganei Tikva", 32.0620, 34.8740),
-    CityPlace("סביון", "Savyon", 32.0450, 34.8810),
-    CityPlace("כוכב יאיר", "Kokhav Yair", 32.2140, 34.9980),
-    CityPlace("קדימה-צורן", "Kadima-Tzoran", 32.2790, 34.9170, aliases = listOf("קדימה", "צורן")),
-    CityPlace("תל מונד", "Tel Mond", 32.2510, 34.9190),
-    CityPlace("אבן יהודה", "Even Yehuda", 32.2710, 34.8870),
-    CityPlace("פרדסיה", "Pardesiya", 32.3000, 34.9140),
-    CityPlace("כפר יונה", "Kfar Yona", 32.3170, 34.9380),
-    CityPlace("גן יבנה", "Gan Yavne", 31.7870, 34.7070),
-    CityPlace("קרית עקרון", "Kiryat Ekron", 31.8640, 34.8230),
-    CityPlace("נס ציונה", "Ness Ziona", 31.9290, 34.7990),
-    CityPlace("באר יעקב", "Beer Yaakov", 31.9410, 34.8370),
-    CityPlace("מצפה רמון", "Mitzpe Ramon", 30.6100, 34.8010),
-    CityPlace("ירוחם", "Yeruham", 30.9880, 34.9310),
-    CityPlace("קרית שמונה", "Kiryat Shmona", 33.2070, 35.5720, true),
-    CityPlace("חצור הגלילית", "Hatzor HaGlilit", 32.9820, 35.5440),
-    CityPlace("ראש פינה", "Rosh Pinna", 32.9690, 35.5420),
-    CityPlace("מטולה", "Metula", 33.2790, 35.5770),
-)
-
-private fun normalizePlaceSearch(value: String): String = value
-    .lowercase(Locale.ROOT)
-    .replace("״", "").replace("\"", "").replace("׳", "").replace("'", "")
-    .replace("-", " ").replace(Regex("\\s+"), " ").trim()
-
-private fun loadIsraelLocalities(context: Context): List<CityPlace> {
-    val fromAsset = runCatching {
-        context.assets.open("israel_localities.tsv").bufferedReader().useLines { lines ->
-            lines.filter { it.isNotBlank() && !it.startsWith("#") }.mapNotNull { line ->
-                val parts = line.split("\t")
-                if (parts.size < 5) return@mapNotNull null
-                val lat = parts[2].toDoubleOrNull() ?: return@mapNotNull null
-                val lon = parts[3].toDoubleOrNull() ?: return@mapNotNull null
-                CityPlace(
-                    hebrewName = parts[0],
-                    englishName = parts[1],
-                    latitude = lat,
-                    longitude = lon,
-                    major = parts[4] == "1",
-                    aliases = parts.getOrNull(5).orEmpty().split(";").filter { it.isNotBlank() },
-                )
-            }.toList()
-        }
-    }.getOrDefault(emptyList())
-    if (fromAsset.isEmpty()) return israelCities
-    // Keep the hand-curated aliases/major flags, add every other locality.
-    val known = israelCities.map { normalizePlaceSearch(it.hebrewName) }.toSet()
-    return israelCities + fromAsset.filter { normalizePlaceSearch(it.hebrewName) !in known }
-}
-
-private fun searchIsraelCities(query: String, catalog: List<CityPlace> = israelCities): List<CityPlace> {
-    val normalized = normalizePlaceSearch(query)
-    if (normalized.length < 2) return emptyList()
-    return catalog.mapNotNull { city ->
-        val names = listOf(city.hebrewName, city.englishName) + city.aliases
-        val score = names.minOfOrNull { name ->
-            val candidate = normalizePlaceSearch(name)
-            when {
-                candidate == normalized -> 0
-                candidate.startsWith(normalized) -> 1
-                candidate.split(" ").any { it.startsWith(normalized) } -> 2
-                candidate.contains(normalized) -> 3
-                else -> Int.MAX_VALUE
-            }
-        } ?: Int.MAX_VALUE
-        if (score == Int.MAX_VALUE) null else score to city
-    }.sortedWith(compareBy<Pair<Int, CityPlace>> { it.first }.thenBy { it.second.hebrewName })
-        .take(8).map { it.second }
-}
-
 private data class PlaceSuggestion(val label: String, val latitude: Double, val longitude: Double)
 
 /**
- * Search-first location picker: type a city/place and it is identified
- * automatically (offline catalog first, Android Geocoder for addresses
- * and smaller places). The clearer map remains for fine adjustment.
+ * Address registration only -- no map. Type city, street and house
+ * number, then choose the exact address from the list; that choice
+ * sets the zone center. Radius entry stays below.
  */
 @Composable
-private fun IsraelMapPicker(
+private fun StreetAddressPicker(
     hebrew: Boolean,
-    latitude: Double,
-    longitude: Double,
     radiusMeters: Float,
     placeLabel: String,
+    onAddressEdited: () -> Unit,
     onPoint: (Double, Double, String) -> Unit,
     onRadius: (Float) -> Unit,
 ) {
     val context = LocalContext.current
-    var query by remember(placeLabel) { mutableStateOf(placeLabel) }
-    var remoteSuggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var city by remember(placeLabel) { mutableStateOf("") }
+    var street by remember(placeLabel) { mutableStateOf("") }
+    var houseNumber by remember(placeLabel) { mutableStateOf("") }
+    var edited by remember(placeLabel) { mutableStateOf(false) }
+    var suggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchMessage by remember { mutableStateOf("") }
-    val localityCatalog = remember { loadIsraelLocalities(context) }
-    val localSuggestions = remember(query, localityCatalog) { searchIsraelCities(query, localityCatalog) }
 
-    LaunchedEffect(query) {
-        remoteSuggestions = emptyList()
+    LaunchedEffect(city, street, houseNumber) {
+        suggestions = emptyList()
         searching = false
         searchMessage = ""
-        val text = query.trim()
-        // A bare city can use the offline catalog; an address or postal
-        // code (which contains digits) must still go to the geocoder so
-        // the center can be the exact building, not the city center.
-        if (text.length < 3 || (text.none { it.isDigit() } && localSuggestions.any {
-                normalizePlaceSearch(it.hebrewName) == normalizePlaceSearch(text) ||
-                    normalizePlaceSearch(it.englishName) == normalizePlaceSearch(text)
-            })
-        ) return@LaunchedEffect
+        if (city.isBlank() || street.isBlank() || houseNumber.isBlank()) {
+            return@LaunchedEffect
+        }
         delay(650)
-        if (!Geocoder.isPresent()) return@LaunchedEffect
+        if (!Geocoder.isPresent()) {
+            searchMessage = if (hebrew) "חיפוש כתובת אינו זמין במכשיר הזה."
+            else "Address search is not available on this device."
+            return@LaunchedEffect
+        }
         searching = true
+        val query = "${street.trim()} ${houseNumber.trim()}, ${city.trim()}, Israel"
         val results = withContext(Dispatchers.IO) {
             runCatching {
                 @Suppress("DEPRECATION")
                 Geocoder(context, if (hebrew) Locale("he", "IL") else Locale("en", "IL"))
-                    .getFromLocationName("$text, Israel", 6, 29.3, 34.0, 33.5, 36.1)
+                    .getFromLocationName(query, 6, 29.3, 34.0, 33.5, 36.1)
                     .orEmpty()
                     .mapNotNull { address ->
-                        // Keep the full street/building line and postal
-                        // code so the user can verify this is the exact
-                        // building before choosing it.
                         val streetLine = address.getAddressLine(0)?.trim().orEmpty()
                         val label = listOfNotNull(
                             streetLine.takeIf { it.isNotBlank() },
                             address.locality?.takeIf { streetLine.isBlank() },
                             address.postalCode?.takeIf { it.isNotBlank() && !streetLine.contains(it) }
                                 ?.let { if (hebrew) "מיקוד $it" else "Postal code $it" },
-                        ).distinct().joinToString(", ").ifBlank { text }
+                        ).distinct().joinToString(", ").ifBlank { query }
                         PlaceSuggestion(label, address.latitude, address.longitude)
                     }
                     .distinctBy { "${it.label}|${it.latitude}|${it.longitude}" }
             }.getOrDefault(emptyList())
         }
         searching = false
-        remoteSuggestions = results
-        if (results.isEmpty() && localSuggestions.isEmpty()) {
-            searchMessage = if (hebrew) "לא נמצא מקום. נסו עיר, כתובת מלאה עם מספר בניין, או מיקוד."
-            else "No place found. Try a city, a full address with building number, or a postal code."
+        suggestions = results
+        if (results.isEmpty()) {
+            searchMessage = if (hebrew) "לא נמצאה כתובת. בדקו עיר, רחוב ומספר בית."
+            else "No address found. Check city, street and house number."
         }
     }
 
-    fun choose(label: String, lat: Double, lon: Double) {
-        query = label
-        remoteSuggestions = emptyList()
-        searchMessage = ""
-        onPoint(lat, lon, label)
+    fun editedAddress() {
+        if (!edited) {
+            edited = true
+            onAddressEdited()
+        }
     }
 
-    val minLat = 29.45; val maxLat = 33.35; val minLon = 34.20; val maxLon = 35.95
-    val outline = listOf(
-        33.28 to 35.57, 33.10 to 35.65, 32.85 to 35.57, 32.60 to 35.57,
-        32.45 to 35.60, 32.20 to 35.55, 31.95 to 35.55, 31.75 to 35.50,
-        31.45 to 35.45, 31.20 to 35.40, 30.95 to 35.20, 30.70 to 35.10,
-        30.45 to 35.05, 30.20 to 35.00, 29.95 to 34.95, 29.55 to 34.95,
-        29.50 to 34.90, 29.90 to 34.60, 30.30 to 34.45, 30.70 to 34.35,
-        31.05 to 34.30, 31.35 to 34.25, 31.60 to 34.55, 31.85 to 34.65,
-        32.05 to 34.75, 32.30 to 34.85, 32.55 to 34.95, 32.80 to 35.00,
-        33.00 to 35.10, 33.28 to 35.57,
-    )
-    val land = MaterialTheme.colorScheme.surfaceVariant
-    val border = MaterialTheme.colorScheme.primary
-    val marker = MaterialTheme.colorScheme.error
-    val sea = MaterialTheme.colorScheme.primaryContainer
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text(if (hebrew) "חיפוש עיר, כתובת או מיקוד" else "Search city, address or postal code") },
-            placeholder = { Text(if (hebrew) "לדוגמה: רחוב ומספר בניין, אלעד / מיקוד" else "For example: street and building number, Elad / postal code") },
+            value = city,
+            onValueChange = { city = it; editedAddress() },
+            label = { Text(if (hebrew) "עיר" else "City") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = street,
+                onValueChange = { street = it; editedAddress() },
+                label = { Text(if (hebrew) "רחוב" else "Street") },
+                modifier = Modifier.weight(2f),
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = houseNumber,
+                onValueChange = { houseNumber = it; editedAddress() },
+                label = { Text(if (hebrew) "מספר בית" else "House number") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+            )
+        }
         if (searching) {
             Text(
-                if (hebrew) "מחפש מקום…" else "Searching…",
+                if (hebrew) "מחפש כתובת…" else "Searching address…",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -2917,97 +2749,26 @@ private fun IsraelMapPicker(
         if (searchMessage.isNotBlank()) {
             Text(searchMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        if (query.isNotBlank() && normalizePlaceSearch(query) != normalizePlaceSearch(placeLabel)) {
-            localSuggestions.forEach { city ->
-                val label = if (hebrew) city.hebrewName else city.englishName
-                TextButton(onClick = { choose(label, city.latitude, city.longitude) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("⌖  $label", modifier = Modifier.fillMaxWidth())
-                }
-            }
-            remoteSuggestions.forEach { suggestion ->
-                TextButton(
-                    onClick = { choose(suggestion.label, suggestion.latitude, suggestion.longitude) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("⌖  ${suggestion.label}", modifier = Modifier.fillMaxWidth()) }
-            }
+        suggestions.forEach { suggestion ->
+            TextButton(
+                onClick = {
+                    suggestions = emptyList()
+                    searchMessage = ""
+                    edited = false
+                    onPoint(suggestion.latitude, suggestion.longitude, suggestion.label)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("⌖  ${suggestion.label}", modifier = Modifier.fillMaxWidth()) }
         }
         Text(
             when {
-                placeLabel.isNotBlank() -> if (hebrew) "נבחר: $placeLabel" else "Selected: $placeLabel"
-                else -> if (hebrew) "אפשר לחפש עיר למעלה או ללחוץ על המפה" else "Search above or tap the map"
+                placeLabel.isNotBlank() && !edited ->
+                    if (hebrew) "נבחר: $placeLabel" else "Selected: $placeLabel"
+                else -> if (hebrew) "רשמו עיר, רחוב ומספר בית ובחרו את הכתובת מהרשימה"
+                else "Type city, street and house number and choose the address from the list"
             },
             style = MaterialTheme.typography.titleSmall,
         )
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().aspectRatio(0.72f)
-                .background(sea, RoundedCornerShape(16.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val lon = minLon + (offset.x / size.width) * (maxLon - minLon)
-                        val lat = maxLat - (offset.y / size.height) * (maxLat - minLat)
-                        val chosenLat = lat.coerceIn(minLat, maxLat)
-                        val chosenLon = lon.coerceIn(minLon, maxLon)
-                        val nearest = localityCatalog.minByOrNull {
-                            val dLat = it.latitude - chosenLat
-                            val dLon = it.longitude - chosenLon
-                            dLat * dLat + dLon * dLon
-                        }
-                        val nearLabel = nearest?.takeIf {
-                            kotlin.math.abs(it.latitude - chosenLat) < 0.08 &&
-                                kotlin.math.abs(it.longitude - chosenLon) < 0.08
-                        }?.let { if (hebrew) it.hebrewName else it.englishName }.orEmpty()
-                        query = nearLabel
-                        onPoint(chosenLat, chosenLon, nearLabel)
-                    }
-                },
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                fun point(lat: Double, lon: Double) = Offset(
-                    ((lon - minLon) / (maxLon - minLon) * size.width).toFloat(),
-                    ((maxLat - lat) / (maxLat - minLat) * size.height).toFloat(),
-                )
-                val path = Path()
-                outline.forEachIndexed { index, (lat, lon) ->
-                    val p = point(lat, lon)
-                    if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
-                }
-                path.close()
-                drawPath(path, land)
-                drawPath(path, border, style = Stroke(width = 3f))
-                localityCatalog.forEach { city ->
-                    drawCircle(
-                        border.copy(alpha = if (city.major) 0.95f else 0.45f),
-                        radius = if (city.major) 5f else 3f,
-                        center = point(city.latitude, city.longitude),
-                    )
-                }
-                val center = point(latitude, longitude)
-                val radiusPx = (radiusMeters / 1000f / 111f / (maxLat - minLat) * size.height).toFloat()
-                    .coerceAtLeast(14f)
-                drawCircle(marker.copy(alpha = 0.22f), radius = radiusPx, center = center)
-                drawCircle(marker, radius = radiusPx, center = center, style = Stroke(width = 3f))
-                drawCircle(marker, radius = 9f, center = center)
-            }
-            israelCities.filter { it.major }.forEach { city ->
-                Text(
-                    if (hebrew) city.hebrewName else city.englishName,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(
-                            start = (maxWidth * ((city.longitude - minLon) / (maxLon - minLon)).toFloat() + 4.dp)
-                                .coerceAtMost(maxWidth - 64.dp),
-                            top = maxHeight * ((maxLat - city.latitude) / (maxLat - minLat)).toFloat(),
-                        ),
-                )
-            }
-            Text(
-                if (hebrew) "צפון ↑" else "N ↑",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-            )
-        }
         val sliderValue = remember(radiusMeters) {
             mutableFloatStateOf(
                 ((ln(radiusMeters.coerceIn(100f, 50_000f)) - ln(100f)) / (ln(50_000f) - ln(100f))).toFloat(),
