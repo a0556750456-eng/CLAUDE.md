@@ -201,8 +201,49 @@ internal val kioskFloatingIcons = listOf(
     KioskFloatingIcon("power", "כיבוי / אתחול", "Power / reboot"),
 )
 
-internal fun enabledKioskFloatingIcons(preferences: SharedPreferences): List<KioskFloatingIcon> =
-    kioskFloatingIcons.filter { preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
+/** Per-mode floating-button selection key suffix. */
+internal fun kioskFloatingModeKey(mode: String?): String = when (mode) {
+    ManulHomeLauncher.MODE_SINGLE, "SINGLE_KIOSK" -> "single"
+    ManulHomeLauncher.MODE_MULTI, "MULTI_KIOSK" -> "multi"
+    ManulHomeLauncher.MODE_CONSOLE, "CONSOLE" -> "console"
+    else -> "console"
+}
+
+internal fun kioskFloatingIconKey(mode: String?, key: String): String =
+    "stage9_qs_tile_${kioskFloatingModeKey(mode)}_$key"
+
+/**
+ * A saved per-mode choice wins; the legacy shared key is only a
+ * first-time fallback when this mode has no choice yet. A button
+ * switched off for the running mode therefore never appears in it,
+ * while regular-mode settings still show every button for choosing.
+ */
+internal fun resolveKioskFloatingIconEnabled(
+    modeChoice: Boolean?,
+    legacyChoice: Boolean,
+): Boolean = modeChoice ?: legacyChoice
+
+internal fun isKioskFloatingIconEnabled(
+    preferences: SharedPreferences,
+    mode: String?,
+    key: String,
+): Boolean {
+    val modeKey = kioskFloatingIconKey(mode, key)
+    return resolveKioskFloatingIconEnabled(
+        modeChoice = if (preferences.contains(modeKey)) {
+            preferences.getBoolean(modeKey, false)
+        } else {
+            null
+        },
+        legacyChoice = preferences.getBoolean("stage9_qs_tile_$key", false),
+    )
+}
+
+internal fun enabledKioskFloatingIcons(
+    preferences: SharedPreferences,
+    mode: String? = ManulHomeLauncher.currentMode(preferences),
+): List<KioskFloatingIcon> =
+    kioskFloatingIcons.filter { isKioskFloatingIconEnabled(preferences, mode, it.key) }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -252,7 +293,10 @@ internal fun KioskFloatingMenu(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val tileEnabled = remember(prefsRevision) {
-        kioskFloatingIcons.associate { it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false) }
+        val runningMode = ManulHomeLauncher.currentMode(preferences)
+        kioskFloatingIcons.associate {
+            it.key to isKioskFloatingIconEnabled(preferences, runningMode, it.key)
+        }
     }
     // Settings/exit go through the password gate. Nothing runs on tap.
     // Safe exit is admin-only, so without a master password there is
@@ -401,7 +445,7 @@ fun exitKiosk() {
                             ),
                         ),
                     )
-                    .border(1.dp, ManulGlassBorder, CircleShape)
+                    .border(1.5.dp, ManulGlassBorder, CircleShape)
                     .controllerActivation { requestAction(KioskGatedAction.SETTINGS) }
                     .combinedClickable(
                         onClick = { requestAction(KioskGatedAction.SETTINGS) },
@@ -433,7 +477,7 @@ fun exitKiosk() {
                         ),
                     ),
                 )
-                .border(1.dp, ManulGlassBorder, ManulShapes.large)
+                .border(1.5.dp, ManulGlassBorder, ManulShapes.large)
                 .controllerActivation { expanded = !expanded }
                 .stageNineFocusRing()
                 .focusable()
@@ -1471,7 +1515,7 @@ private fun QuickSettingsShade(
                     ),
                 ),
             )
-            .border(1.dp, ManulGlassBorder, ManulShapes.extraLarge)
+            .border(1.5.dp, ManulGlassBorder, ManulShapes.extraLarge)
             .clickable(onClick = {})
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
@@ -1778,7 +1822,7 @@ private fun closeAppTarget(context: Context, preferences: SharedPreferences): St
     // launcher. Previously the (possibly stale) single-app target was
     // closed from every mode.
     val target = if (ManulHomeLauncher.isSingleMode(preferences)) {
-        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
     } else {
         preferences.getString(LAST_LAUNCHED_PACKAGE, null).orEmpty()
     }
@@ -1856,7 +1900,7 @@ private fun QsTileView(tile: QsTile) {
             .border(
                 1.dp,
                 if (tile.active) ManulPalette.primary.copy(alpha = 0.9f)
-                else ManulGlassBorder.copy(alpha = 0.55f),
+                else ManulGlassBorder,
                 ManulShapes.large,
             )
             .controllerActivation(tile.onClick)
@@ -1940,7 +1984,7 @@ private fun QsActionRow(
                     ),
                 ),
             )
-            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.medium)
+            .border(1.5.dp, ManulGlassBorder, ManulShapes.medium)
             .controllerActivation(onClick)
             .stageNineFocusRing()
             .focusable()
@@ -2307,7 +2351,7 @@ private fun QsMediaCard(hebrew: Boolean) {
                     ),
                 ),
             )
-            .border(1.dp, ManulGlassBorder.copy(alpha = 0.55f), ManulShapes.large)
+            .border(1.5.dp, ManulGlassBorder, ManulShapes.large)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

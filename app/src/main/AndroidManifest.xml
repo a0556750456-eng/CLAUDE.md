@@ -177,6 +177,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Approve/Reject buttons on Manul's Bluetooth pairing
+             notification. Explicit intents only, never exported. -->
+        <receiver
+            android:name=".BluetoothPairingActionReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />

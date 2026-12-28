@@ -85,6 +85,47 @@ class DnsFilterPolicyTest {
     }
 
     @Test
+    fun playInstallChainDomainsAreNeverBlocked() {
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            DnsFilterPolicy.PREF_BLACKLIST to setOf(
+                "google.com", "googleapis.com", "gvt1.com", "gstatic.com",
+            ),
+            DnsFilterPolicy.PREF_KEYWORDS to setOf("play", "google"),
+            DnsFilterPolicy.PREF_STRICT_NETFREE to true,
+            DnsFilterPolicy.appModeKey("com.android.vending") to DnsAppMode.BLOCKED.name,
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        listOf(
+            "play.googleapis.com",
+            "android.clients.google.com",
+            "play.google.com",
+            "rr1---sn.example.gvt1.com",
+            "connectivitycheck.gstatic.com",
+        ).forEach { domain ->
+            assertFalse(
+                domain,
+                DnsFilterPolicy.evaluate(
+                    preferences, listOf("com.android.vending"), domain, false,
+                ).blocked,
+            )
+        }
+        // The allowlist stays narrow: other Google domains still block.
+        assertTrue(
+            DnsFilterPolicy.evaluate(preferences, emptyList(), "storage.googleapis.com", false).blocked,
+        )
+    }
+
+    @Test
     fun allSevenContentCategoriesAreOffByDefault() {
         assertEquals(7, DnsFilterPolicy.categories.size)
         val values = mapOf<String, Any>(DnsFilterPolicy.PREF_MASTER to true)

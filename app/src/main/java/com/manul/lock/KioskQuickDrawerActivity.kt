@@ -44,7 +44,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         runOnUiThread {
             if (!ManulHomeLauncher.isSingleMode(preferences) ||
-                preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank()
+                ManulHomeLauncher.effectiveSingleKioskTarget(preferences).isBlank()
             ) finish()
         }
     }
@@ -54,7 +54,7 @@ class KioskQuickDrawerActivity : ComponentActivity() {
         stripGatePinExtras(intent)
         preferences = (application as ManulApplication).securePreferences
         if (!ManulHomeLauncher.isSingleMode(preferences) ||
-            preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank()
+            ManulHomeLauncher.effectiveSingleKioskTarget(preferences).isBlank()
         ) {
             finish()
             return

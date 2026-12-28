@@ -5,23 +5,13 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * Separate launcher settings profile.
- *
- * A protection/guard changed while a launcher/kiosk mode is active is
- * saved as a launcher-only override (stage9_profile_*) and never
- * overwrites the regular setting. Entering a launcher mode applies
- * the overrides; leaving every launcher mode restores the regular
- * settings exactly as they were. With no override, the regular
- * setting is inherited inside the launcher unchanged.
- *
- * Covered: generic user-restriction protections (for example Block
- * Autofill and Block Assist content sharing), preference-only
- * protections/guards whose services read the preference, and the
- * status-bar shade (launcher toggle vs. the regular guard).
- * Protections with their own platform side effects (Wi-Fi, camera,
- * capture, rotation, time, keyguard, backup, FRP, watermark, calls,
- * microphone, NFC radio, app-stop) stay regular settings in both
- * places, because their snapshots cannot be swapped safely.
+ * Launcher mode is presentation only: it neither blocks nor opens
+ * any app, and protections changed inside a launcher are the regular
+ * settings, exactly as in Normal / Keep-current mode. The old
+ * launcher-only protection overrides (stage9_profile_*) are migrated
+ * away here: regular values are restored once and overrides cleared.
+ * Only status-bar chrome remains launcher-only, because the Manul
+ * shade replaces the Android shade inside a kiosk/console.
  */
 internal object LauncherSettingsProfile {
     private const val OVERRIDE_PREFIX = "stage9_profile_"
@@ -134,19 +124,16 @@ internal object LauncherSettingsProfile {
      * rollback paths all stay consistent.
      */
     fun applyForMode(context: Context, preferences: SharedPreferences, launcherActive: Boolean) {
+        // Migration only: restore regular values, then drop overrides.
         normalizeFactoryResetOverrides(preferences)
         // Generic user restrictions: swap the manual restriction source.
         devicePolicyProtections.filter(::isGenericRestriction).forEach { protection ->
             val override = override(preferences, protection.id) ?: return@forEach
             val restriction = protection.restriction ?: return@forEach
-            val desired = if (launcherActive) {
-                override
-            } else {
-                regularValue(
-                    preferences, protection.id,
-                    preferences.getBoolean(protection.id, false),
-                )
-            }
+            val desired = regularValue(
+                preferences, protection.id,
+                preferences.getBoolean(protection.id, false),
+            )
             SettingPolicyEnforcementManager.setManualRestriction(context, restriction, desired)
             check(
                 SettingPolicyEnforcementManager.isManualRestrictionEnabled(
@@ -163,11 +150,7 @@ internal object LauncherSettingsProfile {
         var dirty = false
         preferenceKeys.forEach { key ->
             val override = override(preferences, key) ?: return@forEach
-            val desired = if (launcherActive) {
-                override
-            } else {
-                regularValue(preferences, key, preferences.getBoolean(key, false))
-            }
+            val desired = regularValue(preferences, key, preferences.getBoolean(key, false))
             if (preferences.getBoolean(key, false) != desired ||
                 !preferences.contains(key)
             ) {
@@ -178,6 +161,7 @@ internal object LauncherSettingsProfile {
         if (dirty) {
             editor.commitChecked("Could not apply the launcher profile settings.")
         }
+        clear(preferences)
         applyStatusBar(context, preferences, launcherActive)
     }
 

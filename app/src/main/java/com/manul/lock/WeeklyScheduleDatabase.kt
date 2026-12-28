@@ -140,6 +140,9 @@ data class GeofenceZoneEntity(
     // Defaults keep the previous zone behavior (block + suspension).
     @ColumnInfo(defaultValue = "'BLOCK_DURING_RANGE'") val appPolicy: String = "BLOCK_DURING_RANGE",
     @ColumnInfo(defaultValue = "'DISABLE'") val appAction: String = "DISABLE",
+    // Days the zone applies, same mask as weekly schedules
+    // (bit day.value-1). Default 127 = every day, as before.
+    @ColumnInfo(defaultValue = "127") val daysMask: Int = 127,
 )
 
 /** Group identity of a zone row; legacy rows are their own group. */
@@ -154,7 +157,7 @@ internal fun GeofenceZoneEntity.parsedActiveRanges(): List<Pair<Int, Int>> {
             if (bits.size != 2) return@mapNotNull null
             val start = bits[0].toIntOrNull() ?: return@mapNotNull null
             val end = bits[1].toIntOrNull() ?: return@mapNotNull null
-            if (start in 0..1439 && end in 0..1439 && start != end) start to end else null
+            if (start in 0..1439 && end in 0..1439 && (start != end || start == 0)) start to end else null
         }
         .distinct()
     return parsed.ifEmpty { listOf(activeStartMinute to activeEndMinute) }
@@ -163,29 +166,49 @@ internal fun GeofenceZoneEntity.parsedActiveRanges(): List<Pair<Int, Int>> {
 internal fun encodeActiveRanges(ranges: List<Pair<Int, Int>>): String =
     ranges.joinToString(",") { "${it.first}-${it.second}" }
 
-/** True when [time] is inside the zone's optional active-hours window. */
-internal fun GeofenceZoneEntity.isWithinActiveHours(time: LocalTime): Boolean {
-    if (!activeHoursEnabled) return true
-    val minute = time.hour * 60 + time.minute
+/** Days selected for the zone; an empty/legacy mask means every day. */
+internal fun GeofenceZoneEntity.activeDays(): Set<DayOfWeek> {
+    val mask = daysMask and 127
+    if (mask == 0) return DayOfWeek.values().toSet()
+    return DayOfWeek.values().filterTo(mutableSetOf()) { mask and (1 shl (it.value - 1)) != 0 }
+}
+
+/**
+ * True when the zone applies at [dateTime]: selected day (like weekly
+ * schedules) and, when active hours are on, inside a range. An overnight
+ * range belongs to its start day, so Monday 22:00-07:00 still applies
+ * Tuesday 02:00.
+ */
+internal fun GeofenceZoneEntity.isActiveAt(dateTime: java.time.ZonedDateTime): Boolean {
+    val days = activeDays()
+    if (!activeHoursEnabled) return dateTime.dayOfWeek in days
+    val minute = dateTime.hour * 60 + dateTime.minute
     return parsedActiveRanges().any { (start, end) ->
-        if (start < end) {
-            minute in start until end
-        } else {
-            // Overnight window, e.g. 22:00-07:00.
-            minute >= start || minute < end
+        when {
+            start < end -> dateTime.dayOfWeek in days && minute in start until end
+            minute >= start -> dateTime.dayOfWeek in days
+            minute < end -> dateTime.minusDays(1).dayOfWeek in days
+            else -> false
         }
     }
 }
 
-/** Next start/end of the active-hours window after [now], or null. */
+/** Next moment the zone's day/hours state may change after [now]. */
 internal fun GeofenceZoneEntity.nextActiveHoursBoundary(now: Instant, zoneId: ZoneId): Instant? {
-    if (!enabled || !activeHoursEnabled) return null
+    if (!enabled) return null
     val today = now.atZone(zoneId).toLocalDate()
-    val boundaries = parsedActiveRanges().flatMap { listOf(it.first, it.second) }.distinct()
-    return listOf(today, today.plusDays(1))
-        .flatMap { date -> boundaries.map { minute ->
-            date.atTime(minute / 60, minute % 60).atZone(zoneId).toInstant()
-        } }
+    val boundaries = if (activeHoursEnabled) {
+        parsedActiveRanges().flatMap { listOf(it.first, it.second) }.distinct() + 0
+    } else {
+        listOf(0)
+    }
+    return (0L..8L)
+        .flatMap { offset ->
+            boundaries.map { minute ->
+                today.plusDays(offset)
+                    .atTime(minute / 60, minute % 60).atZone(zoneId).toInstant()
+            }
+        }
         .filter { it.isAfter(now) }
         .minOrNull()
 }
@@ -240,7 +263,8 @@ abstract class WeeklyScheduleDao {
             "Enabled schedules require days and ranges."
         }
         require(ranges.all {
-            it.startMinute in 0..1439 && it.endMinute in 0..1439 && it.startMinute != it.endMinute
+            it.startMinute in 0..1439 && it.endMinute in 0..1439 &&
+                (it.startMinute != it.endMinute || it.startMinute == 0)
         }) { "Invalid schedule range." }
         require(ranges.map { it.position }.distinct().size == ranges.size) { "Duplicate range position." }
         require(apps.all { it.packageName.isNotBlank() } && apps.map { it.packageName }.distinct().size == apps.size) {

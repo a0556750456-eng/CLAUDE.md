@@ -191,7 +191,8 @@ private suspend fun buildBackupJson(app: ManulApplication, preferences: SharedPr
                 .put("activeStartMinute", zone.activeStartMinute)
                 .put("activeEndMinute", zone.activeEndMinute)
                 .put("groupId", zone.groupId).put("activeRanges", zone.activeRanges)
-                .put("appPolicy", zone.appPolicy).put("appAction", zone.appAction),
+                .put("appPolicy", zone.appPolicy).put("appAction", zone.appAction)
+                .put("daysMask", zone.daysMask),
         )
     }
     return JSONObject()
@@ -260,7 +261,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
             val r = rangesArray.getJSONObject(index)
             val start = r.optInt("startMinute")
             val end = r.optInt("endMinute")
-            require(start in 0..1439 && end in 0..1439 && start != end) {
+            require(start in 0..1439 && end in 0..1439 && (start != end || start == 0)) {
                 "Invalid schedule range in backup."
             }
             WeeklyScheduleRangeEntity(0, r.optInt("position", index), start, end)
@@ -335,6 +336,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
             activeRanges = o.optString("activeRanges"),
             appPolicy = ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE")).name,
             appAction = ScheduledAppAction.valueOf(o.optString("appAction", "DISABLE")).name,
+            daysMask = o.optInt("daysMask", 127).let { if (it and 127 == 0) 127 else it and 127 },
         )
     }
     require(zones.map { it.id }.distinct().size == zones.size) { "Duplicate zone id in backup." }

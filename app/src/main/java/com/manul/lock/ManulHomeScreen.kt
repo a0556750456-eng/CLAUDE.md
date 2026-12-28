@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
-import com.manul.lock.security.PasswordManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,6 +95,53 @@ import kotlinx.coroutines.withContext
 
 private const val CONSOLE_PINNED = "stage9_pinned_apps"
 
+
+/**
+ * Merge a reorder of currently visible apps into the saved home/drawer
+ * order without dropping apps that are temporarily invisible (hidden or
+ * suspended by a time schedule): each invisible app keeps its saved slot,
+ * so it returns to exactly its place when the schedule releases it.
+ * Drawer-only / dock / folder membership live in their own sets and are
+ * likewise untouched by a schedule.
+ */
+internal fun mergeHomeOrderPreservingInvisible(
+    savedOrder: List<String>,
+    visibleReordered: List<String>,
+): List<String> {
+    val visible = visibleReordered.distinct()
+    val visibleSet = visible.toSet()
+    val queue = ArrayDeque(visible)
+    val merged = savedOrder.distinct().map { pkg ->
+        if (pkg in visibleSet) queue.removeFirst() else pkg
+    }.toMutableList()
+    merged += queue
+    return merged
+}
+
+internal const val MULTI_HOME_APPS = "stage9_multi_home_apps"
+internal const val MULTI_HOME_INITIALIZED = "stage9_multi_home_initialized"
+
+/**
+ * Explicit Home membership for the multi-app kiosk. An approved app is
+ * on Home only if it was put there; being approved, hidden by a
+ * schedule and released again, or reordered around never adds it.
+ * Before this membership existed, Home was "approved minus drawer-only,
+ * folder and dock", so the first run seeds membership from exactly
+ * that set and preserves the existing layout.
+ */
+internal fun resolveHomeMembership(
+    initialized: Boolean,
+    savedHomeApps: Set<String>,
+    approvedApps: Set<String>,
+    drawerOnlyApps: Set<String>,
+    folderMembers: Set<String>,
+    dockApps: Set<String>,
+): Set<String> = if (initialized) {
+    savedHomeApps intersect approvedApps
+} else {
+    approvedApps - drawerOnlyApps - folderMembers - dockApps
+}
+
 @Composable
 internal fun ManulHomeScreen(
     preferences: SharedPreferences,
@@ -145,7 +191,7 @@ internal fun ManulHomeScreen(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val singleTarget = remember(homeSettingsRevision) {
-        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
     }
     val singleUrl = remember(homeSettingsRevision) {
         preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()
@@ -278,37 +324,12 @@ internal fun ManulHomeScreen(
         Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .width(18.dp).fillMaxHeight()
-                    .pointerInput(homeSettingsRevision, mode) {
+                    .pointerInput(homeSettingsRevision) {
                         var drag = 0f
                         detectHorizontalDragGestures(
                             onHorizontalDrag = { _, amount -> drag += amount },
                             onDragEnd = {
-                                when {
-                                    drag > 44f -> floatingExpandRequest++
-                                    // Swipe left from the right edge, like
-                                    // Google's side panel, but it opens
-                                    // only the specific app the admin
-                                    // selected in kiosk settings, and only
-                                    // while that app is approved for this
-                                    // launcher and not time-restricted.
-                                    // It never leaves to stock Home.
-                                    drag < -64f && mode == "multi_home" &&
-                                        preferences.getBoolean("stage9_multi_edge_app_enabled", false) -> {
-                                        val edgePackage = preferences
-                                            .getString("stage9_multi_edge_app_package", "")
-                                            .orEmpty()
-                                        val approved = preferences
-                                            .getStringSet("stage9_multi_apps", emptySet())
-                                            .orEmpty()
-                                        if (edgePackage.isNotBlank() &&
-                                            edgePackage in approved &&
-                                            edgePackage !in timeRestrictedPackages(preferences)
-                                        ) {
-                                            recordLastLaunched(preferences, edgePackage)
-                                            launchApp(context, edgePackage, androidTv, strings)
-                                        }
-                                    }
-                                }
+                                if (drag > 44f) floatingExpandRequest++
                                 drag = 0f
                             },
                             onDragCancel = { drag = 0f },
@@ -515,15 +536,6 @@ private fun hebrewDate(hebrew: Boolean): String {
     return HebrewDateFormatter().apply { setHebrewFormat(hebrew) }.format(calendar)
 }
 
-/** Packages time management is restricting right now (schedule/quota/location/Shabbat). */
-internal fun timeRestrictedPackages(preferences: SharedPreferences): Set<String> =
-    listOf(
-        RestrictionSource.SCHEDULE,
-        RestrictionSource.QUOTA,
-        RestrictionSource.GEOFENCE,
-        RestrictionSource.SHABBAT,
-    ).flatMap { PolicyEnforcementManager.sourcePackages(preferences, it) }.toSet()
-
 @Composable
 private fun MultiHome(
     preferences: SharedPreferences,
@@ -541,8 +553,6 @@ private fun MultiHome(
     var drawerOpen by remember { mutableStateOf(false) }
     var openedFolder by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
-    var editGateOpen by remember { mutableStateOf(false) }
-    var drawerFolder by remember { mutableStateOf<String?>(null) }
     var selectedEntry by remember { mutableStateOf<HomeEntry?>(null) }
     var draggedPackage by remember { mutableStateOf<String?>(null) }
     var dragDistance by remember { mutableStateOf(0f) }
@@ -562,8 +572,20 @@ private fun MultiHome(
     val showClock = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_clock", true) }
     val showDate = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_date", true) }
     val showBattery = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_battery", true) }
+    // While a scheduled launcher is active, its own app list (chosen
+    // inside time management) replaces the permanent approved list.
+    val scheduledLauncherApps = remember(settingsRevision) {
+        if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
+            ScheduledHomeMode.MULTI_KIOSK.name
+        ) {
+            preferences.getStringSet(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+            ).orEmpty()
+        } else null
+    }
     val approved = remember(settingsRevision) {
-        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+        scheduledLauncherApps
+            ?: preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { !it.hidden && it.packageName in approved } }
@@ -575,9 +597,15 @@ private fun MultiHome(
         preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty()
     }
     val dockApps = remember(settingsRevision, apps) {
+        val order = preferences.getString("stage9_multi_home_order", "").orEmpty()
+            .split("|").filter { it.isNotBlank() }
         preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()
             .filter { pkg -> apps.any { it.packageName == pkg } }
             .mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+            .sortedWith(compareBy<LauncherApp> { app ->
+                val index = order.indexOf(app.packageName)
+                if (index < 0) Int.MAX_VALUE else index
+            }.thenBy { it.label.lowercase() })
             .take(5)
     }
     val savedOrder = remember(settingsRevision) {
@@ -599,12 +627,37 @@ private fun MultiHome(
         preferences.getInt("stage9_multi_grid_spacing", 10).coerceIn(6, 20)
     }
     val folderMembers = folders.values.flatten().toSet()
+    // Explicit Home membership: an app that was only in the drawer (or
+    // never put on Home) does not return to Home after a schedule hides
+    // and releases it. First run seeds membership from the old layout.
+    val homeApps = remember(settingsRevision, approved, drawerOnly, folders) {
+        val initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false)
+        val resolved = resolveHomeMembership(
+            initialized = initialized,
+            savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+            approvedApps = approved,
+            drawerOnlyApps = drawerOnly,
+            folderMembers = folderMembers,
+            dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+        )
+        if (!initialized) {
+            preferences.edit()
+                .putStringSet(MULTI_HOME_APPS, resolved)
+                .putBoolean(MULTI_HOME_INITIALIZED, true)
+                .apply()
+        }
+        resolved
+    }
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
     // an approved app or web tile here. Apps assigned to a folder are
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
-        it.packageName !in drawerOnly && it.packageName !in folderMembers &&
+        // Scheduled launcher: its list is already the inside list, so
+        // permanent Home/drawer membership does not filter it again.
+        (scheduledLauncherApps != null ||
+            (it.packageName in homeApps && it.packageName !in drawerOnly)) &&
+            it.packageName !in folderMembers &&
             dockApps.none { dock -> dock.packageName == it.packageName }
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
@@ -614,7 +667,7 @@ private fun MultiHome(
     // Keep the drag coroutine alive while order preferences trigger recomposition.
     // The latest lists are read on every pointer event without restarting the gesture.
     val latestEntries by rememberUpdatedState(entries)
-    val latestOrderedApps by rememberUpdatedState(orderedApps)
+    val latestOrderedApps by rememberUpdatedState(orderedApps.filter { it.packageName in homeApps })
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) {
             onOpenUrl(entry.url)
@@ -662,21 +715,7 @@ private fun MultiHome(
             ) {
                 Box(Modifier.weight(1f))
                 IconButton(
-                    onClick = {
-                        // Arranging, folders and widgets are launcher
-                        // management: no access without the kiosk/master
-                        // password. Turning edit mode off needs none.
-                        if (editing) {
-                            editing = false
-                        } else {
-                            val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
-                            if (!passwordManager.hasMasterPassword && !passwordManager.hasKioskPin) {
-                                editing = true
-                            } else {
-                                editGateOpen = true
-                            }
-                        }
-                    },
+                    onClick = { editing = !editing },
                     modifier = Modifier.size(30.dp).stageNineFocusRing().focusable(),
                 ) { Text(if (editing) "✓" else "✎", color = ManulPalette.text) }
                 if (showClock) {
@@ -764,7 +803,7 @@ private fun MultiHome(
                         .stageNineFocusRing().clickable { open(lastEntry) }.focusable(),
                     shape = ManulShapes.medium,
                     colors = manulCardColors(),
-                    border = BorderStroke(1.dp, ManulPalette.border),
+                    border = BorderStroke(1.5.dp, ManulPalette.border),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -803,7 +842,7 @@ private fun MultiHome(
                         Modifier.stageNineFocusRing().clickable { openedFolder = folderName }.focusable(),
                         shape = ManulShapes.medium,
                         colors = manulCardColors(),
-                        border = BorderStroke(1.dp, ManulPalette.border),
+                        border = BorderStroke(1.5.dp, ManulPalette.border),
                     ) {
                         Column(
                             Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -817,13 +856,6 @@ private fun MultiHome(
                 }
             }
         }
-        LauncherWidgetShelf(
-            preferences = preferences,
-            hebrew = hebrew,
-            approvedPackages = approved,
-            timeRestrictedPackages = timeRestrictedPackages(preferences),
-            editing = editing,
-        )
         if (searchOpen) {
             OutlinedTextField(
                 value = query,
@@ -873,7 +905,14 @@ private fun MultiHome(
                                                 if (from >= 0 && to >= 0) {
                                                     val moved = reordered.removeAt(from)
                                                     reordered.add(to, moved)
-                                                    if (editing) preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                    preferences.edit().putString(
+                                                        "stage9_multi_home_order",
+                                                        mergeHomeOrderPreservingInvisible(
+                                                            preferences.getString("stage9_multi_home_order", "").orEmpty()
+                                                                .split("|").filter { it.isNotBlank() },
+                                                            reordered,
+                                                        ).joinToString("|"),
+                                                    ).apply()
                                                 }
                                             }
                                             dragX = 0f
@@ -886,7 +925,7 @@ private fun MultiHome(
                                 onClick = { if (editing) selectedEntry = entry else open(entry) },
                             ).focusable(),
                         shape = ManulShapes.medium,
-                        border = BorderStroke(1.dp, ManulPalette.border),
+                        border = BorderStroke(1.5.dp, ManulPalette.border),
                         colors = manulCardColors(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -934,7 +973,14 @@ private fun MultiHome(
                                                 if (from >= 0 && to >= 0) {
                                                     val moved = reordered.removeAt(from)
                                                     reordered.add(to, moved)
-                                                    if (editing) preferences.edit().putString("stage9_multi_home_order", reordered.joinToString("|")).apply()
+                                                    preferences.edit().putString(
+                                                        "stage9_multi_home_order",
+                                                        mergeHomeOrderPreservingInvisible(
+                                                            preferences.getString("stage9_multi_home_order", "").orEmpty()
+                                                                .split("|").filter { it.isNotBlank() },
+                                                            reordered,
+                                                        ).joinToString("|"),
+                                                    ).apply()
                                                 }
                                             }
                                             dragDistance = 0f
@@ -982,23 +1028,6 @@ private fun MultiHome(
             }
         }
     }
-    if (editGateOpen) {
-        PasswordModal(
-            title = if (hebrew) "עריכת לאונצ׳ר — סיסמת קיוסק או מנהל" else "Edit launcher — kiosk or master password",
-            hebrew = hebrew,
-            onDismiss = { editGateOpen = false },
-            onSubmit = { secret, _ ->
-                val passwordManager = PasswordManager(EncryptedPasswordStore(preferences))
-                if (passwordManager.verifyMasterOrKiosk(secret) == null) {
-                    if (hebrew) "סיסמה שגויה." else "Wrong password."
-                } else {
-                    editGateOpen = false
-                    editing = true
-                    null
-                }
-            },
-        )
-    }
     selectedEntry?.let { entry ->
         AlertDialog(
             onDismissRequest = { selectedEntry = null },
@@ -1015,55 +1044,29 @@ private fun MultiHome(
                         }) { Text(if (entry.packageName in preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()) {
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
                         } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
-                        folders.keys.sorted().forEach { folderName ->
-                            val inFolder = entry.packageName in folders[folderName].orEmpty()
+                        if (entry.packageName in homeApps) {
                             TextButton(onClick = {
-                                val updated = folders.toMutableMap()
-                                updated.forEach { (name, members) ->
-                                    updated[name] = members - entry.packageName
-                                }
-                                if (!inFolder) {
-                                    updated[folderName] = updated[folderName].orEmpty() + entry.packageName
-                                }
-                                saveKioskFolders(preferences, updated.filterValues { it.isNotEmpty() })
+                                val nextDrawer = drawerOnly.toMutableSet().apply { add(entry.packageName) }
+                                val nextHome = homeApps.toMutableSet().apply { remove(entry.packageName) }
+                                preferences.edit()
+                                    .putStringSet("stage9_multi_drawer_only", nextDrawer)
+                                    .putStringSet(MULTI_HOME_APPS, nextHome)
+                                    .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                    .apply()
                                 selectedEntry = null
-                            }) {
-                                Text(
-                                    if (inFolder) {
-                                        if (hebrew) "הסר מתיקייה $folderName" else "Remove from folder $folderName"
-                                    } else if (hebrew) "העבר לתיקייה $folderName" else "Move to folder $folderName",
-                                )
-                            }
+                            }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
+                        } else {
+                            TextButton(onClick = {
+                                val nextDrawer = drawerOnly.toMutableSet().apply { remove(entry.packageName) }
+                                val nextHome = homeApps.toMutableSet().apply { add(entry.packageName) }
+                                preferences.edit()
+                                    .putStringSet("stage9_multi_drawer_only", nextDrawer)
+                                    .putStringSet(MULTI_HOME_APPS, nextHome)
+                                    .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                    .apply()
+                                selectedEntry = null
+                            }) { Text(if (hebrew) "הוסף למסך הבית" else "Add to Home") }
                         }
-                        TextButton(onClick = {
-                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                            val index = reordered.indexOf(entry.packageName)
-                            if (index > 0) {
-                                val moved = reordered.removeAt(index)
-                                reordered.add(index - 1, moved)
-                                preferences.edit()
-                                    .putString("stage9_multi_home_order", reordered.joinToString("|"))
-                                    .apply()
-                            }
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "הזז קדימה בסידור" else "Move earlier") }
-                        TextButton(onClick = {
-                            val reordered = orderedApps.map { it.packageName }.toMutableList()
-                            val index = reordered.indexOf(entry.packageName)
-                            if (index >= 0 && index < reordered.lastIndex) {
-                                val moved = reordered.removeAt(index)
-                                reordered.add(index + 1, moved)
-                                preferences.edit()
-                                    .putString("stage9_multi_home_order", reordered.joinToString("|"))
-                                    .apply()
-                            }
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "הזז אחורה בסידור" else "Move later") }
-                        TextButton(onClick = {
-                            val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
-                            preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
                     }
                     TextButton(onClick = {
                         val next = (iconScale * 100).toInt()
@@ -1128,75 +1131,31 @@ private fun MultiHome(
     if (drawerOpen) {
         AlertDialog(
             onDismissRequest = { drawerOpen = false; query = "" },
-            title = { Text(if (hebrew) "מגירת אפליקציות מאושרות" else "Approved apps drawer", color = ManulPalette.text) },
+            title = { Text(if (hebrew) "כל האפליקציות" else "All apps", color = ManulPalette.text) },
             text = {
-                Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text(if (hebrew) "חיפוש במגירה" else "Search drawer") },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    singleLine = true,
-                )
-                if (folders.isNotEmpty()) {
-                    LazyRow(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item {
-                            TextButton(onClick = { drawerFolder = null }) {
-                                Text(if (hebrew) "הכול" else "All")
-                            }
-                        }
-                        items(folders.keys.sorted(), key = { "drawer-folder:$it" }) { folderName ->
-                            TextButton(
-                                onClick = {
-                                    drawerFolder = if (drawerFolder == folderName) null else folderName
-                                },
-                            ) {
-                                Text("▣ $folderName")
-                            }
-                        }
-                    }
-                }
-                if (editing) {
-                    Text(
-                        if (hebrew) "מצב עריכה: לחיצה על אפליקציה במגירה לפעולות סידור ותיקייה"
-                        else "Edit mode: tap a drawer app for arrange/folder actions",
-                        color = ManulPalette.secondaryText,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(
-                        orderedApps.filter { app ->
-                            app.packageName !in timeRestrictedPackages(preferences) &&
-                                (drawerFolder == null ||
-                                    app.packageName in folders[drawerFolder].orEmpty()) &&
-                                (query.isBlank() || app.label.contains(query, ignoreCase = true))
-                        },
-                        key = { "drawer:" + it.packageName },
-                    ) { app ->
+                    items(orderedApps, key = { "drawer:" + it.packageName }) { app ->
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(ManulShapes.medium)
-                                .clickable {
-                                    if (editing) {
-                                        selectedEntry = HomeEntry(app.label, app.packageName, null)
-                                    } else {
+                                .combinedClickable(
+                                    onClick = {
                                         drawerOpen = false
                                         query = ""
-                                        drawerFolder = null
                                         recordLastLaunched(preferences, app.packageName)
                                         launchApp(context, app.packageName, androidTv, strings)
-                                    }
-                                }
+                                    },
+                                    onLongClick = {
+                                        // Long press in the drawer: add to
+                                        // Home or move back to drawer only.
+                                        selectedEntry = HomeEntry(app.label, app.packageName, null)
+                                    },
+                                )
                                 .focusable()
                                 .padding(vertical = 10.dp, horizontal = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1214,10 +1173,9 @@ private fun MultiHome(
                         }
                     }
                 }
-                }
             },
             confirmButton = {
-                TextButton(onClick = { drawerOpen = false; query = ""; drawerFolder = null }) {
+                TextButton(onClick = { drawerOpen = false; query = "" }) {
                     Text(if (hebrew) "סגירה" else "Close")
                 }
             },
@@ -1272,7 +1230,7 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
                 Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             if (dimOverlay) {
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.18f), ManulPalette.navyDeep.copy(alpha = 0.38f)))))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.08f), ManulPalette.navyDeep.copy(alpha = 0.22f)))))
             }
         }
     }
@@ -1420,8 +1378,18 @@ private fun ConsoleHome(
     val categoryAssignments = remember(consoleSettingsRevision) {
         launcherAppAssignments(preferences)
     }
+    val scheduledLauncherApps = remember(consoleSettingsRevision) {
+        if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
+            ScheduledHomeMode.CONSOLE.name
+        ) {
+            preferences.getStringSet(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+            ).orEmpty()
+        } else null
+    }
     val pinnedPackages = remember(consoleSettingsRevision) {
-        preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
+        scheduledLauncherApps
+            ?: preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
     }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
@@ -1436,7 +1404,9 @@ private fun ConsoleHome(
         !app.hidden && app.packageName in pinnedPackages &&
             when (filter) {
                 1 -> assigned == "games"
-                else -> assigned == "all"
+                // Scheduled launcher list is explicit: a "none"
+                // category assignment does not remove it again.
+                else -> scheduledLauncherApps != null || assigned == "all"
             } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }

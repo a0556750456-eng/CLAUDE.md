@@ -18,12 +18,16 @@ internal fun SystemAppWarningDialog(onDismiss: () -> Unit, onHide: () -> Unit) {
 }
 
 internal fun hideSystemApp(context: Context, packageName: String) {
+    // Central path only: ledger first, verified hidden, and the extra
+    // layer that also keeps it out of the phone Settings app list
+    // where the device allows. A direct setApplicationHidden here
+    // would bypass all three.
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     check(dpm.isDeviceOwnerApp(context.packageName)) { "Device Owner is required to hide an app." }
     val admin = manulAdminComponent(context)
     if (!dpm.isApplicationHidden(admin, packageName)) {
         val preferences = (context.applicationContext as ManulApplication).securePreferences
         AppStateMemory.rememberOriginalValue(preferences, packageName, "hidden", "false")
-        check(dpm.setApplicationHidden(admin, packageName, true)) { "Android did not hide the app." }
+        setManulApplicationHidden(context, packageName, hidden = true)
     }
 }

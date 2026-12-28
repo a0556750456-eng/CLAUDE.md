@@ -37,7 +37,7 @@ internal class KioskEdgeOverlay(
     }
 
     fun refresh() {
-        val target = preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        val target = ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
         val needed = ManulHomeLauncher.isSingleMode(preferences) && target.isNotBlank() && !drawerVisible
         if (!needed) {
             removeStrips()

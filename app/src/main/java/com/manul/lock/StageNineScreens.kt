@@ -230,8 +230,8 @@ internal data class LauncherApp(
 )
 internal const val MANUL_WALLPAPER_COUNT = 8
 private val wallpaperBaseColors = listOf(
-    Color(0xFF14104A), Color(0xFF061A3A), Color(0xFF06382B), Color(0xFF5A2410),
-    Color(0xFF0A1E4A), Color(0xFF4A1608), Color(0xFF1A1206), Color(0xFF33102E),
+    Color(0xFF2A2370), Color(0xFF123A6E), Color(0xFF11614A), Color(0xFF8A3D1C),
+    Color(0xFF1B3A7A), Color(0xFF7A2E12), Color(0xFF4A3410), Color(0xFF5E2452),
 )
 
 @Composable
@@ -704,8 +704,8 @@ internal fun StageNineScreen(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         listOf(
-                            ManulPalette.navyDeep.copy(alpha = 0.18f),
-                            ManulPalette.navyDeep.copy(alpha = 0.38f),
+                            ManulPalette.navyDeep.copy(alpha = 0.08f),
+                            ManulPalette.navyDeep.copy(alpha = 0.22f),
                         ),
                     ),
                 ),
@@ -905,6 +905,9 @@ internal fun StageNineScreen(
                 }
                 "single" -> {
                     SingleKioskPanel(
+                        preferences = preferences,
+                        checkboxMode = checkboxMode,
+                        controlsOnRight = controlsOnRight,
                         apps = apps,
                         selectedPackage = singleSelectedPackage,
                         onSelectApp = {
@@ -986,9 +989,28 @@ internal fun StageNineScreen(
                             multiColumns = it.coerceIn(2, 4)
                             preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
                         },
-                        onSelectedApps = {
-                            multiApps = it
-                            preferences.edit().putStringSet(MULTI_APPS, it).apply()
+                        onSelectedApps = { updated ->
+                            // Approving here is an explicit choice to
+                            // put the app on Home; unapproving removes
+                            // it. A schedule hide/release never changes
+                            // Home membership by itself.
+                            val added = updated - multiApps
+                            val removed = multiApps - updated
+                            val initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false)
+                            val currentHome = resolveHomeMembership(
+                                initialized = initialized,
+                                savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+                                approvedApps = multiApps,
+                                drawerOnlyApps = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty(),
+                                folderMembers = kioskFolders.values.flatten().toSet(),
+                                dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+                            )
+                            multiApps = updated
+                            preferences.edit()
+                                .putStringSet(MULTI_APPS, updated)
+                                .putStringSet(MULTI_HOME_APPS, (currentHome + added) - removed)
+                                .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                .apply()
                         },
                         folders = kioskFolders,
                         newFolder = newFolder,
@@ -1651,7 +1673,7 @@ private fun BoxWithConstraintsForTiles(
                     .focusable(),
                 colors = CardDefaults.cardColors(containerColor = wallpaperColor(selectedWallpaper)),
                 shape = ManulShapes.medium,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.5.dp, ManulPalette.border),
             ) {
                 Column(
                     Modifier.fillMaxSize().padding(12.dp),
@@ -2066,6 +2088,9 @@ internal fun LauncherAppIcon(app: LauncherApp, modifier: Modifier = Modifier) {
 
 @Composable
 private fun SingleKioskPanel(
+    preferences: SharedPreferences,
+    checkboxMode: Boolean,
+    controlsOnRight: Boolean,
     apps: List<LauncherApp>,
     selectedPackage: String,
     onSelectApp: (String) -> Unit,
@@ -2086,6 +2111,42 @@ private fun SingleKioskPanel(
         // No All/Games categories in single-app kiosk (console only):
         // the picker below is just the full searchable app list.
         Text(strings.kioskDisclosure, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (hebrew) {
+                "בקיוסק אפליקציה אחת יש רק את האפליקציה שנבחרה ואת הלחצנים שנבחרו למצב הזה. שום אפליקציה אחרת לא מוסתרת ולא מושבתת בגלל המצב; חסימות רגילות ממשיכות כרגיל."
+            } else {
+                "Single-app kiosk contains only the chosen app and the buttons chosen for this mode. No other app is hidden or disabled by the mode; regular blocks continue as usual."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        var showSingleFloatingIcons by remember { mutableStateOf(false) }
+        var singleFloatingRevision by remember { mutableIntStateOf(0) }
+        val singleFloatingCount = remember(singleFloatingRevision) {
+            enabledKioskFloatingIcons(preferences, ManulHomeLauncher.MODE_SINGLE).size
+        }
+        OutlinedButton(
+            onClick = { showSingleFloatingIcons = true },
+            modifier = Modifier.fillMaxWidth().stageNineFocusRing().focusable(),
+        ) {
+            Text(
+                if (hebrew) "כפתורים בתוך קיוסק אפליקציה אחת ($singleFloatingCount פעילים)"
+                else "Buttons inside single-app kiosk ($singleFloatingCount on)",
+            )
+        }
+        if (showSingleFloatingIcons) {
+            FloatingIconsDraftDialog(
+                preferences = preferences,
+                hebrew = hebrew,
+                checkboxMode = checkboxMode,
+                controlsOnRight = controlsOnRight,
+                detail = if (hebrew) "יופיע רק בתוך קיוסק אפליקציה אחת."
+                else "Appears only inside single-app kiosk.",
+                onDismiss = { showSingleFloatingIcons = false },
+                onCommitted = { singleFloatingRevision++ },
+                mode = ManulHomeLauncher.MODE_SINGLE,
+            )
+        }
         Text(
             if (hebrew) "בחירת האפליקציה לקיוסק" else "Choose the kiosk app",
             style = MaterialTheme.typography.titleMedium,
@@ -2319,7 +2380,7 @@ private fun MultiKioskPanel(
         var showFloatingIcons by remember { mutableStateOf(false) }
         var floatingIconsRevision by remember { mutableIntStateOf(0) }
         val enabledFloatingCount = remember(floatingIconsRevision) {
-            enabledKioskFloatingIcons(preferences).size
+            enabledKioskFloatingIcons(preferences, ManulHomeLauncher.MODE_MULTI).size
         }
         Text(
             if (hebrew) "אייקונים בתפריט הצף" else "Floating-menu icons",
@@ -2350,6 +2411,7 @@ private fun MultiKioskPanel(
                 detail = strings.quickTileVisibilityDetail,
                 onDismiss = { showFloatingIcons = false },
                 onCommitted = { floatingIconsRevision++ },
+                mode = ManulHomeLauncher.MODE_MULTI,
             )
         }
         Text(if (hebrew) "טפטים מובנים" else "Built-in wallpapers", style = MaterialTheme.typography.titleMedium)
@@ -2519,12 +2581,13 @@ internal fun FloatingIconsDraftDialog(
     detail: String,
     onDismiss: () -> Unit,
     onCommitted: () -> Unit = {},
+    mode: String? = null,
 ) {
     val context = LocalContext.current
-    var draft by remember(preferences) {
+    var draft by remember(preferences, mode) {
         mutableStateOf(
             kioskFloatingIcons.associate {
-                it.key to preferences.getBoolean("stage9_qs_tile_${it.key}", false)
+                it.key to isKioskFloatingIconEnabled(preferences, mode, it.key)
             },
         )
     }
@@ -2602,7 +2665,7 @@ internal fun FloatingIconsDraftDialog(
             TextButton(onClick = {
                 val editor = preferences.edit()
                 draft.forEach { (key, enabled) ->
-                    editor.putBoolean("stage9_qs_tile_$key", enabled)
+                    editor.putBoolean(kioskFloatingIconKey(mode, key), enabled)
                 }
                 if (editor.commit()) {
                     onCommitted()
@@ -2852,7 +2915,7 @@ private fun KioskSettingsPanel(
         var showFloatingIcons by remember { mutableStateOf(false) }
         var floatingIconsRevision by remember { mutableIntStateOf(0) }
         val enabledFloatingCount = remember(floatingIconsRevision) {
-            enabledKioskFloatingIcons(preferences).size
+            enabledKioskFloatingIcons(preferences, ManulHomeLauncher.MODE_CONSOLE).size
         }
         Text(strings.quickTileVisibility, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
@@ -2883,6 +2946,7 @@ private fun KioskSettingsPanel(
                 detail = strings.quickTileVisibilityDetail,
                 onDismiss = { showFloatingIcons = false },
                 onCommitted = { floatingIconsRevision++; onFeatureChanged() },
+                mode = ManulHomeLauncher.MODE_CONSOLE,
             )
         }
         var globalLandscape by remember {
@@ -3355,7 +3419,7 @@ internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<S
     }
 }
 
-internal fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
+private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
     val previousNames = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
     val editor = preferences.edit().putStringSet(KIOSK_FOLDERS, folders.keys.toSet())
     (previousNames - folders.keys).forEach { editor.remove(kioskFolderPreferenceKey(it)) }
@@ -3705,9 +3769,9 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
         // Code gradients for indices 6/7, and a graceful fallback if a
         // photo asset ever fails to decode.
         val colors = when (normalized) {
-            6 -> listOf(Color(0xFF050505), Color(0xFF2A1D05), Color(0xFF8A6414), Color(0xFF120C02))
-            7 -> listOf(Color(0xFF1D0A24), Color(0xFF5B1E4E), Color(0xFFC25E7E), Color(0xFFF2C4CE))
-            else -> listOf(wallpaperColor(normalized), Color(0xFF050510))
+            6 -> listOf(Color(0xFF2A2118), Color(0xFF4A3410), Color(0xFFB98A2E), Color(0xFF3A2A12))
+            7 -> listOf(Color(0xFF3A1A4A), Color(0xFF7A3568), Color(0xFFD98AA6), Color(0xFFF2C4CE))
+            else -> listOf(wallpaperColor(normalized), Color(0xFF1B2748))
         }
         Box(modifier.background(Brush.linearGradient(colors)))
     }

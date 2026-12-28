@@ -646,9 +646,9 @@ internal object ManulHomeLauncher {
         if ((active && isDefaultHome(context)) || (!active && !isDefaultHome(context))) {
             cancelHomeSelectionPrompt(context)
         }
-        // Launcher settings are a separate profile: entering a mode
-        // applies its overrides, leaving every mode restores the
-        // regular settings (see LauncherSettingsProfile).
+        // Launcher mode neither blocks nor opens anything: reconcile
+        // only migrates legacy launcher-only overrides back to the
+        // regular settings and applies status-bar chrome.
         try {
             LauncherSettingsProfile.applyForMode(context, preferences, active)
         } catch (failure: RuntimeException) {
@@ -705,29 +705,60 @@ internal object ManulHomeLauncher {
             val requiredPackages = buildSet {
                 add(context.packageName)
                 when (currentMode(preferences)) {
-                    MODE_SINGLE -> preferences.getString(SINGLE_KIOSK_TARGET, null)
-                        ?.takeIf(String::isNotBlank)?.let(::add)
-                    MODE_MULTI -> addAll(
-                        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
-                    )
+                    MODE_SINGLE -> effectiveSingleKioskTarget(preferences)
+                        .takeIf(String::isNotBlank)?.let(::add)
+                    MODE_MULTI -> {
+                        // Scheduled list only while scheduled; otherwise
+                        // the permanent multi list only.
+                        if (preferences.getString(
+                                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null,
+                            ) == ScheduledHomeMode.MULTI_KIOSK.name
+                        ) {
+                            addAll(
+                                preferences.getStringSet(
+                                    StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+                                ).orEmpty(),
+                            )
+                        } else {
+                            addAll(
+                                preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
+                            )
+                        }
+                    }
                     MODE_CONSOLE -> {
-                        val assignments = preferences
-                            .getStringSet("stage9_launcher_app_categories", emptySet())
-                            .orEmpty()
-                            .mapNotNull { entry ->
-                                val value = entry.substringBefore('|')
-                                val packageName = entry.substringAfter('|', "")
-                                if (packageName.isBlank()) null else packageName to value
-                            }
-                            .toMap()
-                        addAll(
-                            launcherApps(context)
-                                .filter { !it.hidden && assignments[it.packageName] != "none" }
-                                .map { it.packageName },
-                        )
-                        addAll(
-                            preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty(),
-                        )
+                        if (preferences.getString(
+                                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null,
+                            ) == ScheduledHomeMode.CONSOLE.name
+                        ) {
+                            addAll(
+                                preferences.getStringSet(
+                                    StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+                                ).orEmpty(),
+                            )
+                        } else {
+                            val assignments = preferences
+                                .getStringSet("stage9_launcher_app_categories", emptySet())
+                                .orEmpty()
+                                .mapNotNull { entry ->
+                                    val value = entry.substringBefore('|')
+                                    val packageName = entry.substringAfter('|', "")
+                                    if (packageName.isBlank()) null else packageName to value
+                                }
+                                .toMap()
+                            val pinned = preferences
+                                .getStringSet("stage9_pinned_apps", emptySet()).orEmpty()
+                            addAll(pinned)
+                            // Only apps chosen for the console Home row
+                            // and assigned to All/Games (not "none").
+                            addAll(
+                                launcherApps(context)
+                                    .filter {
+                                        !it.hidden && it.packageName in pinned &&
+                                            assignments[it.packageName] != "none"
+                                    }
+                                    .map { it.packageName },
+                            )
+                        }
                     }
                 }
                 removeAll(manulHiddenPackages(context))
@@ -1025,6 +1056,34 @@ internal object ManulHomeLauncher {
 
     fun isSingleMode(preferences: SharedPreferences): Boolean =
         currentMode(preferences) == MODE_SINGLE
+
+    /**
+     * The one app inside single-app kiosk right now: the scheduled
+     * single choice while a scheduled single mode runs, otherwise the
+     * permanent single selection. Choosing it hides/disables nothing.
+     */
+    fun resolveEffectiveSingleKioskTarget(
+        scheduledMode: String?,
+        scheduledApps: Set<String>,
+        permanentTarget: String?,
+    ): String =
+        if (scheduledMode == ScheduledHomeMode.SINGLE_KIOSK.name) {
+            resolveScheduledSingleKioskApp(scheduledApps)
+                ?: permanentTarget.orEmpty()
+        } else {
+            permanentTarget.orEmpty()
+        }
+
+    fun effectiveSingleKioskTarget(preferences: SharedPreferences): String =
+        resolveEffectiveSingleKioskTarget(
+            scheduledMode = preferences.getString(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null,
+            ),
+            scheduledApps = preferences.getStringSet(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+            ).orEmpty(),
+            permanentTarget = preferences.getString(SINGLE_KIOSK_TARGET, null),
+        )
 
     fun launcherIntent(context: Context): Intent =
         Intent(context, ManulHomeActivity::class.java)
