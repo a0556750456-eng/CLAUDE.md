@@ -281,6 +281,40 @@ internal object DnsFilterPolicy {
         "github.com",
         "githubusercontent.com",
         "githubassets.com",
+        // Google Play install/update chain, narrowly scoped (never all
+        // of googleapis.com): the store API, the download CDN, sign-in
+        // tokens, store icons, and Android's connectivity validation.
+        // Blocking any of these leaves Play installs stuck on
+        // "pending" forever, and a blocked connectivity check makes
+        // Android mark the network as having no internet at all.
+        "play.googleapis.com",
+        "android.clients.google.com",
+        "play.google.com",
+        "gvt1.com",
+        "gvt2.com",
+        "dl.google.com",
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "play-lh.googleusercontent.com",
+        "connectivitycheck.gstatic.com",
+        "clients3.google.com",
+    )
+
+    /**
+     * Packages that carry Play installs end to end. Their DNS bypasses
+     * the split tunnel and they are never pulled into the focused
+     * full-traffic tunnel, so no category, keyword, per-app rule or
+     * fully-blocked mode can stall an install or an update. In Strict
+     * NetFree every app still enters the tunnel, and the permanent
+     * domain allowlist above is what lets the Play chain through.
+     */
+    val playInstallChainPackages = setOf(
+        "com.android.vending",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.android.providers.downloads",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
     )
 
     fun isPermanentAllowed(domain: String): Boolean =
@@ -642,7 +676,7 @@ internal object DnsFilterPolicy {
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
         if (isPermanentAllowed(normalized)) {
-            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub לעולם לא נחסמים")
+            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub/Google Play לעולם לא נחסמים")
         }
         if (policy.isPrivateDnsExempt(normalized)) {
             return DnsDecision(
@@ -1259,7 +1293,8 @@ class ManulVpnService : VpnService() {
             (DnsFilterPolicy.knownBrowserPackages + DnsFilterPolicy.knownRiskPackages +
                 installedBrowserPackages() +
                 appModes.filterValues { it == DnsAppMode.BLOCKED }.keys +
-                appRulePackages - excludedPackages - packageName)
+                appRulePackages - excludedPackages - packageName -
+                DnsFilterPolicy.playInstallChainPackages)
         } else {
             emptySet()
         }
@@ -1346,7 +1381,8 @@ class ManulVpnService : VpnService() {
                 // QUIC, direct IPs) bypasses it untouched.
                 builder.addRoute(DNS_ADDRESS, 32)
                 if (!strictNetFree) {
-                    excludedPackages.forEach { excludedPackage ->
+                    (excludedPackages + DnsFilterPolicy.playInstallChainPackages)
+                        .forEach { excludedPackage ->
                         try {
                             builder.addDisallowedApplication(excludedPackage)
                         } catch (error: android.content.pm.PackageManager.NameNotFoundException) {

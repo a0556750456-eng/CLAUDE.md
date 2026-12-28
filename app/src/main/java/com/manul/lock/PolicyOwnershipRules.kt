@@ -54,6 +54,11 @@ private val essentialSystemPackages = setOf(
     "com.android.shell",
     "com.google.android.gms",
     "com.google.android.gsf",
+    // Play Store itself: schedules, quotas, zones and generic
+    // disable/hide must never suspend or hide it, or installs and
+    // updates sit on "pending" forever. The explicit Play Store
+    // switches in app management are the only way to block it.
+    "com.android.vending",
 )
 
 @Volatile private var essentialDefaultsCache: Pair<Long, Set<String>>? = null
