@@ -96,7 +96,7 @@ internal object StageTenAutomation {
         // A zone inside its geofence only applies during its optional
         // active-hours window; with the toggle off it applies always.
         val activeZones = zones.filter {
-            it.id in activeZoneIds && it.isWithinActiveHours(now.atZone(zone).toLocalTime())
+            it.id in activeZoneIds && it.isActiveAt(now.atZone(zone))
         }
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
@@ -196,7 +196,7 @@ internal object StageTenAutomation {
             if (geofenceFailed && !cellOnly) return@filter false
             // Outside the active-hours window the zone enforces nothing,
             // in both policies (allow-only must not block at night).
-            if (!zone.isWithinActiveHours(now.atZone(ZoneId.systemDefault()).toLocalTime())) return@filter false
+            if (!zone.isActiveAt(now.atZone(ZoneId.systemDefault()))) return@filter false
             val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
                 .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
             when (policy) {

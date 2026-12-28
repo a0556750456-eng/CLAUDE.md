@@ -217,6 +217,7 @@ private fun StageTenContent(
     var zoneAppAction by remember { mutableStateOf(ScheduledAppAction.DISABLE) }
     // Optional active hours: off = always, on = clock-wheel ranges.
     var zoneActiveHoursEnabled by rememberSaveable { mutableStateOf(false) }
+    var zoneDays by remember { mutableStateOf(DayOfWeek.values().toSet()) }
     var zoneCellOnly by rememberSaveable { mutableStateOf(false) }
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
     // Range index + isStart for the active-hours clock wheel.
@@ -1164,6 +1165,7 @@ private fun StageTenContent(
             zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             zoneAppAction = ScheduledAppAction.DISABLE
             zoneActiveHoursEnabled = false
+            zoneDays = DayOfWeek.values().toSet()
             zoneRanges = listOf("22:00" to "07:00")
             status = ""
             showZoneEditor = true
@@ -1190,8 +1192,14 @@ private fun StageTenContent(
                                     "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
                                 }
                             }
+                            val daysText = if (first.activeDays().size == 7) {
+                                if (hebrew) "כל הימים" else "every day"
+                            } else {
+                                first.activeDays().sortedBy { hebrewDayOrder.indexOf(it) }
+                                    .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
+                            }
                             Text(
-                                "$placesText · $hoursText" + if (groupPartial) {
+                                "$placesText · $daysText · $hoursText" + if (groupPartial) {
                                     if (hebrew) " · מופעל חלקית (${group.count { it.enabled }}/${group.size})"
                                     else " · partially on (${group.count { it.enabled }}/${group.size})"
                                 } else "",
@@ -1274,6 +1282,7 @@ private fun StageTenContent(
                             zoneAppPolicy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }.getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
                             zoneAppAction = runCatching { ScheduledAppAction.valueOf(first.appAction) }.getOrDefault(ScheduledAppAction.DISABLE)
                             zoneActiveHoursEnabled = first.activeHoursEnabled
+                            zoneDays = first.activeDays()
                             zoneRanges = first.parsedActiveRanges().map { (start, end) ->
                                 formatMinuteOfDay(start) to formatMinuteOfDay(end)
                             }
@@ -1421,6 +1430,30 @@ private fun StageTenContent(
                     }
                     Switch(checked = zoneCellOnly, colors = manulSwitchColors(), onCheckedChange = { zoneCellOnly = it })
                 }
+                Text(if (hebrew) "ימים פעילים" else "Active days", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    hebrewDayOrder.forEach { day ->
+                        val selected = day in zoneDays
+                        Box(
+                            Modifier.weight(1f).aspectRatio(1f)
+                                .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                .toggleable(value = selected, role = Role.Checkbox) {
+                                    zoneDays = if (it) zoneDays + day else zoneDays - day
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (hebrew) hebrewDay(day) else day.name.take(3),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if (hebrew) "שעות פעילות" else "Active hours")
@@ -1475,6 +1508,7 @@ private fun StageTenContent(
                             }
                             start to end
                         }.distinct()
+                        require(zoneDays.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
                         require(!zoneActiveHoursEnabled || parsedRanges.isNotEmpty()) {
                             if (hebrew) "יש להוסיף לפחות טווח שעות אחד." else "Add at least one time range."
                         }
@@ -1507,6 +1541,7 @@ private fun StageTenContent(
                                 activeRanges = encodeActiveRanges(parsedRanges),
                                 appPolicy = zoneAppPolicy.name,
                                 appAction = zoneAppAction.name,
+                                daysMask = zoneDays.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                             )
                         }
                         scope.launch {
@@ -1557,6 +1592,7 @@ private fun StageTenContent(
                                 zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
                                 zoneAppAction = ScheduledAppAction.DISABLE
                                 zoneActiveHoursEnabled = false
+                                zoneDays = DayOfWeek.values().toSet()
                                 zoneRanges = listOf("22:00" to "07:00")
                                 status = when {
                                     savedEnabled -> if (hebrew) "אזור המיקום נשמר ופעיל." else "Location zone saved and on."
