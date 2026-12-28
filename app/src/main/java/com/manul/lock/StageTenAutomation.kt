@@ -78,7 +78,7 @@ internal object StageTenAutomation {
                         .apply()
                 }
                 .getOrNull()
-        }
+        }.filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val geofenceActiveIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
@@ -440,6 +440,53 @@ internal object StageTenAutomation {
         // the user to reopen the location screen.
         val geofenceRetry = if (geofenceFailed) now.plusSeconds(5 * 60) else null
         return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry).minOrNull()
+    }
+
+    /**
+     * Immediately re-apply only the remaining schedules' restrictions.
+     * Used after stopping/deleting a schedule so its apps are restored
+     * even if the full refresh broadcast is delayed or another part of
+     * automation fails; other active schedules keep holding their apps.
+     */
+    suspend fun reconcileScheduleRestrictions(app: ManulApplication) {
+        val schedules = app.database.weeklyScheduleDao().getAll()
+            .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+            .filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
+        val decision = resolveWeeklySchedules(schedules, Instant.now(), ZoneId.systemDefault())
+        PolicyEnforcementManager.setSourcePackages(
+            app, RestrictionSource.SCHEDULE, decision.suspendedPackages,
+        )
+        val safeHidden = decision.hiddenPackages.filterNot { isEssentialPackage(app, it) }.toSet()
+        safeHidden.forEach { packageName ->
+            runCatching {
+                setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.SCHEDULE)
+            }.onFailure { Log.e(TAG, "Could not hide scheduled app $packageName", it) }
+        }
+        hiddenAppLedger(app).values
+            .filter { HiddenAppSources.SCHEDULE in it.sources && it.packageName !in safeHidden }
+            .forEach { record ->
+                unhideManulApplicationForSource(app, record.packageName, HiddenAppSources.SCHEDULE)
+            }
+    }
+
+    /** Immediately release one zone/quota source for its packages; refresh re-applies any other holder. */
+    fun releaseSourcePackages(
+        app: ManulApplication,
+        source: RestrictionSource,
+        hiddenSource: String?,
+        packages: Set<String>,
+    ) {
+        val preferences = app.securePreferences
+        val current = PolicyEnforcementManager.sourcePackages(preferences, source)
+        PolicyEnforcementManager.setSourcePackages(app, source, current - packages)
+        if (hiddenSource != null) {
+            packages.forEach { packageName ->
+                if (hiddenAppLedger(app)[packageName]?.sources?.contains(hiddenSource) == true) {
+                    runCatching { unhideManulApplicationForSource(app, packageName, hiddenSource) }
+                        .onFailure { Log.e(TAG, "Could not release $hiddenSource hide for $packageName", it) }
+                }
+            }
+        }
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {

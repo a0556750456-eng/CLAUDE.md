@@ -816,6 +816,7 @@ private fun StageTenContent(
                                 scope.launch {
                                     try {
                                         app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
+                                        StageTenAutomation.reconcileScheduleRestrictions(app)
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage ?: "Could not update schedule."
@@ -865,7 +866,9 @@ private fun StageTenContent(
                                             preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
                                         }
                                     }
+                                    StageTenAutomation.reconcileScheduleRestrictions(app)
                                     ScheduleBoundaryReceiver.requestRefresh(context)
+                                    status = if (hebrew) "הלוח נמחק והאפליקציות שוחזרו." else "Schedule deleted and apps restored."
                                 } catch (error: Exception) {
                                     status = error.localizedMessage ?: "Could not delete schedule."
                                 }
@@ -925,7 +928,18 @@ private fun StageTenContent(
                         else "Could not save the personal mode."
                         return@TextButton
                     }
-                    activePresetId = if (activePresetId == preset.id) null else preset.id
+                    val stoppingPreset = activePresetId == preset.id
+                    activePresetId = if (stoppingPreset) null else preset.id
+                    if (stoppingPreset) {
+                        runCatching {
+                            PolicyEnforcementManager.setSourcePackages(
+                                app, RestrictionSource.PRESET, emptySet(),
+                            )
+                            SettingPolicyEnforcementManager.setSourceRestrictions(
+                                app, SettingRestrictionSource.PRESET, emptySet(),
+                            )
+                        }
+                    }
                     if (activePresetId == preset.id &&
                         preset.homeMode != null && preset.homeMode != ScheduledHomeMode.NORMAL.name &&
                         !PasswordManager(EncryptedPasswordStore(preferences)).hasMasterPassword
@@ -950,6 +964,12 @@ private fun StageTenContent(
                             if (activePresetId == preset.id) {
                                 activePresetId = null
                                 preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                                PolicyEnforcementManager.setSourcePackages(
+                                    app, RestrictionSource.PRESET, emptySet(),
+                                )
+                                SettingPolicyEnforcementManager.setSourceRestrictions(
+                                    app, SettingRestrictionSource.PRESET, emptySet(),
+                                )
                             }
                             refreshAutomation()
                         } catch (error: Exception) {
@@ -1026,6 +1046,12 @@ private fun StageTenContent(
                                 scope.launch {
                                     try {
                                         app.database.dailyQuotaDao().update(quota.copy(enabled = enabled))
+                                        if (!enabled) {
+                                            StageTenAutomation.releaseSourcePackages(
+                                                app, RestrictionSource.QUOTA, null,
+                                                quota.packageNames.parsePackageList(),
+                                            )
+                                        }
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage
@@ -1051,6 +1077,10 @@ private fun StageTenContent(
                             scope.launch {
                                 try {
                                     app.database.dailyQuotaDao().delete(quota.id)
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.QUOTA, null,
+                                        quota.packageNames.parsePackageList(),
+                                    )
                                     refreshAutomation()
                                 } catch (error: Exception) {
                                     status = error.localizedMessage
@@ -1297,6 +1327,10 @@ private fun StageTenContent(
                                     if (!enabled) {
                                         val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                         preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                        StageTenAutomation.releaseSourcePackages(
+                                            app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                            first.packageNames.parsePackageList(),
+                                        )
                                     }
                                     ScheduleBoundaryReceiver.requestRefresh(context)
                                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
@@ -1344,6 +1378,10 @@ private fun StageTenContent(
                             scope.launch {
                               try {
                                 app.database.geofenceZoneDao().deleteGroup(first.effectiveGroupId)
+                                StageTenAutomation.releaseSourcePackages(
+                                    app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                    first.packageNames.parsePackageList(),
+                                )
                                 val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                 preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
