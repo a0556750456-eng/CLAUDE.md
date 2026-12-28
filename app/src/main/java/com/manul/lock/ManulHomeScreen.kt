@@ -118,6 +118,30 @@ internal fun mergeHomeOrderPreservingInvisible(
     return merged
 }
 
+internal const val MULTI_HOME_APPS = "stage9_multi_home_apps"
+internal const val MULTI_HOME_INITIALIZED = "stage9_multi_home_initialized"
+
+/**
+ * Explicit Home membership for the multi-app kiosk. An approved app is
+ * on Home only if it was put there; being approved, hidden by a
+ * schedule and released again, or reordered around never adds it.
+ * Before this membership existed, Home was "approved minus drawer-only,
+ * folder and dock", so the first run seeds membership from exactly
+ * that set and preserves the existing layout.
+ */
+internal fun resolveHomeMembership(
+    initialized: Boolean,
+    savedHomeApps: Set<String>,
+    approvedApps: Set<String>,
+    drawerOnlyApps: Set<String>,
+    folderMembers: Set<String>,
+    dockApps: Set<String>,
+): Set<String> = if (initialized) {
+    savedHomeApps intersect approvedApps
+} else {
+    approvedApps - drawerOnlyApps - folderMembers - dockApps
+}
+
 @Composable
 internal fun ManulHomeScreen(
     preferences: SharedPreferences,
@@ -591,12 +615,34 @@ private fun MultiHome(
         preferences.getInt("stage9_multi_grid_spacing", 10).coerceIn(6, 20)
     }
     val folderMembers = folders.values.flatten().toSet()
+    // Explicit Home membership: an app that was only in the drawer (or
+    // never put on Home) does not return to Home after a schedule hides
+    // and releases it. First run seeds membership from the old layout.
+    val homeApps = remember(settingsRevision, approved, drawerOnly, folders) {
+        val initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false)
+        val resolved = resolveHomeMembership(
+            initialized = initialized,
+            savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+            approvedApps = approved,
+            drawerOnlyApps = drawerOnly,
+            folderMembers = folderMembers,
+            dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+        )
+        if (!initialized) {
+            preferences.edit()
+                .putStringSet(MULTI_HOME_APPS, resolved)
+                .putBoolean(MULTI_HOME_INITIALIZED, true)
+                .apply()
+        }
+        resolved
+    }
     // Multi-app kiosk is just the approved-apps list: no All/Games
     // categories (console only), and console assignments never hide
     // an approved app or web tile here. Apps assigned to a folder are
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
-        it.packageName !in drawerOnly && it.packageName !in folderMembers &&
+        it.packageName in homeApps &&
+            it.packageName !in drawerOnly && it.packageName !in folderMembers &&
             dockApps.none { dock -> dock.packageName == it.packageName }
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
@@ -606,7 +652,7 @@ private fun MultiHome(
     // Keep the drag coroutine alive while order preferences trigger recomposition.
     // The latest lists are read on every pointer event without restarting the gesture.
     val latestEntries by rememberUpdatedState(entries)
-    val latestOrderedApps by rememberUpdatedState(orderedApps)
+    val latestOrderedApps by rememberUpdatedState(orderedApps.filter { it.packageName in homeApps })
     val open: (HomeEntry) -> Unit = { entry ->
         if (entry.url != null) {
             onOpenUrl(entry.url)
@@ -983,11 +1029,29 @@ private fun MultiHome(
                         }) { Text(if (entry.packageName in preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty()) {
                             if (hebrew) "הסר מהמועדפים" else "Remove from favorites"
                         } else if (hebrew) "הוסף למועדפים" else "Add to favorites") }
-                        TextButton(onClick = {
-                            val next = drawerOnly.toMutableSet().apply { add(entry.packageName) }
-                            preferences.edit().putStringSet("stage9_multi_drawer_only", next).apply()
-                            selectedEntry = null
-                        }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
+                        if (entry.packageName in homeApps) {
+                            TextButton(onClick = {
+                                val nextDrawer = drawerOnly.toMutableSet().apply { add(entry.packageName) }
+                                val nextHome = homeApps.toMutableSet().apply { remove(entry.packageName) }
+                                preferences.edit()
+                                    .putStringSet("stage9_multi_drawer_only", nextDrawer)
+                                    .putStringSet(MULTI_HOME_APPS, nextHome)
+                                    .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                    .apply()
+                                selectedEntry = null
+                            }) { Text(if (hebrew) "העבר למגירה בלבד" else "Move to drawer only") }
+                        } else {
+                            TextButton(onClick = {
+                                val nextDrawer = drawerOnly.toMutableSet().apply { remove(entry.packageName) }
+                                val nextHome = homeApps.toMutableSet().apply { add(entry.packageName) }
+                                preferences.edit()
+                                    .putStringSet("stage9_multi_drawer_only", nextDrawer)
+                                    .putStringSet(MULTI_HOME_APPS, nextHome)
+                                    .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                    .apply()
+                                selectedEntry = null
+                            }) { Text(if (hebrew) "הוסף למסך הבית" else "Add to Home") }
+                        }
                     }
                     TextButton(onClick = {
                         val next = (iconScale * 100).toInt()
@@ -1064,12 +1128,19 @@ private fun MultiHome(
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(ManulShapes.medium)
-                                .clickable {
-                                    drawerOpen = false
-                                    query = ""
-                                    recordLastLaunched(preferences, app.packageName)
-                                    launchApp(context, app.packageName, androidTv, strings)
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        drawerOpen = false
+                                        query = ""
+                                        recordLastLaunched(preferences, app.packageName)
+                                        launchApp(context, app.packageName, androidTv, strings)
+                                    },
+                                    onLongClick = {
+                                        // Long press in the drawer: add to
+                                        // Home or move back to drawer only.
+                                        selectedEntry = HomeEntry(app.label, app.packageName, null)
+                                    },
+                                )
                                 .focusable()
                                 .padding(vertical = 10.dp, horizontal = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,

@@ -986,9 +986,28 @@ internal fun StageNineScreen(
                             multiColumns = it.coerceIn(2, 4)
                             preferences.edit().putInt("stage9_multi_columns", multiColumns).apply()
                         },
-                        onSelectedApps = {
-                            multiApps = it
-                            preferences.edit().putStringSet(MULTI_APPS, it).apply()
+                        onSelectedApps = { updated ->
+                            // Approving here is an explicit choice to
+                            // put the app on Home; unapproving removes
+                            // it. A schedule hide/release never changes
+                            // Home membership by itself.
+                            val added = updated - multiApps
+                            val removed = multiApps - updated
+                            val initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false)
+                            val currentHome = resolveHomeMembership(
+                                initialized = initialized,
+                                savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+                                approvedApps = multiApps,
+                                drawerOnlyApps = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty(),
+                                folderMembers = kioskFolders.values.flatten().toSet(),
+                                dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+                            )
+                            multiApps = updated
+                            preferences.edit()
+                                .putStringSet(MULTI_APPS, updated)
+                                .putStringSet(MULTI_HOME_APPS, (currentHome + added) - removed)
+                                .putBoolean(MULTI_HOME_INITIALIZED, true)
+                                .apply()
                         },
                         folders = kioskFolders,
                         newFolder = newFolder,
@@ -3355,7 +3374,7 @@ internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<S
     }
 }
 
-internal fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
+private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String, Set<String>>) {
     val previousNames = preferences.getStringSet(KIOSK_FOLDERS, emptySet())?.toSet().orEmpty()
     val editor = preferences.edit().putStringSet(KIOSK_FOLDERS, folders.keys.toSet())
     (previousNames - folders.keys).forEach { editor.remove(kioskFolderPreferenceKey(it)) }

@@ -16,6 +16,34 @@ class HomeOrderPreservationTest {
     }
 
     @Test
+    fun drawerOnlyAppDoesNotReturnToHomeAfterRelease() {
+        // "drawer" is approved but was never put on Home; a schedule
+        // hiding and releasing it must not add it to Home.
+        val home = resolveHomeMembership(
+            initialized = true,
+            savedHomeApps = setOf("a", "b"),
+            approvedApps = setOf("a", "b", "drawer"),
+            drawerOnlyApps = setOf("drawer"),
+            folderMembers = emptySet(),
+            dockApps = emptySet(),
+        )
+        assertEquals(setOf("a", "b"), home)
+    }
+
+    @Test
+    fun firstRunSeedsHomeFromExistingLayout() {
+        val home = resolveHomeMembership(
+            initialized = false,
+            savedHomeApps = emptySet(),
+            approvedApps = setOf("a", "drawer", "folder", "dock"),
+            drawerOnlyApps = setOf("drawer"),
+            folderMembers = setOf("folder"),
+            dockApps = setOf("dock"),
+        )
+        assertEquals(setOf("a"), home)
+    }
+
+    @Test
     fun newVisibleAppsAreAppendedWithoutDroppingInvisibleOnes() {
         val merged = mergeHomeOrderPreservingInvisible(
             savedOrder = listOf("a", "hidden"),
