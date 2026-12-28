@@ -95,8 +95,15 @@ internal object PolicyEnforcementManager {
         // Essential apps are never suspended, even if an older version
         // or a restored selection put them in a source: they drop out of
         // desired here, so an owned legacy suspension is released below.
+        // Automatic open mode truly does not disable: packages in
+        // their open window drop out of every suspension source
+        // until the window ends, without deleting any source.
+        val openWindowPackages = preferences.getStringSet(
+            "stage10_open_window_packages", emptySet(),
+        ).orEmpty()
         val desired = allDesired.filterTo(mutableSetOf()) {
-            !isEssentialPackage(context, it) && isInstalledPackage(context, it)
+            !isEssentialPackage(context, it) && isInstalledPackage(context, it) &&
+                it !in openWindowPackages
         }
         val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
         val currentlySuspended = (desired + owned).filterTo(mutableSetOf()) { isSuspended(dpm, admin, it) }

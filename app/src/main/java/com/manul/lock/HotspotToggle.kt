@@ -82,7 +82,9 @@ internal object HotspotToggle {
         if (read(context) == target) return HotspotToggleResult.SUCCESS
 
         val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
-        if (userManager?.hasUserRestriction(UserManager.DISALLOW_CONFIG_TETHERING) == true) {
+        if (userManager?.hasUserRestriction(UserManager.DISALLOW_CONFIG_TETHERING) == true ||
+            userManager?.hasUserRestriction("no_wifi_tethering") == true
+        ) {
             QuickTileSupport.logFailure(
                 context, "נקודה חמה", target,
                 "DISALLOW_CONFIG_TETHERING פעיל (הגנת מנעול או מנהל אחר)",
@@ -142,9 +144,62 @@ internal object HotspotToggle {
         if (Build.VERSION.SDK_INT >= 36 && requestViaTetheringManager(context, target)) {
             return true
         }
+        // Official AOSP path is TetheringManager.startTethering; before
+        // API 36 it is hidden, so call the legacy signature reflectively
+        // (startTethering(type, showProvisioningUi, callback, handler)).
+        if (requestViaLegacyTetheringManager(context, target)) return true
         if (requestViaWifiManager(context, target)) return true
         return requestViaGlobalSetting(context, target)
     }
+
+    private fun requestViaLegacyTetheringManager(context: Context, target: Boolean): Boolean =
+        runCatching {
+            val manager = context.getSystemService("tethering") ?: return false
+            if (!target) {
+                manager.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
+                    .invoke(manager, 0)
+                return true
+            }
+            val callbackClass = Class.forName(
+                "android.net.TetheringManager\$OnStartTetheringCallback",
+            )
+            val completed = CountDownLatch(1)
+            val succeeded = AtomicBoolean(false)
+            val callback = Proxy.newProxyInstance(
+                callbackClass.classLoader, arrayOf(callbackClass),
+            ) { proxy, method, _ ->
+                when (method.name) {
+                    "onTetheringStarted" -> { succeeded.set(true); completed.countDown(); null }
+                    "onTetheringFailed" -> { completed.countDown(); null }
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> false
+                    "toString" -> "ManulLegacyTetheringCallback"
+                    else -> null
+                }
+            }
+            manager.javaClass.getMethod(
+                "startTethering",
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                callbackClass,
+                Handler::class.java,
+            ).invoke(manager, 0, false, callback, Handler(Looper.getMainLooper()))
+            val arrived = completed.await(5, TimeUnit.SECONDS)
+            if (arrived && succeeded.get()) true
+            else if (read(context) == true) true
+            else {
+                QuickTileSupport.logFailure(
+                    context, "נקודה חמה", target,
+                    "TetheringManager (legacy) דחה או לא אישר את ההפעלה",
+                )
+                false
+            }
+        }.onFailure { error ->
+            QuickTileSupport.logFailure(
+                context, "נקודה חמה", target,
+                "TetheringManager (legacy) לא זמין", error,
+            )
+        }.getOrDefault(false)
 
     private fun requestViaTetheringManager(context: Context, target: Boolean): Boolean =
         runCatching {

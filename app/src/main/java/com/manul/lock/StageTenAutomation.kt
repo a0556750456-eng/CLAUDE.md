@@ -32,6 +32,30 @@ internal object StageTenAutomation {
     const val PREF_CANDLE_MINUTES = "stage10_candle_minutes"
     const val PREF_HAVDALAH = "stage10_havdalah"
     const val PREF_ACTIVE_PRESET_ID = "stage10_active_preset_id"
+    // Time vs location priority, chosen at the top of time management.
+    // Default: location is stronger.
+    const val PREF_TIME_LOCATION_PRIORITY = "stage10_time_location_priority"
+
+    // Scheduled-launcher app list, separate from the restriction list,
+    // configured only inside time management. The overlay keys are what
+    // the launcher screens read while a scheduled launcher is active;
+    // permanent launcher selections are never overwritten.
+    const val PREF_SCHEDULED_LAUNCHER_MODE = "stage10_scheduled_launcher_mode"
+    const val PREF_SCHEDULED_LAUNCHER_APPS = "stage10_scheduled_launcher_apps"
+
+    fun scheduleLauncherAppsKey(scheduleId: Long): String =
+        "stage10_schedule_launcher_apps_$scheduleId"
+
+    fun scheduleLauncherAutoHomeKey(scheduleId: Long): String =
+        "stage10_schedule_launcher_auto_home_$scheduleId"
+
+    fun timeLocationPriority(preferences: android.content.SharedPreferences): TimeLocationPriority =
+        runCatching {
+            TimeLocationPriority.valueOf(
+                preferences.getString(PREF_TIME_LOCATION_PRIORITY, null)
+                    ?: TimeLocationPriority.LOCATION_STRONGER.name,
+            )
+        }.getOrDefault(TimeLocationPriority.LOCATION_STRONGER)
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
     private const val PREF_LEGACY_SHABBAT_CLEANED = "stage10_legacy_shabbat_cleaned"
     // Last automation failures, shown in StageTenScreen instead of only
@@ -78,7 +102,7 @@ internal object StageTenAutomation {
                         .apply()
                 }
                 .getOrNull()
-        }
+        }.filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
         val geofenceActiveIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
@@ -96,7 +120,7 @@ internal object StageTenAutomation {
         // A zone inside its geofence only applies during its optional
         // active-hours window; with the toggle off it applies always.
         val activeZones = zones.filter {
-            it.id in activeZoneIds && it.isWithinActiveHours(now.atZone(zone).toLocalTime())
+            it.id in activeZoneIds && it.isActiveAt(now.atZone(zone))
         }
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
@@ -194,9 +218,13 @@ internal object StageTenAutomation {
             // Cell-only groups do not depend on geofence registration.
             val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
             if (geofenceFailed && !cellOnly) return@filter false
+            // Cellular-only with no readable cells: place is unknown,
+            // so it must neither block nor suppress a schedule that is
+            // inside its hours.
+            if (cellOnly && currentCells.isEmpty()) return@filter false
             // Outside the active-hours window the zone enforces nothing,
             // in both policies (allow-only must not block at night).
-            if (!zone.isWithinActiveHours(now.atZone(ZoneId.systemDefault()).toLocalTime())) return@filter false
+            if (!zone.isActiveAt(now.atZone(ZoneId.systemDefault()))) return@filter false
             val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
                 .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
             when (policy) {
@@ -204,12 +232,46 @@ internal object StageTenAutomation {
                 ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in placeActiveGroupIds
             }
         }
-        val zoneSuspendedPackages = blockingZones
+        val rawZoneSuspendedPackages = blockingZones
             .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrDefault(ScheduledAppAction.DISABLE) == ScheduledAppAction.DISABLE }
             .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        val zoneHiddenPackages = blockingZones
+        val rawZoneHiddenPackages = blockingZones
             .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrNull() == ScheduledAppAction.HIDE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() } - zoneSuspendedPackages
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+        // A zone group is in force (governs its packages) only when it
+        // was actually evaluated above: enabled, inside its active
+        // days/hours, and location is known (or cellular-only). Outside
+        // its hours or on registration failure it governs nothing, so
+        // schedules keep applying in full.
+        val zoneGovernedPackages = zoneGroups.map { it.first() }.filter { group ->
+            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(group.effectiveGroupId), false)
+            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
+            placeKnown && group.isActiveAt(now.atZone(zone))
+        }.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+        val priority = timeLocationPriority(preferences)
+        val priorityDecision = resolveTimeLocationPriority(
+            priority = priority,
+            scheduleHiddenPackages = schedule.hiddenPackages,
+            scheduleSuspendedPackages = schedule.suspendedPackages,
+            scheduleGovernedPackages = schedule.governedPackages,
+            zoneHiddenPackages = rawZoneHiddenPackages,
+            zoneSuspendedPackages = rawZoneSuspendedPackages,
+            zoneGovernedPackages = zoneGovernedPackages,
+        )
+        val zoneSuspendedPackages = priorityDecision.zoneSuspendedPackages
+        val zoneHiddenPackages = priorityDecision.zoneHiddenPackages
+        // Automatic open truly opens: publish the open set before any
+        // source is applied, so suspension reconciliation drops these
+        // packages from every source, and unhide them below.
+        val previousOpenPackages = preferences.getStringSet(
+            "stage10_open_window_packages", emptySet(),
+        ).orEmpty()
+        preferences.edit()
+            .putStringSet("stage10_open_window_packages", schedule.openPackages)
+            .apply()
+        (previousOpenPackages - schedule.openPackages).forEach { packageName ->
+            runCatching { setOpenWindowHiddenOverride(app, packageName, open = false) }
+        }
 
         // Apply every restriction source as one unit with one retry: a
         // failure halfway used to leave a mix of old and new sources
@@ -226,10 +288,10 @@ internal object StageTenAutomation {
                     PolicyEnforcementManager.setSourcePackages(
                         app,
                         RestrictionSource.SCHEDULE,
-                        schedule.suspendedPackages,
+                        priorityDecision.scheduleSuspendedPackages,
                     )
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages - schedule.openPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages - schedule.openPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zoneSuspendedPackages)
                     SettingPolicyEnforcementManager.setSourceRestrictions(
@@ -267,7 +329,7 @@ internal object StageTenAutomation {
         // Defense in depth: never let a stale or edited schedule hide an
         // essential system package. The picker already filters these, but
         // enforcement must validate persisted rules too.
-        val safeScheduledHiddenPackages = schedule.hiddenPackages.filterNot { packageName ->
+        val safeScheduledHiddenPackages = priorityDecision.scheduleHiddenPackages.filterNot { packageName ->
             isEssentialPackage(app, packageName)
         }.toSet()
         val scheduleHideFailures = mutableListOf<Pair<String, Exception>>()
@@ -316,12 +378,23 @@ internal object StageTenAutomation {
         val safeZoneHiddenPackages = zoneHiddenPackages.filterNot { packageName ->
             isEssentialPackage(app, packageName)
         }.toSet()
+        val zoneHideFailures = mutableSetOf<String>()
         safeZoneHiddenPackages.forEach { packageName ->
             runCatching {
                 setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.GEOFENCE)
             }.onFailure { error ->
+                zoneHideFailures += packageName
                 Log.e(TAG, "Could not hide zone app $packageName", error)
-                app.recordLog("ERROR", "הסתרת אפליקציה לפי מיקום נכשלה ($packageName): ${error.message}")
+            }
+        }
+        if (zoneHideFailures.isNotEmpty()) {
+            zoneHideFailures.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.GEOFENCE) }
+            }
+            runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app, RestrictionSource.GEOFENCE, zoneSuspendedPackages + zoneHideFailures,
+                )
             }
         }
         hiddenAppLedger(app).values
@@ -333,14 +406,39 @@ internal object StageTenAutomation {
                         app.recordLog("ERROR", "החזרת ${record.label} ביציאה מהאזור נכשלה: ${error.message}")
                     }
             }
+        schedule.openPackages.forEach { packageName ->
+            runCatching { setOpenWindowHiddenOverride(app, packageName, open = true) }
+                .onFailure { Log.e(TAG, "Could not open $packageName", it) }
+        }
         if (scheduleHideFailures.isNotEmpty()) {
-            preferences.edit()
-                .putString(
-                    PREF_AUTOMATION_ERROR,
-                    "schedule-hide:${scheduleHideFailures.joinToString { it.first + ": " + it.second.message }}",
+            // Some packages refuse hiding (protected system apps).
+            // Fall back to suspension so they are still blocked, and
+            // never show the technical rejection to the user.
+            val fallback = scheduleHideFailures.map { it.first }.toSet()
+            fallback.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.SCHEDULE) }
+            }
+            val fallbackOk = runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app,
+                    RestrictionSource.SCHEDULE,
+                    priorityDecision.scheduleSuspendedPackages + fallback,
                 )
-                .apply()
-            return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+            }.isSuccess
+            if (!fallbackOk) {
+                preferences.edit()
+                    .putString(
+                        PREF_AUTOMATION_ERROR,
+                        "חלק מהאפליקציות לא נחסמו כרגע. זה ינוסה שוב אוטומטית.",
+                    )
+                    .apply()
+                return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+            }
+            if (preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty()
+                    .startsWith("schedule-hide:")
+            ) {
+                preferences.edit().remove(PREF_AUTOMATION_ERROR).apply()
+            }
         }
 
         if (preferences.contains(PREF_AUTOMATION_ERROR) &&
@@ -350,11 +448,15 @@ internal object StageTenAutomation {
             preferences.edit().remove(PREF_AUTOMATION_ERROR).apply()
         }
 
-        val chosenHome = linkedHome
-            ?: schedule.homeMode
-            ?: activeZones.asSequence().mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }.firstOrNull()
+        val scheduleHome = linkedHome ?: schedule.homeMode
+        val zoneHome = activeZones.asSequence().mapNotNull { it.homeMode?.let { mode -> runCatching { ScheduledHomeMode.valueOf(mode) }.getOrNull() } }.firstOrNull()
             ?: activeZones.asSequence().mapNotNull { it.presetId?.let { id -> presetById[id]?.homeMode } }.firstOrNull()
-            ?: manualPresetHome
+        // Same priority as app restrictions: the stronger side's Home
+        // mode wins when both a schedule and a zone ask for one.
+        val chosenHome = when (priority) {
+            TimeLocationPriority.LOCATION_STRONGER -> zoneHome ?: scheduleHome
+            TimeLocationPriority.TIME_STRONGER -> scheduleHome ?: zoneHome
+        } ?: manualPresetHome
         // Automation must never trap the user: a scheduled/zone/preset
         // kiosk or console is applied only when a master password exists
         // to exit with (same rule as manual setMode). Without one the
@@ -372,7 +474,61 @@ internal object StageTenAutomation {
         } else {
             chosenHome
         }
+        // Scheduled-launcher overlay: only when the winning Home mode
+        // came from a schedule (not a zone or manual preset). The
+        // launcher screens read this instead of the permanent lists
+        // while it is set, and it is cleared with the window.
+        val homeRule = schedules.firstOrNull { it.id == schedule.homeScheduleId }
+            ?: schedules.firstOrNull {
+                it.id in schedule.activeScheduleIds && it.homeMode != null
+            }
+        val scheduleWonHome = guardedHome != null &&
+            guardedHome != ScheduledHomeMode.NORMAL &&
+            scheduleHome == guardedHome &&
+            !(priority == TimeLocationPriority.LOCATION_STRONGER && zoneHome != null)
+        val scheduledLauncherApps = if (scheduleWonHome && homeRule != null) {
+            val approved = preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+            val homeApps = resolveHomeMembership(
+                initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false),
+                savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+                approvedApps = approved,
+                drawerOnlyApps = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty(),
+                folderMembers = loadKioskFolders(preferences).values.flatten().toSet(),
+                dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+            )
+            // Launcher selection only, per mode: single takes its one
+            // chosen app, console/multi take auto-Home or their list.
+            // The restriction/open list adds and removes nothing here.
+            if (guardedHome == ScheduledHomeMode.SINGLE_KIOSK) {
+                resolveScheduledSingleKioskApp(
+                    preferences.getStringSet(
+                        scheduleLauncherAppsKey(homeRule.id), emptySet(),
+                    ).orEmpty(),
+                )?.let { setOf(it) } ?: emptySet()
+            } else {
+                resolveScheduledLauncherApps(
+                    autoHomeApps = preferences.getBoolean(
+                        scheduleLauncherAutoHomeKey(homeRule.id), true,
+                    ),
+                    homeApps = homeApps,
+                    launcherApps = preferences.getStringSet(
+                        scheduleLauncherAppsKey(homeRule.id), emptySet(),
+                    ).orEmpty(),
+                )
+            }
+        } else null
         synchronized(ManulHomeLauncher) {
+            val overlayEditor = preferences.edit()
+            if (scheduledLauncherApps != null) {
+                overlayEditor
+                    .putString(PREF_SCHEDULED_LAUNCHER_MODE, guardedHome?.name)
+                    .putStringSet(PREF_SCHEDULED_LAUNCHER_APPS, scheduledLauncherApps)
+            } else {
+                overlayEditor
+                    .remove(PREF_SCHEDULED_LAUNCHER_MODE)
+                    .remove(PREF_SCHEDULED_LAUNCHER_APPS)
+            }
+            check(overlayEditor.commit()) { "Could not save scheduled launcher apps." }
             val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
             val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
             val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
@@ -440,6 +596,113 @@ internal object StageTenAutomation {
         // the user to reopen the location screen.
         val geofenceRetry = if (geofenceFailed) now.plusSeconds(5 * 60) else null
         return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry).minOrNull()
+    }
+
+    /**
+     * Immediately re-apply only the remaining schedules' restrictions.
+     * Used after stopping/deleting a schedule so its apps are restored
+     * even if the full refresh broadcast is delayed or another part of
+     * automation fails; other active schedules keep holding their apps.
+     */
+    suspend fun reconcileScheduleRestrictions(app: ManulApplication) {
+        val schedules = app.database.weeklyScheduleDao().getAll()
+            .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+            .filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
+        val now = Instant.now()
+        val decision = resolveWeeklySchedules(schedules, now, ZoneId.systemDefault())
+        // Respect time-vs-location priority in the immediate reconcile
+        // too: with location stronger, a schedule must not re-block a
+        // package an in-force zone governs. The full refresh that
+        // follows recomputes the zone side itself.
+        val preferences = app.securePreferences
+        val zoneGoverned = if (
+            timeLocationPriority(preferences) == TimeLocationPriority.LOCATION_STRONGER
+        ) {
+            val geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+            val currentCells = runCatching { CellZoneManager.currentCells(app) }
+                .getOrDefault(emptySet())
+            app.database.geofenceZoneDao().getAll().filter { it.enabled }
+                .groupBy { it.effectiveGroupId }.values.map { it.first() }
+                .filter { zone ->
+                    val cellOnly = preferences.getBoolean(
+                        CellZoneManager.enabledKey(zone.effectiveGroupId), false,
+                    )
+                    val placeKnown = if (cellOnly) {
+                        currentCells.isNotEmpty()
+                    } else {
+                        !geofenceFailed
+                    }
+                    placeKnown &&
+                        zone.isActiveAt(now.atZone(ZoneId.systemDefault()))
+                }
+                .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+        } else emptySet()
+        val overlap = decision.governedPackages intersect zoneGoverned
+        val previousOpen = preferences.getStringSet(
+            "stage10_open_window_packages", emptySet(),
+        ).orEmpty()
+        preferences.edit()
+            .putStringSet("stage10_open_window_packages", decision.openPackages)
+            .apply()
+        (previousOpen - decision.openPackages).forEach { packageName ->
+            runCatching { setOpenWindowHiddenOverride(app, packageName, open = false) }
+        }
+        PolicyEnforcementManager.setSourcePackages(
+            app, RestrictionSource.SCHEDULE, decision.suspendedPackages - overlap,
+        )
+        val safeHidden = (decision.hiddenPackages - overlap)
+            .filterNot { isEssentialPackage(app, it) }.toSet()
+        val hideFailures = mutableSetOf<String>()
+        safeHidden.forEach { packageName ->
+            runCatching {
+                setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.SCHEDULE)
+            }.onFailure {
+                hideFailures += packageName
+                Log.e(TAG, "Could not hide scheduled app $packageName", it)
+            }
+        }
+        if (hideFailures.isNotEmpty()) {
+            hideFailures.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.SCHEDULE) }
+            }
+            runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app, RestrictionSource.SCHEDULE,
+                    decision.suspendedPackages - overlap + hideFailures,
+                )
+            }
+        }
+        hiddenAppLedger(app).values
+            .filter { HiddenAppSources.SCHEDULE in it.sources && it.packageName !in safeHidden }
+            .forEach { record ->
+                unhideManulApplicationForSource(app, record.packageName, HiddenAppSources.SCHEDULE)
+            }
+        decision.openPackages.forEach { packageName ->
+            runCatching { setOpenWindowHiddenOverride(app, packageName, open = true) }
+        }
+        // Re-apply suspensions now that the open set is published, so
+        // turning a schedule on inside its window acts immediately.
+        PolicyEnforcementManager.reconcile(app, preferences)
+    }
+
+    /** Immediately release one zone/quota source for its packages; refresh re-applies any other holder. */
+    fun releaseSourcePackages(
+        app: ManulApplication,
+        source: RestrictionSource,
+        hiddenSource: String?,
+        packages: Set<String>,
+    ) {
+        val preferences = app.securePreferences
+        val current = PolicyEnforcementManager.sourcePackages(preferences, source)
+        PolicyEnforcementManager.setSourcePackages(app, source, current - packages)
+        if (hiddenSource != null) {
+            packages.forEach { packageName ->
+                if (hiddenAppLedger(app)[packageName]?.sources?.contains(hiddenSource) == true) {
+                    runCatching { unhideManulApplicationForSource(app, packageName, hiddenSource) }
+                        .onFailure { Log.e(TAG, "Could not release $hiddenSource hide for $packageName", it) }
+                }
+            }
+        }
     }
 
     private suspend fun evaluateQuotas(app: ManulApplication, now: Instant, zone: ZoneId): QuotaDecision {

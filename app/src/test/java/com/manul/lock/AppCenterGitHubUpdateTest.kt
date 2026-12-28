@@ -3,6 +3,7 @@ package com.manul.lock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppCenterGitHubUpdateTest {
@@ -34,5 +35,19 @@ class AppCenterGitHubUpdateTest {
     @Test
     fun currentReleaseDoesNotBecomeAppUpdate() {
         assertNull(release.copy(hasUpdate = false).toAppCenterUpdate("com.manul.lock", "Manul"))
+    }
+
+    @Test
+    fun testBuildsOrderByBuildNumberNotSemverPrefix() {
+        // The 2259 loop: old 1.4.4-test.1259 outranked newer 1.3.9-test.1265.
+        assertTrue(
+            GitHubUpdateManager.compareReleaseVersions("1.3.9-test.1265", "1.4.4-test.1259") > 0,
+        )
+        assertFalse(
+            GitHubUpdateManager.isNewerRelease("1.4.4-test.1259", "1.3.9-test.1265", 2265),
+        )
+        assertTrue(
+            GitHubUpdateManager.isNewerRelease("1.4.4-test.1268", "1.4.3", 2259),
+        )
     }
 }

@@ -2,6 +2,9 @@ package com.manul.lock
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
@@ -49,6 +52,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.manul.lock.launcher.ManulHomeActivity
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,6 +98,13 @@ internal object BluetoothPairingApprovalCenter {
     private const val VARIANT_PIN_16_DIGITS = 7
     private const val ACTION_PAIRING_CANCEL =
         "android.bluetooth.device.action.PAIRING_CANCEL"
+    internal const val ACTION_NOTIFICATION_APPROVE =
+        "com.manul.lock.action.BLUETOOTH_PAIRING_APPROVE"
+    internal const val ACTION_NOTIFICATION_REJECT =
+        "com.manul.lock.action.BLUETOOTH_PAIRING_REJECT"
+    private const val NOTIFICATION_CHANNEL_ID = "manul_bluetooth_pairing"
+    private const val NOTIFICATION_ID = 0x4254
+    private const val REMOTE_INPUT_CODE = "bluetooth_code"
 
     internal data class Request(
         val device: BluetoothDevice,
@@ -152,7 +164,7 @@ internal object BluetoothPairingApprovalCenter {
                 context.applicationContext,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+                ContextCompat.RECEIVER_EXPORTED,
             )
         }.onFailure {
             started.set(false)
@@ -212,16 +224,23 @@ internal object BluetoothPairingApprovalCenter {
             if (existing.needsEntry) abort(receiver)
             return
         }
-        val name = runCatching { device.name }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: address
+        val name = cleanBluetoothName(
+            runCatching { device.name }.getOrNull(), address,
+        ) ?: cleanBluetoothName(
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 30) device.alias else null
+            }.getOrNull(), address,
+        ) ?: address
         val request = Request(device, address, name, variant, key, now)
         _request.value = request
         if (request.needsEntry) {
-            // Manul answers PIN/passkey entry itself; stop Settings
-            // posting a duplicate hidden notification.
             abort(receiver)
+            postPairingNotification(context, request)
             present(context)
-        } else if (!openSystemPairingWindow(context, request)) {
+        } else if (!openSystemPairingWindow(context, request).also {
+                postPairingNotification(context, request)
+            }
+        ) {
             // Confirmation/consent/display/OOB must be answered by
             // Android Settings itself. Do not abort. If its dialog
             // could not open directly, show Manul's card pointing to
@@ -271,7 +290,10 @@ internal object BluetoothPairingApprovalCenter {
     private fun clearMatching(intent: Intent) {
         val current = _request.value
         if (current == null) {
-            appContext?.let { restoreSystemPairingWindow(it) }
+            appContext?.let {
+                cancelPairingNotification(it)
+                restoreSystemPairingWindow(it)
+            }
             return
         }
         @Suppress("DEPRECATION")
@@ -281,14 +303,155 @@ internal object BluetoothPairingApprovalCenter {
         val address = runCatching { device?.address }.getOrNull()
         if (address.isNullOrBlank() || address == current.address) {
             _request.value = null
-            appContext?.let { restoreSystemPairingWindow(it) }
+            appContext?.let {
+                cancelPairingNotification(it)
+                restoreSystemPairingWindow(it)
+            }
         }
     }
 
     fun clear(request: Request) {
         if (_request.value?.receivedAtMillis == request.receivedAtMillis) {
             _request.value = null
-            appContext?.let { restoreSystemPairingWindow(it) }
+            appContext?.let {
+                cancelPairingNotification(it)
+                restoreSystemPairingWindow(it)
+            }
+        }
+    }
+
+    /**
+     * Switch-style connection notification with a clear Approve button
+     * (and Reject), beside the in-launcher card. PIN/passkey entry is
+     * answered from the notification code field; confirmation/consent
+     * opens Android's own approval, the only answer allowed without
+     * BLUETOOTH_PRIVILEGED.
+     */
+    private fun postPairingNotification(context: Context, request: Request) {
+        runCatching {
+            val hebrew = (context.applicationContext as? ManulApplication)
+                ?.securePreferences?.getBoolean("hebrew", true) ?: true
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        NOTIFICATION_CHANNEL_ID,
+                        if (hebrew) "אישור חיבור Bluetooth" else "Bluetooth pairing approval",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ),
+                )
+            }
+            fun actionIntent(action: String, requestCode: Int): PendingIntent =
+                PendingIntent.getBroadcast(
+                    context,
+                    requestCode,
+                    Intent(context, BluetoothPairingActionReceiver::class.java).setAction(action),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+            val approveAction = NotificationCompat.Action.Builder(
+                R.drawable.ic_manul,
+                if (hebrew) "אשר חיבור" else "Approve",
+                actionIntent(ACTION_NOTIFICATION_APPROVE, 1),
+            ).apply {
+                if (request.needsEntry) {
+                    addRemoteInput(
+                        RemoteInput.Builder(REMOTE_INPUT_CODE)
+                            .setLabel(
+                                if (hebrew) "הזינו את הקוד מהמכשיר"
+                                else "Enter the code from the device",
+                            )
+                            .build(),
+                    )
+                }
+            }.build()
+            val rejectAction = NotificationCompat.Action.Builder(
+                R.drawable.ic_manul,
+                if (hebrew) "דחה" else "Reject",
+                actionIntent(ACTION_NOTIFICATION_REJECT, 2),
+            ).build()
+            val openLauncher = PendingIntent.getActivity(
+                context,
+                3,
+                Intent(context, ManulHomeActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val text = buildString {
+                append(request.name)
+                if (request.showsKey) append(" · ").append("%06d".format(request.key))
+                append(
+                    when {
+                        request.needsEntry && hebrew ->
+                            " מבקש להתחבר. הזינו את הקוד ולחצו אשר חיבור."
+                        request.needsEntry ->
+                            " wants to connect. Enter the code and tap Approve."
+                        hebrew -> " מבקש להתחבר ב־Bluetooth. לחצו אשר חיבור."
+                        else -> " wants to pair over Bluetooth. Tap Approve."
+                    },
+                )
+            }
+            val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_manul)
+                .setContentTitle(
+                    if (hebrew) "אישור חיבור Bluetooth" else "Bluetooth pairing request",
+                )
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setTimeoutAfter(60_000L)
+                .setContentIntent(openLauncher)
+                .setDeleteIntent(actionIntent(ACTION_NOTIFICATION_REJECT, 2))
+                .addAction(approveAction)
+                .addAction(rejectAction)
+                .build()
+            manager.notify(NOTIFICATION_ID, notification)
+        }.onFailure {
+            Log.w("ManulBluetooth", "Cannot post pairing notification", it)
+        }
+    }
+
+    private fun cancelPairingNotification(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
+    }
+
+    fun handleNotificationAction(context: Context, intent: Intent) {
+        appContext = context.applicationContext
+        val current = _request.value ?: run {
+            cancelPairingNotification(context)
+            return
+        }
+        when (intent.action) {
+            ACTION_NOTIFICATION_APPROVE -> {
+                if (current.needsEntry) {
+                    val code = RemoteInput.getResultsFromIntent(intent)
+                        ?.getCharSequence(REMOTE_INPUT_CODE)
+                        ?.filter { it.isDigit() }
+                        ?.toString()
+                        .orEmpty()
+                    val valid = when (current.variant) {
+                        VARIANT_PASSKEY -> code.length == 6
+                        VARIANT_PIN_16_DIGITS -> code.length == 16
+                        VARIANT_PIN -> code.length in 4..16
+                        else -> false
+                    }
+                    if (valid && approve(current, code)) clear(current) else present(context)
+                } else if (!openSystemPairingWindow(context, current)) {
+                    present(context)
+                }
+            }
+            ACTION_NOTIFICATION_REJECT -> {
+                reject(current)
+                clear(current)
+            }
         }
     }
 
@@ -414,7 +577,10 @@ internal object BluetoothPairingApprovalCenter {
             request.device.javaClass.getMethod("cancelBondProcess")
                 .invoke(request.device) as? Boolean == true
         }.getOrDefault(false)
-        appContext?.let { restoreSystemPairingWindow(it) }
+        appContext?.let {
+            cancelPairingNotification(it)
+            restoreSystemPairingWindow(it)
+        }
         return cancelled
     }
 }
@@ -424,6 +590,13 @@ class BluetoothPairingReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         BluetoothPairingApprovalCenter.start(context)
         BluetoothPairingApprovalCenter.handle(context, intent, this)
+    }
+}
+
+/** Approve/Reject buttons on Manul's pairing notification. Not exported. */
+class BluetoothPairingActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        BluetoothPairingApprovalCenter.handleNotificationAction(context, intent)
     }
 }
 
@@ -619,7 +792,7 @@ internal fun BluetoothPairingApprovalCard(
                                 }
                             }
                         }) {
-                            Text(if (hebrew) "פתח אישור Bluetooth" else "Open Bluetooth approval")
+                            Text(if (hebrew) "אשר חיבור" else "Approve")
                         }
                     } else {
                         Button(onClick = {
