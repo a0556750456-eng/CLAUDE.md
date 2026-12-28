@@ -3060,3 +3060,31 @@ private fun IsraelMapPicker(
         }
     }
 }
+
+@Composable
+private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
+    val background = when {
+        activeNow -> ManulPalette.success
+        enabled -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val foreground = when {
+        activeNow -> ManulPalette.onPrimary
+        enabled -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val label = when {
+        activeNow -> if (hebrew) "✓ פועל עכשיו" else "✓ Active now"
+        enabled -> if (hebrew) "מחכה" else "Waiting"
+        else -> if (hebrew) "כבוי" else "Off"
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = foreground,
+        modifier = Modifier
+            .background(background, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
