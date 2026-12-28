@@ -349,32 +349,33 @@ class WeeklyScheduleRulesTest {
 
     @Test
     fun scheduledLauncherAppsAreSeparateFromRestrictionList() {
-        // Manual launcher list only; restriction apps do not leak in
-        // when the schedule blocks during its range.
+        // Manual launcher list only: what is marked for the launcher
+        // appears inside it, nothing else is added by a block/open rule.
         assertEquals(
             setOf("inside.app"),
             resolveScheduledLauncherApps(
                 autoHomeApps = false,
                 homeApps = setOf("home.app"),
                 launcherApps = setOf("inside.app"),
-                restrictionApps = setOf("blocked.app"),
-                allowOnlyDuringRange = false,
-                blockedApps = setOf("blocked.app"),
             ),
         )
-        // Auto: Home apps move in by themselves, and in open-only mode
-        // the open list is inside too, minus anything still blocked.
+        // Auto: Home apps move in by themselves; the manual list and
+        // any restriction/open list stay out of this decision.
         assertEquals(
-            setOf("home.app", "open.app"),
+            setOf("home.app"),
             resolveScheduledLauncherApps(
                 autoHomeApps = true,
-                homeApps = setOf("home.app", "still.blocked"),
+                homeApps = setOf("home.app"),
                 launcherApps = setOf("manual.app"),
-                restrictionApps = setOf("open.app"),
-                allowOnlyDuringRange = true,
-                blockedApps = setOf("still.blocked"),
             ),
         )
+    }
+
+    @Test
+    fun scheduledSingleKioskKeepsOnlyItsOneChosenApp() {
+        assertEquals("one.app", resolveScheduledSingleKioskApp(setOf("one.app")))
+        assertEquals(null, resolveScheduledSingleKioskApp(emptySet()))
+        assertEquals(null, resolveScheduledSingleKioskApp(setOf("")))
     }
 
     @Test

@@ -191,7 +191,7 @@ internal fun ManulHomeScreen(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val singleTarget = remember(homeSettingsRevision) {
-        preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).orEmpty()
+        ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
     }
     val singleUrl = remember(homeSettingsRevision) {
         preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, null).orEmpty()
@@ -803,7 +803,7 @@ private fun MultiHome(
                         .stageNineFocusRing().clickable { open(lastEntry) }.focusable(),
                     shape = ManulShapes.medium,
                     colors = manulCardColors(),
-                    border = BorderStroke(1.dp, ManulPalette.border),
+                    border = BorderStroke(1.5.dp, ManulPalette.border),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -842,7 +842,7 @@ private fun MultiHome(
                         Modifier.stageNineFocusRing().clickable { openedFolder = folderName }.focusable(),
                         shape = ManulShapes.medium,
                         colors = manulCardColors(),
-                        border = BorderStroke(1.dp, ManulPalette.border),
+                        border = BorderStroke(1.5.dp, ManulPalette.border),
                     ) {
                         Column(
                             Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -925,7 +925,7 @@ private fun MultiHome(
                                 onClick = { if (editing) selectedEntry = entry else open(entry) },
                             ).focusable(),
                         shape = ManulShapes.medium,
-                        border = BorderStroke(1.dp, ManulPalette.border),
+                        border = BorderStroke(1.5.dp, ManulPalette.border),
                         colors = manulCardColors(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1230,7 +1230,7 @@ private fun HomeWallpaper(preferences: SharedPreferences) {
                 Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             if (dimOverlay) {
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.18f), ManulPalette.navyDeep.copy(alpha = 0.38f)))))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ManulPalette.navyDeep.copy(alpha = 0.08f), ManulPalette.navyDeep.copy(alpha = 0.22f)))))
             }
         }
     }

@@ -714,23 +714,41 @@ enrolled server-side. Not built/device tested.
   verify: global block on + self-protection on, turn self-protection
   off (switch stays off, no error), then turn the global block off and
   confirm Manul's own block did not come back.
-- Separate launcher settings profile (local only, next update):
-  protections/guards changed while a launcher/kiosk mode is active are
-  saved as launcher-only overrides (`stage9_profile_*`, see
-  `LauncherSettingsProfile.kt`) and never overwrite the regular
-  setting. Entering a mode applies the overrides; leaving every mode
-  restores the regular settings. Covered: generic user-restriction
-  protections (e.g. Block Autofill, Block Assist content sharing),
-  preference-only protections/guards, and the status-bar shade
-  (launcher switch applies only inside the mode; the regular guard
-  governs outside). Protections with platform side effects (Wi-Fi,
-  camera, capture, rotation, time, keyguard, backup, FRP, watermark,
-  calls, microphone, NFC, app-stop) remain regular settings. Full
-  restore clears the profile. Not pushed/built/device-tested yet —
-  verify: enable Block Autofill inside console, exit (regular setting
-  unchanged, autofill back), re-enter (blocked again); launcher shade
-  switch on, exit (shade back), regular guard on outside (shade off
-  in regular use).
+- Launcher mode is separate from blocks (1.4.5): a launcher/kiosk/
+  console mode neither blocks nor opens any app. What is marked for
+  a mode appears inside that mode only (single-app: its one app and
+  its own floating buttons, hiding/disabling nothing else; multi:
+  its approved list; console: its pinned/assigned list), each mode
+  keeps its own app and floating-button selection
+  (`stage9_qs_tile_single_*` / `_multi_*` / `_console_*`, legacy
+  shared keys only as a first-time fallback), and buttons left off
+  for the running mode never appear inside it. Blocks apply exactly
+  as usual in Normal, Keep-current and inside every launcher;
+  changing a protection inside a launcher changes the regular
+  setting. Legacy launcher-only protection overrides
+  (`stage9_profile_*`) are migrated away on reconcile: regular
+  values restored once, overrides cleared; only status-bar chrome
+  remains launcher-only. A scheduled single kiosk can choose its
+  one app in time management, and the scheduled launcher list no
+  longer adds open-list apps or drops marked apps. Colors are a
+  comfortable slate-blue (not near-black) with clear frames; pure
+  black remains only behind the explicit AMOLED toggle. Verify on
+  device per mode, one by one.
+- Schedule badge inside its hours (1.4.5): time-management badges
+  tick live and use the same in-force zone state as automation, so
+  a block inside its hours reads "blocking now" and acts at once
+  instead of staying on "waiting" while the screen is open. A zone
+  whose place is unknown (geofence failure, or cellular-only with
+  no readable cells) governs and blocks nothing.
+- Bluetooth names and approval (1.4.5): classic discovery and BLE
+  scan run together so advertised names are found, system Bluetooth
+  broadcasts are received exported (Android 14+ drops them for
+  not-exported receivers), and real hex/numeric model names are no
+  longer erased. A pairing request posts a Switch-style connection
+  notification with Approve/Reject (code field for PIN/passkey
+  entry; confirmation/consent opens Android's own approval, the
+  only answer Android allows without BLUETOOTH_PRIVILEGED), beside
+  the in-launcher card. Not device-tested yet.
 - Resume same screen: leaving Manul mid-settings and returning lands on
   the exact same screen (screen/category/return targets are saveable, so
   even process death with the task in recents restores them). The admin

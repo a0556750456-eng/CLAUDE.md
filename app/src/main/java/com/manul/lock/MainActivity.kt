@@ -1010,79 +1010,8 @@ private fun ManulApp(
         // Owner, Accessibility or a keyword. Only turning one ON checks
         // its prerequisites. The preference is the switch direction; the
         // real active state is recomputed separately in refreshProtections.
-        // Inside a launcher mode the guard changes only the launcher
-        // profile; the regular guard is restored on exit.
-        if (rule.id != "settings_owner_hidden" &&
-            ManulHomeLauncher.isActive(preferences)
-        ) {
-            if (enabled) {
-                val requiredService = when (rule.id) {
-                    "status_bar" -> null
-                    // Factory-reset block is one switch: Device Owner
-                    // enforcement alone is enough, Accessibility is
-                    // only required when there is no Device Owner.
-                    "reset_options" ->
-                        if (devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
-                            null
-                        } else {
-                            SettingsAndShadeAccessibilityService::class.java
-                        }
-                    "on_screen_keyword" -> MediaAndKeywordAccessibilityService::class.java
-                    else -> SettingsAndShadeAccessibilityService::class.java
-                }
-                if (requiredService != null &&
-                    !isManulAccessibilityServiceEnabled(context, requiredService)
-                ) {
-                    categoryProtectionError = if (hebrew) {
-                        "יש להפעיל את שירות הנגישות המתאים לפני הפעלת החסימה."
-                    } else {
-                        "Enable the corresponding Accessibility service before using this guard."
-                    }
-                    return false
-                }
-                if (rule.id == "on_screen_keyword" &&
-                    preferences.getStringSet("guard_keywords", emptySet()).orEmpty()
-                        .none { it.isNotBlank() }
-                ) {
-                    categoryProtectionError = if (hebrew) {
-                        "יש לשמור מילת מפתח לפני הפעלת החסימה."
-                    } else {
-                        "Save at least one keyword before enabling this guard."
-                    }
-                    return false
-                }
-                if (rule.id == "status_bar" &&
-                    !devicePolicyManager.isDeviceOwnerApp(context.packageName)
-                ) {
-                    categoryProtectionError = strings.deviceOwnerRequired
-                    return false
-                }
-            }
-            return try {
-                if (rule.id == "reset_options") {
-                    // Same switch as factory_reset: both launcher
-                    // overrides move together.
-                    LauncherSettingsProfile.saveFactoryResetOverride(preferences, enabled)
-                } else {
-                    LauncherSettingsProfile.saveOverride(
-                        preferences, rule.preferenceKey, enabled,
-                        preferences.getBoolean(rule.preferenceKey, rule.defaultEnabled),
-                    )
-                }
-                LauncherSettingsProfile.applyForMode(context, preferences, true)
-                refreshProtections()
-                categoryProtectionError = if (hebrew) {
-                    "השינוי נשמר להגדרות הלאונצ'ר בלבד; ההגדרה הרגילה לא השתנתה ותחזור ביציאה."
-                } else {
-                    "Saved to the launcher settings only; the regular setting is unchanged and returns on exit."
-                }
-                true
-            } catch (error: RuntimeException) {
-                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
-                refreshProtections()
-                false
-            }
-        }
+        // Launcher mode is presentation only: a guard changed inside
+        // it is the regular guard, exactly as in normal mode.
         var warning: String? = null
         val previousFactoryDesired = FactoryResetBlockSync.desired(context, preferences)
         val previousFactoryManual = preferences.getStringSet(
@@ -1277,7 +1206,8 @@ private fun ManulApp(
                         check(
                             devicePolicyManager.setStatusBarDisabled(
                                 adminComponent,
-                                enabled || preferences.getBoolean(OWNER_HIDE_SETTINGS, false),
+                                enabled || ManulHomeLauncher.isActive(preferences) ||
+                                    preferences.getBoolean(OWNER_HIDE_SETTINGS, false),
                             ),
                         ) {
                             if (hebrew) "Android לא אישר את שינוי שורת המצב."
@@ -1325,50 +1255,8 @@ private fun ManulApp(
         // source is the switch direction (desired state); the real active
         // state is verified separately, and a mismatch is a warning about
         // inactivity or another source, not a reason to trap the switch.
-        // Inside a launcher mode, a profiled protection changes only
-        // the launcher profile; the regular setting stays as it was
-        // and is restored on exit (LauncherSettingsProfile).
-        if (LauncherSettingsProfile.isProfiled(protection) &&
-            ManulHomeLauncher.isActive(preferences)
-        ) {
-            if (enabled && protection.id == FactoryResetBlockSync.PROTECTION_KEY &&
-                !devicePolicyManager.isDeviceOwnerApp(context.packageName) &&
-                !FactoryResetBlockSync.accessibilityActive(context)
-            ) {
-                categoryProtectionError = if (hebrew) {
-                    "להפעלת חסימת האיפוס נדרש בעל מכשיר או שירות הנגישות של ההגדרות."
-                } else {
-                    "Blocking factory reset requires Device Owner or the Settings Accessibility service."
-                }
-                return false
-            }
-            return try {
-                if (protection.id == FactoryResetBlockSync.PROTECTION_KEY) {
-                    // Same switch as the Accessibility guard: both
-                    // launcher overrides move together.
-                    LauncherSettingsProfile.saveFactoryResetOverride(preferences, enabled)
-                } else {
-                    val regularValue = protectionDesiredState(
-                        context, preferences, protection, ignoreLauncherProfile = true,
-                    )
-                    LauncherSettingsProfile.saveOverride(
-                        preferences, protection.id, enabled, regularValue,
-                    )
-                }
-                LauncherSettingsProfile.applyForMode(context, preferences, true)
-                refreshProtections()
-                categoryProtectionError = if (hebrew) {
-                    "השינוי נשמר להגדרות הלאונצ'ר בלבד; ההגדרה הרגילה לא השתנתה ותחזור ביציאה."
-                } else {
-                    "Saved to the launcher settings only; the regular setting is unchanged and returns on exit."
-                }
-                true
-            } catch (error: RuntimeException) {
-                categoryProtectionError = error.localizedMessage ?: strings.protectionApplyFailed
-                refreshProtections()
-                false
-            }
-        }
+        // Launcher mode neither blocks nor opens: a protection changed
+        // inside it is the regular protection, as in normal mode.
         var warning: String? = null
         var navigateToFrp = false
         val wifi = context.applicationContext
@@ -4434,13 +4322,9 @@ internal fun protectionDesiredState(
     protection: Protection,
     ignoreLauncherProfile: Boolean = false,
 ): Boolean {
-    // Inside a launcher mode a profiled protection shows its
-    // launcher-only value; the regular value is untouched.
-    if (!ignoreLauncherProfile && LauncherSettingsProfile.isProfiled(protection) &&
-        ManulHomeLauncher.isActive(preferences)
-    ) {
-        LauncherSettingsProfile.override(preferences, protection.id)?.let { return it }
-    }
+    // No launcher-only protection value: the regular setting governs
+    // in Normal, Keep-current and inside every launcher alike.
+    // (ignoreLauncherProfile is kept only for call compatibility.)
     if (protection.id == "block_app_stop_settings") {
         return AppStopBlock.isEnabled(preferences)
     }

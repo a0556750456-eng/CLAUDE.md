@@ -129,23 +129,29 @@ internal fun resolveTimeLocationPriority(
 }
 
 /**
- * Apps inside a scheduled launcher, kept separate from the schedule's
- * restriction list. With [autoHomeApps] the Home-screen apps move into
- * the launcher by themselves; otherwise only the separately chosen
- * [launcherApps] are inside. In "open only during these hours" mode the
- * restriction list is the open list, so those apps are inside too.
- * Anything currently blocked by time/location priority stays out.
+ * Apps inside a scheduled launcher, kept completely separate from the
+ * schedule's restriction list. Launcher mode neither blocks nor opens
+ * any app: with [autoHomeApps] the Home-screen apps move into the
+ * launcher by themselves; otherwise only the separately chosen
+ * [launcherApps] are inside. The restriction/open list never adds an
+ * app here, and being marked here never changes a block -- blocks
+ * apply exactly as in normal mode, so a currently hidden app stays
+ * hidden (and therefore unshown) until its own block ends.
  */
 internal fun resolveScheduledLauncherApps(
     autoHomeApps: Boolean,
     homeApps: Set<String>,
     launcherApps: Set<String>,
-    restrictionApps: Set<String>,
-    allowOnlyDuringRange: Boolean,
-    blockedApps: Set<String>,
-): Set<String> =
-    ((if (autoHomeApps) homeApps else launcherApps) +
-        if (allowOnlyDuringRange) restrictionApps else emptySet()) - blockedApps
+): Set<String> = if (autoHomeApps) homeApps else launcherApps
+
+/**
+ * The one app of a scheduled single-app kiosk: only the app chosen
+ * for that schedule's single mode, never the restriction list and
+ * never more than one app. Empty means no scheduled single app was
+ * chosen, so the permanent single selection stays in charge.
+ */
+internal fun resolveScheduledSingleKioskApp(launcherApps: Set<String>): String? =
+    launcherApps.firstOrNull { it.isNotBlank() }
 
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,

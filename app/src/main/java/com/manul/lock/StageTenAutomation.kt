@@ -218,6 +218,10 @@ internal object StageTenAutomation {
             // Cell-only groups do not depend on geofence registration.
             val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
             if (geofenceFailed && !cellOnly) return@filter false
+            // Cellular-only with no readable cells: place is unknown,
+            // so it must neither block nor suppress a schedule that is
+            // inside its hours.
+            if (cellOnly && currentCells.isEmpty()) return@filter false
             // Outside the active-hours window the zone enforces nothing,
             // in both policies (allow-only must not block at night).
             if (!zone.isActiveAt(now.atZone(ZoneId.systemDefault()))) return@filter false
@@ -241,7 +245,8 @@ internal object StageTenAutomation {
         // schedules keep applying in full.
         val zoneGovernedPackages = zoneGroups.map { it.first() }.filter { group ->
             val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(group.effectiveGroupId), false)
-            (cellOnly || !geofenceFailed) && group.isActiveAt(now.atZone(zone))
+            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
+            placeKnown && group.isActiveAt(now.atZone(zone))
         }.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         val priority = timeLocationPriority(preferences)
         val priorityDecision = resolveTimeLocationPriority(
@@ -479,7 +484,6 @@ internal object StageTenAutomation {
             }
         val scheduleWonHome = guardedHome != null &&
             guardedHome != ScheduledHomeMode.NORMAL &&
-            guardedHome != ScheduledHomeMode.SINGLE_KIOSK &&
             scheduleHome == guardedHome &&
             !(priority == TimeLocationPriority.LOCATION_STRONGER && zoneHome != null)
         val scheduledLauncherApps = if (scheduleWonHome && homeRule != null) {
@@ -492,22 +496,26 @@ internal object StageTenAutomation {
                 folderMembers = loadKioskFolders(preferences).values.flatten().toSet(),
                 dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
             )
-            resolveScheduledLauncherApps(
-                autoHomeApps = preferences.getBoolean(
-                    scheduleLauncherAutoHomeKey(homeRule.id), true,
-                ),
-                homeApps = homeApps,
-                launcherApps = preferences.getStringSet(
-                    scheduleLauncherAppsKey(homeRule.id), emptySet(),
-                ).orEmpty(),
-                restrictionApps = homeRule.packages,
-                allowOnlyDuringRange =
-                    homeRule.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-                blockedApps = priorityDecision.scheduleHiddenPackages +
-                    priorityDecision.scheduleSuspendedPackages +
-                    priorityDecision.zoneHiddenPackages +
-                    priorityDecision.zoneSuspendedPackages,
-            )
+            // Launcher selection only, per mode: single takes its one
+            // chosen app, console/multi take auto-Home or their list.
+            // The restriction/open list adds and removes nothing here.
+            if (guardedHome == ScheduledHomeMode.SINGLE_KIOSK) {
+                resolveScheduledSingleKioskApp(
+                    preferences.getStringSet(
+                        scheduleLauncherAppsKey(homeRule.id), emptySet(),
+                    ).orEmpty(),
+                )?.let { setOf(it) } ?: emptySet()
+            } else {
+                resolveScheduledLauncherApps(
+                    autoHomeApps = preferences.getBoolean(
+                        scheduleLauncherAutoHomeKey(homeRule.id), true,
+                    ),
+                    homeApps = homeApps,
+                    launcherApps = preferences.getStringSet(
+                        scheduleLauncherAppsKey(homeRule.id), emptySet(),
+                    ).orEmpty(),
+                )
+            }
         } else null
         synchronized(ManulHomeLauncher) {
             val overlayEditor = preferences.edit()
@@ -611,13 +619,20 @@ internal object StageTenAutomation {
             timeLocationPriority(preferences) == TimeLocationPriority.LOCATION_STRONGER
         ) {
             val geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
+            val currentCells = runCatching { CellZoneManager.currentCells(app) }
+                .getOrDefault(emptySet())
             app.database.geofenceZoneDao().getAll().filter { it.enabled }
                 .groupBy { it.effectiveGroupId }.values.map { it.first() }
                 .filter { zone ->
                     val cellOnly = preferences.getBoolean(
                         CellZoneManager.enabledKey(zone.effectiveGroupId), false,
                     )
-                    (cellOnly || !geofenceFailed) &&
+                    val placeKnown = if (cellOnly) {
+                        currentCells.isNotEmpty()
+                    } else {
+                        !geofenceFailed
+                    }
+                    placeKnown &&
                         zone.isActiveAt(now.atZone(ZoneId.systemDefault()))
                 }
                 .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
