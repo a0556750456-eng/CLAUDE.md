@@ -290,6 +290,61 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
+    fun locationStrongerReleasesScheduleBlockForSharedPackageOnly() {
+        // Schedule hides both apps; the zone governs only "shared.app"
+        // and currently leaves it open. Location stronger: shared.app
+        // opens, schedule-only app stays hidden.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.LOCATION_STRONGER,
+            scheduleHiddenPackages = setOf("shared.app", "time.only"),
+            scheduleSuspendedPackages = setOf("shared.app"),
+            scheduleGovernedPackages = setOf("shared.app", "time.only"),
+            zoneHiddenPackages = emptySet(),
+            zoneSuspendedPackages = emptySet(),
+            zoneGovernedPackages = setOf("shared.app", "place.only"),
+        )
+        assertEquals(setOf("time.only"), decision.scheduleHiddenPackages)
+        assertEquals(emptySet<String>(), decision.scheduleSuspendedPackages)
+        assertEquals(emptySet<String>(), decision.zoneHiddenPackages)
+    }
+
+    @Test
+    fun timeStrongerReleasesZoneBlockForSharedPackageOnly() {
+        // Zone disables both apps; the schedule governs only
+        // "shared.app" and currently leaves it open. Time stronger:
+        // shared.app opens, zone-only app stays disabled.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.TIME_STRONGER,
+            scheduleHiddenPackages = emptySet(),
+            scheduleSuspendedPackages = emptySet(),
+            scheduleGovernedPackages = setOf("shared.app"),
+            zoneHiddenPackages = setOf("shared.app"),
+            zoneSuspendedPackages = setOf("shared.app", "place.only"),
+            zoneGovernedPackages = setOf("shared.app", "place.only"),
+        )
+        assertEquals(emptySet<String>(), decision.zoneHiddenPackages)
+        assertEquals(setOf("place.only"), decision.zoneSuspendedPackages)
+        assertEquals(emptySet<String>(), decision.scheduleHiddenPackages)
+    }
+
+    @Test
+    fun strongerSideActionAloneAppliesWhenItBlocks() {
+        // Both block the shared app, schedule by hiding and zone by
+        // disabling. Location stronger: only disabling applies.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.LOCATION_STRONGER,
+            scheduleHiddenPackages = setOf("shared.app"),
+            scheduleSuspendedPackages = emptySet(),
+            scheduleGovernedPackages = setOf("shared.app"),
+            zoneHiddenPackages = emptySet(),
+            zoneSuspendedPackages = setOf("shared.app"),
+            zoneGovernedPackages = setOf("shared.app"),
+        )
+        assertEquals(emptySet<String>(), decision.scheduleHiddenPackages)
+        assertEquals(setOf("shared.app"), decision.zoneSuspendedPackages)
+    }
+
+    @Test
     fun timePickerHidesPermanentButKeepsOtherScheduleApps() {
         // Permanently disabled: never offered, even if selected elsewhere.
         assertEquals(

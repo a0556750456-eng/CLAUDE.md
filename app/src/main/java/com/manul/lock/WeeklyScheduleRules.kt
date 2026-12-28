@@ -81,10 +81,59 @@ internal fun WeeklyScheduleRule.isBlockingNow(activeWindow: Boolean): Boolean =
         ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> !activeWindow
     }
 
+/** Which side wins when a package is governed by both time and location. */
+internal enum class TimeLocationPriority {
+    LOCATION_STRONGER,
+    TIME_STRONGER,
+}
+
+internal data class TimeLocationPriorityDecision(
+    val scheduleHiddenPackages: Set<String>,
+    val scheduleSuspendedPackages: Set<String>,
+    val zoneHiddenPackages: Set<String>,
+    val zoneSuspendedPackages: Set<String>,
+)
+
+/**
+ * The stronger side alone decides open/closed for a package governed by
+ * both an enabled schedule and an in-force location zone: if the stronger
+ * side leaves it open, the weaker side must not block it, and if the
+ * stronger side blocks it, only its action (hide/disable) applies.
+ * Packages governed by only one side are untouched, as are manual,
+ * quota, preset and remote restrictions.
+ */
+internal fun resolveTimeLocationPriority(
+    priority: TimeLocationPriority,
+    scheduleHiddenPackages: Set<String>,
+    scheduleSuspendedPackages: Set<String>,
+    scheduleGovernedPackages: Set<String>,
+    zoneHiddenPackages: Set<String>,
+    zoneSuspendedPackages: Set<String>,
+    zoneGovernedPackages: Set<String>,
+): TimeLocationPriorityDecision {
+    val overlap = scheduleGovernedPackages intersect zoneGovernedPackages
+    return when (priority) {
+        TimeLocationPriority.LOCATION_STRONGER -> TimeLocationPriorityDecision(
+            scheduleHiddenPackages = scheduleHiddenPackages - overlap,
+            scheduleSuspendedPackages = scheduleSuspendedPackages - overlap,
+            zoneHiddenPackages = zoneHiddenPackages,
+            zoneSuspendedPackages = zoneSuspendedPackages,
+        )
+        TimeLocationPriority.TIME_STRONGER -> TimeLocationPriorityDecision(
+            scheduleHiddenPackages = scheduleHiddenPackages,
+            scheduleSuspendedPackages = scheduleSuspendedPackages,
+            zoneHiddenPackages = zoneHiddenPackages - overlap,
+            zoneSuspendedPackages = zoneSuspendedPackages - overlap,
+        )
+    }
+}
+
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
     val hiddenPackages: Set<String>,
     val suspendedPackages: Set<String>,
+    /** Packages of every enabled schedule, blocking or currently open. */
+    val governedPackages: Set<String>,
     val homeMode: ScheduledHomeMode?,
     val activePresetIds: Set<Long>,
     val activeScheduleIds: Set<Long>,
@@ -160,6 +209,7 @@ internal fun resolveWeeklySchedules(
         blockedPackages = blocked,
         hiddenPackages = hidden,
         suspendedPackages = suspended,
+        governedPackages = enabled.flatMapTo(mutableSetOf()) { it.packages },
         homeMode = homeWindow?.rule?.homeMode,
         activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
         activeScheduleIds = active.mapTo(mutableSetOf()) { it.rule.id },

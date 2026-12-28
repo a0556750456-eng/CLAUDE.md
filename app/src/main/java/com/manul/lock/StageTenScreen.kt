@@ -227,6 +227,11 @@ private fun StageTenContent(
     var expandedSection by rememberSaveable {
         mutableStateOf<String?>(if (quotaOnly) "quotas" else "weekly")
     }
+    // Time vs location priority, at the top of time management.
+    // Default: location is stronger.
+    var timeLocationPriority by remember {
+        mutableStateOf(StageTenAutomation.timeLocationPriority(preferences))
+    }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     // Set only by the explicit "Permissions" button in the location-zones
     // section: approving precise location there must continue into the
@@ -428,7 +433,66 @@ private fun StageTenContent(
             }
         if (!quotaOnly) {
         ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
-        Button(onClick = {
+        // Priority first, inside this same category: when an app is in
+        // both a schedule and a location zone, the stronger side alone
+        // decides whether it is open or closed.
+        Text(
+            if (hebrew) "מי חזק יותר — זמן או מיקום?" else "Which is stronger — time or location?",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PriorityChoiceCard(
+                modifier = Modifier.weight(1f),
+                title = if (hebrew) "מיקום חזק יותר" else "Location is stronger",
+                detail = if (hebrew) "האזור קובע פתוח או סגור" else "The zone decides open or closed",
+                selected = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER,
+                hebrew = hebrew,
+            ) {
+                timeLocationPriority = TimeLocationPriority.LOCATION_STRONGER
+                preferences.edit()
+                    .putString(
+                        StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                        TimeLocationPriority.LOCATION_STRONGER.name,
+                    )
+                    .apply()
+                refreshAutomation()
+            }
+            PriorityChoiceCard(
+                modifier = Modifier.weight(1f),
+                title = if (hebrew) "זמן חזק יותר" else "Time is stronger",
+                detail = if (hebrew) "הלוח קובע פתוח או סגור" else "The schedule decides open or closed",
+                selected = timeLocationPriority == TimeLocationPriority.TIME_STRONGER,
+                hebrew = hebrew,
+            ) {
+                timeLocationPriority = TimeLocationPriority.TIME_STRONGER
+                preferences.edit()
+                    .putString(
+                        StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                        TimeLocationPriority.TIME_STRONGER.name,
+                    )
+                    .apply()
+                refreshAutomation()
+            }
+        }
+        Text(
+            if (hebrew) {
+                if (timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER)
+                    "אפליקציה שנמצאת גם בלוח וגם באזור מיקום: המיקום קובע. אם האזור משאיר אותה פתוחה, הלוח לא יחסום אותה."
+                else
+                    "אפליקציה שנמצאת גם בלוח וגם באזור מיקום: הזמן קובע. אם הלוח משאיר אותה פתוחה, האזור לא יחסום אותה."
+            } else {
+                if (timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER)
+                    "An app in both a schedule and a location zone: location decides. If the zone leaves it open, the schedule will not block it."
+                else
+                    "An app in both a schedule and a location zone: time decides. If the schedule leaves it open, the zone will not block it."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
             editingScheduleId = null
             preservedLegacyPresetId = null
             editingScheduleEnabled = false
@@ -493,7 +557,7 @@ private fun StageTenContent(
                             Text(if (hebrew) "סיום" else "End", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(range.second.ifBlank { if (hebrew) "בחר שעה" else "Select time" }, style = MaterialTheme.typography.bodyLarge)
                         }
-                        if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                        if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                     }
                 }
                 if (ranges.any { it.first == "00:00" && it.second == "00:00" }) {
@@ -760,19 +824,33 @@ private fun StageTenContent(
                 ).activeScheduleIds
             }.getOrDefault(emptySet())
         }
+        // Packages an in-force zone governs, for priority-aware badges:
+        // with location stronger, a schedule whose apps are all governed
+        // by a zone is not the one blocking them.
+        val zoneGovernedPackagesUi = zones.filter { it.enabled }
+            .groupBy { it.effectiveGroupId }.values.map { it.first() }
+            .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         schedules.forEach { stored ->
             val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
-            val blockingNow = storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIds) == true
+            val overriddenByLocation = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
+                storedRule != null && storedRule.packages.isNotEmpty() &&
+                storedRule.packages.all { it in zoneGovernedPackagesUi }
+            val blockingNow = !overriddenByLocation &&
+                storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIds) == true
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
-                shape = ManulShapes.medium,
+                shape = ManulShapes.large,
                 border = liveStateBorder(stored.schedule.enabled, blockingNow),
             ) {
-                Column(Modifier.padding(12.dp)) {
+                Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
-                            Text(stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" })
+                            Text(
+                                stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
+                                style = MaterialTheme.typography.titleMedium,
+                            )
                             // A corrupt/legacy enum value shows as an
                             // error row instead of crashing the screen.
                             val rule = storedRule
@@ -1224,7 +1302,7 @@ private fun StageTenContent(
         // several places and several hour ranges can be added inside,
         // and approve/save is always visible at the bottom. Repeat to
         // add as many location zones as needed.
-        Button(onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
             editingZoneGroupId = null
             editingZoneEnabled = false
             zoneName = ""
@@ -1251,7 +1329,16 @@ private fun StageTenContent(
             val zoneInside = group.any {
                 it.id in preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
             }
-            val zoneBlockingNow = groupEnabled && first.isActiveAt(java.time.ZonedDateTime.now()) &&
+            val scheduleGovernedPackagesUi = schedules
+                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                .filter { it.enabled }
+                .flatMapTo(mutableSetOf()) { it.packages }
+            val zonePackagesUi = first.packageNames.parsePackageList()
+            val overriddenByTime = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
+                zonePackagesUi.isNotEmpty() &&
+                zonePackagesUi.all { it in scheduleGovernedPackagesUi }
+            val zoneBlockingNow = !overriddenByTime && groupEnabled &&
+                first.isActiveAt(java.time.ZonedDateTime.now()) &&
                 when (first.appPolicy) {
                     ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !zoneInside
                     else -> zoneInside
@@ -1259,13 +1346,13 @@ private fun StageTenContent(
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
-                shape = ManulShapes.medium,
+                shape = ManulShapes.large,
                 border = liveStateBorder(groupEnabled || groupPartial, zoneBlockingNow),
             ) {
-                Column(Modifier.padding(12.dp)) {
+                Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(first.name)
+                            Text(first.name, style = MaterialTheme.typography.titleMedium)
                             val placesText = if (hebrew) "${group.size} מקומות" else "${group.size} places"
                             val hoursText = if (!first.activeHoursEnabled) {
                                 if (hebrew) "פעיל תמיד" else "always active"
@@ -1430,7 +1517,7 @@ private fun StageTenContent(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         if (zonePlaces.size > 1) {
-                            TextButton(onClick = { zonePlaces = zonePlaces.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                            TextButton(onClick = { zonePlaces = zonePlaces.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                         }
                     }
                     IsraelMapPicker(
@@ -1576,7 +1663,7 @@ private fun StageTenContent(
                                 modifier = Modifier.weight(1f),
                             ) { zoneTimePickerTarget = index to false }
                             if (zoneRanges.size > 1) {
-                                TextButton(onClick = { zoneRanges = zoneRanges.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                                TextButton(onClick = { zoneRanges = zoneRanges.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                             }
                         }
                     }
@@ -1752,16 +1839,28 @@ private fun StageTenContent(
             val summaryActiveZoneIds = preferences.getStringSet(
                 GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
             ).orEmpty()
+            val summaryZoneGoverned = zones.filter { it.enabled }
+                .groupBy { it.effectiveGroupId }.values.map { it.first() }
+                .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
+                .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+            val summaryScheduleGoverned = schedules
+                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                .filter { it.enabled }
+                .flatMapTo(mutableSetOf()) { it.packages }
             val summaryRows = buildList {
                 schedules.filter { it.schedule.enabled }.forEach { stored ->
                     val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
                     val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
                         if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
                     } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
+                    val overridden = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
+                        rule != null && rule.packages.isNotEmpty() &&
+                        rule.packages.all { it in summaryZoneGoverned }
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
                         (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
-                        rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true,
+                        !overridden &&
+                            rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true,
                     ))
                 }
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
@@ -1769,14 +1868,19 @@ private fun StageTenContent(
                     val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
                         if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone"
                     } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
+                    val zonePackages = first.packageNames.parsePackageList()
+                    val overridden = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
+                        zonePackages.isNotEmpty() &&
+                        zonePackages.all { it in summaryScheduleGoverned }
                     add(Triple(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
-                        first.isActiveAt(java.time.ZonedDateTime.now()) && when (first.appPolicy) {
-                            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name ->
-                                group.none { it.id in summaryActiveZoneIds }
-                            else -> group.any { it.id in summaryActiveZoneIds }
-                        },
+                        !overridden &&
+                            first.isActiveAt(java.time.ZonedDateTime.now()) && when (first.appPolicy) {
+                                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name ->
+                                    group.none { it.id in summaryActiveZoneIds }
+                                else -> group.any { it.id in summaryActiveZoneIds }
+                            },
                     ))
                 }
                 quotas.filter { it.enabled }.forEach { quota ->
@@ -1806,22 +1910,22 @@ private fun StageTenContent(
                 Card(
                     Modifier.fillMaxWidth(),
                     colors = manulCardColors(),
-                    shape = ManulShapes.medium,
+                    shape = ManulShapes.large,
                     border = liveStateBorder(enabled = true, blockingNow = runningNow),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(rowName)
+                            Text(rowName, style = MaterialTheme.typography.titleMedium)
                             Text(rowDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            if (runningNow) (if (hebrew) "● חסימה פעילה עכשיו" else "● Blocking now")
-                            else (if (hebrew) "○ מחכה" else "○ Waiting"),
-                            color = if (runningNow) MaterialTheme.colorScheme.error else ManulPalette.warning,
-                            fontWeight = FontWeight.SemiBold,
+                            if (runningNow) (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now")
+                            else (if (hebrew) "מחכה" else "Waiting"),
+                            color = if (runningNow) ManulPalette.success else ManulPalette.warning,
+                            fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -1978,31 +2082,90 @@ private fun FloatingMenuIconsButton(
     }
 }
 
-/** Frame color by live state: red = restricting now, amber = on and waiting, gray = off. */
+/**
+ * Frame color by live state, in the approved mockup style:
+ * green = restricting now, amber = on and waiting, gray = off.
+ */
 @Composable
 private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke = when {
-    enabled && blockingNow -> BorderStroke(3.dp, MaterialTheme.colorScheme.error)
+    enabled && blockingNow -> BorderStroke(3.dp, ManulPalette.success)
     enabled -> BorderStroke(2.dp, ManulPalette.warning)
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 }
 
-/** Colored live status next to a schedule / personal mode. */
+/**
+ * Colored live status next to a schedule / zone / personal mode.
+ * Check mark only, never an X: a green ✓ when the block is live now,
+ * a plain pill while waiting or off.
+ */
 @Composable
 private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
     val (label, color) = when {
-        enabled && activeNow -> (if (hebrew) "חסימה פעילה עכשיו" else "Blocking now") to MaterialTheme.colorScheme.error
+        enabled && activeNow -> (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now") to ManulPalette.success
         enabled -> (if (hebrew) "מחכה" else "Waiting") to ManulPalette.warning
         else -> (if (hebrew) "כבוי" else "Off") to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(
         modifier = Modifier
-            .background(color.copy(alpha = 0.14f), RoundedCornerShape(50))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(color.copy(alpha = 0.16f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(Modifier.size(8.dp).background(color, CircleShape))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/**
+ * One large selectable priority card. The selected card gets a thick
+ * green frame and a green ✓ pill; the other stays quiet gray. Text
+ * wraps inside the card so it fits small and large screens alike.
+ */
+@Composable
+private fun PriorityChoiceCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    detail: String,
+    selected: Boolean,
+    hebrew: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = manulCardColors(),
+        shape = ManulShapes.large,
+        border = if (selected) {
+            BorderStroke(3.dp, ManulPalette.success)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (selected) {
+                Row(
+                    modifier = Modifier
+                        .background(ManulPalette.success.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (hebrew) "✓ נבחר" else "✓ Selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2015,14 +2178,14 @@ private fun ScheduleSection(
     showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.large, border = CardDefaults.outlinedCardBorder()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (showHeader) {
                 Row(
                     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
                 }
             }
