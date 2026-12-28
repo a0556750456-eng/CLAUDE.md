@@ -153,6 +153,8 @@ internal data class WeeklyScheduleDecision(
     val suspendedPackages: Set<String>,
     /** Packages of every enabled schedule, blocking or currently open. */
     val governedPackages: Set<String>,
+    /** Packages in their automatic open window right now. */
+    val openPackages: Set<String>,
     val homeMode: ScheduledHomeMode?,
     val activePresetIds: Set<Long>,
     val activeScheduleIds: Set<Long>,
@@ -200,17 +202,28 @@ internal fun resolveWeeklySchedules(
             ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
         }
     }
+    // Automatic open mode: inside an "open only during these hours"
+    // window the app is open by itself. Hide/disable from another
+    // schedule does not close it during that window; the action
+    // applies only outside the open window.
+    val openPackages = enabled.asSequence()
+        .filter {
+            it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
+                it.id in activeIds
+        }
+        .flatMap { it.packages.asSequence() }
+        .toSet()
     val suspended = blockingRules.asSequence()
         .filter { it.appAction == ScheduledAppAction.DISABLE }
         .flatMap { it.packages.asSequence() }
-        .toSet()
+        .toSet() - openPackages
     // Overlapping schedules union their actions: an app can be both
     // hidden by one schedule and suspended by another, and each action
     // is released only when its own schedule stops blocking.
     val hidden = blockingRules.asSequence()
         .filter { it.appAction == ScheduledAppAction.HIDE }
         .flatMap { it.packages.asSequence() }
-        .toSet()
+        .toSet() - openPackages
     val blocked = hidden + suspended
     val homeWindow = active.asSequence()
         .filter { it.rule.homeMode != null || it.rule.presetId != null }
@@ -229,6 +242,7 @@ internal fun resolveWeeklySchedules(
         hiddenPackages = hidden,
         suspendedPackages = suspended,
         governedPackages = enabled.flatMapTo(mutableSetOf()) { it.packages },
+        openPackages = openPackages,
         homeMode = homeWindow?.rule?.homeMode,
         activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
         activeScheduleIds = active.mapTo(mutableSetOf()) { it.rule.id },

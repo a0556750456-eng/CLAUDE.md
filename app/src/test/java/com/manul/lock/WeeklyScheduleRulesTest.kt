@@ -69,7 +69,7 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun blockingWinsOverAllowOnlyAndShortestHomeRangeWins() {
+    fun automaticOpenWinsOverBlockingAndShortestHomeRangeWins() {
         val general = WeeklyScheduleRule(
             id = 1,
             enabled = true,
@@ -94,7 +94,10 @@ class WeeklyScheduleRulesTest {
             Instant.parse("2024-01-01T09:30:00Z"),
             zone,
         )
-        assertEquals(setOf("app"), decision.blockedPackages)
+        // Automatic open mode: inside the open window the app is open
+        // by itself, even though another schedule blocks it then.
+        assertEquals(emptySet<String>(), decision.blockedPackages)
+        assertEquals(setOf("app"), decision.openPackages)
         assertEquals(ScheduledHomeMode.SINGLE_KIOSK, decision.homeMode)
         assertEquals(setOf(7L, 8L), decision.activePresetIds)
         assertEquals(2L, decision.homeScheduleId)

@@ -273,8 +273,8 @@ internal object StageTenAutomation {
                         RestrictionSource.SCHEDULE,
                         priorityDecision.scheduleSuspendedPackages,
                     )
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages)
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages - schedule.openPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages - schedule.openPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zoneSuspendedPackages)
                     SettingPolicyEnforcementManager.setSourceRestrictions(

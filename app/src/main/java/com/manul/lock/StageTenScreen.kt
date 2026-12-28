@@ -590,7 +590,28 @@ private fun StageTenContent(
                         label = { Text(if (hebrew) "סגורות בשעות האלה" else "Closed during these hours") },
                     )
                 }
-                Text(if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction")
+                if (appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                    Text(
+                        if (hebrew) "✓ מצב פתוח אוטומטי בשעות האלה"
+                        else "✓ Automatic open mode during these hours",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (hebrew)
+                            "בשעות האלה האפליקציות פתוחות לבד, בלי הסתרה ובלי השבתה. הבחירה למטה היא רק לאיך לסגור אותן מחוץ לשעות."
+                        else
+                            "During these hours the apps are open by themselves, with no hide and no disable. The choice below is only how to close them outside the hours.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    if (appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                        if (hebrew) "איך לסגור מחוץ לשעות" else "How to close outside the hours"
+                    } else if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction",
+                )
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = scheduledAppAction == ScheduledAppAction.HIDE,
