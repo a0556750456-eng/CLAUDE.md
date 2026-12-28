@@ -1303,3 +1303,13 @@ private fun invokeBluetoothRemoveBond(device: BluetoothDevice): Boolean = try {
     android.util.Log.w("ManulBluetooth", "removeBond unavailable", error)
     false
 }
+
+/** Real device name only: reject MACs, pure numbers/hex and signal values. */
+internal fun cleanBluetoothName(name: String?, address: String?): String? {
+    val cleaned = name?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (cleaned.equals(address, ignoreCase = true)) return null
+    if (cleaned.matches(Regex("([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}"))) return null
+    if (cleaned.matches(Regex("[0-9A-Fa-f:._\\- ]+"))) return null
+    if (cleaned.contains("dBm", ignoreCase = true)) return null
+    return cleaned
+}
