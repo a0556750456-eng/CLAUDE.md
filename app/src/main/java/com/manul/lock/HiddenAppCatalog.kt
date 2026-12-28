@@ -33,6 +33,11 @@ internal data class HiddenAppRecord(
     val sources: Set<String>,
     val hiddenAtMillis: Long,
     val originallyHidden: Boolean = false,
+    // Enabled setting before Manul's extra Settings-list layer, and
+    // whether Manul actually applied that layer. Null/false on records
+    // written by older versions.
+    val originalEnabledSetting: Int? = null,
+    val settingsDisableApplied: Boolean = false,
 )
 
 internal object HiddenAppSources {
@@ -82,6 +87,9 @@ internal fun hiddenAppLedger(context: Context): Map<String, HiddenAppRecord> {
             sources = sources,
             hiddenAtMillis = json?.optLong("hidden_at_millis", 0L) ?: 0L,
             originallyHidden = json?.optBoolean("originally_hidden", false) ?: false,
+            originalEnabledSetting = json?.takeIf { it.has("original_enabled_setting") }
+                ?.optInt("original_enabled_setting"),
+            settingsDisableApplied = json?.optBoolean("settings_disable_applied", false) ?: false,
         )
     }
 }
@@ -93,6 +101,8 @@ internal fun recordHiddenApp(
     label: String?,
     source: String,
     originallyHidden: Boolean = false,
+    originalEnabledSetting: Int? = null,
+    settingsDisableApplied: Boolean? = null,
 ): HiddenAppRecord {
     require(validPackageName(packageName)) { "Invalid package name: $packageName" }
     val preferences = hiddenPreferences(context)
@@ -109,6 +119,9 @@ internal fun recordHiddenApp(
         hiddenAtMillis = existing?.hiddenAtMillis?.takeIf { it > 0L }
             ?: System.currentTimeMillis(),
         originallyHidden = existing?.originallyHidden ?: originallyHidden,
+        originalEnabledSetting = existing?.originalEnabledSetting ?: originalEnabledSetting,
+        settingsDisableApplied = settingsDisableApplied
+            ?: existing?.settingsDisableApplied ?: false,
     )
     val packages = hiddenAppLedger(context).keys + packageName
     val json = JSONObject()
@@ -117,6 +130,8 @@ internal fun recordHiddenApp(
         .put("sources", JSONArray(record.sources.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
         .put("originally_hidden", record.originallyHidden)
+        .put("settings_disable_applied", record.settingsDisableApplied)
+    record.originalEnabledSetting?.let { json.put("original_enabled_setting", it) }
     check(
         preferences.edit()
             .putStringSet(HIDDEN_LEDGER_PACKAGES, packages)
@@ -153,6 +168,8 @@ private fun removeHiddenAppSource(context: Context, packageName: String, source:
         .put("sources", JSONArray(remaining.sorted()))
         .put("hidden_at_millis", record.hiddenAtMillis)
         .put("originally_hidden", record.originallyHidden)
+        .put("settings_disable_applied", record.settingsDisableApplied)
+    record.originalEnabledSetting?.let { json.put("original_enabled_setting", it) }
     check(
         preferences.edit()
             .putString(HIDDEN_LEDGER_PREFIX + packageName, json.toString())
@@ -178,6 +195,119 @@ private fun packageLabel(context: Context, packageName: String): String =
         )
         context.packageManager.getApplicationLabel(info).toString()
     }.getOrDefault(packageName)
+
+
+/**
+ * Whether Manul should add the extra disabled layer on top of a hidden
+ * package. Pure so the decision is unit-testable without a device.
+ */
+internal fun shouldApplySettingsDisableLayer(
+    essential: Boolean,
+    alreadyApplied: Boolean,
+    currentEnabledSetting: Int?,
+): Boolean = !essential && !alreadyApplied && currentEnabledSetting != null &&
+    currentEnabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+
+/**
+ * Extra layer so a hidden app also disappears from the phone's own
+ * Settings app list on as many devices as Android allows.
+ *
+ * setApplicationHidden is the strongest reversible hide Android gives
+ * a Device/Profile Owner, but whether the OEM Settings app still lists
+ * the package is device-dependent: some builds filter hidden packages
+ * out, others query with MATCH_ALL and keep showing them. AOSP
+ * Settings additionally drops packages whose enabled setting is
+ * DISABLED (only DISABLED_USER stays, in the Disabled list), so where
+ * Android permits the enabled-setting change, applying DISABLED on top
+ * of hidden removes the row there too.
+ *
+ * Changing another package's enabled setting needs
+ * CHANGE_COMPONENT_ENABLED_STATE, which a regular app does not hold,
+ * so on many devices Android refuses; that refusal must never fail
+ * the hide itself. The original setting is recorded first and
+ * restored exactly on unhide. Essential packages are never disabled:
+ * hiding them is already reversible, disabling core telephony/home
+ * could stick the phone.
+ */
+@Synchronized
+private fun applySettingsDisableLayer(context: Context, packageName: String) {
+    val record = hiddenAppLedger(context)[packageName] ?: return
+    val current = runCatching {
+        context.packageManager.getApplicationEnabledSetting(packageName)
+    }.getOrNull()
+    if (!shouldApplySettingsDisableLayer(
+            essential = isEssentialPackage(context, packageName),
+            alreadyApplied = record.settingsDisableApplied,
+            currentEnabledSetting = current,
+        )
+    ) return
+    // Record the original before touching Android, so a crash between
+    // applying and recording can still restore exactly.
+    recordHiddenApp(
+        context, packageName, record.label, record.source,
+        originallyHidden = record.originallyHidden,
+        originalEnabledSetting = current,
+    )
+    val applied = runCatching {
+        context.packageManager.setApplicationEnabledSetting(
+            packageName,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        context.packageManager.getApplicationEnabledSetting(packageName) ==
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    }.getOrDefault(false)
+    if (applied) {
+        recordHiddenApp(
+            context, packageName, record.label, record.source,
+            originallyHidden = record.originallyHidden,
+            settingsDisableApplied = true,
+        )
+    }
+}
+
+/** Restores exactly the enabled setting Manul's layer replaced. */
+@Synchronized
+private fun restoreSettingsDisableLayer(context: Context, packageName: String) {
+    val record = hiddenAppLedger(context)[packageName] ?: return
+    if (!record.settingsDisableApplied) return
+    val original = record.originalEnabledSetting
+        ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+    context.packageManager.setApplicationEnabledSetting(
+        packageName, original, PackageManager.DONT_KILL_APP,
+    )
+    check(
+        runCatching {
+            context.packageManager.getApplicationEnabledSetting(packageName)
+        }.getOrNull() == original,
+    ) { "Android did not restore the enabled setting for $packageName." }
+    recordHiddenApp(
+        context, packageName, record.label, record.source,
+        originallyHidden = record.originallyHidden,
+        settingsDisableApplied = false,
+    )
+}
+
+/**
+ * Re-applies the Settings-list layer to apps hidden by older versions
+ * (or before an OEM update started listing them), so existing hidden
+ * apps get the same treatment as newly hidden ones. Best-effort per
+ * package; a refusal on one device/package never blocks the rest.
+ */
+@Synchronized
+internal fun reapplyHiddenSettingsLayer(context: Context) {
+    val ownerState = hiddenOwner(context) ?: return
+    if (!ownerState.second) return
+    val (dpm, _) = ownerState
+    val admin = manulAdminComponent(context)
+    hiddenAppLedger(context).keys.forEach { packageName ->
+        runCatching {
+            if (dpm.isApplicationHidden(admin, packageName)) {
+                applySettingsDisableLayer(context, packageName)
+            }
+        }
+    }
+}
 
 /**
  * Central hide/unhide path. Hiding writes the ledger first and keeps
@@ -220,8 +350,16 @@ internal fun setManulApplicationHidden(
             "Android did not verify $packageName as hidden."
         }
         recordHiddenApp(context, packageName, label ?: packageLabel(context, packageName), source)
+        // Also keep it out of the phone Settings app list where the
+        // device allows; refusal never undoes the verified hide.
+        runCatching { applySettingsDisableLayer(context, packageName) }
         return true
     }
+    // Restore the enabled setting first, while still hidden. A
+    // refusal here must not trap the app hidden forever: unhide still
+    // proceeds and the app then shows in Manul's Disabled list, where
+    // Enable restores it.
+    runCatching { restoreSettingsDisableLayer(context, packageName) }
     check(dpm.setApplicationHidden(admin, packageName, false)) {
         "Android rejected unhiding $packageName."
     }
@@ -248,6 +386,8 @@ internal fun unhideManulApplicationForSource(
     if (record?.originallyHidden == true && remainingSources.isEmpty()) {
         // It was already hidden before this schedule/source took ownership.
         // Remove our bookkeeping but leave Android's original hidden state intact.
+        // Manul's own Settings-list layer is still ours to restore.
+        runCatching { restoreSettingsDisableLayer(context, packageName) }
         removeHiddenAppLedger(context, packageName)
         return true
     }

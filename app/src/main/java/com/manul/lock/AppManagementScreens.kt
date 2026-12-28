@@ -1291,10 +1291,19 @@ private suspend fun loadManagedApps(
                         val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
                         val hidden = packageName in hiddenPackages
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
-                        val disabled = packageName in disabledSourcePackages || !info.enabled ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                        // A hidden app may also carry Manul's extra
+                        // disabled layer (keeps it out of the phone
+                        // Settings list); that alone does not make it
+                        // a Disabled-category app.
+                        val hiddenLayerOnly = hidden && hiddenRecords.any {
+                            it.packageName == packageName && it.settingsDisableApplied
+                        } && packageName !in disabledSourcePackages
+                        val disabled = !hiddenLayerOnly && (
+                            packageName in disabledSourcePackages || !info.enabled ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                            )
                         ManagedApp(
                             packageName = packageName,
                             label = packageManager.getApplicationLabel(info).toString(),

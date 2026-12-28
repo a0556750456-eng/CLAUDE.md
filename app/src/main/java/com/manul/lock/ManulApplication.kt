@@ -206,6 +206,14 @@ class ManulApplication : Application() {
             .onFailure { Log.w("AutoRotateBlock", "Could not start rotation observer", it) }
 
         loggingScope.launch {
+            // Apps hidden by older versions get the extra layer that
+            // also keeps them out of the phone Settings app list where
+            // the device allows; best-effort, never blocks startup.
+            runCatching { reapplyHiddenSettingsLayer(this@ManulApplication) }
+                .onFailure { Log.w("HiddenApps", "Hidden Settings-layer reapply failed", it) }
+        }
+
+        loggingScope.launch {
             // Device/Profile Owner can silently grant Manul's declared
             // runtime permissions; do it on startup so enabling device
             // management is enough for those. Special access and roles
