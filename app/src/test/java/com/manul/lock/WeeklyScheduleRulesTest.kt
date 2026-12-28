@@ -228,7 +228,7 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun overlappingDisableWinsOverHideForTheSamePackage() {
+    fun overlappingDisableAndHideBothApplyToTheSamePackage() {
         val hide = WeeklyScheduleRule(
             id = 54,
             enabled = true,
@@ -237,15 +237,19 @@ class WeeklyScheduleRulesTest {
             packages = setOf("selected.app"),
             appAction = ScheduledAppAction.HIDE,
         )
-        val disable = hide.copy(id = 55, appAction = ScheduledAppAction.DISABLE)
+        val disable = hide.copy(id = 55, ranges = listOf(range("14:00", "15:30")), appAction = ScheduledAppAction.DISABLE)
         val active = resolveWeeklySchedules(
             listOf(hide, disable),
             Instant.parse("2024-01-01T15:00:00Z"),
             zone,
         )
         assertEquals(setOf("selected.app"), active.suspendedPackages)
-        assertEquals(emptySet<String>(), active.hiddenPackages)
+        assertEquals(setOf("selected.app"), active.hiddenPackages)
         assertEquals(setOf("selected.app"), active.blockedPackages)
+        // When the disabling schedule ends, the hiding one still holds.
+        val later = resolveWeeklySchedules(listOf(hide, disable), Instant.parse("2024-01-01T15:45:00Z"), zone)
+        assertEquals(emptySet<String>(), later.suspendedPackages)
+        assertEquals(setOf("selected.app"), later.hiddenPackages)
     }
 
     @Test(expected = IllegalArgumentException::class)

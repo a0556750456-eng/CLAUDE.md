@@ -15,6 +15,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
@@ -759,14 +760,21 @@ private fun StageTenContent(
             }.getOrDefault(emptySet())
         }
         schedules.forEach { stored ->
-            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+            val blockingNow = storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIds) == true
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = manulCardColors(),
+                shape = ManulShapes.medium,
+                border = liveStateBorder(stored.schedule.enabled, blockingNow),
+            ) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
                             Text(stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" })
                             // A corrupt/legacy enum value shows as an
                             // error row instead of crashing the screen.
-                            val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+                            val rule = storedRule
                             if (rule == null) {
                                 Text(
                                     if (hebrew) "נתון לא תקין בלוח זה; הוא מדולג באוטומציה."
@@ -798,7 +806,7 @@ private fun StageTenContent(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             ScheduleStatusBadge(
                                 enabled = stored.schedule.enabled,
-                                activeNow = stored.schedule.id in activeScheduleIds,
+                                activeNow = blockingNow,
                                 hebrew = hebrew,
                             )
                             Switch(
@@ -878,7 +886,15 @@ private fun StageTenContent(
         if (presets.any { preset -> schedules.none { it.schedule.presetId == preset.id } }) {
             Text(if (hebrew) "מצבים אישיים שמורים" else "Saved personal modes", style = MaterialTheme.typography.titleMedium)
         presets.filter { preset -> schedules.none { it.schedule.presetId == preset.id } }.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .border(
+                        liveStateBorder(activePresetId == preset.id, activePresetId == preset.id),
+                        ManulShapes.medium,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(preset.name)
@@ -990,7 +1006,7 @@ private fun StageTenContent(
                 modifier = Modifier.fillMaxWidth(0.48f),
                 colors = manulCardColors(),
                 shape = ManulShapes.medium,
-                border = CardDefaults.outlinedCardBorder(),
+                border = liveStateBorder(quota.enabled, blockingNow = false),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1195,7 +1211,20 @@ private fun StageTenContent(
             // on only when every place in the group is enabled.
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
-            Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            val zoneInside = group.any {
+                it.id in preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
+            }
+            val zoneBlockingNow = groupEnabled && first.isActiveAt(java.time.ZonedDateTime.now()) &&
+                when (first.appPolicy) {
+                    ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !zoneInside
+                    else -> zoneInside
+                }
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = manulCardColors(),
+                shape = ManulShapes.medium,
+                border = liveStateBorder(groupEnabled || groupPartial, zoneBlockingNow),
+            ) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -1223,6 +1252,11 @@ private fun StageTenContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (groupPartial) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ScheduleStatusBadge(
+                                enabled = groupEnabled || groupPartial,
+                                activeNow = zoneBlockingNow,
+                                hebrew = hebrew,
                             )
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
@@ -1676,7 +1710,7 @@ private fun StageTenContent(
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
                         (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
-                        stored.schedule.id in summaryActiveScheduleIds,
+                        rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true,
                     ))
                 }
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
@@ -1687,7 +1721,11 @@ private fun StageTenContent(
                     add(Triple(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
-                        group.any { it.id in summaryActiveZoneIds },
+                        first.isActiveAt(java.time.ZonedDateTime.now()) && when (first.appPolicy) {
+                            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name ->
+                                group.none { it.id in summaryActiveZoneIds }
+                            else -> group.any { it.id in summaryActiveZoneIds }
+                        },
                     ))
                 }
                 quotas.filter { it.enabled }.forEach { quota ->
@@ -1714,7 +1752,12 @@ private fun StageTenContent(
                 )
             }
             summaryRows.forEach { (rowName, rowDetail, runningNow) ->
-                Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = manulCardColors(),
+                    shape = ManulShapes.medium,
+                    border = liveStateBorder(enabled = true, blockingNow = runningNow),
+                ) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1724,9 +1767,9 @@ private fun StageTenContent(
                             Text(rowDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            if (runningNow) (if (hebrew) "● פועל כרגע" else "● Running now")
+                            if (runningNow) (if (hebrew) "● חסימה פעילה עכשיו" else "● Blocking now")
                             else (if (hebrew) "○ מחכה" else "○ Waiting"),
-                            color = if (runningNow) ManulPalette.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (runningNow) MaterialTheme.colorScheme.error else ManulPalette.warning,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -1884,13 +1927,21 @@ private fun FloatingMenuIconsButton(
     }
 }
 
+/** Frame color by live state: red = restricting now, amber = on and waiting, gray = off. */
+@Composable
+private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke = when {
+    enabled && blockingNow -> BorderStroke(3.dp, MaterialTheme.colorScheme.error)
+    enabled -> BorderStroke(2.dp, ManulPalette.warning)
+    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+}
+
 /** Colored live status next to a schedule / personal mode. */
 @Composable
 private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
     val (label, color) = when {
-        enabled && activeNow -> (if (hebrew) "פועל עכשיו" else "Running now") to ManulPalette.success
-        enabled -> (if (hebrew) "מחכה להפעלה" else "Waiting") to ManulPalette.warning
-        else -> (if (hebrew) "מושהה" else "Paused") to MaterialTheme.colorScheme.onSurfaceVariant
+        enabled && activeNow -> (if (hebrew) "חסימה פעילה עכשיו" else "Blocking now") to MaterialTheme.colorScheme.error
+        enabled -> (if (hebrew) "מחכה" else "Waiting") to ManulPalette.warning
+        else -> (if (hebrew) "כבוי" else "Off") to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(
         modifier = Modifier

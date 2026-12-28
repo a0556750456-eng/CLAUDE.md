@@ -74,6 +74,13 @@ internal fun isVisibleInTimeManagementPicker(
     packageName !in permanentlyDisabledPackages &&
         (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
 
+/** True when this rule is restricting its apps right now. */
+internal fun WeeklyScheduleRule.isBlockingNow(activeWindow: Boolean): Boolean =
+    enabled && when (appPolicy) {
+        ScheduledAppPolicy.BLOCK_DURING_RANGE -> activeWindow
+        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> !activeWindow
+    }
+
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
     val hiddenPackages: Set<String>,
@@ -129,12 +136,13 @@ internal fun resolveWeeklySchedules(
         .filter { it.appAction == ScheduledAppAction.DISABLE }
         .flatMap { it.packages.asSequence() }
         .toSet()
-    // If overlapping schedules choose different actions for the same app,
-    // suspension wins so one active rule cannot accidentally reveal it.
+    // Overlapping schedules union their actions: an app can be both
+    // hidden by one schedule and suspended by another, and each action
+    // is released only when its own schedule stops blocking.
     val hidden = blockingRules.asSequence()
         .filter { it.appAction == ScheduledAppAction.HIDE }
         .flatMap { it.packages.asSequence() }
-        .toSet() - suspended
+        .toSet()
     val blocked = hidden + suspended
     val homeWindow = active.asSequence()
         .filter { it.rule.homeMode != null || it.rule.presetId != null }

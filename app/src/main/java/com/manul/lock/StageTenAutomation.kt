@@ -209,7 +209,7 @@ internal object StageTenAutomation {
             .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         val zoneHiddenPackages = blockingZones
             .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrNull() == ScheduledAppAction.HIDE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() } - zoneSuspendedPackages
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
 
         // Apply every restriction source as one unit with one retry: a
         // failure halfway used to leave a mix of old and new sources
