@@ -776,12 +776,13 @@ internal fun ManulBluetoothPopupDialog(
             startDiscovery()
         }
     }
-    // Keep discovery understandable in the launcher: some devices finish
-    // classic discovery while BLE remains active indefinitely. Bound the
-    // whole search window and always show a final result.
+    // Classic discovery takes about 12 seconds, and real device names
+    // often arrive afterwards via ACTION_NAME_CHANGED. Bound the whole
+    // search window at 30 seconds so names are not cut off, and always
+    // show a final result.
     LaunchedEffect(discovering) {
         if (discovering) {
-            kotlinx.coroutines.delay(15_000L)
+            kotlinx.coroutines.delay(30_000L)
             if (discovering) {
                 stopDiscovery()
                 showMessage(
