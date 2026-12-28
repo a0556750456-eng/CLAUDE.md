@@ -69,7 +69,7 @@ object GitHubUpdateManager {
                 eligible.filterNot { it.optBoolean("prerelease", false) }
             }
             val release = channelReleases.maxWithOrNull { left, right ->
-                compareVersions(
+                compareReleaseVersions(
                     left.getString("tag_name").removePrefix("v").removePrefix("V"),
                     right.getString("tag_name").removePrefix("v").removePrefix("V"),
                 )
@@ -106,7 +106,7 @@ object GitHubUpdateManager {
                 versionName = versionName,
                 releaseNotes = release.optString("body").ifBlank { "ללא הערות לגרסה זו." },
                 apkUrl = apkUrl,
-                hasUpdate = compareVersions(versionName, BuildConfig.VERSION_NAME) > 0,
+                hasUpdate = isNewerRelease(versionName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                 repositoryOwner = owner,
                 repositoryName = repo,
                 expectedSha256 = digest,
@@ -241,6 +241,35 @@ object GitHubUpdateManager {
 
     private fun isValidRepositoryPart(value: String): Boolean =
         value.length in 1..100 && value.matches(Regex("[A-Za-z0-9_.-]+"))
+
+    /**
+     * Test builds are ordered by their build number (versionCode =
+     * 1000 + number), never by the semver prefix: an old
+     * 1.4.4-test.1259 must not outrank a newer 1.3.9-test.1265, or the
+     * updater loops offering versionCode 2259 that cannot install.
+     */
+    internal fun testBuildNumber(version: String): Long? =
+        Regex("""test\.(\d+)""").find(version)?.groupValues?.get(1)?.toLongOrNull()
+
+    internal fun compareReleaseVersions(left: String, right: String): Int {
+        val leftBuild = testBuildNumber(left)
+        val rightBuild = testBuildNumber(right)
+        if (leftBuild != null && rightBuild != null) {
+            val byBuild = leftBuild.compareTo(rightBuild)
+            if (byBuild != 0) return byBuild
+        }
+        return compareVersions(left, right)
+    }
+
+    internal fun isNewerRelease(
+        candidateVersion: String,
+        installedVersion: String,
+        installedVersionCode: Int,
+    ): Boolean {
+        val candidateBuild = testBuildNumber(candidateVersion)
+        if (candidateBuild != null) return 1000 + candidateBuild > installedVersionCode
+        return compareVersions(candidateVersion, installedVersion) > 0
+    }
 
     private fun compareVersions(left: String, right: String): Int {
         fun parse(value: String): Pair<List<Long>, List<String>?> {
