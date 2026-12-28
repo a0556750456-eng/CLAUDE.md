@@ -409,6 +409,18 @@ private fun StageTenContent(
         ScheduleBoundaryReceiver.requestRefresh(context)
     }
 
+    // Turning a schedule on inside its window acts now, not at the
+    // next boundary: reconcile + full refresh directly on IO.
+    fun refreshAutomationNow() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                StageTenAutomation.reconcileScheduleRestrictions(app)
+                StageTenAutomation.refresh(app)
+            }
+            ScheduleBoundaryReceiver.requestRefresh(context)
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -436,66 +448,46 @@ private fun StageTenContent(
                 Text(message, color = MaterialTheme.colorScheme.error)
             }
         if (!quotaOnly) {
-        ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
-        // Priority first, inside this same category: when an app is in
-        // both a schedule and a location zone, the stronger side alone
-        // decides whether it is open or closed.
-        Text(
-            if (hebrew) "מי חזק יותר — זמן או מיקום?" else "Which is stronger — time or location?",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ScheduleSection(
+            if (hebrew) "תיעדוף זמן / מיקום" else "Time / location priority",
+            1,
+            expandedSection == "priority",
+            { expandedSection = if (expandedSection == "priority") null else "priority" },
         ) {
-            PriorityChoiceCard(
-                modifier = Modifier.weight(1f),
-                title = if (hebrew) "מיקום חזק יותר" else "Location is stronger",
-                detail = if (hebrew) "האזור קובע פתוח או סגור" else "The zone decides open or closed",
-                selected = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER,
-                hebrew = hebrew,
-            ) {
-                timeLocationPriority = TimeLocationPriority.LOCATION_STRONGER
-                preferences.edit()
-                    .putString(
-                        StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
-                        TimeLocationPriority.LOCATION_STRONGER.name,
-                    )
-                    .apply()
-                refreshAutomation()
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER,
+                    onClick = {
+                        timeLocationPriority = TimeLocationPriority.LOCATION_STRONGER
+                        preferences.edit().putString(
+                            StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                            TimeLocationPriority.LOCATION_STRONGER.name,
+                        ).apply()
+                        refreshAutomationNow()
+                    },
+                    label = { Text(if (hebrew) "✓ מיקום חזק יותר" else "✓ Location stronger") },
+                )
+                FilterChip(
+                    selected = timeLocationPriority == TimeLocationPriority.TIME_STRONGER,
+                    onClick = {
+                        timeLocationPriority = TimeLocationPriority.TIME_STRONGER
+                        preferences.edit().putString(
+                            StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                            TimeLocationPriority.TIME_STRONGER.name,
+                        ).apply()
+                        refreshAutomationNow()
+                    },
+                    label = { Text(if (hebrew) "✓ זמן חזק יותר" else "✓ Time stronger") },
+                )
             }
-            PriorityChoiceCard(
-                modifier = Modifier.weight(1f),
-                title = if (hebrew) "זמן חזק יותר" else "Time is stronger",
-                detail = if (hebrew) "הלוח קובע פתוח או סגור" else "The schedule decides open or closed",
-                selected = timeLocationPriority == TimeLocationPriority.TIME_STRONGER,
-                hebrew = hebrew,
-            ) {
-                timeLocationPriority = TimeLocationPriority.TIME_STRONGER
-                preferences.edit()
-                    .putString(
-                        StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
-                        TimeLocationPriority.TIME_STRONGER.name,
-                    )
-                    .apply()
-                refreshAutomation()
-            }
+            Text(
+                if (hebrew) "כשאפליקציה גם בלוח וגם באזור, הצד החזק קובע פתוח או סגור."
+                else "When an app is in both, the stronger side decides open or closed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Text(
-            if (hebrew) {
-                if (timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER)
-                    "אפליקציה שנמצאת גם בלוח וגם באזור מיקום: המיקום קובע. אם האזור משאיר אותה פתוחה, הלוח לא יחסום אותה."
-                else
-                    "אפליקציה שנמצאת גם בלוח וגם באזור מיקום: הזמן קובע. אם הלוח משאיר אותה פתוחה, האזור לא יחסום אותה."
-            } else {
-                if (timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER)
-                    "An app in both a schedule and a location zone: location decides. If the zone leaves it open, the schedule will not block it."
-                else
-                    "An app in both a schedule and a location zone: time decides. If the schedule leaves it open, the zone will not block it."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
         Button(modifier = Modifier.fillMaxWidth(), onClick = {
             editingScheduleId = null
             preservedLegacyPresetId = null
@@ -514,7 +506,7 @@ private fun StageTenContent(
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח / מצב אישי" else "+ Add schedule / personal mode") }
         if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.large, border = BorderStroke(2.dp, ManulPalette.success)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
@@ -600,13 +592,14 @@ private fun StageTenContent(
                     )
                     Text(
                         if (hebrew)
-                            "בשעות האלה האפליקציות פתוחות לבד, בלי הסתרה ובלי השבתה. הבחירה למטה היא רק לאיך לסגור אותן מחוץ לשעות."
+                            "בשעות האלה האפליקציות פתוחות לבד. באמת לא יוסתרו ולא יושבתו."
                         else
-                            "During these hours the apps are open by themselves, with no hide and no disable. The choice below is only how to close them outside the hours.",
+                            "During these hours the apps are open by themselves. They truly will not be hidden or disabled.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
                 Text(
                     if (appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
                         if (hebrew) "איך לסגור מחוץ לשעות" else "How to close outside the hours"
@@ -659,6 +652,7 @@ private fun StageTenContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                }
                 Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
@@ -874,7 +868,12 @@ private fun StageTenContent(
                                 ranges = listOf("" to "")
                                 showScheduleEditor = false
                                 status = if (savedEnabled) (if (hebrew) "לוח הזמנים נשמר ופעיל." else "Schedule saved and on.") else (if (hebrew) "לוח הזמנים נשמר כבוי — הפעילו אותו במתג." else "Schedule saved off — turn it on with the switch.")
-                                StageTenAutomation.reconcileScheduleRestrictions(app)
+                                // Many apps: enforcement on IO, never
+                                // on the UI thread, and immediate.
+                                withContext(Dispatchers.IO) {
+                                    StageTenAutomation.reconcileScheduleRestrictions(app)
+                                    StageTenAutomation.refresh(app)
+                                }
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save schedule."
@@ -990,7 +989,11 @@ private fun StageTenContent(
                                 scope.launch {
                                     try {
                                         app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
-                                        StageTenAutomation.reconcileScheduleRestrictions(app)
+                                        // On inside its window = acts now.
+                                        withContext(Dispatchers.IO) {
+                                            StageTenAutomation.reconcileScheduleRestrictions(app)
+                                            StageTenAutomation.refresh(app)
+                                        }
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage ?: "Could not update schedule."
@@ -1668,6 +1671,15 @@ private fun StageTenContent(
                         label = { Text(if (hebrew) "סגורות באזור הזה" else "Closed in this zone") },
                     )
                 }
+                if (zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                    Text(
+                        if (hebrew) "✓ מצב פתוח אוטומטי באזור הזה — באמת לא יוסתרו ולא יושבתו."
+                        else "✓ Automatic open mode in this zone — truly not hidden or disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
                 Text(if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
@@ -1694,6 +1706,7 @@ private fun StageTenContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                }
                 Text(if (hebrew) "מצב בית באזור" else "Home mode in this zone")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
@@ -2196,11 +2209,8 @@ private fun FloatingMenuIconsButton(
  * green = restricting now, amber = on and waiting, gray = off.
  */
 @Composable
-private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke = when {
-    enabled && blockingNow -> BorderStroke(3.dp, ManulPalette.success)
-    enabled -> BorderStroke(2.dp, ManulPalette.warning)
-    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-}
+private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke =
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
 /**
  * Colored live status next to a schedule / zone / personal mode.
@@ -2341,11 +2351,15 @@ private fun AppPickerDialog(
             .map { it.packageName }
             .toSet()
     }
-    var checked by remember(selected, essentialPackages, timeManagement, permanentlyDisabledPackages) {
-        mutableStateOf(
-            selected - essentialPackages -
-                if (timeManagement) permanentlyDisabledPackages else emptySet(),
-        )
+    // Snapshot map: toggling / select-all is O(1) per app and only
+    // the changed rows recompose, instead of copying a whole set and
+    // recomposing the dialog on every tap.
+    val checked = remember(selected, essentialPackages, timeManagement, permanentlyDisabledPackages) {
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            (selected - essentialPackages -
+                if (timeManagement) permanentlyDisabledPackages else emptySet())
+                .forEach { put(it, true) }
+        }
     }
     // Show only apps that have a real launcher icon, plus Android's
     // system file picker. Keep already-selected non-launcher packages
@@ -2395,11 +2409,24 @@ private fun AppPickerDialog(
         text = {
             Column {
                 OutlinedTextField(query, { query = it }, label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { matching.forEach { checked[it.packageName] = true } }) {
+                        Text(if (hebrew) "סמן הכול" else "Select all")
+                    }
+                    TextButton(onClick = { checked.clear() }) {
+                        Text(if (hebrew) "נקה" else "Clear")
+                    }
+                    Text(
+                        if (hebrew) "${checked.size} נבחרו" else "${checked.size} selected",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     items(matching, key = { it.packageName }) { item ->
                         Row(
-                            Modifier.fillMaxWidth().toggleable(item.packageName in checked, role = Role.Checkbox) {
-                                checked = if (it) checked + item.packageName else checked - item.packageName
+                            Modifier.fillMaxWidth().toggleable(checked[item.packageName] == true, role = Role.Checkbox) {
+                                if (it) checked[item.packageName] = true else checked.remove(item.packageName)
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2453,13 +2480,13 @@ private fun AppPickerDialog(
                                     }
                                 }
                             }
-                            Checkbox(item.packageName in checked, onCheckedChange = null)
+                            Checkbox(checked[item.packageName] == true, onCheckedChange = null)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(checked) }) { Text(if (hebrew) "אישור" else "Confirm") } },
+        confirmButton = { TextButton(onClick = { onConfirm(checked.keys.toSet()) }) { Text(if (hebrew) "אישור" else "Confirm") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") } },
     )
 }

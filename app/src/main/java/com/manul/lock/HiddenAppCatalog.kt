@@ -61,37 +61,53 @@ private fun hiddenPreferences(context: Context): SharedPreferences? =
 private fun validPackageName(packageName: String): Boolean =
     packageName.isNotBlank() && PACKAGE_NAME_REGEX.matches(packageName)
 
+private fun parseHiddenRecord(
+    preferences: SharedPreferences,
+    packageName: String,
+): HiddenAppRecord {
+    val raw = runCatching {
+        preferences.getString(HIDDEN_LEDGER_PREFIX + packageName, null)
+    }.getOrNull()
+    val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val sources = buildSet {
+        val array = json?.optJSONArray("sources") ?: JSONArray()
+        for (index in 0 until array.length()) {
+            array.optString(index).takeIf(String::isNotBlank)?.let(::add)
+        }
+        json?.optString("source")?.takeIf(String::isNotBlank)?.let(::add)
+        if (isEmpty()) add(HiddenAppSources.DISCOVERED)
+    }
+    return HiddenAppRecord(
+        packageName = packageName,
+        label = json?.optString("label").orEmpty().ifBlank { packageName },
+        source = json?.optString("source").orEmpty()
+            .ifBlank { sources.firstOrNull() ?: HiddenAppSources.DISCOVERED },
+        sources = sources,
+        hiddenAtMillis = json?.optLong("hidden_at_millis", 0L) ?: 0L,
+        originallyHidden = json?.optBoolean("originally_hidden", false) ?: false,
+        originalEnabledSetting = json?.takeIf { it.has("original_enabled_setting") }
+            ?.optInt("original_enabled_setting"),
+        settingsDisableApplied = json?.optBoolean("settings_disable_applied", false) ?: false,
+    )
+}
+
 internal fun hiddenAppLedger(context: Context): Map<String, HiddenAppRecord> {
     val preferences = hiddenPreferences(context) ?: return emptyMap()
     val packages = runCatching {
         preferences.getStringSet(HIDDEN_LEDGER_PACKAGES, emptySet()).orEmpty()
     }.getOrDefault(emptySet())
-    return packages.filter(::validPackageName).associateWith { packageName ->
-        val raw = runCatching {
-            preferences.getString(HIDDEN_LEDGER_PREFIX + packageName, null)
-        }.getOrNull()
-        val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val sources = buildSet {
-            val array = json?.optJSONArray("sources") ?: JSONArray()
-            for (index in 0 until array.length()) {
-                array.optString(index).takeIf(String::isNotBlank)?.let(::add)
-            }
-            json?.optString("source")?.takeIf(String::isNotBlank)?.let(::add)
-            if (isEmpty()) add(HiddenAppSources.DISCOVERED)
-        }
-        HiddenAppRecord(
-            packageName = packageName,
-            label = json?.optString("label").orEmpty().ifBlank { packageName },
-            source = json?.optString("source").orEmpty()
-                .ifBlank { sources.firstOrNull() ?: HiddenAppSources.DISCOVERED },
-            sources = sources,
-            hiddenAtMillis = json?.optLong("hidden_at_millis", 0L) ?: 0L,
-            originallyHidden = json?.optBoolean("originally_hidden", false) ?: false,
-            originalEnabledSetting = json?.takeIf { it.has("original_enabled_setting") }
-                ?.optInt("original_enabled_setting"),
-            settingsDisableApplied = json?.optBoolean("settings_disable_applied", false) ?: false,
-        )
-    }
+    return packages.filter(::validPackageName)
+        .associateWith { parseHiddenRecord(preferences, it) }
+}
+
+/** Single-record lookup; batch hiding must not re-parse the whole ledger per app. */
+internal fun hiddenAppRecord(context: Context, packageName: String): HiddenAppRecord? {
+    val preferences = hiddenPreferences(context) ?: return null
+    val packages = runCatching {
+        preferences.getStringSet(HIDDEN_LEDGER_PACKAGES, emptySet()).orEmpty()
+    }.getOrDefault(emptySet())
+    if (packageName !in packages) return null
+    return parseHiddenRecord(preferences, packageName)
 }
 
 @Synchronized
@@ -107,7 +123,7 @@ internal fun recordHiddenApp(
     require(validPackageName(packageName)) { "Invalid package name: $packageName" }
     val preferences = hiddenPreferences(context)
         ?: error("Manul preferences are unavailable; the hidden-app ledger cannot be saved.")
-    val existing = hiddenAppLedger(context)[packageName]
+    val existing = hiddenAppRecord(context, packageName)
     val sources = (existing?.sources.orEmpty() + source).filter(String::isNotBlank).toSet()
     val record = HiddenAppRecord(
         packageName = packageName,
@@ -123,7 +139,8 @@ internal fun recordHiddenApp(
         settingsDisableApplied = settingsDisableApplied
             ?: existing?.settingsDisableApplied ?: false,
     )
-    val packages = hiddenAppLedger(context).keys + packageName
+    val packages = (hiddenPreferences(context)
+        ?.getStringSet(HIDDEN_LEDGER_PACKAGES, emptySet()).orEmpty()) + packageName
     val json = JSONObject()
         .put("label", record.label)
         .put("source", record.source)
@@ -155,7 +172,7 @@ private fun removeHiddenAppLedger(context: Context, packageName: String) {
 
 @Synchronized
 private fun removeHiddenAppSource(context: Context, packageName: String, source: String) {
-    val record = hiddenAppLedger(context)[packageName] ?: return
+    val record = hiddenAppRecord(context, packageName) ?: return
     val remaining = record.sources - source
     if (remaining.isEmpty()) {
         removeHiddenAppLedger(context, packageName)
@@ -231,7 +248,7 @@ internal fun shouldApplySettingsDisableLayer(
  */
 @Synchronized
 private fun applySettingsDisableLayer(context: Context, packageName: String) {
-    val record = hiddenAppLedger(context)[packageName] ?: return
+    val record = hiddenAppRecord(context, packageName) ?: return
     val current = runCatching {
         context.packageManager.getApplicationEnabledSetting(packageName)
     }.getOrNull()
@@ -269,7 +286,7 @@ private fun applySettingsDisableLayer(context: Context, packageName: String) {
 /** Restores exactly the enabled setting Manul's layer replaced. */
 @Synchronized
 private fun restoreSettingsDisableLayer(context: Context, packageName: String) {
-    val record = hiddenAppLedger(context)[packageName] ?: return
+    val record = hiddenAppRecord(context, packageName) ?: return
     if (!record.settingsDisableApplied) return
     val original = record.originalEnabledSetting
         ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
@@ -333,7 +350,7 @@ internal fun setManulApplicationHidden(
     }
     val admin = manulAdminComponent(context)
     if (hidden) {
-        val existingRecord = hiddenAppLedger(context)[packageName]
+        val existingRecord = hiddenAppRecord(context, packageName)
         val wasHiddenBeforeThisSource = existingRecord?.originallyHidden
             ?: runCatching { dpm.isApplicationHidden(admin, packageName) }.getOrDefault(false)
         recordHiddenApp(
@@ -371,6 +388,29 @@ internal fun setManulApplicationHidden(
 }
 
 /**
+ * Automatic open mode override: temporarily unhides without touching
+ * the ledger, so every hide source returns exactly when the open
+ * window ends. Reapplying restores the ledger state.
+ */
+@Synchronized
+internal fun setOpenWindowHiddenOverride(context: Context, packageName: String, open: Boolean) {
+    val (dpm, owner) = hiddenOwner(context) ?: return
+    if (!owner) return
+    val admin = manulAdminComponent(context)
+    if (open) {
+        runCatching { restoreSettingsDisableLayer(context, packageName) }
+        check(dpm.setApplicationHidden(admin, packageName, false)) {
+            "Android rejected opening $packageName."
+        }
+    } else if (hiddenAppRecord(context, packageName) != null) {
+        check(dpm.setApplicationHidden(admin, packageName, true)) {
+            "Android rejected re-hiding $packageName."
+        }
+        runCatching { applySettingsDisableLayer(context, packageName) }
+    }
+}
+
+/**
  * Releases only one hiding source. If another source still owns the
  * hide (for example a manual hide underneath a schedule), the app
  * stays hidden and only the schedule source is removed.
@@ -381,7 +421,7 @@ internal fun unhideManulApplicationForSource(
     packageName: String,
     source: String,
 ): Boolean {
-    val record = hiddenAppLedger(context)[packageName]
+    val record = hiddenAppRecord(context, packageName)
     val remainingSources = record?.sources.orEmpty() - source
     if (record?.originallyHidden == true && remainingSources.isEmpty()) {
         // It was already hidden before this schedule/source took ownership.
