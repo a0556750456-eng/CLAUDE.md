@@ -2,6 +2,8 @@ package com.manul.lock
 
 import android.app.Application
 import android.app.ActivityManager
+import android.app.admin.DevicePolicyManager
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -135,7 +137,7 @@ interface IgnoredUpdateDao {
         WeeklyScheduleEntity::class, WeeklyScheduleRangeEntity::class, WeeklyScheduleAppEntity::class,
         AutomationPresetEntity::class, DailyQuotaEntity::class, GeofenceZoneEntity::class,
     ],
-    version = 9,
+    version = 12,
     exportSchema = false,
 )
 abstract class ManulDatabase : RoomDatabase() {
@@ -204,6 +206,17 @@ class ManulApplication : Application() {
         // off again. No polling or resident work beyond the observer.
         runCatching { AutoRotateBlock.startObserving(this, securePreferences) }
             .onFailure { Log.w("AutoRotateBlock", "Could not start rotation observer", it) }
+
+        loggingScope.launch {
+            // A Play install stuck on "pending" is often Manul's own
+            // doing: an older schedule/quota/zone suspended or hid the
+            // store (it was not essential then), or the Settings-list
+            // disable layer stuck. Heal the whole install chain on
+            // every start, unless the user explicitly turned on the
+            // Play Store disable/hide switches.
+            runCatching { healPlayInstallChain() }
+                .onFailure { Log.w("PlayHeal", "Play install chain heal failed", it) }
+        }
 
         loggingScope.launch {
             // Device/Profile Owner can silently grant Manul's declared
@@ -276,9 +289,53 @@ class ManulApplication : Application() {
 
     val database: ManulDatabase by lazy {
         Room.databaseBuilder(this, ManulDatabase::class.java, "manul.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
             .fallbackToDestructiveMigration()
             .build()
+    }
+
+    private fun healPlayInstallChain() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isDeviceOwnerApp(packageName) && !dpm.isProfileOwnerApp(packageName)) return
+        val admin = manulAdminComponent(this)
+        val explicitPlayDisabled = securePreferences.getBoolean("play_store_disabled", false)
+        val explicitPlayHidden = securePreferences.getBoolean("play_store_hidden", false)
+        DnsFilterPolicy.playInstallChainPackages.forEach { chainPackage ->
+            val isStore = chainPackage == "com.android.vending"
+            if (!(isStore && explicitPlayDisabled)) {
+                runCatching {
+                    if (dpm.isPackageSuspended(admin, chainPackage)) {
+                        dpm.setPackagesSuspended(admin, arrayOf(chainPackage), false)
+                    }
+                }
+                // Legacy enabled-setting disable (Settings-list layer
+                // or the old PackageManager Play disable) also stalls
+                // installs; restoring may be refused without the
+                // system permission, which must not fail the heal.
+                runCatching {
+                    val setting = packageManager.getApplicationEnabledSetting(chainPackage)
+                    if (setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                        setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                        setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                    ) {
+                        packageManager.setApplicationEnabledSetting(
+                            chainPackage,
+                            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                    }
+                }
+            }
+            if (!(isStore && (explicitPlayDisabled || explicitPlayHidden))) {
+                runCatching {
+                    if (dpm.isApplicationHidden(admin, chainPackage)) {
+                        setManulApplicationHidden(
+                            this, chainPackage, hidden = false, label = "Google Play",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val securePreferences: SharedPreferences by lazy {
@@ -412,6 +469,39 @@ class ManulApplication : Application() {
                 )
                 database.execSQL(
                     "UPDATE `geofence_zones` SET `activeRanges` = `activeStartMinute` || '-' || `activeEndMinute` WHERE `activeRanges` = ''",
+                )
+            }
+        }
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Existing weekly schedules retain their previous hide behavior.
+                database.execSQL(
+                    "ALTER TABLE `weekly_schedules` ADD COLUMN `appAction` TEXT NOT NULL DEFAULT 'HIDE'",
+                )
+            }
+        }
+
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Location zones gain the same policy/action choices as
+                // weekly schedules; existing zones keep blocking inside
+                // the zone by suspension, exactly as before.
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `appPolicy` TEXT NOT NULL DEFAULT 'BLOCK_DURING_RANGE'",
+                )
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `appAction` TEXT NOT NULL DEFAULT 'DISABLE'",
+                )
+            }
+        }
+
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Location zones gain schedule-style days; existing
+                // zones keep applying every day (127 = all days).
+                database.execSQL(
+                    "ALTER TABLE `geofence_zones` ADD COLUMN `daysMask` INTEGER NOT NULL DEFAULT 127",
                 )
             }
         }

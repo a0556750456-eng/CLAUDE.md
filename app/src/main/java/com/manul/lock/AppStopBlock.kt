@@ -6,34 +6,21 @@ import android.content.SharedPreferences
 import android.os.UserManager
 
 /**
- * Reversible block against stopping/disabling Manul from Android Settings
- * (App Info / running-apps screens).
+ * Protects Manul's own App Info screen only.
  *
- * Two enforcement layers, either is enough to turn the switch on:
- *  - Device Owner: [UserManager.DISALLOW_APPS_CONTROL] through the manual
- *    restriction ledger, so turning the switch off releases only Manul's
- *    own source and never a restriction set by a schedule, remote manager
- *    or another administrator. Android applies this restriction to app
- *    management in Settings generally, not only to Manul.
- *  - Settings Accessibility service: per-app App Info rules for Manul's own
- *    package (force stop, disable, clear data), best effort like the other
- *    App Info guards.
+ * DISALLOW_APPS_CONTROL is deliberately not enabled here: Android applies it
+ * to app management globally, which also prevents managing unrelated apps.
+ * The Settings Accessibility service supplies the package-scoped guard.
  *
- * Turning the switch off is always allowed, even if Device Owner or the
- * Accessibility service is gone by then, and restores Manul's own App Info
- * rules to exactly what they were before the block was enabled.
+ * Older versions could own a global DISALLOW_APPS_CONTROL restriction. When
+ * this block is next enabled or disabled, release only that legacy restriction
+ * if the ownership ledger proves that Manul added it. Other policy sources are
+ * left untouched.
  */
 internal object AppStopBlock {
 
     const val PREF = "block_app_stop_settings"
     private const val RESTORE_ACTIONS_PREF = "block_app_stop_restore_actions"
-    // Ownership ledger: exactly the guarded actions this block itself
-    // added (not ones that already existed or were added manually
-    // while it was on), and whether this block itself turned the manual
-    // DISALLOW_APPS_CONTROL restriction on. Turning off releases only
-    // what the ledger says this block owns, so a manual change made
-    // while the block was on, or Device Owner gained/lost meanwhile,
-    // never makes disabling wipe somebody else's restriction.
     private const val ADDED_ACTIONS_PREF = "block_app_stop_added_actions"
     private const val RESTRICTION_OWNED_PREF = "block_app_stop_restriction_owned"
 
@@ -43,17 +30,12 @@ internal object AppStopBlock {
     fun isEnabled(preferences: SharedPreferences): Boolean =
         preferences.getBoolean(PREF, false)
 
-    /** Truly active only when an enforcement layer is actually present. */
-    fun isActive(context: Context, preferences: SharedPreferences): Boolean {
-        if (!isEnabled(preferences)) return false
-        return SettingPolicyEnforcementManager.isManualRestrictionEnabled(
-            context,
-            UserManager.DISALLOW_APPS_CONTROL,
-        ) || isManulAccessibilityServiceEnabled(
+    /** Active only when the package-scoped Accessibility guard is available. */
+    fun isActive(context: Context, preferences: SharedPreferences): Boolean =
+        isEnabled(preferences) && isManulAccessibilityServiceEnabled(
             context,
             SettingsAndShadeAccessibilityService::class.java,
         )
-    }
 
     fun setEnabled(
         context: Context,
@@ -68,12 +50,12 @@ internal object AppStopBlock {
             context,
             SettingsAndShadeAccessibilityService::class.java,
         )
-        if (enabled && !deviceOwner && !accessibility) {
+        if (enabled && !accessibility) {
             throw IllegalStateException(
                 if (hebrew) {
-                    "יש להפעיל את שירות הנגישות של ההגדרות, או להגדיר את מנעול כבעלת המכשיר, לפני הפעלת החסימה."
+                    "כדי להגן על מנעול בלבד, יש להפעיל את שירות הנגישות של ההגדרות. לא תופעל חסימה כללית של ניהול אפליקציות."
                 } else {
-                    "Enable the Settings Accessibility service, or make Manul the Device Owner, before using this block."
+                    "Enable the Settings Accessibility service to protect Manul only. A global app-management restriction will not be enabled."
                 },
             )
         }
@@ -90,61 +72,19 @@ internal object AppStopBlock {
         val previousRestrictionOwned =
             preferences.getBoolean(RESTRICTION_OWNED_PREF, false)
         val previousLegacySnapshot = preferences.getStringSet(RESTORE_ACTIONS_PREF, null)
+
         try {
             if (enabled) {
-                // Re-enabling an already-on block keeps the original
-                // ledger; only a fresh enable records what it adds.
+                // Preserve the original snapshot across repeated enable calls.
                 val added = if (previousEnabled && previousAdded != null) {
                     previousAdded
                 } else {
                     guardedActions - previousOwnActions
                 }
-                val restrictionOwned = if (previousEnabled && previousAdded != null) {
-                    previousRestrictionOwned || (deviceOwner && !previousManualRestriction)
-                } else {
-                    deviceOwner && !previousManualRestriction
-                }
-                check(
-                    preferences.edit()
-                        .putStringSet(ADDED_ACTIONS_PREF, added)
-                        .putBoolean(RESTRICTION_OWNED_PREF, restrictionOwned)
-                        .commit(),
-                ) { "Could not remember the app-stop block ownership." }
                 writeOwnActions(context, preferences, previousOwnActions + guardedActions)
-                if (deviceOwner) {
-                    SettingPolicyEnforcementManager.setManualRestriction(
-                        context,
-                        UserManager.DISALLOW_APPS_CONTROL,
-                        true,
-                    )
-                    check(
-                        SettingPolicyEnforcementManager.isManualRestrictionEnabled(
-                            context,
-                            UserManager.DISALLOW_APPS_CONTROL,
-                        ),
-                    ) {
-                        if (hebrew) "Android לא אישר את שינוי חסימת ניהול האפליקציות."
-                        else "Android did not apply the app-control restriction."
-                    }
-                }
-                check(preferences.edit().putBoolean(PREF, true).commit()) {
-                    "Could not save the app-stop block state."
-                }
-            } else {
-                // Remove only the actions this block added. Actions the
-                // user added manually while it was on (or that existed
-                // before) stay. Legacy installs have only the old
-                // pre-enable snapshot: what the block added then is
-                // guarded-minus-snapshot.
-                val added = previousAdded
-                    ?: (guardedActions - previousLegacySnapshot.orEmpty())
-                writeOwnActions(context, preferences, previousOwnActions - added)
-                // Release the manual restriction only if this block
-                // turned it on. If Device Owner was gained meanwhile,
-                // the restriction may belong to the user/remote manager;
-                // if it was lost, turning off still succeeds and the
-                // ownership flag is kept so a later restore can release
-                // it if ownership returns.
+
+                // Migrate old installations: release only the global policy
+                // that an earlier version explicitly recorded as its own.
                 var restrictionOwned = previousRestrictionOwned
                 if (restrictionOwned && deviceOwner) {
                     SettingPolicyEnforcementManager.setManualRestriction(
@@ -158,11 +98,47 @@ internal object AppStopBlock {
                             UserManager.DISALLOW_APPS_CONTROL,
                         ),
                     ) {
-                        if (hebrew) "Android לא אישר את הסרת חסימת ניהול האפליקציות."
-                        else "Android did not release the app-control restriction."
+                        if (hebrew) "לא ניתן לשחרר את חסימת ניהול האפליקציות הכללית הישנה."
+                        else "Could not release the legacy global app-management restriction."
                     }
                     restrictionOwned = false
                 }
+
+                check(
+                    preferences.edit()
+                        .putStringSet(ADDED_ACTIONS_PREF, added)
+                        .putBoolean(RESTRICTION_OWNED_PREF, restrictionOwned)
+                        .putBoolean(PREF, true)
+                        .commit(),
+                ) { "Could not save the app-stop block state." }
+            } else {
+                // Remove only the rules this block added. Rules that existed
+                // before it, or were added manually later, remain untouched.
+                val added = previousAdded
+                    ?: (guardedActions - previousLegacySnapshot.orEmpty())
+                writeOwnActions(context, preferences, previousOwnActions - added)
+
+                // Release an old global restriction only when this feature's
+                // ledger proves ownership. Never clear another admin/source.
+                var restrictionOwned = previousRestrictionOwned
+                if (restrictionOwned && deviceOwner) {
+                    SettingPolicyEnforcementManager.setManualRestriction(
+                        context,
+                        UserManager.DISALLOW_APPS_CONTROL,
+                        false,
+                    )
+                    check(
+                        !SettingPolicyEnforcementManager.isManualRestrictionEnabled(
+                            context,
+                            UserManager.DISALLOW_APPS_CONTROL,
+                        ),
+                    ) {
+                        if (hebrew) "לא ניתן לשחרר את חסימת ניהול האפליקציות הכללית הישנה."
+                        else "Could not release the legacy global app-management restriction."
+                    }
+                    restrictionOwned = false
+                }
+
                 check(
                     preferences.edit()
                         .putBoolean(PREF, false)
@@ -173,9 +149,7 @@ internal object AppStopBlock {
                 ) { "Could not save the app-stop block state." }
             }
         } catch (failure: Exception) {
-            // Roll back to the exact previous state, ledger included;
-            // never report a block that is only half applied, and never
-            // leave a stale ledger for the next enable to inherit.
+            // Restore this feature's exact previous state if any step fails.
             runCatching { writeOwnActions(context, preferences, previousOwnActions) }
             if (deviceOwner) {
                 runCatching {

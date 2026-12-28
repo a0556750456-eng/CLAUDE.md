@@ -15,6 +15,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
@@ -42,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -59,7 +61,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -74,6 +75,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +92,7 @@ import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.exp
@@ -101,6 +105,7 @@ private data class ZonePlaceDraft(
     val longitude: Double = 35.2345,
     val radiusMeters: Float = 500f,
     val label: String = "",
+    val locationChosen: Boolean = false,
 )
 
 @Composable
@@ -124,6 +129,10 @@ private fun StageTenContent(
 ) {
     val context = LocalContext.current
     val preferences = remember { app.securePreferences }
+    val legacyLauncherOptionsVisible = remember(preferences) { preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true) }
+    val consoleModeOptionVisible = remember(preferences) { preferences.getBoolean(CONSOLE_MODE_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val multiKioskOptionVisible = remember(preferences) { preferences.getBoolean(MULTI_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
+    val singleKioskOptionVisible = remember(preferences) { preferences.getBoolean(SINGLE_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible) }
     val scope = rememberCoroutineScope()
     val schedules by app.database.weeklyScheduleDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -178,7 +187,12 @@ private fun StageTenContent(
     var ranges by remember { mutableStateOf(listOf("" to "")) }
     var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
+    var scheduledAppAction by remember { mutableStateOf(ScheduledAppAction.HIDE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
+    // Separate from the restriction list: apps inside the scheduled
+    // launcher, or Home apps moving in by themselves (default).
+    var launcherPackages by remember { mutableStateOf(emptySet<String>()) }
+    var launcherAutoHome by remember { mutableStateOf(true) }
     // Null until a picker button is tapped; "weekly" here opened the
     // app picker on entry.
     var picker by remember { mutableStateOf<String?>(null) }
@@ -189,6 +203,8 @@ private fun StageTenContent(
     var quotaName by rememberSaveable { mutableStateOf("") }
     var quotaPackages by rememberSaveable { mutableStateOf("") }
     var quotaMinutes by rememberSaveable { mutableStateOf("90") }
+    var quotaHours by rememberSaveable { mutableStateOf("1") }
+    var quotaMinutesPart by rememberSaveable { mutableStateOf("30") }
     var showQuotaEditor by remember { mutableStateOf(false) }
     var editingQuotaId by remember { mutableStateOf<Long?>(null) }
     var editingQuotaEnabled by remember { mutableStateOf(false) }
@@ -203,13 +219,22 @@ private fun StageTenContent(
     var zonePlaces by remember { mutableStateOf(listOf(ZonePlaceDraft())) }
     var zonePackages by rememberSaveable { mutableStateOf("") }
     var zoneHomeMode by remember { mutableStateOf<String?>(null) }
+    var zoneAppPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
+    var zoneAppAction by remember { mutableStateOf(ScheduledAppAction.DISABLE) }
     // Optional active hours: off = always, on = clock-wheel ranges.
     var zoneActiveHoursEnabled by rememberSaveable { mutableStateOf(false) }
+    var zoneDays by remember { mutableStateOf(DayOfWeek.values().toSet()) }
+    var zoneCellOnly by rememberSaveable { mutableStateOf(false) }
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
     // Range index + isStart for the active-hours clock wheel.
     var zoneTimePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
     var expandedSection by rememberSaveable {
         mutableStateOf<String?>(if (quotaOnly) "quotas" else "weekly")
+    }
+    // Time vs location priority, at the top of time management.
+    // Default: location is stronger.
+    var timeLocationPriority by remember {
+        mutableStateOf(StageTenAutomation.timeLocationPriority(preferences))
     }
     var usagePermission by remember { mutableStateOf(hasUsageAccess(context)) }
     // Set only by the explicit "Permissions" button in the location-zones
@@ -224,10 +249,21 @@ private fun StageTenContent(
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    fun hasLocationServices(): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            context.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled == true
+        } else {
+            Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.LOCATION_MODE,
+                Settings.Secure.LOCATION_MODE_OFF,
+            ) != Settings.Secure.LOCATION_MODE_OFF
+        }
+
     fun refreshGeofences(readyMessage: String) {
         scope.launch {
             try {
-                zones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
+                ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
                 status = readyMessage
             } catch (error: Exception) {
                 status = error.localizedMessage ?: "Could not register geofences."
@@ -273,7 +309,6 @@ private fun StageTenContent(
     // Returning from Location settings: re-check what was actually
     // granted there and register the enabled zones, instead of leaving
     // the pre-settings status on screen.
-    val latestZones by rememberUpdatedState(zones)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -282,21 +317,20 @@ private fun StageTenContent(
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                     hasBackgroundLocation()
                 ) {
-                    scope.launch {
-                        try {
-                            latestZones.filter { it.enabled }.let { GeofenceAutomation.replaceZones(context, it) }
-                            status = if (hebrew) "הרשאת המיקום מוכנה." else "Location permission is ready."
-                        } catch (error: Exception) {
-                            status = error.localizedMessage ?: "Could not register geofences."
-                        }
-                    }
+                    ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
+                    status = if (hebrew) "ההרשאה מוכנה; בקשת רישום האזורים נשלחה לאימות." else "Permission is ready; geofence registration was submitted for verification."
                 } else {
                     status = if (hebrew) {
                         "עדיין חסרה הרשאת מיקום תמיד — האזורים לא יעבדו בלעדיה."
                     } else {
                         "Background location is still missing — zones will not work without it."
                     }
+                    ScheduleBoundaryReceiver.requestRefresh(context)
                 }
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                // Re-check location permissions/services when returning to
+                // this screen; a revoked permission must not leave stale locks.
+                ScheduleBoundaryReceiver.requestRefresh(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -346,7 +380,7 @@ private fun StageTenContent(
                 // task cancelled the pending Home-app role request.
                 backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             } else {
-                refreshGeofences(if (hebrew) "אזורי המיקום עודכנו." else "Geofences updated.")
+                refreshGeofences(if (hebrew) "בקשת רישום אזורי המיקום נשלחה; האימות מתבצע ברקע." else "Geofence registration requested; verification is running in the background.")
             }
         } else {
             // Permanently denied: the dialog will not show again, so the
@@ -366,8 +400,25 @@ private fun StageTenContent(
     }
 
 
+    LaunchedEffect(Unit) {
+        // Reconcile persisted location zones as soon as this screen opens.
+        ScheduleBoundaryReceiver.requestRefresh(context)
+    }
+
     fun refreshAutomation() {
         ScheduleBoundaryReceiver.requestRefresh(context)
+    }
+
+    // Turning a schedule on inside its window acts now, not at the
+    // next boundary: reconcile + full refresh directly on IO.
+    fun refreshAutomationNow() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                StageTenAutomation.reconcileScheduleRestrictions(app)
+                StageTenAutomation.refresh(app)
+            }
+            ScheduleBoundaryReceiver.requestRefresh(context)
+        }
     }
 
     Column(
@@ -392,13 +443,62 @@ private fun StageTenContent(
                 StageTenAutomation.PREF_GEOFENCE_ERROR,
             )
         }).mapNotNull { preferences.getString(it, null)?.takeIf(String::isNotBlank) }
+            .mapNotNull { message ->
+                // Never show technical errors to the user.
+                when {
+                    message.startsWith("schedule-hide:") -> null
+                    message.startsWith("schedule:") || message.startsWith("preset:") ->
+                        if (hebrew) "חלק מההגדרות לא הופעלו כרגע. זה ינוסה שוב אוטומטית."
+                        else "Some settings could not be applied right now. This will retry automatically."
+                    else -> message
+                }
+            }
             .distinct()
             .forEach { message ->
                 Text(message, color = MaterialTheme.colorScheme.error)
             }
         if (!quotaOnly) {
+        ScheduleSection(
+            if (hebrew) "תיעדוף זמן / מיקום" else "Time / location priority",
+            1,
+            expandedSection == "priority",
+            { expandedSection = if (expandedSection == "priority") null else "priority" },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER,
+                    onClick = {
+                        timeLocationPriority = TimeLocationPriority.LOCATION_STRONGER
+                        preferences.edit().putString(
+                            StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                            TimeLocationPriority.LOCATION_STRONGER.name,
+                        ).apply()
+                        refreshAutomationNow()
+                    },
+                    label = { Text(if (hebrew) "✓ מיקום חזק יותר" else "✓ Location stronger") },
+                )
+                FilterChip(
+                    selected = timeLocationPriority == TimeLocationPriority.TIME_STRONGER,
+                    onClick = {
+                        timeLocationPriority = TimeLocationPriority.TIME_STRONGER
+                        preferences.edit().putString(
+                            StageTenAutomation.PREF_TIME_LOCATION_PRIORITY,
+                            TimeLocationPriority.TIME_STRONGER.name,
+                        ).apply()
+                        refreshAutomationNow()
+                    },
+                    label = { Text(if (hebrew) "✓ זמן חזק יותר" else "✓ Time stronger") },
+                )
+            }
+            Text(
+                if (hebrew) "כשאפליקציה גם בלוח וגם באזור, הצד החזק קובע פתוח או סגור."
+                else "When an app is in both, the stronger side decides open or closed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         ScheduleSection(if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode", schedules.size + presets.count { preset -> schedules.none { it.schedule.presetId == preset.id } }, expandedSection == "weekly" || expandedSection == "presets", { expandedSection = if (expandedSection == "weekly" || expandedSection == "presets") null else "weekly" }) {
-        Button(onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
             editingScheduleId = null
             preservedLegacyPresetId = null
             editingScheduleEnabled = false
@@ -407,13 +507,16 @@ private fun StageTenContent(
             ranges = listOf("" to "")
             selectedPackages = emptySet()
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+            scheduledAppAction = ScheduledAppAction.HIDE
             homeMode = null
+            launcherPackages = emptySet()
+            launcherAutoHome = true
             scheduleRestrictions = emptySet()
             status = ""
             showScheduleEditor = true
         }) { Text(if (hebrew) "+ הוסף לוח / מצב אישי" else "+ Add schedule / personal mode") }
         if (showScheduleEditor) Dialog(onDismissRequest = { showScheduleEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.large, border = BorderStroke(2.dp, ManulPalette.success)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (editingScheduleId == null) { if (hebrew) "לוח שבועי ומצב אישי" else "Weekly schedule and personal mode" } else if (hebrew) "עריכת לוח" else "Edit schedule", style = MaterialTheme.typography.titleMedium)
@@ -462,20 +565,103 @@ private fun StageTenContent(
                             Text(if (hebrew) "סיום" else "End", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(range.second.ifBlank { if (hebrew) "בחר שעה" else "Select time" }, style = MaterialTheme.typography.bodyLarge)
                         }
-                        if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                        if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                     }
+                }
+                if (ranges.any { it.first == "00:00" && it.second == "00:00" }) {
+                    Text(
+                        if (hebrew) "00:00–00:00 פירושו כל היום בימים שנבחרו."
+                        else "00:00-00:00 means all day on the selected days.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 TextButton(onClick = { ranges = ranges + ("" to "") }) {
                     Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
-                        onCheckedChange = {
-                            appPolicy = if (it) ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE else ScheduledAppPolicy.BLOCK_DURING_RANGE
-                        },
+                Text(if (hebrew) "התנהגות האפליקציות בשעות שנבחרו" else "App behavior during selected hours")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                        onClick = { appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
+                        label = { Text(if (hebrew) "פתוחות רק בשעות האלה" else "Open only during these hours") },
                     )
-                    Text(if (hebrew) "אפשר אפליקציות אלה רק בשעות הנבחרות" else "Allow selected apps only during these hours")
+                    FilterChip(
+                        selected = appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                        onClick = { appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE },
+                        label = { Text(if (hebrew) "סגורות בשעות האלה" else "Closed during these hours") },
+                    )
+                }
+                if (appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                    Text(
+                        if (hebrew) "✓ מצב פתוח אוטומטי בשעות האלה"
+                        else "✓ Automatic open mode during these hours",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (hebrew)
+                            "בשעות האלה האפליקציות פתוחות לבד. באמת לא יוסתרו ולא יושבתו."
+                        else
+                            "During these hours the apps are open by themselves. They truly will not be hidden or disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) {
+                Text(
+                    if (appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                        if (hebrew) "איך לסגור מחוץ לשעות" else "How to close outside the hours"
+                    } else if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction",
+                )
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = scheduledAppAction == ScheduledAppAction.HIDE,
+                        onClick = { scheduledAppAction = ScheduledAppAction.HIDE },
+                        label = { Text(if (hebrew) "הסתרה" else "Hide app") },
+                    )
+                    FilterChip(
+                        selected = scheduledAppAction == ScheduledAppAction.DISABLE,
+                        onClick = { scheduledAppAction = ScheduledAppAction.DISABLE },
+                        label = { Text(if (hebrew) "השבתה זמנית" else "Temporarily disable") },
+                    )
+                }
+                Text(
+                    if (hebrew) {
+                        if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "המצב שנבחר כרגע: הסתרה — האפליקציה תוסתר, אך לא תושבת."
+                        else
+                            "המצב שנבחר כרגע: השבתה זמנית — האפליקציה לא תוכל לפעול עד לסיום הכלל."
+                    } else {
+                        if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "Current selection: Hide — the app is hidden but not disabled."
+                        else
+                            "Current selection: Temporarily disable — the app cannot run until the rule ends."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (hebrew) {
+                        val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "בזמן הטווחים שנבחרו" else "מחוץ לטווחים שנבחרו"
+                        val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "יוסתרו בלי לשנות הרשאות או למחוק נתונים" else
+                            "יושבתו זמנית באמצעות השעיית החבילה, בלי להסיר אותן, לשנות הרשאות או למחוק נתונים"
+                        "האפליקציות $action $timing, ובסיום יוחזר המצב הקודם שלהן."
+                    } else {
+                        val timing = if (appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            "during the selected time ranges" else "outside the selected time ranges"
+                        val action = if (scheduledAppAction == ScheduledAppAction.HIDE)
+                            "are hidden without changing permissions or deleting data" else
+                            "are temporarily suspended without uninstalling, changing permissions or deleting data"
+                        "Selected apps $action $timing, then their previous state is restored."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 }
                 Text(if (hebrew) "מצב בית לפי לוח זמנים" else "Scheduled Home mode")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -485,15 +671,69 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).forEach { (mode, label) ->
-                        FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
-                    }
+                    ).filter { (it.first == null || it.first == ScheduledHomeMode.NORMAL) ||
+                        (it.first == ScheduledHomeMode.CONSOLE && consoleModeOptionVisible) ||
+                        (it.first == ScheduledHomeMode.MULTI_KIOSK && multiKioskOptionVisible) ||
+                        (it.first == ScheduledHomeMode.SINGLE_KIOSK && singleKioskOptionVisible) }
+                        .forEach { (mode, label) ->
+                            FilterChip(selected = homeMode == mode, onClick = { homeMode = mode }, label = { Text(label) })
+                        }
                 }
                 // Kiosk/console mode chosen (not Normal / No change): let
                 // the user pick the floating-menu icons here too, exactly
                 // like in kiosk settings.
-                if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL) {
+                if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL && when (homeMode) { ScheduledHomeMode.CONSOLE -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew)
+                }
+                // Separation, all inside time management: the
+                // restriction list above is not the launcher list.
+                if (homeMode == ScheduledHomeMode.CONSOLE ||
+                    homeMode == ScheduledHomeMode.MULTI_KIOSK
+                ) {
+                    Text(
+                        if (hebrew) "אפליקציות בתוך הלאונצ׳ר" else "Apps inside the launcher",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (hebrew)
+                            "זו רשימה נפרדת מרשימת החסימה. במצב פתוח רק בשעות האלה, האפליקציות הפתוחות נכנסות ללאונצ׳ר לבד."
+                        else
+                            "This list is separate from the restriction list. In open-only mode, the open apps enter the launcher by themselves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (hebrew) "אפליקציות מסך הבית יעברו לבד ללאונצ׳ר"
+                                else "Home-screen apps move into the launcher by themselves",
+                            )
+                            Text(
+                                if (launcherAutoHome) {
+                                    if (hebrew) "דולק: מה שעל מסך הבית יופיע בתוך הלאונצ׳ר בזמן הלוח."
+                                    else "On: whatever is on Home appears inside the launcher during the schedule."
+                                } else if (hebrew) {
+                                    "כבוי: רק האפליקציות שבחרתם כאן למטה יהיו בתוך הלאונצ׳ר."
+                                } else {
+                                    "Off: only the apps chosen below are inside the launcher."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = launcherAutoHome,
+                            colors = manulSwitchColors(),
+                            onCheckedChange = { launcherAutoHome = it },
+                        )
+                    }
+                    if (!launcherAutoHome) {
+                        AppPickerButton(
+                            launcherPackages.size,
+                            hebrew,
+                            label = if (hebrew) "בחירת אפליקציות ללאונצ׳ר" else "Choose launcher apps",
+                        ) { picker = "launcher" }
+                    }
                 }
                                 Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
                 presetSettingRestrictionOptions.forEach { (restriction, englishLabel) ->
@@ -513,7 +753,11 @@ private fun StageTenContent(
                         )
                     }
                 }
-                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
+                AppPickerButton(
+                    selectedPackages.size,
+                    hebrew,
+                    label = if (hebrew) "בחירת אפליקציות לחסימה / פתיחה" else "Choose apps to block / open",
+                ) { picker = "weekly" }
             }
             // Approve/save is always visible, never buried in the scroll.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -526,6 +770,8 @@ private fun StageTenContent(
                     days = emptySet()
                     ranges = listOf("" to "")
                     selectedPackages = emptySet()
+                    launcherPackages = emptySet()
+                    launcherAutoHome = true
                     scheduleRestrictions = emptySet()
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
                 Button(modifier = Modifier.weight(1f), onClick = {
@@ -537,6 +783,10 @@ private fun StageTenContent(
                         val parsed = ranges.mapIndexed { i, range ->
                             val start = LocalTime.parse(range.first)
                             val end = LocalTime.parse(range.second)
+                            require(start != end || start == LocalTime.MIDNIGHT) {
+                                if (hebrew) "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+                                else "Start and end are the same. Change one, or choose 00:00-00:00 for all day."
+                            }
                             WeeklyTimeRange(start, end)
                             WeeklyScheduleRangeEntity(0, i, start.toSecondOfDay() / 60, end.toSecondOfDay() / 60)
                         }
@@ -595,19 +845,32 @@ private fun StageTenContent(
                                     enabled = editingScheduleEnabled,
                                     daysMask = days.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                                     appPolicy = appPolicy.name,
+                                    appAction = scheduledAppAction.name,
                                     homeMode = homeMode?.name,
                                     presetId = linkedPresetId,
                                 )
-                                app.database.weeklyScheduleDao().save(
+                                val savedScheduleId = app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
                                     parsed,
                                     selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
                                 )
+                                preferences.edit()
+                                    .putStringSet(
+                                        StageTenAutomation.scheduleLauncherAppsKey(savedScheduleId),
+                                        launcherPackages,
+                                    )
+                                    .putBoolean(
+                                        StageTenAutomation.scheduleLauncherAutoHomeKey(savedScheduleId),
+                                        launcherAutoHome,
+                                    )
+                                    .apply()
                                 }
                                 val savedEnabled = editingScheduleEnabled
                                 name = ""
                                 days = emptySet()
                                 selectedPackages = emptySet()
+                                launcherPackages = emptySet()
+                                launcherAutoHome = true
                                 editingScheduleId = null
                                 preservedLegacyPresetId = null
                                 editingScheduleEnabled = false
@@ -615,6 +878,12 @@ private fun StageTenContent(
                                 ranges = listOf("" to "")
                                 showScheduleEditor = false
                                 status = if (savedEnabled) (if (hebrew) "לוח הזמנים נשמר ופעיל." else "Schedule saved and on.") else (if (hebrew) "לוח הזמנים נשמר כבוי — הפעילו אותו במתג." else "Schedule saved off — turn it on with the switch.")
+                                // Many apps: enforcement on IO, never
+                                // on the UI thread, and immediate.
+                                withContext(Dispatchers.IO) {
+                                    StageTenAutomation.reconcileScheduleRestrictions(app)
+                                    StageTenAutomation.refresh(app)
+                                }
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save schedule."
@@ -648,15 +917,47 @@ private fun StageTenContent(
             }
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
+        // Real "running now" state from the same resolver automation uses.
+        val activeScheduleIds = remember(schedules) {
+            runCatching {
+                resolveWeeklySchedules(
+                    schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                        .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
+                    Instant.now(),
+                    ZoneId.systemDefault(),
+                ).activeScheduleIds
+            }.getOrDefault(emptySet())
+        }
+        // Packages an in-force zone governs, for priority-aware badges:
+        // with location stronger, a schedule whose apps are all governed
+        // by a zone is not the one blocking them.
+        val zoneGovernedPackagesUi = zones.filter { it.enabled }
+            .groupBy { it.effectiveGroupId }.values.map { it.first() }
+            .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         schedules.forEach { stored ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
+            val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+            val overriddenByLocation = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
+                storedRule != null && storedRule.packages.isNotEmpty() &&
+                storedRule.packages.all { it in zoneGovernedPackagesUi }
+            val blockingNow = !overriddenByLocation &&
+                storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIds) == true
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = manulCardColors(),
+                shape = ManulShapes.large,
+                border = liveStateBorder(stored.schedule.enabled, blockingNow),
+            ) {
+                Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { expandedScheduleId = if (expandedScheduleId == stored.schedule.id) null else stored.schedule.id }) {
-                            Text(stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" })
+                            Text(
+                                stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
+                                style = MaterialTheme.typography.titleMedium,
+                            )
                             // A corrupt/legacy enum value shows as an
                             // error row instead of crashing the screen.
-                            val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+                            val rule = storedRule
                             if (rule == null) {
                                 Text(
                                     if (hebrew) "נתון לא תקין בלוח זה; הוא מדולג באוטומציה."
@@ -667,24 +968,50 @@ private fun StageTenContent(
                             } else {
                                 val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
                                     .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
-                                val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
+                                val rangeText = rule.ranges.joinToString(", ") {
+                                    if (it.isAllDay) (if (hebrew) "כל היום" else "all day")
+                                    else "${it.start}–${it.end}"
+                                }
+                                val actionText = if (rule.appAction == ScheduledAppAction.HIDE) {
+                                    if (hebrew) "הסתרה" else "Hide"
+                                } else {
+                                    if (hebrew) "השבתה זמנית" else "Temporarily disable"
+                                }
                                 Text("$dayText · $rangeText", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (hebrew) "פעולה: $actionText" else "Action: $actionText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
-                        Switch(
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ScheduleStatusBadge(
+                                enabled = stored.schedule.enabled,
+                                activeNow = blockingNow,
+                                hebrew = hebrew,
+                            )
+                            Switch(
                             colors = manulSwitchColors(),
                             checked = stored.schedule.enabled,
                             onCheckedChange = { enabled ->
                                 scope.launch {
                                     try {
                                         app.database.weeklyScheduleDao().save(stored.schedule.copy(enabled = enabled), stored.ranges, stored.apps)
+                                        // On inside its window = acts now.
+                                        withContext(Dispatchers.IO) {
+                                            StageTenAutomation.reconcileScheduleRestrictions(app)
+                                            StageTenAutomation.refresh(app)
+                                        }
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage ?: "Could not update schedule."
                                     }
                                 }
                             },
-                        )
+                            )
+                        }
                     }
                     Row {
                         TextButton(onClick = {
@@ -701,7 +1028,16 @@ private fun StageTenContent(
                             ranges = rule.ranges.map { it.start.toString() to it.end.toString() }
                             selectedPackages = rule.packages
                             appPolicy = rule.appPolicy
+                            scheduledAppAction = rule.appAction
                             homeMode = rule.homeMode
+                            launcherPackages = preferences.getStringSet(
+                                StageTenAutomation.scheduleLauncherAppsKey(stored.schedule.id),
+                                emptySet(),
+                            ).orEmpty()
+                            launcherAutoHome = preferences.getBoolean(
+                                StageTenAutomation.scheduleLauncherAutoHomeKey(stored.schedule.id),
+                                true,
+                            )
                             scheduleRestrictions = presets.firstOrNull { it.id == stored.schedule.presetId }
                                 ?.userRestrictions?.parsePackageList().orEmpty()
                             showScheduleEditor = true
@@ -712,6 +1048,10 @@ private fun StageTenContent(
                                 try {
                                     val presetId = stored.schedule.presetId
                                     app.database.weeklyScheduleDao().delete(stored.schedule.id)
+                                    preferences.edit()
+                                        .remove(StageTenAutomation.scheduleLauncherAppsKey(stored.schedule.id))
+                                        .remove(StageTenAutomation.scheduleLauncherAutoHomeKey(stored.schedule.id))
+                                        .apply()
                                     // The linked personal preset belongs to this
                                     // schedule; leaving it would resurrect the
                                     // deleted mode in the personal list below.
@@ -725,7 +1065,9 @@ private fun StageTenContent(
                                             preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
                                         }
                                     }
+                                    StageTenAutomation.reconcileScheduleRestrictions(app)
                                     ScheduleBoundaryReceiver.requestRefresh(context)
+                                    status = if (hebrew) "הלוח נמחק והאפליקציות שוחזרו." else "Schedule deleted and apps restored."
                                 } catch (error: Exception) {
                                     status = error.localizedMessage ?: "Could not delete schedule."
                                 }
@@ -746,9 +1088,24 @@ private fun StageTenContent(
         if (presets.any { preset -> schedules.none { it.schedule.presetId == preset.id } }) {
             Text(if (hebrew) "מצבים אישיים שמורים" else "Saved personal modes", style = MaterialTheme.typography.titleMedium)
         presets.filter { preset -> schedules.none { it.schedule.presetId == preset.id } }.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .border(
+                        liveStateBorder(activePresetId == preset.id, activePresetId == preset.id),
+                        ManulShapes.medium,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text(preset.name)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(preset.name)
+                        ScheduleStatusBadge(
+                            enabled = activePresetId == preset.id,
+                            activeNow = activePresetId == preset.id,
+                            hebrew = hebrew,
+                        )
+                    }
                     Text(
                         "ID ${preset.id} · ${preset.packageNames}" +
                             preset.userRestrictions.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(),
@@ -770,7 +1127,18 @@ private fun StageTenContent(
                         else "Could not save the personal mode."
                         return@TextButton
                     }
-                    activePresetId = if (activePresetId == preset.id) null else preset.id
+                    val stoppingPreset = activePresetId == preset.id
+                    activePresetId = if (stoppingPreset) null else preset.id
+                    if (stoppingPreset) {
+                        runCatching {
+                            PolicyEnforcementManager.setSourcePackages(
+                                app, RestrictionSource.PRESET, emptySet(),
+                            )
+                            SettingPolicyEnforcementManager.setSourceRestrictions(
+                                app, SettingRestrictionSource.PRESET, emptySet(),
+                            )
+                        }
+                    }
                     if (activePresetId == preset.id &&
                         preset.homeMode != null && preset.homeMode != ScheduledHomeMode.NORMAL.name &&
                         !PasswordManager(EncryptedPasswordStore(preferences)).hasMasterPassword
@@ -795,6 +1163,12 @@ private fun StageTenContent(
                             if (activePresetId == preset.id) {
                                 activePresetId = null
                                 preferences.edit().remove(StageTenAutomation.PREF_ACTIVE_PRESET_ID).apply()
+                                PolicyEnforcementManager.setSourcePackages(
+                                    app, RestrictionSource.PRESET, emptySet(),
+                                )
+                                SettingPolicyEnforcementManager.setSourceRestrictions(
+                                    app, SettingRestrictionSource.PRESET, emptySet(),
+                                )
                             }
                             refreshAutomation()
                         } catch (error: Exception) {
@@ -835,12 +1209,25 @@ private fun StageTenContent(
             quotaName = ""
             quotaPackages = ""
             quotaMinutes = "90"
+            quotaHours = "1"
+            quotaMinutesPart = "30"
             status = ""
             showQuotaEditor = true
         }) { Text(if (hebrew) "+ הוסף מכסת זמן" else "+ Add time quota") }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 2,
+        ) {
         quotas.forEach { quota ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth(0.48f),
+                colors = manulCardColors(),
+                shape = ManulShapes.medium,
+                border = liveStateBorder(quota.enabled, blockingNow = false),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(quota.name)
@@ -858,6 +1245,12 @@ private fun StageTenContent(
                                 scope.launch {
                                     try {
                                         app.database.dailyQuotaDao().update(quota.copy(enabled = enabled))
+                                        if (!enabled) {
+                                            StageTenAutomation.releaseSourcePackages(
+                                                app, RestrictionSource.QUOTA, null,
+                                                quota.packageNames.parsePackageList(),
+                                            )
+                                        }
                                         ScheduleBoundaryReceiver.requestRefresh(context)
                                     } catch (error: Exception) {
                                         status = error.localizedMessage
@@ -873,7 +1266,9 @@ private fun StageTenContent(
                             editingQuotaEnabled = quota.enabled
                             quotaName = quota.name
                             quotaPackages = quota.packageNames
-                            quotaMinutes = listOf(60, 90, 120, 180).minByOrNull { kotlin.math.abs(it - quota.allowanceMinutes) }.toString()
+                            quotaMinutes = quota.allowanceMinutes.toString()
+                            quotaHours = (quota.allowanceMinutes / 60).toString()
+                            quotaMinutesPart = (quota.allowanceMinutes % 60).toString()
                             status = ""
                             showQuotaEditor = true
                         }) { Text(if (hebrew) "עריכה" else "Edit") }
@@ -881,6 +1276,10 @@ private fun StageTenContent(
                             scope.launch {
                                 try {
                                     app.database.dailyQuotaDao().delete(quota.id)
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.QUOTA, null,
+                                        quota.packageNames.parsePackageList(),
+                                    )
                                     refreshAutomation()
                                 } catch (error: Exception) {
                                     status = error.localizedMessage
@@ -894,8 +1293,9 @@ private fun StageTenContent(
                 }
             }
         }
+        }
         if (showQuotaEditor) Dialog(onDismissRequest = { showQuotaEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -908,8 +1308,41 @@ private fun StageTenContent(
                 AppPickerButton(quotaPackages.parsePackageList().size, hebrew) { picker = "quota" }
                 Text(if (hebrew) "משך ביום" else "Duration per day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        quotaHours,
+                        { value ->
+                            quotaHours = value.filter { it.isDigit() }.take(2)
+                            quotaMinutes = ((quotaHours.toIntOrNull() ?: 0) * 60 + (quotaMinutesPart.toIntOrNull() ?: 0)).toString()
+                        },
+                        label = { Text(if (hebrew) "שעות" else "Hours") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        quotaMinutesPart,
+                        { value ->
+                            quotaMinutesPart = value.filter { it.isDigit() }.take(3)
+                            quotaMinutes = ((quotaHours.toIntOrNull() ?: 0) * 60 + (quotaMinutesPart.toIntOrNull() ?: 0)).toString()
+                        },
+                        label = { Text(if (hebrew) "דקות" else "Minutes") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    if (hebrew) "סך הכול: ${(quotaMinutes.toIntOrNull() ?: 0) / 60} שעות ו-${(quotaMinutes.toIntOrNull() ?: 0) % 60} דקות ביום"
+                    else "Total: ${(quotaMinutes.toIntOrNull() ?: 0) / 60}h ${(quotaMinutes.toIntOrNull() ?: 0) % 60}m per day",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(60 to if (hebrew) "שעה" else "1 hour", 90 to if (hebrew) "שעה וחצי" else "1.5 hours", 120 to if (hebrew) "שעתיים" else "2 hours", 180 to if (hebrew) "שלוש שעות" else "3 hours").forEach { (minutes, label) ->
-                        FilterChip(selected = quotaMinutes == minutes.toString(), onClick = { quotaMinutes = minutes.toString() }, label = { Text(label) })
+                        FilterChip(selected = quotaMinutes == minutes.toString(), onClick = {
+                            quotaMinutes = minutes.toString()
+                            quotaHours = (minutes / 60).toString()
+                            quotaMinutesPart = (minutes % 60).toString()
+                        }, label = { Text(label) })
                     }
                 }
             }
@@ -922,7 +1355,7 @@ private fun StageTenContent(
                         val minutes = quotaMinutes.toIntOrNull()
                         require(quotaName.isNotBlank()) { if (hebrew) "יש לתת שם למכסה." else "Give the quota a name." }
                         require(packages.isNotBlank()) { if (hebrew) "יש לבחור לפחות אפליקציה אחת." else "Choose at least one app." }
-                        require(minutes in setOf(60, 90, 120, 180)) { if (hebrew) "יש לבחור משך." else "Choose a duration." }
+                        require(minutes != null && minutes in 1..1440) { if (hebrew) "יש לרשום משך בין דקה אחת ל-24 שעות." else "Enter a duration between 1 minute and 24 hours." }
                         scope.launch {
                             try {
                                 val quota = DailyQuotaEntity(
@@ -945,10 +1378,18 @@ private fun StageTenContent(
                                 quotaName = ""
                                 quotaPackages = ""
                                 quotaMinutes = "90"
+                                quotaHours = "1"
+                                quotaMinutesPart = "30"
                                 status = if (savedEnabled) {
                                     if (hebrew) "המכסה נשמרה ופעילה." else "Quota saved and on."
                                 } else if (hebrew) "המכסה נשמרה כבויה — הפעילו אותה במתג."
                                 else "Quota saved off — turn it on with the switch."
+                                if (!savedEnabled) {
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.QUOTA, null,
+                                        packages.parsePackageList(),
+                                    )
+                                }
                                 refreshAutomation()
                             } catch (error: Exception) {
                                 status = error.localizedMessage ?: "Could not save quota."
@@ -981,14 +1422,17 @@ private fun StageTenContent(
         // several places and several hour ranges can be added inside,
         // and approve/save is always visible at the bottom. Repeat to
         // add as many location zones as needed.
-        Button(onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
             editingZoneGroupId = null
             editingZoneEnabled = false
             zoneName = ""
             zonePlaces = listOf(ZonePlaceDraft())
             zonePackages = ""
             zoneHomeMode = null
+            zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+            zoneAppAction = ScheduledAppAction.DISABLE
             zoneActiveHoursEnabled = false
+            zoneDays = DayOfWeek.values().toSet()
             zoneRanges = listOf("22:00" to "07:00")
             status = ""
             showZoneEditor = true
@@ -1002,21 +1446,50 @@ private fun StageTenContent(
             // on only when every place in the group is enabled.
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
+            val zoneInside = group.any {
+                it.id in preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
+            }
+            val scheduleGovernedPackagesUi = schedules
+                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                .filter { it.enabled }
+                .flatMapTo(mutableSetOf()) { it.packages }
+            val zonePackagesUi = first.packageNames.parsePackageList()
+            val overriddenByTime = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
+                zonePackagesUi.isNotEmpty() &&
+                zonePackagesUi.all { it in scheduleGovernedPackagesUi }
+            val zoneBlockingNow = !overriddenByTime && groupEnabled &&
+                first.isActiveAt(java.time.ZonedDateTime.now()) &&
+                when (first.appPolicy) {
+                    ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !zoneInside
+                    else -> zoneInside
+                }
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = manulCardColors(),
+                shape = ManulShapes.large,
+                border = liveStateBorder(groupEnabled || groupPartial, zoneBlockingNow),
+            ) {
+                Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(first.name)
+                            Text(first.name, style = MaterialTheme.typography.titleMedium)
                             val placesText = if (hebrew) "${group.size} מקומות" else "${group.size} places"
                             val hoursText = if (!first.activeHoursEnabled) {
                                 if (hebrew) "פעיל תמיד" else "always active"
                             } else {
                                 first.parsedActiveRanges().joinToString(", ") { (start, end) ->
-                                    "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
+                                    if (start == 0 && end == 0) (if (hebrew) "כל היום" else "all day")
+                                    else "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
                                 }
                             }
+                            val daysText = if (first.activeDays().size == 7) {
+                                if (hebrew) "כל הימים" else "every day"
+                            } else {
+                                first.activeDays().sortedBy { hebrewDayOrder.indexOf(it) }
+                                    .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
+                            }
                             Text(
-                                "$placesText · $hoursText" + if (groupPartial) {
+                                "$placesText · $daysText · $hoursText" + if (groupPartial) {
                                     if (hebrew) " · מופעל חלקית (${group.count { it.enabled }}/${group.size})"
                                     else " · partially on (${group.count { it.enabled }}/${group.size})"
                                 } else "",
@@ -1024,8 +1497,21 @@ private fun StageTenContent(
                                 color = if (groupPartial) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            ScheduleStatusBadge(
+                                enabled = groupEnabled || groupPartial,
+                                activeNow = zoneBlockingNow,
+                                hebrew = hebrew,
+                            )
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
+                            if (enabled && !hasLocationServices()) {
+                                status = if (hebrew) {
+                                    "יש להפעיל את שירותי המיקום במכשיר ואז להפעיל את אזור המיקום."
+                                } else {
+                                    "Turn on device Location services, then enable the location zone."
+                                }
+                                return@Switch
+                            }
                             if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                                 openLocationSettingsAfterGrant = false
                                 locationPermissionLauncher.launch(
@@ -1055,6 +1541,10 @@ private fun StageTenContent(
                                     if (!enabled) {
                                         val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                         preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                        StageTenAutomation.releaseSourcePackages(
+                                            app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                            first.packageNames.parsePackageList(),
+                                        )
                                     }
                                     ScheduleBoundaryReceiver.requestRefresh(context)
                                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
@@ -1068,11 +1558,7 @@ private fun StageTenContent(
                                                     .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, status)
                                                     .apply()
                                             }
-                                            .onSuccess {
-                                                preferences.edit()
-                                                    .remove(StageTenAutomation.PREF_GEOFENCE_ERROR)
-                                                    .apply()
-                                            }
+
                                     }
                                 } catch (error: Exception) {
                                     status = error.localizedMessage
@@ -1087,10 +1573,15 @@ private fun StageTenContent(
                             // Partial group: editing keeps it on and saving makes it uniform.
                             editingZoneEnabled = group.any { it.enabled }
                             zoneName = first.name
-                            zonePlaces = group.map { ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters) }
+                            zonePlaces = group.map {
+                                ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters, locationChosen = true)
+                            }
                             zonePackages = first.packageNames
                             zoneHomeMode = first.homeMode
+                            zoneAppPolicy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }.getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
+                            zoneAppAction = runCatching { ScheduledAppAction.valueOf(first.appAction) }.getOrDefault(ScheduledAppAction.DISABLE)
                             zoneActiveHoursEnabled = first.activeHoursEnabled
+                            zoneDays = first.activeDays()
                             zoneRanges = first.parsedActiveRanges().map { (start, end) ->
                                 formatMinuteOfDay(start) to formatMinuteOfDay(end)
                             }
@@ -1101,6 +1592,10 @@ private fun StageTenContent(
                             scope.launch {
                               try {
                                 app.database.geofenceZoneDao().deleteGroup(first.effectiveGroupId)
+                                StageTenAutomation.releaseSourcePackages(
+                                    app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                    first.packageNames.parsePackageList(),
+                                )
                                 val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                 preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
@@ -1123,7 +1618,7 @@ private fun StageTenContent(
             }
         }
         if (showZoneEditor) Dialog(onDismissRequest = { showZoneEditor = false }) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 700.dp), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1142,7 +1637,7 @@ private fun StageTenContent(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         if (zonePlaces.size > 1) {
-                            TextButton(onClick = { zonePlaces = zonePlaces.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                            TextButton(onClick = { zonePlaces = zonePlaces.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                         }
                     }
                     IsraelMapPicker(
@@ -1153,7 +1648,12 @@ private fun StageTenContent(
                         placeLabel = place.label,
                         onPoint = { lat, lon, label ->
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
-                                if (i == index) old.copy(latitude = lat, longitude = lon, label = label) else old
+                                if (i == index) old.copy(
+                                    latitude = lat,
+                                    longitude = lon,
+                                    label = label,
+                                    locationChosen = true,
+                                ) else old
                             }
                             if (zoneName.isBlank() && label.isNotBlank()) zoneName = label
                         },
@@ -1168,6 +1668,55 @@ private fun StageTenContent(
                     Text(if (hebrew) "+ הוסף מקום" else "+ Add place")
                 }
                 AppPickerButton(zonePackages.parsePackageList().size, hebrew) { picker = "zone" }
+                Text(if (hebrew) "התנהגות האפליקציות באזור" else "App behavior in this zone")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                        onClick = { zoneAppPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
+                        label = { Text(if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone") },
+                    )
+                    FilterChip(
+                        selected = zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                        onClick = { zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE },
+                        label = { Text(if (hebrew) "סגורות באזור הזה" else "Closed in this zone") },
+                    )
+                }
+                if (zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                    Text(
+                        if (hebrew) "✓ מצב פתוח אוטומטי באזור הזה — באמת לא יוסתרו ולא יושבתו."
+                        else "✓ Automatic open mode in this zone — truly not hidden or disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                Text(if (hebrew) "איך להחיל את החסימה" else "How to apply the restriction")
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = zoneAppAction == ScheduledAppAction.HIDE,
+                        onClick = { zoneAppAction = ScheduledAppAction.HIDE },
+                        label = { Text(if (hebrew) "הסתרה" else "Hide app") },
+                    )
+                    FilterChip(
+                        selected = zoneAppAction == ScheduledAppAction.DISABLE,
+                        onClick = { zoneAppAction = ScheduledAppAction.DISABLE },
+                        label = { Text(if (hebrew) "השבתה זמנית" else "Temporarily disable") },
+                    )
+                }
+                Text(
+                    if (hebrew) {
+                        val where = if (zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) "בתוך האזור" else "מחוץ לאזור"
+                        val action = if (zoneAppAction == ScheduledAppAction.HIDE) "יוסתרו" else "יושבתו זמנית"
+                        "האפליקציות $action $where, וביציאה מהמצב יוחזר המצב הקודם שלהן."
+                    } else {
+                        val where = if (zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE) "inside the zone" else "outside the zone"
+                        val action = if (zoneAppAction == ScheduledAppAction.HIDE) "are hidden" else "are temporarily suspended"
+                        "Selected apps $action $where, then their previous state is restored."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                }
                 Text(if (hebrew) "מצב בית באזור" else "Home mode in this zone")
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
@@ -1176,12 +1725,47 @@ private fun StageTenContent(
                         ScheduledHomeMode.CONSOLE.name to if (hebrew) "קונסולה" else "Console",
                         ScheduledHomeMode.MULTI_KIOSK.name to if (hebrew) "קיוסק מרובה" else "Multi kiosk",
                         ScheduledHomeMode.SINGLE_KIOSK.name to if (hebrew) "קיוסק יחיד" else "Single kiosk",
-                    ).forEach { (mode, label) ->
-                        FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
-                    }
+                    ).filter { (it.first == null || it.first == ScheduledHomeMode.NORMAL.name) ||
+                        (it.first == ScheduledHomeMode.CONSOLE.name && consoleModeOptionVisible) ||
+                        (it.first == ScheduledHomeMode.MULTI_KIOSK.name && multiKioskOptionVisible) ||
+                        (it.first == ScheduledHomeMode.SINGLE_KIOSK.name && singleKioskOptionVisible) }
+                        .forEach { (mode, label) ->
+                            FilterChip(selected = zoneHomeMode == mode, onClick = { zoneHomeMode = mode }, label = { Text(label) })
+                        }
                 }
-                if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name) {
+                if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name && when (zoneHomeMode) { ScheduledHomeMode.CONSOLE.name -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK.name -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK.name -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (hebrew) "סלולר בלבד, בלי Wi-Fi" else "Cellular only, no Wi-Fi")
+                        Text(if (hebrew) "האזור יזוהה לפי תאי הסלולר שנקלטים כאן בעת השמירה, גם בלי מיקום רגיל. בחלק מהמכשירים אנדרואיד לא נותן תא כשמיקום כבוי." else "Zone is detected by cellular cells captured here on save, without regular location. Some devices hide cell identity while Location is off.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = zoneCellOnly, colors = manulSwitchColors(), onCheckedChange = { zoneCellOnly = it })
+                }
+                Text(if (hebrew) "ימים פעילים" else "Active days", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    hebrewDayOrder.forEach { day ->
+                        val selected = day in zoneDays
+                        Box(
+                            Modifier.weight(1f).aspectRatio(1f)
+                                .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                .toggleable(value = selected, role = Role.Checkbox) {
+                                    zoneDays = if (it) zoneDays + day else zoneDays - day
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (hebrew) hebrewDay(day) else day.name.take(3),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1209,9 +1793,17 @@ private fun StageTenContent(
                                 modifier = Modifier.weight(1f),
                             ) { zoneTimePickerTarget = index to false }
                             if (zoneRanges.size > 1) {
-                                TextButton(onClick = { zoneRanges = zoneRanges.filterIndexed { i, _ -> i != index } }) { Text("×") }
+                                TextButton(onClick = { zoneRanges = zoneRanges.filterIndexed { i, _ -> i != index } }) { Text(if (hebrew) "מחיקה" else "Delete") }
                             }
                         }
+                    }
+                    if (zoneRanges.any { it.first == "00:00" && it.second == "00:00" }) {
+                        Text(
+                            if (hebrew) "00:00–00:00 פירושו כל היום בימים שנבחרו."
+                            else "00:00-00:00 means all day on the selected days.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                     TextButton(onClick = { zoneRanges = zoneRanges + ("22:00" to "07:00") }) {
                         Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
@@ -1225,14 +1817,20 @@ private fun StageTenContent(
                     try {
                         require(zoneName.isNotBlank()) { if (hebrew) "יש לתת שם לאזור." else "Give the zone a name." }
                         require(zonePlaces.isNotEmpty()) { if (hebrew) "יש להוסיף לפחות מקום אחד." else "Add at least one place." }
+                        require(zonePlaces.all { it.locationChosen }) {
+                            if (hebrew) "יש לבחור מיקום במפה או בחיפוש עבור כל מקום לפני השמירה."
+                            else "Choose a map or search location for every place before saving."
+                        }
                         val parsedRanges = zoneRanges.map { (startText, endText) ->
                             val start = parseMinuteOfDay(startText)
                             val end = parseMinuteOfDay(endText)
-                            require(start != end) {
-                                if (hebrew) "שעת ההתחלה והסיום חייבות להיות שונות." else "Start and end times must differ."
+                            require(start != end || start == 0) {
+                                if (hebrew) "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+                                else "Start and end are the same. Change one, or choose 00:00-00:00 for all day."
                             }
                             start to end
                         }.distinct()
+                        require(zoneDays.isNotEmpty()) { if (hebrew) "בחרו לפחות יום אחד." else "Choose at least one day." }
                         require(!zoneActiveHoursEnabled || parsedRanges.isNotEmpty()) {
                             if (hebrew) "יש להוסיף לפחות טווח שעות אחד." else "Add at least one time range."
                         }
@@ -1241,7 +1839,8 @@ private fun StageTenContent(
                             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                                 (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
                                     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
-                        val savedEnabled = editingZoneEnabled && hasLocationPermission
+                        val locationServicesEnabled = hasLocationServices()
+                        val savedEnabled = editingZoneEnabled && hasLocationPermission && (locationServicesEnabled || zoneCellOnly)
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
                             require(place.latitude.isFinite() && place.latitude in -90.0..90.0)
@@ -1262,18 +1861,47 @@ private fun StageTenContent(
                                 activeEndMinute = firstRange.second,
                                 groupId = groupId,
                                 activeRanges = encodeActiveRanges(parsedRanges),
+                                appPolicy = zoneAppPolicy.name,
+                                appAction = zoneAppAction.name,
+                                daysMask = zoneDays.fold(0) { mask, day -> mask or (1 shl (day.value - 1)) },
                             )
                         }
                         scope.launch {
                             try {
                                 app.database.geofenceZoneDao().saveGroup(groupId, newZones)
-                                val removedIds = zones
-                                    .filter { it.effectiveGroupId == groupId }
-                                    .map { it.id }.toSet() - newZones.map { it.id }.toSet()
-                                if (removedIds.isNotEmpty() || !savedEnabled) {
-                                    val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() -
-                                        if (savedEnabled) removedIds else newZones.map { it.id }.toSet() + removedIds
-                                    preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                preferences.edit()
+                                    .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
+                                    .putStringSet(CellZoneManager.prefKey(groupId), if (zoneCellOnly) CellZoneManager.currentCells(context) else emptySet())
+                                    .apply()
+                                val oldGroup = zones.filter { it.effectiveGroupId == groupId }
+                                val oldById = oldGroup.associateBy { it.id }
+                                val newIds = newZones.mapTo(mutableSetOf()) { it.id }
+                                val removedIds = oldGroup.mapTo(mutableSetOf()) { it.id } - newIds
+                                // A place whose coordinates/radius changed is a new fence.
+                                // Clear only that place's old inside-state; Play services'
+                                // INITIAL_TRIGGER_ENTER will mark it active again if the
+                                // device is actually inside the updated boundary.
+                                val changedFenceIds = newZones.mapNotNullTo(mutableSetOf()) { updated ->
+                                    val previous = oldById[updated.id]
+                                    updated.id.takeIf {
+                                        previous == null ||
+                                            previous.latitude != updated.latitude ||
+                                            previous.longitude != updated.longitude ||
+                                            previous.radiusMeters != updated.radiusMeters
+                                    }
+                                }
+                                val activeIdsToClear = if (savedEnabled) {
+                                    removedIds + changedFenceIds
+                                } else {
+                                    newIds + removedIds
+                                }
+                                if (activeIdsToClear.isNotEmpty()) {
+                                    val active = preferences.getStringSet(
+                                        GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                                    ).orEmpty() - activeIdsToClear
+                                    preferences.edit()
+                                        .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active)
+                                        .apply()
                                 }
                                 val wasEnabled = editingZoneEnabled
                                 showZoneEditor = false
@@ -1283,13 +1911,25 @@ private fun StageTenContent(
                                 zonePlaces = listOf(ZonePlaceDraft())
                                 zonePackages = ""
                                 zoneHomeMode = null
+                                zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
+                                zoneAppAction = ScheduledAppAction.DISABLE
                                 zoneActiveHoursEnabled = false
+                                zoneDays = DayOfWeek.values().toSet()
                                 zoneRanges = listOf("22:00" to "07:00")
                                 status = when {
                                     savedEnabled -> if (hebrew) "אזור המיקום נשמר ופעיל." else "Location zone saved and on."
                                     wasEnabled && !hasLocationPermission ->
                                         if (hebrew) "האזור נשמר כבוי — חסרה הרשאת מיקום תמיד." else "Zone saved off — background location permission is missing."
+                                    wasEnabled && !locationServicesEnabled ->
+                                        if (hebrew) "האזור נשמר כבוי — יש להפעיל את שירותי המיקום במכשיר ואז להפעיל אותו מחדש."
+                                        else "Zone saved off — turn on device Location services, then enable the zone again."
                                     else -> if (hebrew) "האזור נשמר כבוי — הפעילו אותו במתג." else "Zone saved off — turn it on with the switch."
+                                }
+                                if (!savedEnabled) {
+                                    StageTenAutomation.releaseSourcePackages(
+                                        app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
+                                        newZones.firstOrNull()?.packageNames.parsePackageList(),
+                                    )
                                 }
                                 if (hasLocationPermission) {
                                     val updatedZones = zones.filter { it.effectiveGroupId != groupId && it.enabled } +
@@ -1311,6 +1951,116 @@ private fun StageTenContent(
             }
         }
         }
+        }
+        if (!quotaOnly) {
+            // Ordered summary at the bottom: every marked (enabled)
+            // management item on its own row, clearly running now or
+            // waiting for its time/place.
+            val summaryActiveScheduleIds = remember(schedules) {
+                runCatching {
+                    resolveWeeklySchedules(
+                        schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                            .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
+                        Instant.now(),
+                        ZoneId.systemDefault(),
+                    ).activeScheduleIds
+                }.getOrDefault(emptySet())
+            }
+            val summaryActiveZoneIds = preferences.getStringSet(
+                GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+            ).orEmpty()
+            val summaryZoneGoverned = zones.filter { it.enabled }
+                .groupBy { it.effectiveGroupId }.values.map { it.first() }
+                .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
+                .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+            val summaryScheduleGoverned = schedules
+                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                .filter { it.enabled }
+                .flatMapTo(mutableSetOf()) { it.packages }
+            val summaryRows = buildList {
+                schedules.filter { it.schedule.enabled }.forEach { stored ->
+                    val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
+                    val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
+                        if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
+                    } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
+                    val overridden = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
+                        rule != null && rule.packages.isNotEmpty() &&
+                        rule.packages.all { it in summaryZoneGoverned }
+                    add(Triple(
+                        stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
+                        (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
+                        !overridden &&
+                            rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true,
+                    ))
+                }
+                zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
+                    val first = group.first()
+                    val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
+                        if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone"
+                    } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
+                    val zonePackages = first.packageNames.parsePackageList()
+                    val overridden = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
+                        zonePackages.isNotEmpty() &&
+                        zonePackages.all { it in summaryScheduleGoverned }
+                    add(Triple(
+                        first.name,
+                        (if (hebrew) "מיקום · " else "Location · ") + policyText,
+                        !overridden &&
+                            first.isActiveAt(java.time.ZonedDateTime.now()) && when (first.appPolicy) {
+                                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name ->
+                                    group.none { it.id in summaryActiveZoneIds }
+                                else -> group.any { it.id in summaryActiveZoneIds }
+                            },
+                    ))
+                }
+                quotas.filter { it.enabled }.forEach { quota ->
+                    add(Triple(
+                        quota.name,
+                        if (hebrew) "מכסת זמן · ${quota.allowanceMinutes / 60} שעות ו-${quota.allowanceMinutes % 60} דקות ביום"
+                        else "Quota · ${quota.allowanceMinutes / 60}h ${quota.allowanceMinutes % 60}m per day",
+                        true,
+                    ))
+                }
+                presets.filter { it.id == activePresetId }.forEach { preset ->
+                    add(Triple(preset.name, if (hebrew) "מצב אישי" else "Personal mode", true))
+                }
+            }
+            Text(
+                if (hebrew) "כל ניהול הזמנים שסומן" else "All marked time management",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (summaryRows.isEmpty()) {
+                Text(
+                    if (hebrew) "אין ניהול זמן מסומן כרגע." else "No time management is marked right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            summaryRows.forEach { (rowName, rowDetail, runningNow) ->
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = manulCardColors(),
+                    shape = ManulShapes.large,
+                    border = liveStateBorder(enabled = true, blockingNow = runningNow),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(rowName, style = MaterialTheme.typography.titleMedium)
+                            Text(rowDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            if (runningNow) (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now")
+                            else (if (hebrew) "מחכה" else "Waiting"),
+                            color = if (runningNow) ManulPalette.success else ManulPalette.warning,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         }
         TextButton(onClick = {
             refreshAutomation()
@@ -1352,12 +2102,34 @@ private fun StageTenContent(
     picker?.let { target ->
         val selected = when (target) {
             "weekly" -> selectedPackages
+            "launcher" -> launcherPackages
             "quota" -> quotaPackages.parsePackageList()
             else -> zonePackages.parsePackageList()
         }
-        AppPickerDialog(apps, selected, hebrew, onDismiss = { picker = null }) { updated ->
+        AppPickerDialog(
+            context = context,
+            apps = apps,
+            selected = selected,
+            hebrew = hebrew,
+            // Weekly schedules and quotas are time management: permanently
+            // disabled apps are not offered there, but an app already in
+            // another schedule always stays visible (with a badge) so it
+            // can be added here even while that schedule disables it.
+            timeManagement = target != "zone",
+            permanentlyDisabledPackages = PolicyEnforcementManager.sourcePackages(
+                preferences, RestrictionSource.DISABLED,
+            ),
+            otherSchedulePackages = schedules
+                .filter { target != "weekly" || it.schedule.id != editingScheduleId }
+                .flatMapTo(mutableSetOf()) { stored -> stored.apps.map { it.packageName } },
+            scheduleDisabledPackages = PolicyEnforcementManager.sourcePackages(
+                preferences, RestrictionSource.SCHEDULE,
+            ),
+            onDismiss = { picker = null },
+        ) { updated ->
             when (target) {
                 "weekly" -> selectedPackages = updated
+                "launcher" -> launcherPackages = updated
                 "quota" -> quotaPackages = updated.encodePackageList()
                 else -> zonePackages = updated.encodePackageList()
             }
@@ -1442,6 +2214,90 @@ private fun FloatingMenuIconsButton(
     }
 }
 
+/**
+ * Frame color by live state, in the approved mockup style:
+ * green = restricting now, amber = on and waiting, gray = off.
+ */
+@Composable
+private fun liveStateBorder(enabled: Boolean, blockingNow: Boolean): BorderStroke =
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+
+/**
+ * Colored live status next to a schedule / zone / personal mode.
+ * Check mark only, never an X: a green ✓ when the block is live now,
+ * a plain pill while waiting or off.
+ */
+@Composable
+private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {
+    val (label, color) = when {
+        enabled && activeNow -> (if (hebrew) "✓ חסימה פעילה עכשיו" else "✓ Blocking now") to ManulPalette.success
+        enabled -> (if (hebrew) "מחכה" else "Waiting") to ManulPalette.warning
+        else -> (if (hebrew) "כבוי" else "Off") to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .background(color.copy(alpha = 0.16f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/**
+ * One large selectable priority card. The selected card gets a thick
+ * green frame and a green ✓ pill; the other stays quiet gray. Text
+ * wraps inside the card so it fits small and large screens alike.
+ */
+@Composable
+private fun PriorityChoiceCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    detail: String,
+    selected: Boolean,
+    hebrew: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = manulCardColors(),
+        shape = ManulShapes.large,
+        border = if (selected) {
+            BorderStroke(3.dp, ManulPalette.success)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (selected) {
+                Row(
+                    modifier = Modifier
+                        .background(ManulPalette.success.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (hebrew) "✓ נבחר" else "✓ Selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ManulPalette.success,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ScheduleSection(
     title: String,
@@ -1451,41 +2307,111 @@ private fun ScheduleSection(
     showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (showHeader) {
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
-                }
+    // No outer frame around the section: only the inner cards are
+    // framed, so there is never a double border on screen.
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (showHeader) {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
             }
-            if (expanded) content()
         }
+        if (expanded) content()
     }
 }
 
 @Composable
-private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
+private fun AppPickerButton(
+    count: Int,
+    hebrew: Boolean,
+    label: String? = null,
+    onClick: () -> Unit,
+) {
     TextButton(onClick = onClick) {
-        Text(if (hebrew) "בחר אפליקציות ($count נבחרו)" else "Choose apps ($count selected)")
+        Text(
+            (label ?: if (hebrew) "בחר אפליקציות" else "Choose apps") +
+                if (hebrew) " ($count נבחרו)" else " ($count selected)",
+        )
     }
 }
 
 @Composable
 private fun AppPickerDialog(
+    context: Context,
     apps: List<LauncherApp>,
     selected: Set<String>,
     hebrew: Boolean,
+    timeManagement: Boolean = false,
+    permanentlyDisabledPackages: Set<String> = emptySet(),
+    otherSchedulePackages: Set<String> = emptySet(),
+    scheduleDisabledPackages: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    var checked by remember { mutableStateOf(selected) }
-    val matching = remember(apps, query) {
-        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    // Keep ordinary system apps (including Google apps) selectable.
+    // Exclude only packages that the central policy guard identifies as
+    // essential for the device to function.
+    val essentialPackages = remember(apps, context) {
+        apps.asSequence()
+            .filter { isEssentialPackage(context, it.packageName) }
+            .map { it.packageName }
+            .toSet()
+    }
+    // Snapshot map: toggling / select-all is O(1) per app and only
+    // the changed rows recompose, instead of copying a whole set and
+    // recomposing the dialog on every tap.
+    val checked = remember(selected, essentialPackages, timeManagement, permanentlyDisabledPackages) {
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            (selected - essentialPackages -
+                if (timeManagement) permanentlyDisabledPackages else emptySet())
+                .forEach { put(it, true) }
+        }
+    }
+    // Show only apps that have a real launcher icon, plus Android's
+    // system file picker. Keep already-selected non-launcher packages
+    // visible so an existing schedule can still be edited or cleared.
+    // In time management, permanently disabled apps are never offered,
+    // while apps from another schedule stay visible even when that
+    // schedule currently disables them (no launch intent then).
+    val eligiblePackages = remember(
+        apps, selected, context, timeManagement,
+        permanentlyDisabledPackages, otherSchedulePackages,
+    ) {
+        val fileManagerPackages = setOf(
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+        )
+        apps.asSequence()
+            .filter { app ->
+                val hasLaunchIntent = app.packageName in fileManagerPackages ||
+                    runCatching {
+                        context.packageManager.getLaunchIntentForPackage(app.packageName) != null
+                    }.getOrDefault(false)
+                if (timeManagement) {
+                    isVisibleInTimeManagementPicker(
+                        packageName = app.packageName,
+                        permanentlyDisabledPackages = permanentlyDisabledPackages,
+                        otherSchedulePackages = otherSchedulePackages,
+                        selectedPackages = selected,
+                        hasLaunchIntent = hasLaunchIntent,
+                    )
+                } else {
+                    app.packageName in selected || hasLaunchIntent
+                }
+            }
+            .map { it.packageName }
+            .toSet()
+    }
+    val matching = remember(apps, query, essentialPackages, eligiblePackages) {
+        apps.filter { app ->
+            app.packageName in eligiblePackages &&
+                app.packageName !in essentialPackages &&
+                (app.label.contains(query, true) || app.packageName.contains(query, true))
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1493,29 +2419,84 @@ private fun AppPickerDialog(
         text = {
             Column {
                 OutlinedTextField(query, { query = it }, label = { Text(if (hebrew) "חיפוש אפליקציות" else "Search apps") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { matching.forEach { checked[it.packageName] = true } }) {
+                        Text(if (hebrew) "סמן הכול" else "Select all")
+                    }
+                    TextButton(onClick = { checked.clear() }) {
+                        Text(if (hebrew) "נקה" else "Clear")
+                    }
+                    Text(
+                        if (hebrew) "${checked.size} נבחרו" else "${checked.size} selected",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     items(matching, key = { it.packageName }) { item ->
                         Row(
-                            Modifier.fillMaxWidth().toggleable(item.packageName in checked, role = Role.Checkbox) {
-                                checked = if (it) checked + item.packageName else checked - item.packageName
+                            Modifier.fillMaxWidth().toggleable(checked[item.packageName] == true, role = Role.Checkbox) {
+                                if (it) checked[item.packageName] = true else checked.remove(item.packageName)
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             LauncherAppIcon(item, Modifier.size(40.dp))
-                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(item.label)
-                                    if (item.hidden) HiddenAppBadge(hebrew)
+                            Column(
+                                Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    item.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    item.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val showBadges = item.hidden ||
+                                    (timeManagement && item.packageName in scheduleDisabledPackages) ||
+                                    (timeManagement && item.packageName in otherSchedulePackages)
+                                if (showBadges) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (item.hidden) HiddenAppBadge(hebrew)
+                                        if (timeManagement && item.packageName in scheduleDisabledPackages) {
+                                            DisabledAppBadge(hebrew)
+                                        }
+                                        if (timeManagement && item.packageName in otherSchedulePackages) {
+                                            Box(
+                                                Modifier
+                                                    .background(
+                                                        MaterialTheme.colorScheme.primaryContainer,
+                                                        RoundedCornerShape(6.dp),
+                                                    )
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    if (hebrew) "כבר בניהול זמנים אחר" else "In another schedule",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }
-                            Checkbox(item.packageName in checked, onCheckedChange = null)
+                            Checkbox(checked[item.packageName] == true, onCheckedChange = null)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(checked) }) { Text(if (hebrew) "אישור" else "Confirm") } },
+        confirmButton = { TextButton(onClick = { onConfirm(checked.keys.toSet()) }) { Text(if (hebrew) "אישור" else "Confirm") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (hebrew) "ביטול" else "Cancel") } },
     )
 }

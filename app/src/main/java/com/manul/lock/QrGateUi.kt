@@ -2,14 +2,14 @@ package com.manul.lock
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.SharedPreferences
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,9 +57,7 @@ import com.manul.lock.security.nfc.NfcVerifyRequest
 import com.manul.lock.security.nfc.NfcVerifyResult
 import com.manul.lock.security.nfc.Ntag424SunReader
 import com.manul.lock.security.nfc.UnconfiguredNfcSunVerifier
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
@@ -68,8 +67,8 @@ import java.util.Date
  * QR: one-time, time-limited, HMAC-signed tokens minted on this device
  * (see QrGateTokenManager) — no password and no reusable secret in the
  * code, and a photographed code works at most once, before it expires.
- * Scanning uses the system camera / photo picker, so no camera
- * permission is needed and nothing is uploaded.
+ * Scanning uses a live in-app QR camera activity; importing QR images
+ * from the gallery is intentionally not supported. Nothing is uploaded.
  *
  * NFC: NTAG 424 DNA dynamic SUN, verified by the server; until the
  * verifier server is configured every tap fails closed, exactly like
@@ -213,63 +212,86 @@ internal fun GateAlternatives(
         }
     }
 
+    val activity = context.findActivity()
     val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap ->
-        if (bitmap != null) {
-            scope.launch {
-                val payload = withContext(Dispatchers.Default) { decodeQrBitmap(bitmap) }
-                handleScanned(payload)
-            }
-        }
-    }
-    val imageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val payload = withContext(Dispatchers.IO) {
-                    loadBitmap(context, uri)?.let { decodeQrBitmap(it) }
-                }
-                handleScanned(payload)
-            }
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val scan = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(
+            com.google.zxing.integration.android.IntentIntegrator.REQUEST_CODE,
+            result.resultCode,
+            result.data,
+        )
+        if (scan != null) {
+            if (scan.contents != null) handleScanned(scan.contents)
+            else status = if (hebrew) "הסריקה בוטלה." else "Scan cancelled."
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    fun launchScanner() {
+        val host = activity
+        if (host == null) {
+            status = if (hebrew) "לא ניתן לפתוח את המצלמה במסך הזה." else "Camera is unavailable on this screen."
+            return
+        }
+        try {
+            val intent = com.google.zxing.integration.android.IntentIntegrator(host)
+                .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+                .setPrompt(if (hebrew) "כוונו את המצלמה אל קוד ה־QR" else "Point the camera at the QR code")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+                .createScanIntent()
+            cameraLauncher.launch(intent)
+        } catch (error: Exception) {
+            status = if (hebrew) "לא ניתן לפתוח את סורק המצלמה." else "Could not open the camera scanner."
+        }
+    }
+    // CAMERA is a runtime permission: launching ZXing without it fails
+    // silently on a fresh install. Ask first, scan on grant.
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) launchScanner()
+        else status = if (hebrew) {
+            "בלי הרשאת מצלמה אי אפשר לסרוק QR."
+        } else {
+            "Camera permission is required to scan QR."
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
                 onClick = {
                     status = null
-                    try { cameraLauncher.launch(null) } catch (error: Exception) {
-                        status = if (hebrew) "לא נמצאה אפליקציית מצלמה. אפשר לבחור QR מתמונה." else "No camera app found. You can pick a QR from an image."
+                    if (ContextCompat.checkSelfPermission(
+                            context, android.Manifest.permission.CAMERA,
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        launchScanner()
+                    } else {
+                        cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                     }
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                Text(if (hebrew) " סריקת QR" else " Scan QR")
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(if (hebrew) " QR" else " QR")
             }
-            OutlinedButton(
-                onClick = {
-                    status = null
-                    try { imageLauncher.launch(arrayOf("image/*")) } catch (error: Exception) {
-                        status = if (hebrew) "לא נמצאה אפליקציה לבחירת תמונה." else "No image picker app found."
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (hebrew) "QR מתמונה" else "QR from image")
+            Box(Modifier.weight(1f)) {
+                NfcGateButton(
+                    preferences = preferences,
+                    hebrew = hebrew,
+                    nfcScope = nfcScope,
+                    allowed = allowed,
+                    onStatus = { status = it },
+                    onVerified = { credential -> status = onCredential(credential) },
+                )
             }
         }
-        NfcGateButton(
-            preferences = preferences,
-            hebrew = hebrew,
-            nfcScope = nfcScope,
-            allowed = allowed,
-            onStatus = { status = it },
-            onVerified = { credential -> status = onCredential(credential) },
-        )
         status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -284,7 +306,7 @@ internal fun NfcGateButton(
     onVerified: (PasswordCredential) -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = context.findActivity()
     val scope = rememberCoroutineScope()
     val reader = remember(activity) { activity?.let { Ntag424SunReader(it) } }
     var listening by remember { mutableStateOf(false) }
@@ -315,7 +337,7 @@ internal fun NfcGateButton(
                 onStatus(nfcRejectionText(NfcRejection.NFC_UNAVAILABLE, hebrew))
                 return@OutlinedButton
             }
-            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
+            val verifier = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).freshAccessTokenOrNull() }
                 .takeIf { it.isConfigured } ?: UnconfiguredNfcSunVerifier
             val nonce = NfcChallenge.newNonce()
             onStatus(
@@ -425,11 +447,11 @@ internal fun NfcGateButton(
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Icon(Icons.Default.Nfc, contentDescription = null)
+        Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
         Text(
             when {
-                listening -> if (hebrew) " ביטול המתנה לתג" else " Cancel waiting for tag"
-                else -> if (hebrew) " פתיחה בתג NFC" else " Unlock with NFC tag"
+                listening -> if (hebrew) " ביטול NFC" else " Cancel NFC"
+                else -> " NFC"
             },
         )
     }
@@ -450,7 +472,7 @@ internal fun QrGateIssueSection(
 ) {
     val tokens = remember(preferences) { QrGateTokenManager(preferences) }
     var credential by remember { mutableStateOf(PasswordCredential.MASTER) }
-    var ttlMinutes by remember { mutableIntStateOf(15) }
+    var ttlMinutesText by remember { mutableStateOf("60") }
     var issued by remember { mutableStateOf<QrGateTokenManager.Issued?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -458,7 +480,7 @@ internal fun QrGateIssueSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            if (hebrew) "פתיחה בקוד QR חד־פעמי" else "One-time QR unlock",
+            if (hebrew) "פתיחה בקוד QR קבוע במכשיר" else "Device QR unlock",
             style = MaterialTheme.typography.titleMedium,
         )
         Text(
@@ -488,19 +510,17 @@ internal fun QrGateIssueSection(
             )
             Text(if (hebrew) "קיוסק" else "Kiosk")
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            listOf(5, 15, 60).forEach { minutes ->
-                RadioButton(
-                    selected = ttlMinutes == minutes,
-                    onClick = { ttlMinutes = minutes },
-                )
-                Text(if (hebrew) "$minutes דק׳" else "$minutes min")
-            }
-        }
+        OutlinedTextField(
+            value = ttlMinutesText,
+            onValueChange = { ttlMinutesText = it.filter { c -> c.isDigit() }.take(7) },
+            label = { Text(if (hebrew) "משך פתיחה בדקות (רשמו מספר)" else "Open duration in minutes (write a number)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         OutlinedButton(
             onClick = {
                 failure = try {
-                    issued = tokens.issue(credential, ttlMinutes)
+                    issued = tokens.issue(credential, ttlMinutesText.toIntOrNull() ?: 0)
                     revision++
                     null
                 } catch (error: Exception) {
@@ -592,41 +612,4 @@ private fun encodeQrBitmap(payload: String, sizePx: Int): Bitmap? = try {
     null
 }
 
-private fun decodeQrBitmap(bitmap: Bitmap): String? {
-    val width = bitmap.width
-    val height = bitmap.height
-    if (width <= 0 || height <= 0) return null
-    val pixels = IntArray(width * height)
-    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-    val source = RGBLuminanceSource(width, height, pixels)
-    val binary = BinaryBitmap(HybridBinarizer(source))
-    val hints = mapOf(
-        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-        DecodeHintType.TRY_HARDER to true,
-    )
-    return try {
-        MultiFormatReader().decode(binary, hints).text
-    } catch (error: Exception) {
-        try {
-            MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source.invert())), hints).text
-        } catch (ignored: Exception) {
-            null
-        }
-    }
-}
-
-private fun loadBitmap(context: Context, uri: Uri): Bitmap? = try {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
-    }
-    var sample = 1
-    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, options)
-    }
-} catch (error: Exception) {
-    null
-}
 

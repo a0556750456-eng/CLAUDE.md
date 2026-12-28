@@ -73,7 +73,7 @@ internal fun NfcPasswordSection(
     val activeSession by sessions.active.collectAsStateWithLifecycle()
 
     val verifier: NfcSunVerifier = remember {
-        val https = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).accessToken.takeIf { it.isNotBlank() } }
+        val https = HttpsNfcSunVerifier(BuildConfig.NFC_SUN_VERIFY_URL) { SupabaseRemoteRepository(preferences).freshAccessTokenOrNull() }
         if (https.isConfigured) https else UnconfiguredNfcSunVerifier
     }
     val serverConfigured = verifier !== UnconfiguredNfcSunVerifier

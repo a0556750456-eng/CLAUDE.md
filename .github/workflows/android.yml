@@ -2,7 +2,7 @@ name: Android release build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'test/**']
   pull_request:
   workflow_dispatch:
 
@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       persistent-signing: ${{ steps.signing.outputs.persistent-signing }}
+      test-version: ${{ steps.build-version.outputs.test-version }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -74,7 +75,40 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;android-35" "build-tools;35.0.0"
       - name: Assemble signed release
-        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease
+        id: build-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
+          gradle_args=(-PmanulVersionCode="$version_code")
+          if [[ "$GITHUB_REF" == refs/heads/test/* ]]; then
+            base_version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("app/build.gradle.kts").read_text()
+          match = re.search(r'manulConfigValue\("manulVersionName",\s*"([0-9]+[.][0-9]+[.][0-9]+)"\)', text)
+          if not match:
+              raise SystemExit("Could not read default app version from manulVersionName")
+          print(match.group(1))
+          PY
+          )"
+            test_version="$(python3 - "$base_version" "$GITHUB_RUN_NUMBER" <<'PY'
+          import sys
+          major, minor, patch = map(int, sys.argv[1].split("."))
+          print(f"{major}.{minor}.{patch + 1}-test.{sys.argv[2]}")
+          PY
+          )"
+            gradle_args+=(-PmanulVersionName="$test_version")
+            echo "test-version=$test_version" >> "$GITHUB_OUTPUT"
+            echo "Building prerelease version $test_version"
+          fi
+          # Test/PR builds retain the remote-management UI. Stable main builds hide it.
+          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=true)
+          else
+            gradle_args+=(-PmanulRemoteManagementUiEnabled=false)
+          fi
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease "${gradle_args[@]}"
       - name: Verify and stage signed APK
         shell: bash
         run: |
@@ -114,7 +148,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [30, 33]
+        # Android 9 (API 28) through Android 17 (API 37.0).
+        # Android 8.0/8.1 are intentionally outside the supported test matrix.
+        # Android 17 packages use the versioned SDK identifier android-37.0
+        # (not android-37), and the stable channel provides its emulator image.
+        include:
+          - { api-level: 28, channel: stable }
+          - { api-level: 29, channel: stable }
+          - { api-level: 30, channel: stable }
+          - { api-level: 31, channel: stable }
+          - { api-level: 32, channel: stable }
+          - { api-level: 33, channel: stable }
+          - { api-level: 34, channel: stable }
+          - { api-level: 35, channel: stable }
+          - { api-level: 36, channel: stable }
+          - { api-level: '37.0', channel: stable }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -131,6 +179,7 @@ jobs:
         with:
           api-level: ${{ matrix.api-level }}
           target: default
+          channel: ${{ matrix.channel }}
           arch: x86_64
           disable-animations: true
           script: bash .github/scripts/verify-android-launch.sh
@@ -181,3 +230,44 @@ jobs:
             --verify-tag \
             --title "Manul $tag" \
             --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
+
+  publish-prerelease:
+    if: startsWith(github.ref, 'refs/heads/test/') && github.event_name == 'push'
+    needs: [assemble-release, verify-emulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Require persistent test signing
+        env:
+          PERSISTENT_SIGNING: ${{ needs.assemble-release.outputs.persistent-signing }}
+          TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+        run: |
+          if [[ "$PERSISTENT_SIGNING" != "true" || -z "$TEST_VERSION" ]]; then
+            echo "Test publishing requires persistent Manul signing and a generated test version." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-signed
+          path: release
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$TEST_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to replace it."
+            exit 1
+          fi
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --title "Manul $tag (בדיקה)" \
+            --notes "גרסת בדיקה אוטומטית מענף $GITHUB_REF_NAME. versionCode is generated per workflow run. Includes app-release.apk.sha256."

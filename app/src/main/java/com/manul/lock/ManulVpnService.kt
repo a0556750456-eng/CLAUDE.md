@@ -146,6 +146,22 @@ internal object DnsFilterPolicy {
     const val PREF_LIST_UPDATED = "dns_filter_lists_updated"
     const val PREF_LIST_REFRESH_STATE = "dns_filter_lists_refresh_state"
     const val PREF_LIST_REFRESH_FAILED = "dns_filter_lists_refresh_failed"
+    // User-selected DNS transport. Absent = keep the existing default:
+    // Private DNS if Manul already enabled it, otherwise regular DNS.
+    // Selecting a mode never changes the default for existing users.
+    const val PREF_TRANSPORT_MODE = "dns_filter_transport_mode"
+
+    enum class DnsTransportMode { REGULAR, PRIVATE_DOT, DOH_443 }
+
+    fun transportMode(preferences: android.content.SharedPreferences): DnsTransportMode =
+        transportModeFrom(
+            preferences.getString(PREF_TRANSPORT_MODE, null),
+            preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false),
+        )
+
+    fun transportModeFrom(stored: String?, privateDnsEnabled: Boolean): DnsTransportMode =
+        DnsTransportMode.entries.firstOrNull { it.name == stored }
+            ?: if (privateDnsEnabled) DnsTransportMode.PRIVATE_DOT else DnsTransportMode.REGULAR
 
     /**
      * Display-only domain counter for a category. Written once when a list
@@ -265,6 +281,40 @@ internal object DnsFilterPolicy {
         "github.com",
         "githubusercontent.com",
         "githubassets.com",
+        // Google Play install/update chain, narrowly scoped (never all
+        // of googleapis.com): the store API, the download CDN, sign-in
+        // tokens, store icons, and Android's connectivity validation.
+        // Blocking any of these leaves Play installs stuck on
+        // "pending" forever, and a blocked connectivity check makes
+        // Android mark the network as having no internet at all.
+        "play.googleapis.com",
+        "android.clients.google.com",
+        "play.google.com",
+        "gvt1.com",
+        "gvt2.com",
+        "dl.google.com",
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "play-lh.googleusercontent.com",
+        "connectivitycheck.gstatic.com",
+        "clients3.google.com",
+    )
+
+    /**
+     * Packages that carry Play installs end to end. Their DNS bypasses
+     * the split tunnel and they are never pulled into the focused
+     * full-traffic tunnel, so no category, keyword, per-app rule or
+     * fully-blocked mode can stall an install or an update. In Strict
+     * NetFree every app still enters the tunnel, and the permanent
+     * domain allowlist above is what lets the Play chain through.
+     */
+    val playInstallChainPackages = setOf(
+        "com.android.vending",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.android.providers.downloads",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
     )
 
     fun isPermanentAllowed(domain: String): Boolean =
@@ -484,6 +534,7 @@ internal object DnsFilterPolicy {
         val privateDnsHost: String? = null,
         val privateDnsEnabled: Boolean = false,
         val privateDnsActivatingUntilMillis: Long = 0L,
+        val transportMode: DnsTransportMode = DnsTransportMode.REGULAR,
     ) {
         fun privateDnsExemptionActive(): Boolean =
             privateDnsHost != null &&
@@ -522,6 +573,8 @@ internal object DnsFilterPolicy {
             ).forEach { key -> fallback[key] = preferences.getBoolean(key, false) }
             fallback[PrivateDnsManager.PREF_HOST] =
                 preferences.getString(PrivateDnsManager.PREF_HOST, null)
+            fallback[PREF_TRANSPORT_MODE] =
+                preferences.getString(PREF_TRANSPORT_MODE, null)
             // A store/proxy that does not implement getAll() may not
             // implement getLong() either; treat that as "no activation
             // in flight" instead of crashing the query.
@@ -594,6 +647,10 @@ internal object DnsFilterPolicy {
             privateDnsActivatingUntilMillis =
                 (all[PrivateDnsManager.PREF_ACTIVATING_UNTIL] as? Number)
                     ?.toLong() ?: 0L,
+            transportMode = transportModeFrom(
+                all[PREF_TRANSPORT_MODE] as? String,
+                bool(PrivateDnsManager.PREF_ENABLED),
+            ),
         )
     }
 
@@ -619,7 +676,7 @@ internal object DnsFilterPolicy {
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
         if (isPermanentAllowed(normalized)) {
-            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub לעולם לא נחסמים")
+            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub/Google Play לעולם לא נחסמים")
         }
         if (policy.isPrivateDnsExempt(normalized)) {
             return DnsDecision(
@@ -991,6 +1048,7 @@ class ManulVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeService = java.lang.ref.WeakReference(this)
         val preferences = (application as ManulApplication).securePreferences
         blocklistPreferences = preferences
         blocklistPreferencesListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -1113,6 +1171,8 @@ class ManulVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (activeService?.get() === this) activeService = null
+        DohClient.closePool()
         blocklistPreferencesListener?.let { listener ->
             blocklistPreferences?.unregisterOnSharedPreferenceChangeListener(listener)
         }
@@ -1233,7 +1293,8 @@ class ManulVpnService : VpnService() {
             (DnsFilterPolicy.knownBrowserPackages + DnsFilterPolicy.knownRiskPackages +
                 installedBrowserPackages() +
                 appModes.filterValues { it == DnsAppMode.BLOCKED }.keys +
-                appRulePackages - excludedPackages - packageName)
+                appRulePackages - excludedPackages - packageName -
+                DnsFilterPolicy.playInstallChainPackages)
         } else {
             emptySet()
         }
@@ -1320,7 +1381,8 @@ class ManulVpnService : VpnService() {
                 // QUIC, direct IPs) bypasses it untouched.
                 builder.addRoute(DNS_ADDRESS, 32)
                 if (!strictNetFree) {
-                    excludedPackages.forEach { excludedPackage ->
+                    (excludedPackages + DnsFilterPolicy.playInstallChainPackages)
+                        .forEach { excludedPackage ->
                         try {
                             builder.addDisallowedApplication(excludedPackage)
                         } catch (error: android.content.pm.PackageManager.NameNotFoundException) {
@@ -1593,14 +1655,16 @@ class ManulVpnService : VpnService() {
         val qclass = VpnPacketCodec.readU16(query, question.questionEnd - 2)
         val strict = policySnapshot?.strictNetFree
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
-        val key = "${question.domain}|${question.qtype}|$qclass|strict=$strict|netfree=$netFreeDetected"
+        val transportMode = policySnapshot?.transportMode
+            ?: DnsFilterPolicy.transportMode(preferences)
+        val key = "${question.domain}|${question.qtype}|$qclass|strict=$strict|netfree=$netFreeDetected|dns=$transportMode"
         responseCache.get(key)?.let { cached ->
             return withTransactionId(cached, query)
         }
         val mine = CompletableDeferred<ByteArray?>()
         val existing = inFlightQueries.putIfAbsent(key, mine)
         if (existing != null) {
-            val shared = withTimeoutOrNull(DNS_TIMEOUT_MILLIS + 1_000L) { existing.await() }
+            val shared = withTimeoutOrNull(DOH_TIMEOUT_MILLIS + 1_000L) { existing.await() }
             return shared?.let { withTransactionId(it, query) }
         }
         try {
@@ -1988,7 +2052,100 @@ class ManulVpnService : VpnService() {
         }
     }
 
+    /**
+     * Forwards one already-allowed DNS query. Policy is evaluated by
+     * the caller before this point, so blocked domains never reach
+     * any upstream resolver and are never sent to DoH.
+     *
+     * DOH_443 mode sends allowed-domain DNS through DNS-over-HTTPS on
+     * port 443 (for routers blocking 53/853); website traffic itself
+     * still goes through the normal VPN/connection with filtering.
+     * In Strict/NetFree state, non-permanent domains stay on the
+     * physical network DNS so NetFree filtering is not bypassed.
+     * Permanent GitHub/Supabase names fall back to DoH in every mode
+     * when regular DNS fails, so updates/sync keep working.
+     */
     private fun forwardDns(
+        current: TunnelSession,
+        query: ByteArray,
+        question: DnsQuestion,
+        preferences: android.content.SharedPreferences,
+        netFreeDetected: Boolean?,
+    ): ByteArray? {
+        val strict = policySnapshot?.strictNetFree
+            ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        val mode = policySnapshot?.transportMode
+            ?: DnsFilterPolicy.transportMode(preferences)
+        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain)
+        val dohForAllowed = mode == DnsFilterPolicy.DnsTransportMode.DOH_443 &&
+            (permanent || (!strict && netFreeDetected == false))
+        if (dohForAllowed) {
+            forwardDnsDoh(current, query, question)?.let { return it }
+            // DoH failed (443 may also be blocked): try regular DNS
+            // before giving up, then report clearly in Hebrew.
+            forwardDnsUdp(current, query, question, preferences, netFreeDetected)?.let { return it }
+            reportUpstreamProblem(
+                "אין חיבור DNS: גם DNS דרך HTTPS בפורט 443 וגם DNS רגיל לא הגיבו. " +
+                    "ייתכן שהראוטר חוסם גם 443 לשרת ה־DNS או שאין אינטרנט.",
+            )
+            return null
+        }
+        val udp = forwardDnsUdp(current, query, question, preferences, netFreeDetected)
+        if (udp != null) return udp
+        if (permanent) {
+            forwardDnsDoh(current, query, question)?.let { return it }
+            reportUpstreamProblem(
+                "אין חיבור ל־GitHub/Supabase: ה־DNS הרגיל חסום וגם DNS דרך HTTPS בפורט 443 לא הצליח.",
+            )
+        }
+        return null
+    }
+
+    private fun forwardDnsDoh(
+        current: TunnelSession,
+        query: ByteArray,
+        question: DnsQuestion,
+    ): ByteArray? {
+        if (!current.active.get()) return null
+        return try {
+            val selected = upstream
+            val response = DohClient.resolveWire(
+                query = query,
+                timeoutMillis = DOH_TIMEOUT_MILLIS.toInt(),
+                // protect() takes Manul's own DoH socket out of its
+                // own tunnel: no loop, and the strict DoH block for
+                // other apps cannot block Manul itself. Binding to
+                // the physical underlay keeps it off the VPN network.
+                protectSocket = { socket -> protect(socket) },
+                bindNetwork = selected.network,
+            )
+            val returnedQuestion = DnsFilterPolicy.parseQuestion(
+                response, response.size, allowResponse = true,
+            )
+            if (response.size !in 12..65535 ||
+                VpnPacketCodec.readU16(response, 0) != VpnPacketCodec.readU16(query, 0) ||
+                VpnPacketCodec.readU16(response, 2) and 0x8000 == 0 ||
+                returnedQuestion == null || returnedQuestion.domain != question.domain ||
+                returnedQuestion.qtype != question.qtype ||
+                VpnPacketCodec.readU16(response, returnedQuestion.questionEnd - 2) !=
+                VpnPacketCodec.readU16(query, question.questionEnd - 2)
+            ) {
+                reportUpstreamProblem("תשובת DNS דרך HTTPS לא תקינה עבור ${question.domain}.")
+                null
+            } else {
+                response
+            }
+        } catch (error: Exception) {
+            if (current.active.get()) {
+                reportUpstreamProblem(
+                    "DNS דרך HTTPS בפורט 443 לא הגיב עבור ${question.domain}: ${error.message}",
+                )
+            }
+            null
+        }
+    }
+
+    private fun forwardDnsUdp(
         current: TunnelSession,
         query: ByteArray,
         question: DnsQuestion,
@@ -2286,6 +2443,7 @@ class ManulVpnService : VpnService() {
     }
 
     private fun stopFiltering(removeNotification: Boolean = true) {
+        DohClient.closePool()
         val current = synchronized(networkLock) {
             val old = session
             session = null
@@ -2339,6 +2497,20 @@ class ManulVpnService : VpnService() {
     }
 
     companion object {
+        @Volatile
+        private var activeService: java.lang.ref.WeakReference<ManulVpnService>? = null
+
+        /**
+         * Keeps Manul's own permanent-infrastructure / DoH sockets out
+         * of Manul's own VPN tunnel. Without a running tunnel there is
+         * nothing to bypass, so the socket is already direct.
+         */
+        fun protectInfrastructureSocket(socket: java.net.Socket): Boolean {
+            val service = activeService?.get() ?: return true
+            if (service.session?.active?.get() != true) return true
+            return runCatching { service.protect(socket) }.getOrDefault(false)
+        }
+
         private val mutableStatus = MutableStateFlow(ManulVpnStatus())
 
         /** Real tunnel state for the UI; switches alone never prove it. */
@@ -2360,6 +2532,7 @@ class ManulVpnService : VpnService() {
         // keep the real upstream load far below this ceiling.
         private const val MAX_PENDING_QUERIES = 128
         private const val DNS_TIMEOUT_MILLIS = 1_600L
+        private const val DOH_TIMEOUT_MILLIS = 5_000L
         private const val PER_RESOLVER_TIMEOUT_MILLIS = 700L
         // Event-driven refresh debounce + warning throttle. There is no
         // periodic polling interval anymore, and no wake lock is held.

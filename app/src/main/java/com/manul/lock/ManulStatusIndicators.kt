@@ -56,6 +56,7 @@ import androidx.core.content.ContextCompat
 internal data class ManulStatusSnapshot(
     val cellularLevel: Int?,
     val cellularInService: Boolean,
+    val wifiEnabled: Boolean,
     val wifiConnected: Boolean,
     val bluetoothEnabled: Boolean,
     val bluetoothConnected: Boolean,
@@ -71,6 +72,8 @@ internal fun manulStatusSnapshot(context: Context): ManulStatusSnapshot {
     val serviceState = runCatching { telephony?.serviceState }.getOrNull()
     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE)
         as? ConnectivityManager
+    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val wifiEnabled = runCatching { wifiManager?.isWifiEnabled == true }.getOrDefault(false)
     val wifiConnected = runCatching {
         connectivity?.allNetworks?.any { network ->
             connectivity.getNetworkCapabilities(network)
@@ -103,6 +106,7 @@ internal fun manulStatusSnapshot(context: Context): ManulStatusSnapshot {
     return ManulStatusSnapshot(
         cellularLevel = signal?.level,
         cellularInService = serviceState?.state == ServiceState.STATE_IN_SERVICE,
+        wifiEnabled = wifiEnabled,
         wifiConnected = wifiConnected,
         bluetoothEnabled = bluetoothEnabled,
         bluetoothConnected = bluetoothConnected,
@@ -119,10 +123,13 @@ internal fun manulStatusCompactText(context: Context, hebrew: Boolean): String {
             if (hebrew) "קליטה ${status.cellularLevel}/4" else "Signal ${status.cellularLevel}/4"
         else -> if (hebrew) "קליטה" else "Signal"
     }
-    val wifi = if (status.wifiConnected) {
-        if (hebrew) "Wi‑Fi מחובר" else "Wi-Fi connected"
-    } else {
-        if (hebrew) "Wi‑Fi לא מחובר" else "Wi-Fi off"
+    val wifi = when {
+        status.wifiConnected ->
+            if (hebrew) "Wi‑Fi מחובר" else "Wi-Fi connected"
+        status.wifiEnabled ->
+            if (hebrew) "Wi‑Fi דולק · לא מחובר" else "Wi-Fi on · not connected"
+        else ->
+            if (hebrew) "Wi‑Fi כבוי" else "Wi-Fi off"
     }
     val bluetooth = when {
         status.bluetoothConnected -> if (hebrew) "Bluetooth מחובר" else "Bluetooth connected"
@@ -269,13 +276,16 @@ internal fun ManulStatusIndicators(hebrew: Boolean, modifier: Modifier = Modifie
             active = status.cellularInService && (status.cellularLevel ?: 0) > 0,
         )
         StatusItem(
-            icon = if (status.wifiConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
-            text = if (status.wifiConnected) {
-                if (hebrew) "Wi‑Fi מחובר" else "Wi-Fi connected"
-            } else {
-                if (hebrew) "Wi‑Fi לא מחובר" else "Wi-Fi off"
+            icon = if (status.wifiEnabled) Icons.Default.Wifi else Icons.Default.WifiOff,
+            text = when {
+                status.wifiConnected ->
+                    if (hebrew) "Wi‑Fi מחובר" else "Wi-Fi connected"
+                status.wifiEnabled ->
+                    if (hebrew) "Wi‑Fi דולק · לא מחובר" else "Wi-Fi on · not connected"
+                else ->
+                    if (hebrew) "Wi‑Fi כבוי" else "Wi-Fi off"
             },
-            active = status.wifiConnected,
+            active = status.wifiEnabled,
         )
         StatusItem(
             icon = if (status.bluetoothEnabled) {

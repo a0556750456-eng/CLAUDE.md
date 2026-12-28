@@ -124,11 +124,19 @@ private fun originalIntOrError(
     ?: error("לא נשמר המצב המקורי; לא שיניתי את ההגדרה.")).toInt()
 
 private fun playStoreDisabledActual(context: Context): Boolean = runCatching {
-    val setting = context.packageManager.getApplicationEnabledSetting("com.android.vending")
-    setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-        setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-        setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
-        !context.packageManager.getApplicationInfo("com.android.vending", 0).enabled
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val admin = manulAdminComponent(context)
+    dpm.isPackageSuspended(admin, "com.android.vending") ||
+        ((context.applicationContext as ManulApplication).securePreferences
+            .getBoolean("play_store_disabled", false) &&
+            dpm.isApplicationHidden(admin, "com.android.vending")) ||
+        runCatching {
+            val setting = context.packageManager.getApplicationEnabledSetting("com.android.vending")
+            setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                setting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
+                !context.packageManager.getApplicationInfo("com.android.vending", 0).enabled
+        }.getOrDefault(false)
 }.getOrDefault(false)
 
 private fun playStoreHiddenActual(
@@ -209,8 +217,33 @@ internal fun UninstallProtectionScreen(
             )
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         }
+        val eligibleApps = apps.filter { app ->
+            // The picker is only for packages that Manul can individually
+            // protect. System packages are already protected by Android and
+            // must not be presented as user-selectable targets. Manul itself
+            // is also excluded because its uninstall protection is managed
+            // through the dedicated app/device-owner controls.
+            !app.system &&
+                app.packageName != context.packageName &&
+                (app.label.contains(query, true) || app.packageName.contains(query, true))
+        }
+        if (eligibleApps.isEmpty()) {
+            item {
+                Text(
+                    if (hebrew) {
+                        if (query.isBlank()) "לא נמצאו אפליקציות שניתן לבחור להגנת הסרה."
+                        else "לא נמצאו אפליקציות מתאימות לחיפוש."
+                    } else {
+                        if (query.isBlank()) "No apps are eligible for individual uninstall protection."
+                        else "No eligible apps match your search."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                )
+            }
+        }
         items(
-            apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) },
+            eligibleApps,
             key = { it.packageName },
         ) { app ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -435,18 +468,16 @@ fun AppCatalogScreen(
     }
 
     val filteredApps = apps.filter { app ->
-        val matchesFilter = app.hidden || when (filter) {
-            // Hidden apps stay in Manul's own menu, marked as hidden;
-            // only the real Android Home screen excludes them.
-            AppFilter.LAUNCHER -> app.launcher
+        // Each category shows only its own apps: hidden only in Hidden,
+        // disabled only in Disabled, uninstall-protected only there.
+        val matchesFilter = when (filter) {
+            AppFilter.LAUNCHER -> app.launcher && !app.hidden
             AppFilter.ALL -> true
-            AppFilter.USER -> app.userInstalled
-            AppFilter.SYSTEM -> app.system
-            AppFilter.BLOCKED -> app.uninstallBlocked == true
-            AppFilter.DISABLED -> app.disabled || app.suspended == true
-            AppFilter.PROTECTED ->
-                app.suspended == true || app.uninstallBlocked == true || app.hidden ||
-                    app.packageName in parentalProtectedPackages
+            AppFilter.USER -> app.userInstalled && !app.hidden
+            AppFilter.SYSTEM -> app.system && !app.hidden
+            AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
+            AppFilter.DISABLED -> (app.disabled || app.suspended == true) && !app.hidden
+            AppFilter.PROTECTED -> app.packageName in parentalProtectedPackages && !app.hidden
             AppFilter.HIDDEN -> app.hidden
         }
         matchesFilter && (
@@ -479,7 +510,7 @@ fun AppCatalogScreen(
                         Text(strings.title, style = MaterialTheme.typography.titleLarge)
                     }
                     Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(if (owner) strings.adminActive else strings.adminInactive, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             Text(strings.adminInfo, style = MaterialTheme.typography.bodySmall)
@@ -490,7 +521,7 @@ fun AppCatalogScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (busy) strings.installing else strings.installApk) }
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 if (hebrew) "חסימה והסרה" else "Blocking and removal",
@@ -534,7 +565,7 @@ fun AppCatalogScreen(
                             }
                         },
                     )
-                    Card(colors = manulCardColors()) {
+                    Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (hebrew) "Google Play Store" else "Google Play Store", style = MaterialTheme.typography.titleMedium)
                             HorizontalAppSwitch(
@@ -548,26 +579,92 @@ fun AppCatalogScreen(
                                     else {
                                         busy = true
                                         val result = runCatching {
-                                            val targetState = if (checked) {
-                                                val original = context.packageManager.getApplicationEnabledSetting("com.android.vending")
-                                                rememberOriginalIfAbsent(appStatePreferences, "com.android.vending", "disabled", original.toString())
-                                                AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                                            val admin = manulAdminComponent(context)
+                                            val packageName = "com.android.vending"
+                                            // Use the Device Owner suspension API instead of changing
+                                            // PackageManager enabled state, which Android may reject
+                                            // for the protected Play Store package on OEM builds.
+                                            val originalSuspended = devicePolicyManager.isPackageSuspended(admin, packageName)
+                                            rememberOriginalIfAbsent(
+                                                appStatePreferences, packageName, "play_store_suspended",
+                                                originalSuspended.toString(),
+                                            )
+                                            // Migrate/restore any snapshot left by the previous
+                                            // PackageManager-based implementation before applying
+                                            // the new reversible suspension policy.
+                                            AppStateMemory.originalValue(appStatePreferences, packageName, "disabled")?.let { raw ->
+                                                // Legacy PackageManager state: Android may refuse
+                                                // component-state changes; that must not block
+                                                // the suspension path below.
+                                                runCatching {
+                                                    context.packageManager.setApplicationEnabledSetting(packageName, raw.toInt(), 0)
+                                                }
+                                                AppStateMemory.clearOriginalValue(appStatePreferences, packageName, "disabled")
+                                            }
+                                            val targetSuspended = if (checked) true else
+                                                originalBooleanOrError(appStatePreferences, packageName, "play_store_suspended")
+                                            if (checked) {
+                                                rememberOriginalIfAbsent(
+                                                    appStatePreferences, packageName,
+                                                    "play_store_disable_hidden",
+                                                    devicePolicyManager
+                                                        .isApplicationHidden(admin, packageName)
+                                                        .toString(),
+                                                )
+                                            }
+                                            val failures = runCatching {
+                                                devicePolicyManager.setPackagesSuspended(
+                                                    admin, arrayOf(packageName), targetSuspended,
+                                                )
+                                            }.getOrDefault(arrayOf(packageName))
+                                            val suspendedNow = runCatching {
+                                                devicePolicyManager.isPackageSuspended(admin, packageName)
+                                            }.getOrDefault(false)
+                                            if (checked) {
+                                                // Play refuses suspension on some
+                                                // OEM builds; hiding really
+                                                // disables it and is reversible.
+                                                if (packageName in failures || !suspendedNow) {
+                                                    setManulApplicationHidden(
+                                                        context, packageName, hidden = true,
+                                                        label = "Google Play",
+                                                        source = HiddenAppSources.DISABLED,
+                                                    )
+                                                }
+                                                check(
+                                                    suspendedNow ||
+                                                        devicePolicyManager.isApplicationHidden(admin, packageName),
+                                                ) { strings.actionFailed }
                                             } else {
-                                                originalIntOrError(appStatePreferences, "com.android.vending", "disabled")
+                                                val originalHidden = AppStateMemory.originalValue(
+                                                    appStatePreferences, packageName,
+                                                    "play_store_disable_hidden",
+                                                )?.toBooleanStrictOrNull() ?: false
+                                                if (!originalHidden) {
+                                                    runCatching {
+                                                        setManulApplicationHidden(
+                                                            context, packageName, hidden = false,
+                                                            label = "Google Play",
+                                                            source = HiddenAppSources.DISABLED,
+                                                        )
+                                                    }
+                                                }
+                                                AppStateMemory.clearOriginalValue(
+                                                    appStatePreferences, packageName,
+                                                    "play_store_disable_hidden",
+                                                )
                                             }
-                                            context.packageManager.setApplicationEnabledSetting("com.android.vending", targetState, 0)
-                                            check(context.packageManager.getApplicationEnabledSetting("com.android.vending") == targetState) {
-                                                strings.actionFailed
-                                            }
-                                            targetState
+                                            targetSuspended
                                         }
                                         busy = false
                                         // Switch follows Android's real
                                         // state, success or failure.
+                                        if (result.isSuccess) {
+                                            preferences.edit().putBoolean("play_store_disabled", checked).commit()
+                                        }
                                         playStoreDisabled = playStoreDisabledActual(context)
                                         if (result.isSuccess) {
-                                            preferences.edit().putBoolean("play_store_disabled", playStoreDisabled).commit()
-                                            if (!checked) AppStateMemory.clearOriginalValue(appStatePreferences, "com.android.vending", "disabled")
+                                            if (!checked) AppStateMemory.clearOriginalValue(appStatePreferences, "com.android.vending", "play_store_suspended")
                                             refreshApps()
                                         } else {
                                             status = result.exceptionOrNull()?.localizedMessage ?: strings.actionFailed
@@ -660,7 +757,7 @@ fun AppCatalogScreen(
                 app.packageName in parentalProtectedPackages
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { selectedApp = app },
-                colors = manulCardColors(),
+                colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -679,7 +776,8 @@ fun AppCatalogScreen(
                             )
                         }
                         if (app.hidden) HiddenAppBadge(hebrew)
-                        if (active) StatusBadge(if (hebrew) "מוגנת" else "Protected")
+                        if (app.disabled || app.suspended == true) DisabledAppBadge(hebrew)
+                        if (app.uninstallBlocked == true) StatusBadge(if (hebrew) "מוגנת מהסרה" else "Uninstall protected")
                     }
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -715,29 +813,7 @@ fun AppCatalogScreen(
                                 if (!owner) showOwnerWarning = true
                                 else performAppAction(app.packageName) {
                                     withContext(Dispatchers.IO) {
-                                        if (!app.disabled) requireNonessentialApp(context, app.packageName)
-                                        val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                        val targetState = if (!app.disabled) {
-                                            val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
-                                            rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
-                                            AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                        } else {
-                                            originalIntOrError(statePreferences, app.packageName, "disabled")
-                                        }
-                                        context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
-                                        check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
-                                            strings.actionFailed
-                                        }
-                                        AppStateMemory.setDisabled(
-                                            statePreferences,
-                                            app.packageName,
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                                                targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                                            app.disabled,
-                                            context.packageManager.getApplicationEnabledSetting(app.packageName),
-                                        )
-                                        if (app.disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
+                                        setManulAppDisabled(context, app.packageName, disabled = !app.disabled)
                                     }
                                 }
                             },
@@ -945,31 +1021,13 @@ fun AppCatalogScreen(
                         checked = app.disabled,
                         enabled = !busy && app.packageName != context.packageName,
                         onCheckedChange = { disabled ->
-                            performAppAction(app.packageName) {
-                                withContext(Dispatchers.IO) {
-                                    if (disabled) requireNonessentialApp(context, app.packageName)
-                                    val statePreferences = (context.applicationContext as ManulApplication).securePreferences
-                                    val targetState = if (disabled) {
-                                        val original = context.packageManager.getApplicationEnabledSetting(app.packageName)
-                                        rememberOriginalIfAbsent(statePreferences, app.packageName, "disabled", original.toString())
-                                        AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                    } else {
-                                        originalIntOrError(statePreferences, app.packageName, "disabled")
+                            if (!owner) {
+                                showOwnerWarning = true
+                            } else {
+                                performAppAction(app.packageName) {
+                                    withContext(Dispatchers.IO) {
+                                        setManulAppDisabled(context, app.packageName, disabled)
                                     }
-                                    context.packageManager.setApplicationEnabledSetting(app.packageName, targetState, 0)
-                                    check(context.packageManager.getApplicationEnabledSetting(app.packageName) == targetState) {
-                                        strings.actionFailed
-                                    }
-                                    AppStateMemory.setDisabled(
-                                        statePreferences,
-                                        app.packageName,
-                                        targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                                            targetState == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                                        app.disabled,
-                                        context.packageManager.getApplicationEnabledSetting(app.packageName),
-                                    )
-                                    if (!disabled) AppStateMemory.clearOriginalValue(statePreferences, app.packageName, "disabled")
                                 }
                             }
                         },
@@ -1033,9 +1091,9 @@ fun AppCatalogScreen(
             text = {
                 Text(
                     if (hebrew) {
-                        "לא ניתן להסיר אפליקציית מערכת ($packageName) או לחסום את הסרתה. אפליקציות מערכת חיוניות גם לא ניתן להסתיר, להשעות או להשבית."
+                        "לא ניתן להסיר אפליקציית מערכת ($packageName) או לחסום את הסרתה, אבל אפשר להסתיר או להשבית אותה מהכפתורים כאן ולהחזיר בכל רגע. רק אפליקציות ליבה חיוניות באמת אי אפשר לחסום."
                     } else {
-                        "A system app ($packageName) cannot be uninstalled or uninstall-blocked. Essential system apps also cannot be hidden, suspended or disabled."
+                        "A system app ($packageName) cannot be uninstalled or uninstall-blocked, but it can be hidden or disabled from the controls here and restored at any time. Only true core apps cannot be blocked."
                     },
                 )
             },
@@ -1124,6 +1182,77 @@ private fun StatusBadge(text: String) {
     }
 }
 
+
+/**
+ * Disable/enable an app the Device Owner way: a dedicated suspension
+ * source. PackageManager.setApplicationEnabledSetting needs
+ * CHANGE_COMPONENT_ENABLED_STATE, which Manul does not hold, so Android
+ * rejected it with "Attempt to change component state" (seen on
+ * Facebook). Suspension is reversible, works for system communication
+ * apps too, and releasing it restores exactly the previous state
+ * because other sources keep their own sets.
+ */
+internal fun setManulAppDisabled(context: Context, packageName: String, disabled: Boolean) {
+    val preferences = (context.applicationContext as ManulApplication).securePreferences
+    if (disabled) requireNonessentialApp(context, packageName)
+    val current = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
+    if (disabled) {
+        rememberOriginalIfAbsent(
+            preferences, packageName, "disabled",
+            (packageName in current).toString(),
+        )
+    }
+    if (disabled) {
+        PolicyEnforcementManager.setSourcePackages(
+            context, RestrictionSource.DISABLED, current + packageName,
+        )
+    } else {
+        // Enabling must fully restore: clear every Manul source that
+        // could keep the app grey/suspended, not only DISABLED.
+        PolicyEnforcementManager.clearPackageFromAllSources(context, packageName)
+        runCatching {
+            context.packageManager.setApplicationEnabledSetting(
+                packageName, AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0,
+            )
+        }
+    }
+    val applied = packageName in
+        PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
+    check(applied == disabled) { "Android rejected disabling $packageName." }
+    // Some protected packages (Google Play on OEM builds) refuse
+    // suspension. Hiding is the Device Owner fallback that really
+    // disables launch; it is recorded under its own source so enabling
+    // restores exactly what disable hid, nothing else.
+    val actuallySuspended = runCatching {
+        context.packageManager.isPackageSuspended(packageName)
+    }.getOrDefault(false)
+    if (disabled && !actuallySuspended) {
+        setManulApplicationHidden(
+            context, packageName, hidden = true,
+            label = packageName, source = HiddenAppSources.DISABLED,
+        )
+    }
+    if (!disabled) {
+        runCatching {
+            setManulApplicationHidden(
+                context, packageName, hidden = false,
+                label = packageName, source = HiddenAppSources.DISABLED,
+            )
+        }
+    }
+    AppStateMemory.setDisabled(
+        preferences, packageName, disabled, !disabled,
+        runCatching { context.packageManager.getApplicationEnabledSetting(packageName) }
+            .getOrDefault(AndroidPackageManager.COMPONENT_ENABLED_STATE_DEFAULT),
+    )
+    if (!disabled) {
+        AppStateMemory.clearOriginalValue(preferences, packageName, "disabled")
+        check(!runCatching { context.packageManager.isPackageSuspended(packageName) }.getOrDefault(false)) {
+            "האפליקציה עדיין מושעית (אפורה) אחרי הפעלה."
+        }
+    }
+}
+
 private suspend fun loadManagedApps(
     context: Context,
     dpm: DevicePolicyManager,
@@ -1131,6 +1260,10 @@ private suspend fun loadManagedApps(
     owner: Boolean,
 ): List<ManagedApp> = coroutineScope {
     val packageManager = context.packageManager
+    val disabledSourcePackages = PolicyEnforcementManager.sourcePackages(
+        (context.applicationContext as ManulApplication).securePreferences,
+        RestrictionSource.DISABLED,
+    )
     val hiddenRecords = manulHiddenAppRecords(context)
     val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     val launchablePackages = packageManager.queryIntentActivities(
@@ -1158,10 +1291,19 @@ private suspend fun loadManagedApps(
                         val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
                         val hidden = packageName in hiddenPackages
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
-                        val disabled = !info.enabled ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
-                            enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                        // A hidden app may also carry Manul's extra
+                        // disabled layer (keeps it out of the phone
+                        // Settings list); that alone does not make it
+                        // a Disabled-category app.
+                        val hiddenLayerOnly = hidden && hiddenRecords.any {
+                            it.packageName == packageName && it.settingsDisableApplied
+                        } && packageName !in disabledSourcePackages
+                        val disabled = !hiddenLayerOnly && (
+                            packageName in disabledSourcePackages || !info.enabled ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                                enabledSetting == AndroidPackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                            )
                         ManagedApp(
                             packageName = packageName,
                             label = packageManager.getApplicationLabel(info).toString(),
@@ -1487,7 +1629,7 @@ fun NetFreeCertificateScreen(
             Text(strings.title, style = MaterialTheme.typography.titleLarge)
         }
         Text(strings.subtitle, style = MaterialTheme.typography.bodyMedium)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.networkTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(
@@ -1540,7 +1682,7 @@ fun NetFreeCertificateScreen(
                 }
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.certificateTitle, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 Text(

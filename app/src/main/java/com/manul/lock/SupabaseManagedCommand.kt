@@ -108,7 +108,7 @@ private val supabaseRemoteProtectionRestrictions = mapOf(
     "outgoing_calls" to UserManager.DISALLOW_OUTGOING_CALLS,
     "sms" to UserManager.DISALLOW_SMS,
     "airplane" to UserManager.DISALLOW_AIRPLANE_MODE,
-    "assist" to "no_assist_content" /* DISALLOW_ASSIST_CONTENT, API 29 */,
+    "assist" to UserManager.DISALLOW_ASSIST_CONTENT,
     "vpn" to UserManager.DISALLOW_CONFIG_VPN,
     "private_dns" to "disallow_config_private_dns" /* DISALLOW_CONFIG_PRIVATE_DNS, API 29 */,
     // No "password_change": it is now the local password-settings entry
@@ -230,6 +230,13 @@ private suspend fun applyManagedCommandInternal(
         "protection_toggle" -> {
             val key = payload.reqString("key")
             val enabled = payload.reqBoolean("enabled")
+            // Device-side hard boundary: even a command queued by an
+            // older manager build cannot enable a protection that cuts
+            // connectivity, account changes or credential recovery.
+            // Turning one OFF remains the rescue path below.
+            check(!RemoteManagementSafety.protectionEnableBlocked(key, enabled)) {
+                "This protection cannot be enabled remotely because it can block connectivity or account recovery."
+            }
             if (key in setOf(
                     ParentalControlPreferences.WHATSAPP_CHANNELS,
                     ParentalControlPreferences.WHATSAPP_STATUS,
@@ -414,8 +421,7 @@ private suspend fun applyManagedCommandInternal(
                         }
                         val targetFlags = resolveKeyguardDisabledFeatures(
                             currentFlags = currentFlags,
-                            secureNotificationsFlag =
-                                DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                            notificationFlags = lockscreenNotificationFlags(),
                             blocked = true,
                         )
                         dpm.setKeyguardDisabledFeatures(admin, targetFlags)
@@ -436,8 +442,7 @@ private suspend fun applyManagedCommandInternal(
                         } else {
                             resolveKeyguardDisabledFeatures(
                                 currentFlags = currentFlags,
-                                secureNotificationsFlag =
-                                    DevicePolicyManager.KEYGUARD_DISABLE_SECURE_NOTIFICATIONS,
+                                notificationFlags = lockscreenNotificationFlags(),
                                 blocked = false,
                             )
                         }
@@ -630,16 +635,27 @@ private suspend fun applyManagedCommandInternal(
                     val restriction = requireNotNull(remoteProtectionRestriction(key)) {
                         "Unsupported remote protection."
                     }
-                    val desired = preferences.getStringSet(
-                        SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
-                        emptySet(),
-                    ).orEmpty().toMutableSet()
-                    if (enabled) desired += restriction else desired -= restriction
-                    SettingPolicyEnforcementManager.setSourceRestrictions(
-                        context,
-                        SettingRestrictionSource.REMOTE_PROTECTION,
-                        desired,
-                    )
+                    if (enabled) {
+                        val desired = preferences.getStringSet(
+                            SettingRestrictionSource.REMOTE_PROTECTION.preferenceKey,
+                            emptySet(),
+                        ).orEmpty().toMutableSet()
+                        desired += restriction
+                        SettingPolicyEnforcementManager.setSourceRestrictions(
+                            context,
+                            SettingRestrictionSource.REMOTE_PROTECTION,
+                            desired,
+                        )
+                        check(SettingPolicyEnforcementManager.isRestrictionEnabled(context, restriction)) {
+                            "Android did not apply the protection restriction."
+                        }
+                    } else {
+                        SettingPolicyEnforcementManager.clearRestrictionFromAllManulSources(context, restriction)
+                        check(
+                            !(context.getSystemService(Context.USER_SERVICE) as UserManager)
+                                .hasUserRestriction(restriction),
+                        ) { "Android still enforces this restriction from another administrator." }
+                    }
                 }
             }
             app.recordLog("INFO", "SUPABASE protection $key updated.")
@@ -649,6 +665,9 @@ private suspend fun applyManagedCommandInternal(
             val rule = stageFiveGuardRules.firstOrNull { it.preferenceKey == key }
                 ?: error("Unsupported remote guard setting.")
             val enabled = payload.reqBoolean("enabled")
+            check(!RemoteManagementSafety.guardEnableBlocked(rule.id, enabled)) {
+                "Self-protection can only be enabled on the device itself, not remotely."
+            }
             // Guard rules are enforced by the Settings/shade
             // Accessibility service (keyword guard also by the media
             // service). Enabling one remotely while its service is off
@@ -954,10 +973,13 @@ private suspend fun applyManagedCommandInternal(
             app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")
         }
         "maintenance" -> {
-            check(payload.reqString("value") == "15") { "Unsupported maintenance duration." }
+            val minutes = payload.reqString("value").toIntOrNull()
+            check(minutes != null && minutes in 1..MAX_UNLOCK_MINUTES) {
+                "Unsupported maintenance duration."
+            }
             check(dpm.isDeviceOwnerApp(context.packageName)) { "Maintenance commands require Device Owner." }
             val previousEnd = preferences.getLong("supabase_remote_maintenance_end", 0L)
-            val end = System.currentTimeMillis() + 15 * 60_000L
+            val end = System.currentTimeMillis() + minutes * 60_000L
             check(preferences.edit().putLong("supabase_remote_maintenance_end", end).commit()) {
                 "Could not save maintenance mode state."
             }
@@ -976,7 +998,7 @@ private suspend fun applyManagedCommandInternal(
                 runCatching { applySupabaseRemoteRestrictions(context, preferences) }
                 throw error
             }
-            app.recordLog("INFO", "SUPABASE 15-minute maintenance mode started.")
+            app.recordLog("INFO", "SUPABASE $minutes-minute maintenance mode started.")
         }
         "setting_value" -> {
             // Mirrored whole-app setting (see RemoteSettingsMirror catalog).

@@ -210,6 +210,85 @@ internal object RemoteSettingsMirror {
             else -> raw.toString()
         }
 
+    /**
+     * Whether the selected device can perform the requested mirror operation.
+     * This is based only on capabilities reported by that device, never the
+     * administrator phone. Turning an already-enabled feature OFF remains
+     * available as a recovery path even when its enabling prerequisites are gone.
+     */
+    fun capability(
+        entry: Entry,
+        deviceState: JSONObject,
+        desiredValue: Any?,
+        hebrew: Boolean,
+    ): RemoteSettingsMirrorSession.Capability {
+        val capabilities = deviceState.optJSONObject("capabilities")
+            ?: return RemoteSettingsMirrorSession.Capability(
+                supported = false,
+                reason = if (hebrew) "ממתין לדיווח יכולות מהמכשיר." else "Waiting for the device capability report.",
+            )
+        val mirror = deviceState.optJSONObject("settings")?.optJSONObject("mirror")
+        val currentlyEnabled = entry.kind == Kind.BOOLEAN &&
+            mirror?.optBoolean(entry.id, entry.defaultBoolean) == true
+        val enabling = when (entry.kind) {
+            Kind.BOOLEAN -> (desiredValue as? Boolean) ?: !currentlyEnabled
+            else -> false
+        }
+        if (!enabling) return RemoteSettingsMirrorSession.Capability(supported = true)
+        if (RemoteManagementSafety.mirrorEnableBlocked(entry.id, true)) {
+            return RemoteSettingsMirrorSession.Capability(
+                supported = false,
+                reason = if (hebrew) {
+                    "אי אפשר להפעיל את הגדרת הרשת הזאת מרחוק, כי היא עלולה לנתק את הניהול מרחוק. כיבוי שלה מרחוק נשאר אפשרי."
+                } else {
+                    "This network setting cannot be enabled remotely because it can disconnect remote management. Turning it off remotely remains available."
+                },
+            )
+        }
+
+        val missing = when (entry.id) {
+            "dns_master", "dns_strict_netfree" ->
+                if (!capabilities.optBoolean("vpn_consent")) "vpn" else null
+            "dns_always_on" ->
+                when {
+                    !capabilities.optBoolean("device_owner") -> "owner"
+                    !capabilities.optBoolean("vpn_consent") -> "vpn"
+                    else -> null
+                }
+            "dns_block_hotspot" ->
+                when {
+                    !capabilities.optBoolean("device_owner") -> "owner"
+                    !capabilities.optBoolean("vpn_consent") -> "vpn"
+                    else -> null
+                }
+            "launcher_status_bar", "apps_auto_disable_new" ->
+                if (!capabilities.optBoolean("device_owner")) "owner" else null
+            "general_accessibility_watchdog" ->
+                when {
+                    !capabilities.optBoolean("device_owner") -> "owner"
+                    !capabilities.optBoolean("watchdog_targets_configured") -> "watchdog_targets"
+                    else -> null
+                }
+            "app_lock_enabled" ->
+                if (!capabilities.optBoolean("app_lock_password_available")) "app_lock_password" else null
+            "general_protection_password" ->
+                if (!capabilities.optBoolean("master_password_set")) "master_password" else null
+            else -> null
+        }
+        val reason = when (missing) {
+            "owner" -> if (hebrew) "נדרשת הרשאת בעל מכשיר במכשיר הנשלט." else "Device Owner is required on the managed device."
+            "vpn" -> if (hebrew) "יש לאשר תחילה את חיבור ה־VPN במכשיר הנשלט." else "VPN permission must first be approved on the managed device."
+            "watchdog_targets" -> if (hebrew) "יש לבחור אפליקציות יעד לשירות ההגנה במכשיר עצמו." else "Select watchdog target apps on the managed device first."
+            "app_lock_password" -> if (hebrew) "יש להגדיר סיסמת נעילת אפליקציות או סיסמת מנהל במכשיר." else "Set an app-lock or master password on the managed device first."
+            "master_password" -> if (hebrew) "יש להגדיר סיסמת מנהל במכשיר הנשלט." else "Set a master password on the managed device first."
+            else -> null
+        }
+        return RemoteSettingsMirrorSession.Capability(
+            supported = missing == null,
+            reason = reason,
+        )
+    }
+
     /** Device-side snapshot: every catalog value as currently stored. */
     fun snapshot(preferences: SharedPreferences): JSONObject {
         val result = JSONObject()
@@ -240,6 +319,15 @@ internal object RemoteSettingsMirror {
      */
     fun apply(context: Context, preferences: SharedPreferences, settingId: String, value: Any?) {
         val entry = requireNotNull(byId[settingId]) { "Unsupported mirrored setting: $settingId" }
+        val requestedBoolean = when (value) {
+            is Boolean -> value
+            is String -> value.toBooleanStrictOrNull()
+            is Number -> value.toInt() != 0
+            else -> null
+        }
+        check(!RemoteManagementSafety.mirrorEnableBlocked(settingId, requestedBoolean)) {
+            "This network setting cannot be enabled remotely because it can disconnect remote management."
+        }
         when (entry.id) {
             "app_lock_enabled" -> {
                 val enabled = coerceBoolean(entry, value)

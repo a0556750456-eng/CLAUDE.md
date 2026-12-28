@@ -70,6 +70,9 @@ internal fun InstallationManagementScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableStateOf(0) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    val appStopProtectionEnabled = remember(revision) {
+        AppStopBlock.isEnabled(preferences)
+    }
 
     val owner = remember(revision) { dpm.isDeviceOwnerApp(context.packageName) }
     // Per-service detail: each Accessibility service is approved
@@ -92,10 +95,6 @@ internal fun InstallationManagementScreen(
             (if (hebrew) "נגישות: נעילת אפליקציות" else "Accessibility: app lock") to
                 isManulAccessibilityServiceEnabled(
                     context, AppLockAccessibilityService::class.java,
-                ),
-            (if (hebrew) "נגישות: שליטה מרחוק" else "Accessibility: remote control") to
-                isManulAccessibilityServiceEnabled(
-                    context, RemoteControlAccessibilityService::class.java,
                 ),
         )
     }
@@ -275,7 +274,7 @@ internal fun InstallationManagementScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     if (hebrew) "ניהול והרשאות של מנעול" else "Manul administration and permissions",
@@ -283,9 +282,9 @@ internal fun InstallationManagementScreen(
                 )
                 Text(
                     if (hebrew) {
-                        "חסימת הסרת ההתקנה היא ההגנה היחידה שמופעלת במסך זה. היא דורשת Device Owner ואישור מפורש. אין כאן מתגים שמציגים ניטור שאינו ממומש."
+                        "אפשר לכבות כאן בנפרד את חסימת הסרת מנעול ואת חסימת העצירה, ההשבתה וניקוי הנתונים שלה. כך ניתן להחזיר את פעולות הניהול במסך פרטי האפליקציה של Android."
                     } else {
-                        "Uninstall blocking is the only enforcement offered here. It requires Device Owner and explicit consent. This screen does not show switches for monitoring that is not implemented."
+                        "Turn off Manul's uninstall block and its Force stop, Disable and Clear data guard separately here, restoring those actions in Android App Info."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
@@ -327,10 +326,45 @@ internal fun InstallationManagementScreen(
                     )
                 }
                 protectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (hebrew) "אפשר עצירה וניקוי נתונים של מנעול"
+                            else "Allow stopping and clearing Manul data",
+                        )
+                        Text(
+                            if (appStopProtectionEnabled) {
+                                if (hebrew) "מנעול מגינה על עצירה, השבתה וניקוי נתונים במסך פרטי האפליקציה"
+                                else "Manul guards Force stop, Disable and Clear data in App Info"
+                            } else {
+                                if (hebrew) "כבוי — פעולות העצירה וניקוי הנתונים אינן נחסמות על ידי מנעול"
+                                else "Off — Manul does not block Force stop or Clear data"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        colors = manulSwitchColors(),
+                        checked = appStopProtectionEnabled,
+                        onCheckedChange = { enabled ->
+                            try {
+                                AppStopBlock.setEnabled(context, preferences, enabled, hebrew)
+                                actionError = null
+                            } catch (failure: Exception) {
+                                actionError = failure.localizedMessage
+                                    ?: if (hebrew) "לא ניתן לשנות את הגנת העצירה של מנעול."
+                                    else "Could not change Manul's stop protection."
+                            }
+                            revision++
+                        },
+                    )
+                }
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "סטטוס הרשאות חי" else "Live permission status", style = MaterialTheme.typography.titleMedium)
                 ownerGrantNote?.let {
@@ -399,7 +433,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (hebrew) "פתיחת הגדרות מערכת" else "Open Android settings", style = MaterialTheme.typography.titleMedium)
                 PermissionActionRow(if (hebrew) "שירות נגישות" else "Accessibility", accessibility, hebrew) {
@@ -496,7 +530,7 @@ internal fun InstallationManagementScreen(
             }
         }
 
-        Card(colors = manulCardColors()) {
+        Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (hebrew) "שחזור מלא, ביטול ניהול והסרת מנעול" else "Full restore, deactivation & removal", style = MaterialTheme.typography.titleMedium)
                 // Full-restore flow (only here, inside all permissions):

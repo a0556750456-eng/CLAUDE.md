@@ -9,11 +9,17 @@ import java.time.ZoneId
 
 internal data class WeeklyTimeRange(val start: LocalTime, val end: LocalTime) {
     init {
-        require(start != end) { "A schedule range must not have equal start and end times." }
+        // 00:00-00:00 means the whole selected day. Any other equal
+        // endpoints are ambiguous and must be changed by the user.
+        require(start != end || start == LocalTime.MIDNIGHT) {
+            "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+        }
         require(start.second == 0 && start.nano == 0 && end.second == 0 && end.nano == 0) {
             "Schedule times must use whole minutes."
         }
     }
+
+    val isAllDay: Boolean get() = start == LocalTime.MIDNIGHT && end == LocalTime.MIDNIGHT
 
     val durationMinutes: Long
         get() {
@@ -25,6 +31,12 @@ internal data class WeeklyTimeRange(val start: LocalTime, val end: LocalTime) {
 internal enum class ScheduledAppPolicy {
     BLOCK_DURING_RANGE,
     ALLOW_ONLY_DURING_RANGE,
+}
+
+/** How a scheduled restriction is applied. DISABLE uses package suspension, not uninstall. */
+internal enum class ScheduledAppAction {
+    HIDE,
+    DISABLE,
 }
 
 internal enum class ScheduledHomeMode {
@@ -41,12 +53,108 @@ internal data class WeeklyScheduleRule(
     val ranges: List<WeeklyTimeRange>,
     val packages: Set<String> = emptySet(),
     val appPolicy: ScheduledAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
+    val appAction: ScheduledAppAction = ScheduledAppAction.HIDE,
     val homeMode: ScheduledHomeMode? = null,
     val presetId: Long? = null,
 )
 
+/**
+ * Time-management picker visibility: a permanently disabled app is never
+ * offered, while an app already managed by another schedule always stays
+ * visible (even when that schedule currently suspends/hides it and Android
+ * therefore reports no launch intent), so it can be added here too.
+ */
+internal fun isVisibleInTimeManagementPicker(
+    packageName: String,
+    permanentlyDisabledPackages: Set<String>,
+    otherSchedulePackages: Set<String>,
+    selectedPackages: Set<String>,
+    hasLaunchIntent: Boolean,
+): Boolean =
+    packageName !in permanentlyDisabledPackages &&
+        (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
+
+/** True when this rule is restricting its apps right now. */
+internal fun WeeklyScheduleRule.isBlockingNow(activeWindow: Boolean): Boolean =
+    enabled && when (appPolicy) {
+        ScheduledAppPolicy.BLOCK_DURING_RANGE -> activeWindow
+        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> !activeWindow
+    }
+
+/** Which side wins when a package is governed by both time and location. */
+internal enum class TimeLocationPriority {
+    LOCATION_STRONGER,
+    TIME_STRONGER,
+}
+
+internal data class TimeLocationPriorityDecision(
+    val scheduleHiddenPackages: Set<String>,
+    val scheduleSuspendedPackages: Set<String>,
+    val zoneHiddenPackages: Set<String>,
+    val zoneSuspendedPackages: Set<String>,
+)
+
+/**
+ * The stronger side alone decides open/closed for a package governed by
+ * both an enabled schedule and an in-force location zone: if the stronger
+ * side leaves it open, the weaker side must not block it, and if the
+ * stronger side blocks it, only its action (hide/disable) applies.
+ * Packages governed by only one side are untouched, as are manual,
+ * quota, preset and remote restrictions.
+ */
+internal fun resolveTimeLocationPriority(
+    priority: TimeLocationPriority,
+    scheduleHiddenPackages: Set<String>,
+    scheduleSuspendedPackages: Set<String>,
+    scheduleGovernedPackages: Set<String>,
+    zoneHiddenPackages: Set<String>,
+    zoneSuspendedPackages: Set<String>,
+    zoneGovernedPackages: Set<String>,
+): TimeLocationPriorityDecision {
+    val overlap = scheduleGovernedPackages intersect zoneGovernedPackages
+    return when (priority) {
+        TimeLocationPriority.LOCATION_STRONGER -> TimeLocationPriorityDecision(
+            scheduleHiddenPackages = scheduleHiddenPackages - overlap,
+            scheduleSuspendedPackages = scheduleSuspendedPackages - overlap,
+            zoneHiddenPackages = zoneHiddenPackages,
+            zoneSuspendedPackages = zoneSuspendedPackages,
+        )
+        TimeLocationPriority.TIME_STRONGER -> TimeLocationPriorityDecision(
+            scheduleHiddenPackages = scheduleHiddenPackages,
+            scheduleSuspendedPackages = scheduleSuspendedPackages,
+            zoneHiddenPackages = zoneHiddenPackages - overlap,
+            zoneSuspendedPackages = zoneSuspendedPackages - overlap,
+        )
+    }
+}
+
+/**
+ * Apps inside a scheduled launcher, kept separate from the schedule's
+ * restriction list. With [autoHomeApps] the Home-screen apps move into
+ * the launcher by themselves; otherwise only the separately chosen
+ * [launcherApps] are inside. In "open only during these hours" mode the
+ * restriction list is the open list, so those apps are inside too.
+ * Anything currently blocked by time/location priority stays out.
+ */
+internal fun resolveScheduledLauncherApps(
+    autoHomeApps: Boolean,
+    homeApps: Set<String>,
+    launcherApps: Set<String>,
+    restrictionApps: Set<String>,
+    allowOnlyDuringRange: Boolean,
+    blockedApps: Set<String>,
+): Set<String> =
+    ((if (autoHomeApps) homeApps else launcherApps) +
+        if (allowOnlyDuringRange) restrictionApps else emptySet()) - blockedApps
+
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
+    val hiddenPackages: Set<String>,
+    val suspendedPackages: Set<String>,
+    /** Packages of every enabled schedule, blocking or currently open. */
+    val governedPackages: Set<String>,
+    /** Packages in their automatic open window right now. */
+    val openPackages: Set<String>,
     val homeMode: ScheduledHomeMode?,
     val activePresetIds: Set<Long>,
     val activeScheduleIds: Set<Long>,
@@ -88,15 +196,35 @@ internal fun resolveWeeklySchedules(
     }
     val active = windows.filter { now >= it.start && now < it.end }
     val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
-    val blocked = enabled.asSequence()
-        .filter { rule ->
-            when (rule.appPolicy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
-            }
+    val blockingRules = enabled.filter { rule ->
+        when (rule.appPolicy) {
+            ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
+            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
+        }
+    }
+    // Automatic open mode: inside an "open only during these hours"
+    // window the app is open by itself. Hide/disable from another
+    // schedule does not close it during that window; the action
+    // applies only outside the open window.
+    val openPackages = enabled.asSequence()
+        .filter {
+            it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
+                it.id in activeIds
         }
         .flatMap { it.packages.asSequence() }
         .toSet()
+    val suspended = blockingRules.asSequence()
+        .filter { it.appAction == ScheduledAppAction.DISABLE }
+        .flatMap { it.packages.asSequence() }
+        .toSet() - openPackages
+    // Overlapping schedules union their actions: an app can be both
+    // hidden by one schedule and suspended by another, and each action
+    // is released only when its own schedule stops blocking.
+    val hidden = blockingRules.asSequence()
+        .filter { it.appAction == ScheduledAppAction.HIDE }
+        .flatMap { it.packages.asSequence() }
+        .toSet() - openPackages
+    val blocked = hidden + suspended
     val homeWindow = active.asSequence()
         .filter { it.rule.homeMode != null || it.rule.presetId != null }
         .sortedWith(
@@ -111,6 +239,10 @@ internal fun resolveWeeklySchedules(
         .minOrNull()
     return WeeklyScheduleDecision(
         blockedPackages = blocked,
+        hiddenPackages = hidden,
+        suspendedPackages = suspended,
+        governedPackages = enabled.flatMapTo(mutableSetOf()) { it.packages },
+        openPackages = openPackages,
         homeMode = homeWindow?.rule?.homeMode,
         activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
         activeScheduleIds = active.mapTo(mutableSetOf()) { it.rule.id },

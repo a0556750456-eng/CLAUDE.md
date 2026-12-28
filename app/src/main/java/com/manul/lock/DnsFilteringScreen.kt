@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -34,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.core.graphics.drawable.toBitmap
@@ -108,6 +110,12 @@ internal fun DnsFilteringScreen(
     var privateDnsEnabled by remember {
         mutableStateOf(preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false))
     }
+    // Existing default is preserved: no stored choice means Private
+    // DNS if it was already enabled, otherwise regular DNS.
+    var dnsTransportMode by remember {
+        mutableStateOf(DnsFilterPolicy.transportMode(preferences))
+    }
+    var pendingPrivateDnsActivated by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Activation/restore run off the UI thread (Android's Private DNS
     // setter is blocking with a live connectivity check); the switch,
     // field and buttons are disabled while busy instead of freezing.
@@ -252,6 +260,7 @@ internal fun DnsFilteringScreen(
         filterHotspot = preferences.getBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, false)
         alwaysOn = preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)
         privateDnsEnabled = preferences.getBoolean(PrivateDnsManager.PREF_ENABLED, false)
+        dnsTransportMode = DnsFilterPolicy.transportMode(preferences)
         categoryStates = DnsFilterPolicy.categories.associate {
             it.preferenceKey to preferences.getBoolean(it.preferenceKey, false)
         }
@@ -290,7 +299,7 @@ internal fun DnsFilteringScreen(
     // the host is copied to the clipboard, the settings page opens,
     // and the result is confirmed on resume instead of dead-ending
     // with "Device Owner required".
-    fun activatePrivateDns(hostToActivate: String) {
+    fun activatePrivateDns(hostToActivate: String, onActivated: () -> Unit = {}) {
         if (privateDnsBusy || privateDnsEnabled) return
         privateDnsBusy = true
         status = if (hebrew) "מפעיל DNS פרטי: $hostToActivate…"
@@ -325,6 +334,7 @@ internal fun DnsFilteringScreen(
                             "INFO",
                             "DNS פרטי הופעל כמנהל מערכת: $privateDnsHost",
                         )
+                        onActivated()
                     }
                 } else {
                     val error = withContext(Dispatchers.IO) {
@@ -338,6 +348,7 @@ internal fun DnsFilteringScreen(
                         val host = PrivateDnsManager.normalizeHost(hostToActivate)
                             ?: hostToActivate
                         pendingManualPrivateDnsHost = host
+                        pendingPrivateDnsActivated = onActivated
                         privateDnsHost = host
                         runCatching {
                             val clipboard = context.getSystemService(
@@ -374,7 +385,7 @@ internal fun DnsFilteringScreen(
         }
     }
 
-    fun deactivatePrivateDns() {
+    fun deactivatePrivateDns(onDeactivated: () -> Unit = {}) {
         if (privateDnsBusy) return
         privateDnsBusy = true
         status = if (hebrew) "מכבה DNS פרטי…" else "Turning Private DNS off…"
@@ -393,6 +404,11 @@ internal fun DnsFilteringScreen(
                 privateDnsEnabled = preferences.getBoolean(
                     PrivateDnsManager.PREF_ENABLED, false,
                 )
+                if (restored.outcome != PrivateDnsManager.RestoreOutcome.FAILED &&
+                    !privateDnsEnabled
+                ) {
+                    onDeactivated()
+                }
                 status = when (restored.outcome) {
                     PrivateDnsManager.RestoreOutcome.RESTORED_EXACT ->
                         if (hebrew) "DNS פרטי כובה והמצב הקודם שוחזר בדיוק."
@@ -447,6 +463,8 @@ internal fun DnsFilteringScreen(
                             "INFO",
                             "DNS פרטי הופעל ידנית בהגדרות המערכת: $pendingHost",
                         )
+                        pendingPrivateDnsActivated?.invoke()
+                        pendingPrivateDnsActivated = null
                     } else {
                         withContext(Dispatchers.IO) {
                             PrivateDnsManager.cancelManualActivation(preferences)
@@ -454,6 +472,7 @@ internal fun DnsFilteringScreen(
                         privateDnsEnabled = preferences.getBoolean(
                             PrivateDnsManager.PREF_ENABLED, false,
                         )
+                        pendingPrivateDnsActivated = null
                         status = if (hebrew) {
                             "ה-DNS הפרטי $pendingHost עדיין לא פעיל. אפשר לנסות שוב מהמתג."
                         } else {
@@ -504,6 +523,62 @@ internal fun DnsFilteringScreen(
 
     fun restartVpnIfActive(reconfigure: Boolean = false) {
         if (tunnelWantedByPrefs()) startVpn(reconfigure) else stopVpn()
+    }
+
+    fun saveDnsTransportMode(mode: DnsFilterPolicy.DnsTransportMode) {
+        if (!commitOrStatus(
+                preferences.edit().putString(DnsFilterPolicy.PREF_TRANSPORT_MODE, mode.name),
+            )
+        ) {
+            return
+        }
+        dnsTransportMode = mode
+        // Safe restart: reconfigure rebuilds the tunnel with the new
+        // DNS transport; if the tunnel is not wanted it stays off.
+        restartVpnIfActive(reconfigure = true)
+        status = if (hebrew) {
+            when (mode) {
+                DnsFilterPolicy.DnsTransportMode.REGULAR ->
+                    "נבחר DNS רגיל. מתאים לרוב הרשתות; אם הראוטר חוסם DNS, בחרו DNS דרך HTTPS בפורט 443."
+                DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT ->
+                    "נבחר DNS פרטי בפורט 853. שימו לב: הוא עוקף את סינון ה־DNS של ה־VPN המקומי."
+                DnsFilterPolicy.DnsTransportMode.DOH_443 ->
+                    "נבחר DNS דרך HTTPS בפורט 443. בקשות DNS של דומיינים מותרים יעברו מוצפן דרך 443, דומיינים חסומים נשארים חסומים, וה־VPN נשאר מקומי במכשיר."
+            }
+        } else {
+            when (mode) {
+                DnsFilterPolicy.DnsTransportMode.REGULAR -> "Regular DNS selected."
+                DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT -> "Private DNS (853) selected."
+                DnsFilterPolicy.DnsTransportMode.DOH_443 -> "DNS over HTTPS (443) selected."
+            }
+        }
+        app.recordLog("INFO", "מצב DNS שונה: ${mode.name}")
+    }
+
+    fun selectDnsTransportMode(mode: DnsFilterPolicy.DnsTransportMode) {
+        if (privateDnsBusy || mode == dnsTransportMode) return
+        when (mode) {
+            DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT -> {
+                if (privateDnsEnabled) {
+                    saveDnsTransportMode(mode)
+                } else {
+                    // Mode is saved only after Private DNS really
+                    // activates (owner) or is confirmed on return
+                    // from system Settings (manual).
+                    activatePrivateDns(privateDnsHost) { saveDnsTransportMode(mode) }
+                }
+            }
+            DnsFilterPolicy.DnsTransportMode.REGULAR,
+            DnsFilterPolicy.DnsTransportMode.DOH_443 -> {
+                if (privateDnsEnabled) {
+                    // Turn system Private DNS off first; if restore
+                    // fails the old mode stays selected.
+                    deactivatePrivateDns { saveDnsTransportMode(mode) }
+                } else {
+                    saveDnsTransportMode(mode)
+                }
+            }
+        }
     }
 
     /**
@@ -1128,7 +1203,7 @@ internal fun DnsFilteringScreen(
                     )
                 }
 
-                Card(Modifier.fillMaxWidth()) {
+                Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(if (hebrew) "סה״כ דומיינים חסומים" else "Total blocked domains", style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -1144,7 +1219,7 @@ internal fun DnsFilteringScreen(
                     }
                 }
                 if (masterEnabled && categoryStates.values.any { it } && totalActiveDomains == 0) {
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Text(
                             if (hebrew) "⚠ אזהרה: הסינון פעיל אבל 0 דומיינים חסומים בפועל. רעננו את הרשימות או בדקו חיבור לאינטרנט."
                             else "Warning: filtering is on but 0 domains are actually blocked. Refresh the lists or check the connection.",
@@ -1157,7 +1232,7 @@ internal fun DnsFilteringScreen(
                 DnsFilterPolicy.categories.forEach { category ->
                     val categoryEnabled = categoryStates[category.preferenceKey] ?: false
                     val activeCount = domainCounts[category.id]
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DnsSwitchRow(
                                 if (hebrew) category.titleHe else category.titleEn,
@@ -1326,7 +1401,7 @@ internal fun DnsFilteringScreen(
                     Text(if (hebrew) "עדיין אין חסימות או שגיאות." else "No blocks or errors yet.")
                 }
                 logs.forEach { entry ->
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(entry.domain, style = MaterialTheme.typography.titleSmall)
@@ -1478,6 +1553,71 @@ internal fun DnsFilteringScreen(
                     applyAlwaysOn(enabled)
                 }
                 Text(
+                    if (hebrew) "איך ה־DNS עובד" else "How DNS works",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) {
+                        "בחרו אחת משלוש האפשרויות. החלפה מפעילה מחדש את ה־VPN בבטחה. " +
+                            "בכל מצב, דומיינים חסומים נשארים חסומים וה־VPN נשאר מקומי במכשיר — הוא לא הופך ל־VPN חיצוני."
+                    } else {
+                        "Choose one of the three options. Switching safely restarts the VPN. " +
+                            "Blocked domains stay blocked in every mode and the VPN stays local."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                listOf(
+                    Triple(
+                        DnsFilterPolicy.DnsTransportMode.REGULAR,
+                        if (hebrew) "DNS רגיל" else "Regular DNS",
+                        if (hebrew) {
+                            "הבחירה הרגילה לרוב הרשתות. ה־VPN מסנן ומעביר את בקשות ה־DNS כרגיל. " +
+                                "אם הראוטר חוסם DNS, האינטרנט עלול לא לעבוד במצב הזה."
+                        } else {
+                            "The normal choice for most networks. The VPN filters and forwards DNS as usual."
+                        },
+                    ),
+                    Triple(
+                        DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT,
+                        if (hebrew) "DNS פרטי (פורט 853)" else "Private DNS (port 853)",
+                        if (hebrew) {
+                            "DNS מוצפן של המערכת למארח שלמטה. מתאים כשהרשת מאפשרת פורט 853. " +
+                                "שימו לב: הוא עוקף את סינון ה־DNS של ה־VPN המקומי, ולכן בחרו מארח שמסנן בעצמו."
+                        } else {
+                            "System encrypted DNS to the host below. It bypasses the local VPN DNS filtering."
+                        },
+                    ),
+                    Triple(
+                        DnsFilterPolicy.DnsTransportMode.DOH_443,
+                        if (hebrew) "DNS דרך HTTPS (פורט 443)" else "DNS over HTTPS (port 443)",
+                        if (hebrew) {
+                            "לראוטר שחוסם גם DNS רגיל (53) וגם DNS פרטי (853). כל בקשות ה־DNS של דומיינים מותרים עוברות מוצפן דרך פורט 443, " +
+                                "כך שהאינטרנט המותר עובד. תעבורת האתרים עצמה ממשיכה דרך ה־VPN/החיבור הרגיל עם הסינון; " +
+                                "דומיינים חסומים נשארים חסומים ולא נשלחים ל־DNS הזה."
+                        } else {
+                            "For routers blocking 53 and 853. Allowed-domain DNS goes encrypted over 443; " +
+                                "blocked domains stay blocked and are not sent there."
+                        },
+                    ),
+                ).forEach { (mode, title, explanation) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = !privateDnsBusy) { selectDnsTransportMode(mode) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        RadioButton(
+                            selected = dnsTransportMode == mode,
+                            enabled = !privateDnsBusy,
+                            onClick = { selectDnsTransportMode(mode) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            Text(explanation, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Text(
                     if (hebrew) "DNS פרטי של המערכת (Private DNS)" else "System Private DNS",
                     style = MaterialTheme.typography.titleMedium,
                 )
@@ -1534,7 +1674,9 @@ internal fun DnsFilteringScreen(
                         // only save the choice and point at the switch,
                         // so pressing it looked like activation failed.
                         privateDnsHost = PrivateDnsManager.DEFAULT_HOST
-                        activatePrivateDns(PrivateDnsManager.DEFAULT_HOST)
+                        activatePrivateDns(PrivateDnsManager.DEFAULT_HOST) {
+                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
+                        }
                     },
                     enabled = !privateDnsEnabled && !privateDnsBusy,
                     modifier = Modifier.fillMaxWidth(),
@@ -1581,9 +1723,15 @@ internal fun DnsFilteringScreen(
                     enabled = !privateDnsBusy,
                 ) { enabled ->
                     if (enabled) {
-                        activatePrivateDns(privateDnsHost)
+                        activatePrivateDns(privateDnsHost) {
+                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
+                        }
                     } else {
-                        deactivatePrivateDns()
+                        deactivatePrivateDns {
+                            if (dnsTransportMode == DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT) {
+                                saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.REGULAR)
+                            }
+                        }
                     }
                 }
                 if (privateDnsBusy) {
@@ -1745,7 +1893,7 @@ private fun DnsAppPolicyCard(
         }
     }
     val iconBitmap = remember(icon) { icon?.toBitmap()?.asImageBitmap() }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (iconBitmap != null) {
                 Image(bitmap = iconBitmap, contentDescription = app.label, modifier = Modifier.size(40.dp))

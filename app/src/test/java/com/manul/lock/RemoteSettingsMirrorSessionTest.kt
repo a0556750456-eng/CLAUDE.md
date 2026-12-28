@@ -68,6 +68,56 @@ class RemoteSettingsMirrorSessionTest {
     }
 
     @Test
+    fun remoteMirrorCapabilityUsesManagedDevicePrerequisites() {
+        val alwaysOnVpn = RemoteSettingsMirror.catalog.first { it.id == "dns_always_on" }
+        fun state(deviceOwner: Boolean, vpnConsent: Boolean, enabled: Boolean = false) =
+            JSONObject()
+                .put("capabilities", JSONObject()
+                    .put("device_owner", deviceOwner)
+                    .put("vpn_consent", vpnConsent))
+                .put("settings", JSONObject()
+                    .put("mirror", JSONObject().put("dns_always_on", enabled)))
+
+        val noOwner = RemoteSettingsMirror.capability(
+            alwaysOnVpn, state(deviceOwner = false, vpnConsent = true), true, true,
+        )
+        assertFalse(noOwner.supported)
+        assertTrue(noOwner.reason.orEmpty().contains("מרחוק"))
+
+        val noVpnConsent = RemoteSettingsMirror.capability(
+            alwaysOnVpn, state(deviceOwner = true, vpnConsent = false), true, true,
+        )
+        assertFalse(noVpnConsent.supported)
+        assertTrue(noVpnConsent.reason.orEmpty().contains("מרחוק"))
+
+        // Even with every prerequisite present, Always-on VPN cannot be
+        // enabled remotely: it can sever remote management itself.
+        val ready = RemoteSettingsMirror.capability(
+            alwaysOnVpn, state(deviceOwner = true, vpnConsent = true), true, true,
+        )
+        assertFalse(ready.supported)
+        assertTrue(ready.reason.orEmpty().contains("מרחוק"))
+
+        // Turning an existing policy OFF remains a recovery path even if
+        // its prerequisites are no longer present on the managed device.
+        val recovery = RemoteSettingsMirror.capability(
+            alwaysOnVpn, state(deviceOwner = false, vpnConsent = false, enabled = true), false, true,
+        )
+        assertTrue(recovery.supported)
+    }
+
+    @Test
+    fun remoteMirrorCapabilityRequiresExistingPasswordBeforeEnablingAppLock() {
+        val appLock = RemoteSettingsMirror.catalog.first { it.id == "app_lock_enabled" }
+        val state = JSONObject()
+            .put("capabilities", JSONObject().put("app_lock_password_available", false))
+            .put("settings", JSONObject().put("mirror", JSONObject().put("app_lock_enabled", false)))
+        val capability = RemoteSettingsMirror.capability(appLock, state, true, true)
+        assertFalse(capability.supported)
+        assertTrue(capability.reason.orEmpty().contains("סיסמ"))
+    }
+
+    @Test
     fun acknowledgedSnapshotReplacesBaselineAndClearsDraft() {
         val session = RemoteSettingsMirrorSession(
             "device-1", 4L,
@@ -82,5 +132,28 @@ class RemoteSettingsMirrorSessionTest {
 
         assertFalse(session.hasChanges)
         assertEquals(true, session.previewSnapshot().getJSONObject("appearance").getBoolean("dark_mode"))
+    }
+
+    @Test
+    fun periodicRefreshKeepsStagedTurnOffAndUpdatesBaseVersion() {
+        val session = RemoteSettingsMirrorSession(
+            "device-1", 4L,
+            JSONObject().put("state_version", 4L)
+                .put("settings", JSONObject().put("protections",
+                    JSONObject().put("sms", true).put("outgoing_calls", true))),
+        )
+        val capability = RemoteSettingsMirrorSession.Capability(true)
+        session.stage("protection:sms", "protection_toggle",
+            JSONObject().put("key", "sms").put("enabled", false), capability,
+            "settings.protections.sms", false)
+        session.refreshReported(
+            JSONObject().put("state_version", 5L)
+                .put("settings", JSONObject().put("protections",
+                    JSONObject().put("sms", true).put("outgoing_calls", true))),
+        )
+        assertTrue(session.hasChanges)
+        assertEquals(5L, session.baseStateVersion)
+        assertFalse(session.previewSnapshot().getJSONObject("settings")
+            .getJSONObject("protections").getBoolean("sms"))
     }
 }

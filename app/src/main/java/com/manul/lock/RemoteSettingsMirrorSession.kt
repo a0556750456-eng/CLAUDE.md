@@ -103,14 +103,19 @@ internal class RemoteSettingsMirrorSession(
         return batch
     }
 
-    /** Call only after the device reports its newly acknowledged snapshot. */
-    fun acknowledge(newSnapshot: JSONObject) {
-        draft.clear()
+    fun refreshReported(newSnapshot: JSONObject) {
+        if (newSnapshot.length() == 0) return
         baseStateVersion = newSnapshot.optLong("state_version", baseStateVersion)
         reportedSnapshot.keys().asSequence().toList().forEach(reportedSnapshot::remove)
         newSnapshot.keys().forEach { key ->
             reportedSnapshot.put(key, newSnapshot.opt(key))
         }
+    }
+
+    /** Call only after the device reports its newly acknowledged snapshot. */
+    fun acknowledge(newSnapshot: JSONObject) {
+        draft.clear()
+        refreshReported(newSnapshot)
     }
 
     private fun writePath(root: JSONObject, path: String, value: Any?) {

@@ -227,9 +227,9 @@ fun StageFiveSettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text(if (hebrew) "חזרה" else "Back") }
                 Text(
-                    if (hebrew) "הגנות מערכת ונגישות · פעיל $activeRuleCount/${stageFiveGuardRules.size}" +
+                    if (hebrew) "הגנה על הגדרות המכשיר · פעיל $activeRuleCount/${stageFiveGuardRules.size}" +
                         if (configuredRuleCount > activeRuleCount) " · מוגדר אך לא פעיל ${configuredRuleCount - activeRuleCount}" else ""
-                    else "System & Accessibility Guards · active $activeRuleCount/${stageFiveGuardRules.size}" +
+                    else "Device Settings Protection · active $activeRuleCount/${stageFiveGuardRules.size}" +
                         if (configuredRuleCount > activeRuleCount) " · configured but inactive ${configuredRuleCount - activeRuleCount}" else "",
                     style = MaterialTheme.typography.headlineSmall,
                 )
@@ -333,7 +333,7 @@ fun StageFiveSettingsScreen(
             }
         }
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = manulCardColors(), shape = ManulShapes.medium, border = CardDefaults.outlinedCardBorder()) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (hebrew) "שירותי נגישות ייעודיים" else "Dedicated Accessibility services", style = MaterialTheme.typography.titleMedium)
                     Text(if (hebrew) "יש שלושה שירותים נפרדים, וכל אחד מאושר בנפרד במסך האישור של Android — אישור אחד לא מפעיל את האחרים. יש להפעיל רק שירותים הדרושים לכללים שבחרתם. הסטטוס מתרענן בחזרה למסך זה." else "There are three separate services, each approved separately in Android's own approval screen — approving one does not enable the others. Enable only services needed by your selected rules. Status refreshes when you return here.")

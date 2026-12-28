@@ -69,7 +69,7 @@ internal object NfcChallenge {
  */
 internal class HttpsNfcSunVerifier(
     private val endpointUrl: String,
-    private val authTokenProvider: () -> String? = { null },
+    private val authTokenProvider: suspend () -> String? = { null },
 ) : NfcSunVerifier {
 
     val isConfigured: Boolean
@@ -84,17 +84,18 @@ internal class HttpsNfcSunVerifier(
         if (!isConfigured) {
             return NfcVerifyResult.Rejected(NfcRejection.SERVER_NOT_CONFIGURED)
         }
+        val jwt = runCatching { authTokenProvider() }.getOrNull()
         return withContext(Dispatchers.IO) {
-            runCatching { postVerify(request) }
+            runCatching { postVerify(request, jwt) }
                 .getOrElse { NfcVerifyResult.Rejected(NfcRejection.SERVER_UNREACHABLE) }
         }
     }
 
-    private fun postVerify(request: NfcVerifyRequest): NfcVerifyResult {
+    private fun postVerify(request: NfcVerifyRequest, providedJwt: String?): NfcVerifyResult {
         // A signed-in user JWT is mandatory. The publishable/anon key
         // alone must never be enough to ask the server for a grant, so
         // without a JWT we fail closed before any network call.
-        val jwt = authTokenProvider()?.trim().orEmpty()
+        val jwt = providedJwt?.trim().orEmpty()
         if (jwt.isBlank() || jwt.length > MAX_TOKEN_LENGTH ||
             request.deviceId.isBlank() || request.deviceId.length > 128 ||
             request.nonce.length != 64 || request.appVersion.length > 64
@@ -111,7 +112,7 @@ internal class HttpsNfcSunVerifier(
             .put("app_version", request.appVersion)
             .toString()
 
-        val connection = URL(endpointUrl).openConnection() as HttpURLConnection
+        val connection = com.manul.lock.PermanentHttps.open(endpointUrl)
         return try {
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MS

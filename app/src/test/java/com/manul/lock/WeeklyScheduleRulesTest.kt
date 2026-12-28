@@ -33,7 +33,43 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun blockingWinsOverAllowOnlyAndShortestHomeRangeWins() {
+    fun blockDuringRangeIsNeverActiveAllDayAndReleasesAtTheExactEnd() {
+        val rule = WeeklyScheduleRule(
+            id = 41,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE,
+        )
+
+        val before = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T13:59:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), before.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T14:00:00Z"), before.nextBoundary)
+
+        val atStart = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T14:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), atStart.blockedPackages)
+        assertEquals(Instant.parse("2024-01-01T16:00:00Z"), atStart.nextBoundary)
+
+        val atEnd = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T16:00:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), atEnd.blockedPackages)
+        assertEquals(Instant.parse("2024-01-08T14:00:00Z"), atEnd.nextBoundary)
+    }
+
+    @Test
+    fun automaticOpenWinsOverBlockingAndShortestHomeRangeWins() {
         val general = WeeklyScheduleRule(
             id = 1,
             enabled = true,
@@ -58,7 +94,10 @@ class WeeklyScheduleRulesTest {
             Instant.parse("2024-01-01T09:30:00Z"),
             zone,
         )
-        assertEquals(setOf("app"), decision.blockedPackages)
+        // Automatic open mode: inside the open window the app is open
+        // by itself, even though another schedule blocks it then.
+        assertEquals(emptySet<String>(), decision.blockedPackages)
+        assertEquals(setOf("app"), decision.openPackages)
         assertEquals(ScheduledHomeMode.SINGLE_KIOSK, decision.homeMode)
         assertEquals(setOf(7L, 8L), decision.activePresetIds)
         assertEquals(2L, decision.homeScheduleId)
@@ -145,6 +184,77 @@ class WeeklyScheduleRulesTest {
         assertEquals(Instant.parse("2024-03-10T08:00:00Z"), decision.nextBoundary)
     }
 
+    @Test
+    fun disableActionUsesSuspensionOnlyInsideTheSelectedWindow() {
+        val rule = WeeklyScheduleRule(
+            id = 52,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.DISABLE,
+        )
+        val atStart = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T14:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), atStart.suspendedPackages)
+        assertEquals(emptySet<String>(), atStart.hiddenPackages)
+
+        val atEnd = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T16:00:00Z"),
+            zone,
+        )
+        assertEquals(emptySet<String>(), atEnd.suspendedPackages)
+        assertEquals(emptySet<String>(), atEnd.hiddenPackages)
+    }
+
+    @Test
+    fun hideActionUsesHiddenPackagesAndDoesNotSuspend() {
+        val rule = WeeklyScheduleRule(
+            id = 53,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.HIDE,
+        )
+        val active = resolveWeeklySchedules(
+            listOf(rule),
+            Instant.parse("2024-01-01T15:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), active.hiddenPackages)
+        assertEquals(emptySet<String>(), active.suspendedPackages)
+    }
+
+    @Test
+    fun overlappingDisableAndHideBothApplyToTheSamePackage() {
+        val hide = WeeklyScheduleRule(
+            id = 54,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("14:00", "16:00")),
+            packages = setOf("selected.app"),
+            appAction = ScheduledAppAction.HIDE,
+        )
+        val disable = hide.copy(id = 55, ranges = listOf(range("14:00", "15:30")), appAction = ScheduledAppAction.DISABLE)
+        val active = resolveWeeklySchedules(
+            listOf(hide, disable),
+            Instant.parse("2024-01-01T15:00:00Z"),
+            zone,
+        )
+        assertEquals(setOf("selected.app"), active.suspendedPackages)
+        assertEquals(setOf("selected.app"), active.hiddenPackages)
+        assertEquals(setOf("selected.app"), active.blockedPackages)
+        // When the disabling schedule ends, the hiding one still holds.
+        val later = resolveWeeklySchedules(listOf(hide, disable), Instant.parse("2024-01-01T15:45:00Z"), zone)
+        assertEquals(emptySet<String>(), later.suspendedPackages)
+        assertEquals(setOf("selected.app"), later.hiddenPackages)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun duplicateEnabledIdsAreRejected() {
         val rule = WeeklyScheduleRule(
@@ -156,8 +266,140 @@ class WeeklyScheduleRulesTest {
         resolveWeeklySchedules(listOf(rule, rule), Instant.parse("2024-01-01T09:30:00Z"), zone)
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectsAmbiguousEqualEndpoints() {
-        range("09:00", "09:00")
+    @Test
+    fun midnightToMidnightMeansAllSelectedDay() {
+        val rule = WeeklyScheduleRule(
+            id = 60,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("00:00", "00:00")),
+            packages = setOf("app"),
+        )
+        assertEquals(true, rule.ranges.single().isAllDay)
+        assertEquals(24L * 60, rule.ranges.single().durationMinutes)
+        val noon = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T12:00:00Z"), zone)
+        assertEquals(setOf("app"), noon.blockedPackages)
+        assertEquals(Instant.parse("2024-01-02T00:00:00Z"), noon.nextBoundary)
+        val tuesday = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-02T00:00:00Z"), zone)
+        assertEquals(emptySet<String>(), tuesday.blockedPackages)
+    }
+
+    @Test
+    fun rejectsAmbiguousEqualEndpointsWithHebrewMessage() {
+        val error = runCatching { range("09:00", "09:00") }.exceptionOrNull()
+        assertEquals(true, error is IllegalArgumentException)
+        assertEquals(true, error?.message?.contains("00:00–00:00") == true)
+        assertEquals(true, error?.message?.contains("כל היום") == true)
+    }
+
+    @Test
+    fun locationStrongerReleasesScheduleBlockForSharedPackageOnly() {
+        // Schedule hides both apps; the zone governs only "shared.app"
+        // and currently leaves it open. Location stronger: shared.app
+        // opens, schedule-only app stays hidden.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.LOCATION_STRONGER,
+            scheduleHiddenPackages = setOf("shared.app", "time.only"),
+            scheduleSuspendedPackages = setOf("shared.app"),
+            scheduleGovernedPackages = setOf("shared.app", "time.only"),
+            zoneHiddenPackages = emptySet(),
+            zoneSuspendedPackages = emptySet(),
+            zoneGovernedPackages = setOf("shared.app", "place.only"),
+        )
+        assertEquals(setOf("time.only"), decision.scheduleHiddenPackages)
+        assertEquals(emptySet<String>(), decision.scheduleSuspendedPackages)
+        assertEquals(emptySet<String>(), decision.zoneHiddenPackages)
+    }
+
+    @Test
+    fun timeStrongerReleasesZoneBlockForSharedPackageOnly() {
+        // Zone disables both apps; the schedule governs only
+        // "shared.app" and currently leaves it open. Time stronger:
+        // shared.app opens, zone-only app stays disabled.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.TIME_STRONGER,
+            scheduleHiddenPackages = emptySet(),
+            scheduleSuspendedPackages = emptySet(),
+            scheduleGovernedPackages = setOf("shared.app"),
+            zoneHiddenPackages = setOf("shared.app"),
+            zoneSuspendedPackages = setOf("shared.app", "place.only"),
+            zoneGovernedPackages = setOf("shared.app", "place.only"),
+        )
+        assertEquals(emptySet<String>(), decision.zoneHiddenPackages)
+        assertEquals(setOf("place.only"), decision.zoneSuspendedPackages)
+        assertEquals(emptySet<String>(), decision.scheduleHiddenPackages)
+    }
+
+    @Test
+    fun strongerSideActionAloneAppliesWhenItBlocks() {
+        // Both block the shared app, schedule by hiding and zone by
+        // disabling. Location stronger: only disabling applies.
+        val decision = resolveTimeLocationPriority(
+            priority = TimeLocationPriority.LOCATION_STRONGER,
+            scheduleHiddenPackages = setOf("shared.app"),
+            scheduleSuspendedPackages = emptySet(),
+            scheduleGovernedPackages = setOf("shared.app"),
+            zoneHiddenPackages = emptySet(),
+            zoneSuspendedPackages = setOf("shared.app"),
+            zoneGovernedPackages = setOf("shared.app"),
+        )
+        assertEquals(emptySet<String>(), decision.scheduleHiddenPackages)
+        assertEquals(setOf("shared.app"), decision.zoneSuspendedPackages)
+    }
+
+    @Test
+    fun scheduledLauncherAppsAreSeparateFromRestrictionList() {
+        // Manual launcher list only; restriction apps do not leak in
+        // when the schedule blocks during its range.
+        assertEquals(
+            setOf("inside.app"),
+            resolveScheduledLauncherApps(
+                autoHomeApps = false,
+                homeApps = setOf("home.app"),
+                launcherApps = setOf("inside.app"),
+                restrictionApps = setOf("blocked.app"),
+                allowOnlyDuringRange = false,
+                blockedApps = setOf("blocked.app"),
+            ),
+        )
+        // Auto: Home apps move in by themselves, and in open-only mode
+        // the open list is inside too, minus anything still blocked.
+        assertEquals(
+            setOf("home.app", "open.app"),
+            resolveScheduledLauncherApps(
+                autoHomeApps = true,
+                homeApps = setOf("home.app", "still.blocked"),
+                launcherApps = setOf("manual.app"),
+                restrictionApps = setOf("open.app"),
+                allowOnlyDuringRange = true,
+                blockedApps = setOf("still.blocked"),
+            ),
+        )
+    }
+
+    @Test
+    fun timePickerHidesPermanentButKeepsOtherScheduleApps() {
+        // Permanently disabled: never offered, even if selected elsewhere.
+        assertEquals(
+            false,
+            isVisibleInTimeManagementPicker(
+                "perm.app", setOf("perm.app"), setOf("perm.app"), setOf("perm.app"), true,
+            ),
+        )
+        // Managed by another schedule and currently suspended (no launch
+        // intent): still visible so it can be added to this schedule.
+        assertEquals(
+            true,
+            isVisibleInTimeManagementPicker(
+                "sched.app", emptySet(), setOf("sched.app"), emptySet(), false,
+            ),
+        )
+        // Ordinary app without a launcher icon stays out.
+        assertEquals(
+            false,
+            isVisibleInTimeManagementPicker(
+                "plain.app", emptySet(), emptySet(), emptySet(), false,
+            ),
+        )
     }
 }

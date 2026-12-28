@@ -189,7 +189,8 @@ internal object AppStateMemory {
             return false
         }
         if (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 &&
-            info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0
+            info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0 &&
+            !isBlockableCommunicationPackage(context, packageName)
         ) return false
 
         val admin = manulAdminComponent(context)
@@ -199,13 +200,15 @@ internal object AppStateMemory {
             }
         }
         state.disabled?.let { disabled ->
-            // Reapply Manul's active choice after reinstall. The original Android
-            // value is restored only by the explicit switch-off path in AppManagementScreens.
-            val targetEnabledSetting = resolveRememberedEnabledSetting(disabled, state.enabledSetting)
-            context.packageManager.setApplicationEnabledSetting(packageName, targetEnabledSetting, 0)
-            check(context.packageManager.getApplicationEnabledSetting(packageName) == targetEnabledSetting) {
-                "Android rejected restoring enabled state for $packageName."
-            }
+            // Disable is a Manul suspension source (PackageManager
+            // component-state changes are refused without a privileged
+            // permission). Reapply/release only that source.
+            val current = PolicyEnforcementManager.sourcePackages(preferences, RestrictionSource.DISABLED)
+            PolicyEnforcementManager.setSourcePackages(
+                context,
+                RestrictionSource.DISABLED,
+                if (disabled) current + packageName else current - packageName,
+            )
         }
         state.uninstallBlocked?.let { blocked ->
             dpm.setUninstallBlocked(admin, packageName, blocked)

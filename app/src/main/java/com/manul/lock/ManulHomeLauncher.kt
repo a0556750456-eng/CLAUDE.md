@@ -707,9 +707,21 @@ internal object ManulHomeLauncher {
                 when (currentMode(preferences)) {
                     MODE_SINGLE -> preferences.getString(SINGLE_KIOSK_TARGET, null)
                         ?.takeIf(String::isNotBlank)?.let(::add)
-                    MODE_MULTI -> addAll(
-                        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
-                    )
+                    MODE_MULTI -> {
+                        addAll(
+                            preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
+                        )
+                        if (preferences.getString(
+                                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null,
+                            ) == ScheduledHomeMode.MULTI_KIOSK.name
+                        ) {
+                            addAll(
+                                preferences.getStringSet(
+                                    StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+                                ).orEmpty(),
+                            )
+                        }
+                    }
                     MODE_CONSOLE -> {
                         val assignments = preferences
                             .getStringSet("stage9_launcher_app_categories", emptySet())
@@ -728,6 +740,16 @@ internal object ManulHomeLauncher {
                         addAll(
                             preferences.getStringSet("stage9_pinned_apps", emptySet()).orEmpty(),
                         )
+                        if (preferences.getString(
+                                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null,
+                            ) == ScheduledHomeMode.CONSOLE.name
+                        ) {
+                            addAll(
+                                preferences.getStringSet(
+                                    StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+                                ).orEmpty(),
+                            )
+                        }
                     }
                 }
                 removeAll(manulHiddenPackages(context))

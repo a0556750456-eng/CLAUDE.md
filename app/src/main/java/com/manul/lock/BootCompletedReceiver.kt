@@ -31,7 +31,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         // schedules, VPN/watchdog/remote restarts or any sync. Schedule
         // refresh then corrects a window that changed while off.
         BootLaunch.launchOnBoot(context)
-        ScheduleBoundaryReceiver.requestRefresh(context)
+        ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
         val pending = goAsync()
         Thread {
             try {

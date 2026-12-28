@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -171,13 +172,18 @@ internal fun PasswordModal(
         @Composable
         fun gateContent() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                     OutlinedTextField(
                         value = secret,
                         onValueChange = { secret = it; error = null },
                         label = { Text(if (hebrew) "סיסמה או קוד" else "Password or PIN") },
                         singleLine = true,
                         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                        modifier = Modifier.focusRequester(secretFocus),
+                        modifier = Modifier.weight(1f).focusRequester(secretFocus),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = if (numeric) KeyboardType.NumberPassword else KeyboardType.Password,
                             imeAction = if (setup) ImeAction.Next else ImeAction.Done,
@@ -197,6 +203,17 @@ internal fun PasswordModal(
                             }
                         },
                     )
+                    IconButton(onClick = { numeric = !numeric }) {
+                        Icon(
+                            Icons.Default.Keyboard,
+                            contentDescription = if (numeric) {
+                                if (hebrew) "הסיסמה כוללת אותיות" else "Password has letters"
+                            } else {
+                                if (hebrew) "מקלדת מספרים" else "Numeric keyboard"
+                            },
+                        )
+                    }
+                    }
                     if (setup) {
                         OutlinedTextField(
                             value = confirmation,
@@ -211,9 +228,6 @@ internal fun PasswordModal(
                             ),
                             keyboardActions = KeyboardActions(onDone = { submit() }),
                         )
-                    }
-                    OutlinedButton(onClick = { numeric = !numeric }) {
-                        Text(if (numeric) (if (hebrew) "הסיסמה כוללת אותיות? ABC" else "Password has letters? ABC") else "123")
                     }
                     if (!setup) gateAlternatives?.invoke()
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -268,6 +282,11 @@ internal fun PasswordModal(
     }
 }
 
+internal const val LAUNCHER_MODE_OPTIONS_VISIBLE = "launcher_mode_options_visible"
+internal const val CONSOLE_MODE_OPTION_VISIBLE = "console_mode_option_visible"
+internal const val MULTI_KIOSK_OPTION_VISIBLE = "multi_kiosk_option_visible"
+internal const val SINGLE_KIOSK_OPTION_VISIBLE = "single_kiosk_option_visible"
+
 @Composable
 internal fun PasswordSettings(
     manager: PasswordManager,
@@ -293,6 +312,18 @@ internal fun PasswordSettings(
     val access = remember(revision) { manager.appCenterAccess }
     val protectionListLocked = remember(revision) { preferences.getBoolean("protection_list_requires_password", false) }
     val passwordEntryBlocked = remember(revision) { preferences.getBoolean("password_change", false) }
+    val legacyLauncherOptionsVisible = remember(revision) {
+        preferences.getBoolean(LAUNCHER_MODE_OPTIONS_VISIBLE, true)
+    }
+    val consoleModeOptionVisible = remember(revision) {
+        preferences.getBoolean(CONSOLE_MODE_OPTION_VISIBLE, legacyLauncherOptionsVisible)
+    }
+    val multiKioskOptionVisible = remember(revision) {
+        preferences.getBoolean(MULTI_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible)
+    }
+    val singleKioskOptionVisible = remember(revision) {
+        preferences.getBoolean(SINGLE_KIOSK_OPTION_VISIBLE, legacyLauncherOptionsVisible)
+    }
     // Live state on return: a master password set/deleted remotely (or in
     // another screen) while this screen was open must not leave a stale
     // authorized=true behind, nor stale hasMaster switches.
@@ -379,18 +410,48 @@ internal fun PasswordSettings(
             Text(if (hebrew) "מחיקת קוד קיוסק" else "Remove kiosk PIN")
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "נעילת הגדרות בסיסמת מנהל" else "Lock settings with master password", Modifier.weight(1f))
+            Text(if (hebrew) "מצב קונסולה" else "Console mode", Modifier.weight(1f))
             Switch(
                 colors = manulSwitchColors(),
-                checked = settingsLocked,
-                enabled = hasMaster,
-                onCheckedChange = {
-                    try {
-                        manager.setSettingsLocked(it)
+                checked = consoleModeOptionVisible,
+                onCheckedChange = { enabled ->
+                    val saved = preferences.edit().putBoolean(CONSOLE_MODE_OPTION_VISIBLE, enabled).commit()
+                    if (saved) {
                         revision++
                         failure = null
-                    } catch (error: Exception) {
-                        Log.e("PasswordSettings", "Could not save setting", error)
+                    } else {
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (hebrew) "לאונצ׳ר לכמה אפליקציות" else "Multi-app launcher", Modifier.weight(1f))
+            Switch(
+                colors = manulSwitchColors(),
+                checked = multiKioskOptionVisible,
+                onCheckedChange = { enabled ->
+                    val saved = preferences.edit().putBoolean(MULTI_KIOSK_OPTION_VISIBLE, enabled).commit()
+                    if (saved) {
+                        revision++
+                        failure = null
+                    } else {
+                        failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (hebrew) "לאונצ׳ר לאפליקציה אחת" else "Single-app launcher", Modifier.weight(1f))
+            Switch(
+                colors = manulSwitchColors(),
+                checked = singleKioskOptionVisible,
+                onCheckedChange = { enabled ->
+                    val saved = preferences.edit().putBoolean(SINGLE_KIOSK_OPTION_VISIBLE, enabled).commit()
+                    if (saved) {
+                        revision++
+                        failure = null
+                    } else {
                         failure = if (hebrew) "שמירת ההגדרה נכשלה." else "Could not save the setting."
                     }
                 },
@@ -468,7 +529,7 @@ internal fun PasswordSettings(
         )
         // No fully-locked option: updates must stay reachable without a
         // password. A legacy LOCKED value reads as UPDATES_ONLY.
-        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY).forEach { mode ->
+        listOf(AppCenterAccess.OPEN, AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED).forEach { mode ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
                     selected = access == mode,
@@ -486,9 +547,12 @@ internal fun PasswordSettings(
                 )
                 Text(when (mode) {
                     AppCenterAccess.OPEN -> if (hebrew) "פתוח, כולל ניהול" else "Open, including management"
-                    AppCenterAccess.UPDATES_ONLY, AppCenterAccess.LOCKED ->
+                    AppCenterAccess.UPDATES_ONLY ->
                         if (hebrew) "עדכונים בלי סיסמה, ניהול מוגן בסיסמת מנהל"
                         else "Updates without password, management protected"
+                    AppCenterAccess.LOCKED ->
+                        if (hebrew) "סגור תמיד, כניסה רק עם סיסמת מנהל"
+                        else "Always closed, entry only with master password"
                 })
             }
         }

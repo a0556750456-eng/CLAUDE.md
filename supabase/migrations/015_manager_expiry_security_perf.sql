@@ -13,10 +13,10 @@
 --
 -- What it does:
 --   1. Manager permission expiry: expires_at on manager_access_requests and
---      approved_admins; decide_manager_access_request() grants 1 year;
+--      approved_admins; decide_manager_access_request() grants 30 days;
 --      has_approved_manager_access() and is_approved_admin() fail closed on
 --      expiry (NULL expires_at = expired). Existing approved rows get a
---      one-time one-year grace from apply time (see doc -- owner decision).
+--      one-time 30-day grace from apply time (see doc -- owner decision).
 --   2. Revocation and expiry cancel pending remote commands; claim-time
 --      check cancels commands whose admin grant has expired; audit rows
 --      for APPROVED / REJECTED / REVOKED / EXPIRED.
@@ -51,21 +51,21 @@ alter table public.manager_access_requests
 alter table public.approved_admins
   add column if not exists expires_at timestamptz;
 
--- Grace period: grants that already exist stay valid for 1 year from the
+-- Grace period: grants that already exist stay valid for 30 days from the
 -- moment this migration is applied, instead of expiring retroactively from
 -- their original approval date. Owner may shorten this before applying.
 update public.manager_access_requests
-set expires_at = now() + interval '1 year'
+set expires_at = now() + interval '30 days'
 where status = 'APPROVED' and expires_at is null;
 
 update public.approved_admins
-set expires_at = now() + interval '1 year'
+set expires_at = now() + interval '30 days'
 where expires_at is null;
 
 -- New approved_admins rows (pairing flow, defined outside 007-014) default
--- to 1 year even if the inserting code does not set expires_at.
+-- to 30 days even if the inserting code does not set expires_at.
 alter table public.approved_admins
-  alter column expires_at set default (now() + interval '1 year');
+  alter column expires_at set default (now() + interval '30 days');
 
 -- Audit gains an EXPIRED decision. The 012 check constraint was inline, so
 -- its name is assumed to be the Postgres default; drop any check constraint
@@ -112,7 +112,7 @@ create trigger manager_access_requests_enforce_insert
   before insert on public.manager_access_requests
   for each row execute function public.enforce_manager_request_insert();
 
--- Cap every approved_admins grant at 1 year, and align it with the manager
+-- Cap every approved_admins grant at 30 days, and align it with the manager
 -- approval that enabled pairing when that approval expires sooner, so the
 -- pairing grant never outlives the Root Admin approval behind it.
 -- SECURITY DEFINER because the inserting actor (device owner approving a
@@ -124,7 +124,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_cap timestamptz := now() + interval '1 year';
+  v_cap timestamptz := now() + interval '30 days';
   v_manager_expiry timestamptz;
 begin
   select max(m.expires_at) into v_manager_expiry
@@ -200,7 +200,7 @@ as $$
 $$;
 
 -- ---------------------------------------------------------------------------
--- 3. Decide / revoke / expire: one-year grant, command cancellation, audit
+-- 3. Decide / revoke / expire: 30-day grant, command cancellation, audit
 -- ---------------------------------------------------------------------------
 
 create or replace function public.decide_manager_access_request(_request_id uuid, _approve boolean)
@@ -212,7 +212,7 @@ as $$
 declare
   r public.manager_access_requests%rowtype;
   v_uid uuid := (select auth.uid());
-  v_expires_at timestamptz := now() + interval '1 year';
+  v_expires_at timestamptz := now() + interval '30 days';
 begin
   if v_uid is null then raise exception 'Authentication required'; end if;
   if not public.is_root_admin() then raise exception 'Root Admin required'; end if;
