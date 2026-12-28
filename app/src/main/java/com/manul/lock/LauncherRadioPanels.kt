@@ -713,13 +713,15 @@ internal fun ManulBluetoothPopupDialog(
                     val address = device.address ?: return
                     // Real advertised name first: BLE scan record, then
                     // alias/system name. Address-only rows were numbers.
-                    val advertisedName = runCatching { result.scanRecord?.deviceName }
-                        .getOrNull()?.takeIf { it.isNotBlank() }
-                        ?: parseBleLocalName(result.scanRecord?.bytes)
-                        ?: runCatching {
-                            if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
-                        }.getOrNull()?.takeIf { it.isNotBlank() }
-                        ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val advertisedName = cleanBluetoothName(
+                        runCatching { result.scanRecord?.deviceName }.getOrNull(), address,
+                    ) ?: cleanBluetoothName(parseBleLocalName(result.scanRecord?.bytes), address)
+                        ?: cleanBluetoothName(runCatching { device.name }.getOrNull(), address)
+                        ?: cleanBluetoothName(
+                            runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                            }.getOrNull(), address,
+                        )
                     if (advertisedName != null) {
                         nearbyNames = nearbyNames + (address to advertisedName)
                     }
@@ -1186,11 +1188,13 @@ internal fun ManulBluetoothPopupDialog(
                     Text(if (hebrew) "מכשירים מצומדים" else "Paired devices", style = MaterialTheme.typography.titleSmall)
                     bonded.forEach { device ->
                         val address = runCatching { device.address }.getOrDefault("")
-                        val name = nearbyNames[address]
-                            ?: runCatching {
-                                if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
-                            }.getOrNull()?.takeIf { it.isNotBlank() }
-                            ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                        val name = cleanBluetoothName(nearbyNames[address], address)
+                            ?: cleanBluetoothName(runCatching { device.name }.getOrNull(), address)
+                            ?: cleanBluetoothName(
+                                runCatching {
+                                    if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                                }.getOrNull(), address,
+                            )
                             ?: if (hebrew) "מכשיר Bluetooth" else "Bluetooth device"
                         Column {
                             Text("${bluetoothIcon(device)} $name · ${if (address in connected) (if (hebrew) "מחובר" else "Connected") else (if (hebrew) "מצומד" else "Paired")}")
@@ -1233,11 +1237,13 @@ internal fun ManulBluetoothPopupDialog(
                         bonded.none { runCatching { it.address }.getOrNull() == address }
                     }.forEach { (device, rssi) ->
                         val address = runCatching { device.address }.getOrDefault("")
-                        val name = nearbyNames[address]
-                            ?: runCatching {
-                                if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
-                            }.getOrNull()?.takeIf { it.isNotBlank() }
-                            ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                        val name = cleanBluetoothName(nearbyNames[address], address)
+                            ?: cleanBluetoothName(runCatching { device.name }.getOrNull(), address)
+                            ?: cleanBluetoothName(
+                                runCatching {
+                                    if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
+                                }.getOrNull(), address,
+                            )
                             ?: if (hebrew) "מכשיר Bluetooth" else "Bluetooth device"
                         OutlinedButton(onClick = {
                             try {
@@ -1285,7 +1291,7 @@ internal fun ManulBluetoothPopupDialog(
                                 bluetoothDenied("הצימוד", "pairing")
                             }
                         }, modifier = Modifier.fillMaxWidth().stageNineFocusRing()) {
-                            Text("${bluetoothIcon(device)} $name · $rssi dBm")
+                            Text("${bluetoothIcon(device)} $name")
                         }
                     }
                     if (!discovering && !bleScanning && nearby.isEmpty() && enabled) {
@@ -1359,6 +1365,19 @@ private fun invokeBluetoothRemoveBond(device: BluetoothDevice): Boolean = try {
 }
 
 /** Complete/shortened local name from raw BLE advertising structures. */
+/**
+ * Real device name only: reject MAC addresses, pure numbers/hex and
+ * signal values that some devices report as their "name".
+ */
+internal fun cleanBluetoothName(name: String?, address: String?): String? {
+    val cleaned = name?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (cleaned.equals(address, ignoreCase = true)) return null
+    if (cleaned.matches(Regex("([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}"))) return null
+    if (cleaned.matches(Regex("[0-9A-Fa-f:._\\- ]+"))) return null
+    if (cleaned.contains("dBm", ignoreCase = true)) return null
+    return cleaned
+}
+
 private fun parseBleLocalName(bytes: ByteArray?): String? {
     if (bytes == null) return null
     var i = 0
