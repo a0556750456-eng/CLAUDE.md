@@ -259,9 +259,30 @@ class WeeklyScheduleRulesTest {
         resolveWeeklySchedules(listOf(rule, rule), Instant.parse("2024-01-01T09:30:00Z"), zone)
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectsAmbiguousEqualEndpoints() {
-        range("09:00", "09:00")
+    @Test
+    fun midnightToMidnightMeansAllSelectedDay() {
+        val rule = WeeklyScheduleRule(
+            id = 60,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("00:00", "00:00")),
+            packages = setOf("app"),
+        )
+        assertEquals(true, rule.ranges.single().isAllDay)
+        assertEquals(24L * 60, rule.ranges.single().durationMinutes)
+        val noon = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T12:00:00Z"), zone)
+        assertEquals(setOf("app"), noon.blockedPackages)
+        assertEquals(Instant.parse("2024-01-02T00:00:00Z"), noon.nextBoundary)
+        val tuesday = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-02T00:00:00Z"), zone)
+        assertEquals(emptySet<String>(), tuesday.blockedPackages)
+    }
+
+    @Test
+    fun rejectsAmbiguousEqualEndpointsWithHebrewMessage() {
+        val error = runCatching { range("09:00", "09:00") }.exceptionOrNull()
+        assertEquals(true, error is IllegalArgumentException)
+        assertEquals(true, error?.message?.contains("00:00–00:00") == true)
+        assertEquals(true, error?.message?.contains("כל היום") == true)
     }
 
     @Test

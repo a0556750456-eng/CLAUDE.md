@@ -80,6 +80,15 @@ class GeofenceZoneRulesTest {
     }
 
     @Test
+    fun midnightToMidnightZoneRangeMeansAllSelectedDay() {
+        val monday = zone("0-0", daysMask = 1)
+        assertEquals(listOf(0 to 0), monday.parsedActiveRanges())
+        assertTrue(monday.isActiveAt(LocalDateTime.of(2024, 1, 1, 0, 0).atZone(utc)))
+        assertTrue(monday.isActiveAt(LocalDateTime.of(2024, 1, 1, 23, 59).atZone(utc)))
+        assertFalse(monday.isActiveAt(LocalDateTime.of(2024, 1, 2, 0, 0).atZone(utc)))
+    }
+
+    @Test
     fun zoneDaysApplyLikeWeeklySchedules() {
         // Monday only (bit 0), overnight 22:00-07:00.
         val monday = zone("1320-420", daysMask = 1)

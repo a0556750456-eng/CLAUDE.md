@@ -261,7 +261,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
             val r = rangesArray.getJSONObject(index)
             val start = r.optInt("startMinute")
             val end = r.optInt("endMinute")
-            require(start in 0..1439 && end in 0..1439 && start != end) {
+            require(start in 0..1439 && end in 0..1439 && (start != end || start == 0)) {
                 "Invalid schedule range in backup."
             }
             WeeklyScheduleRangeEntity(0, r.optInt("position", index), start, end)

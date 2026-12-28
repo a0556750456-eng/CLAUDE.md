@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
@@ -494,6 +495,14 @@ private fun StageTenContent(
                         if (ranges.size > 1) TextButton(onClick = { ranges = ranges.filterIndexed { i, _ -> i != index } }) { Text("×") }
                     }
                 }
+                if (ranges.any { it.first == "00:00" && it.second == "00:00" }) {
+                    Text(
+                        if (hebrew) "00:00–00:00 פירושו כל היום בימים שנבחרו."
+                        else "00:00-00:00 means all day on the selected days.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 TextButton(onClick = { ranges = ranges + ("" to "") }) {
                     Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                 }
@@ -622,6 +631,10 @@ private fun StageTenContent(
                         val parsed = ranges.mapIndexed { i, range ->
                             val start = LocalTime.parse(range.first)
                             val end = LocalTime.parse(range.second)
+                            require(start != end || start == LocalTime.MIDNIGHT) {
+                                if (hebrew) "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+                                else "Start and end are the same. Change one, or choose 00:00-00:00 for all day."
+                            }
                             WeeklyTimeRange(start, end)
                             WeeklyScheduleRangeEntity(0, i, start.toSecondOfDay() / 60, end.toSecondOfDay() / 60)
                         }
@@ -764,7 +777,10 @@ private fun StageTenContent(
                             } else {
                                 val dayText = rule.days.sortedBy { hebrewDayOrder.indexOf(it) }
                                     .joinToString(" ") { if (hebrew) hebrewDay(it) else it.name.take(3) }
-                                val rangeText = rule.ranges.joinToString(", ") { "${it.start}–${it.end}" }
+                                val rangeText = rule.ranges.joinToString(", ") {
+                                    if (it.isAllDay) (if (hebrew) "כל היום" else "all day")
+                                    else "${it.start}–${it.end}"
+                                }
                                 val actionText = if (rule.appAction == ScheduledAppAction.HIDE) {
                                     if (hebrew) "הסתרה" else "Hide"
                                 } else {
@@ -1189,7 +1205,8 @@ private fun StageTenContent(
                                 if (hebrew) "פעיל תמיד" else "always active"
                             } else {
                                 first.parsedActiveRanges().joinToString(", ") { (start, end) ->
-                                    "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
+                                    if (start == 0 && end == 0) (if (hebrew) "כל היום" else "all day")
+                                    else "${formatMinuteOfDay(start)}–${formatMinuteOfDay(end)}"
                                 }
                             }
                             val daysText = if (first.activeDays().size == 7) {
@@ -1484,6 +1501,14 @@ private fun StageTenContent(
                             }
                         }
                     }
+                    if (zoneRanges.any { it.first == "00:00" && it.second == "00:00" }) {
+                        Text(
+                            if (hebrew) "00:00–00:00 פירושו כל היום בימים שנבחרו."
+                            else "00:00-00:00 means all day on the selected days.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     TextButton(onClick = { zoneRanges = zoneRanges + ("22:00" to "07:00") }) {
                         Text(if (hebrew) "+ הוסף טווח שעות" else "+ Add time range")
                     }
@@ -1503,8 +1528,9 @@ private fun StageTenContent(
                         val parsedRanges = zoneRanges.map { (startText, endText) ->
                             val start = parseMinuteOfDay(startText)
                             val end = parseMinuteOfDay(endText)
-                            require(start != end) {
-                                if (hebrew) "שעת ההתחלה והסיום חייבות להיות שונות." else "Start and end times must differ."
+                            require(start != end || start == 0) {
+                                if (hebrew) "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+                                else "Start and end are the same. Change one, or choose 00:00-00:00 for all day."
                             }
                             start to end
                         }.distinct()
@@ -1996,31 +2022,54 @@ private fun AppPickerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             LauncherAppIcon(item, Modifier.size(40.dp))
-                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(item.label)
-                                    if (item.hidden) HiddenAppBadge(hebrew)
-                                    if (timeManagement && item.packageName in scheduleDisabledPackages) {
-                                        DisabledAppBadge(hebrew)
-                                    }
-                                    if (timeManagement && item.packageName in otherSchedulePackages) {
-                                        Box(
-                                            Modifier
-                                                .background(
-                                                    MaterialTheme.colorScheme.primaryContainer,
-                                                    RoundedCornerShape(6.dp),
+                            Column(
+                                Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    item.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    item.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val showBadges = item.hidden ||
+                                    (timeManagement && item.packageName in scheduleDisabledPackages) ||
+                                    (timeManagement && item.packageName in otherSchedulePackages)
+                                if (showBadges) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (item.hidden) HiddenAppBadge(hebrew)
+                                        if (timeManagement && item.packageName in scheduleDisabledPackages) {
+                                            DisabledAppBadge(hebrew)
+                                        }
+                                        if (timeManagement && item.packageName in otherSchedulePackages) {
+                                            Box(
+                                                Modifier
+                                                    .background(
+                                                        MaterialTheme.colorScheme.primaryContainer,
+                                                        RoundedCornerShape(6.dp),
+                                                    )
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    if (hebrew) "כבר בניהול זמנים אחר" else "In another schedule",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                 )
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                if (hebrew) "כבר בניהול זמנים אחר" else "In another schedule",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            )
+                                            }
                                         }
                                     }
                                 }
-                                Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }
                             Checkbox(item.packageName in checked, onCheckedChange = null)
                         }

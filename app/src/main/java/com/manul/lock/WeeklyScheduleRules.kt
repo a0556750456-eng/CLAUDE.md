@@ -9,11 +9,17 @@ import java.time.ZoneId
 
 internal data class WeeklyTimeRange(val start: LocalTime, val end: LocalTime) {
     init {
-        require(start != end) { "A schedule range must not have equal start and end times." }
+        // 00:00-00:00 means the whole selected day. Any other equal
+        // endpoints are ambiguous and must be changed by the user.
+        require(start != end || start == LocalTime.MIDNIGHT) {
+            "שעת ההתחלה והסיום זהות. שנו אחת מהן, או בחרו 00:00–00:00 כדי שזה יהיה כל היום."
+        }
         require(start.second == 0 && start.nano == 0 && end.second == 0 && end.nano == 0) {
             "Schedule times must use whole minutes."
         }
     }
+
+    val isAllDay: Boolean get() = start == LocalTime.MIDNIGHT && end == LocalTime.MIDNIGHT
 
     val durationMinutes: Long
         get() {

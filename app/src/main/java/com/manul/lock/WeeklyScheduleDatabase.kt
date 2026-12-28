@@ -157,7 +157,7 @@ internal fun GeofenceZoneEntity.parsedActiveRanges(): List<Pair<Int, Int>> {
             if (bits.size != 2) return@mapNotNull null
             val start = bits[0].toIntOrNull() ?: return@mapNotNull null
             val end = bits[1].toIntOrNull() ?: return@mapNotNull null
-            if (start in 0..1439 && end in 0..1439 && start != end) start to end else null
+            if (start in 0..1439 && end in 0..1439 && (start != end || start == 0)) start to end else null
         }
         .distinct()
     return parsed.ifEmpty { listOf(activeStartMinute to activeEndMinute) }
@@ -263,7 +263,8 @@ abstract class WeeklyScheduleDao {
             "Enabled schedules require days and ranges."
         }
         require(ranges.all {
-            it.startMinute in 0..1439 && it.endMinute in 0..1439 && it.startMinute != it.endMinute
+            it.startMinute in 0..1439 && it.endMinute in 0..1439 &&
+                (it.startMinute != it.endMinute || it.startMinute == 0)
         }) { "Invalid schedule range." }
         require(ranges.map { it.position }.distinct().size == ranges.size) { "Duplicate range position." }
         require(apps.all { it.packageName.isNotBlank() } && apps.map { it.packageName }.distinct().size == apps.size) {
