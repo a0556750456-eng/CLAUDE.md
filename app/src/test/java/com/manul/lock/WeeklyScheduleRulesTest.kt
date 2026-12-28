@@ -345,6 +345,36 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
+    fun scheduledLauncherAppsAreSeparateFromRestrictionList() {
+        // Manual launcher list only; restriction apps do not leak in
+        // when the schedule blocks during its range.
+        assertEquals(
+            setOf("inside.app"),
+            resolveScheduledLauncherApps(
+                autoHomeApps = false,
+                homeApps = setOf("home.app"),
+                launcherApps = setOf("inside.app"),
+                restrictionApps = setOf("blocked.app"),
+                allowOnlyDuringRange = false,
+                blockedApps = setOf("blocked.app"),
+            ),
+        )
+        // Auto: Home apps move in by themselves, and in open-only mode
+        // the open list is inside too, minus anything still blocked.
+        assertEquals(
+            setOf("home.app", "open.app"),
+            resolveScheduledLauncherApps(
+                autoHomeApps = true,
+                homeApps = setOf("home.app", "still.blocked"),
+                launcherApps = setOf("manual.app"),
+                restrictionApps = setOf("open.app"),
+                allowOnlyDuringRange = true,
+                blockedApps = setOf("still.blocked"),
+            ),
+        )
+    }
+
+    @Test
     fun timePickerHidesPermanentButKeepsOtherScheduleApps() {
         // Permanently disabled: never offered, even if selected elsewhere.
         assertEquals(

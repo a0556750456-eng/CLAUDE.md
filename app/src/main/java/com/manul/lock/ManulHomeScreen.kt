@@ -572,8 +572,20 @@ private fun MultiHome(
     val showClock = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_clock", true) }
     val showDate = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_date", true) }
     val showBattery = remember(settingsRevision) { preferences.getBoolean("stage9_minimal_show_battery", true) }
+    // While a scheduled launcher is active, its own app list (chosen
+    // inside time management) replaces the permanent approved list.
+    val scheduledLauncherApps = remember(settingsRevision) {
+        if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
+            ScheduledHomeMode.MULTI_KIOSK.name
+        ) {
+            preferences.getStringSet(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+            ).orEmpty()
+        } else null
+    }
     val approved = remember(settingsRevision) {
-        preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+        scheduledLauncherApps
+            ?: preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     }
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context, approved) {
         value = withContext(Dispatchers.IO) { launcherApps(context).filter { !it.hidden && it.packageName in approved } }
@@ -641,8 +653,11 @@ private fun MultiHome(
     // an approved app or web tile here. Apps assigned to a folder are
     // opened through that folder instead of being duplicated on Home.
     val entries = (orderedApps.filter {
-        it.packageName in homeApps &&
-            it.packageName !in drawerOnly && it.packageName !in folderMembers &&
+        // Scheduled launcher: its list is already the inside list, so
+        // permanent Home/drawer membership does not filter it again.
+        (scheduledLauncherApps != null ||
+            (it.packageName in homeApps && it.packageName !in drawerOnly)) &&
+            it.packageName !in folderMembers &&
             dockApps.none { dock -> dock.packageName == it.packageName }
     }.map { HomeEntry(it.label, it.packageName, null) } +
         tiles.map {
@@ -1363,8 +1378,18 @@ private fun ConsoleHome(
     val categoryAssignments = remember(consoleSettingsRevision) {
         launcherAppAssignments(preferences)
     }
+    val scheduledLauncherApps = remember(consoleSettingsRevision) {
+        if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
+            ScheduledHomeMode.CONSOLE.name
+        ) {
+            preferences.getStringSet(
+                StageTenAutomation.PREF_SCHEDULED_LAUNCHER_APPS, emptySet(),
+            ).orEmpty()
+        } else null
+    }
     val pinnedPackages = remember(consoleSettingsRevision) {
-        preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
+        scheduledLauncherApps
+            ?: preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
     }
     val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
@@ -1379,7 +1404,9 @@ private fun ConsoleHome(
         !app.hidden && app.packageName in pinnedPackages &&
             when (filter) {
                 1 -> assigned == "games"
-                else -> assigned == "all"
+                // Scheduled launcher list is explicit: a "none"
+                // category assignment does not remove it again.
+                else -> scheduledLauncherApps != null || assigned == "all"
             } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }

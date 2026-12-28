@@ -36,6 +36,19 @@ internal object StageTenAutomation {
     // Default: location is stronger.
     const val PREF_TIME_LOCATION_PRIORITY = "stage10_time_location_priority"
 
+    // Scheduled-launcher app list, separate from the restriction list,
+    // configured only inside time management. The overlay keys are what
+    // the launcher screens read while a scheduled launcher is active;
+    // permanent launcher selections are never overwritten.
+    const val PREF_SCHEDULED_LAUNCHER_MODE = "stage10_scheduled_launcher_mode"
+    const val PREF_SCHEDULED_LAUNCHER_APPS = "stage10_scheduled_launcher_apps"
+
+    fun scheduleLauncherAppsKey(scheduleId: Long): String =
+        "stage10_schedule_launcher_apps_$scheduleId"
+
+    fun scheduleLauncherAutoHomeKey(scheduleId: Long): String =
+        "stage10_schedule_launcher_auto_home_$scheduleId"
+
     fun timeLocationPriority(preferences: android.content.SharedPreferences): TimeLocationPriority =
         runCatching {
             TimeLocationPriority.valueOf(
@@ -408,7 +421,58 @@ internal object StageTenAutomation {
         } else {
             chosenHome
         }
+        // Scheduled-launcher overlay: only when the winning Home mode
+        // came from a schedule (not a zone or manual preset). The
+        // launcher screens read this instead of the permanent lists
+        // while it is set, and it is cleared with the window.
+        val homeRule = schedules.firstOrNull { it.id == schedule.homeScheduleId }
+            ?: schedules.firstOrNull {
+                it.id in schedule.activeScheduleIds && it.homeMode != null
+            }
+        val scheduleWonHome = guardedHome != null &&
+            guardedHome != ScheduledHomeMode.NORMAL &&
+            guardedHome != ScheduledHomeMode.SINGLE_KIOSK &&
+            scheduleHome == guardedHome &&
+            !(priority == TimeLocationPriority.LOCATION_STRONGER && zoneHome != null)
+        val scheduledLauncherApps = if (scheduleWonHome && homeRule != null) {
+            val approved = preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
+            val homeApps = resolveHomeMembership(
+                initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false),
+                savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+                approvedApps = approved,
+                drawerOnlyApps = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty(),
+                folderMembers = loadKioskFolders(preferences).values.flatten().toSet(),
+                dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+            )
+            resolveScheduledLauncherApps(
+                autoHomeApps = preferences.getBoolean(
+                    scheduleLauncherAutoHomeKey(homeRule.id), true,
+                ),
+                homeApps = homeApps,
+                launcherApps = preferences.getStringSet(
+                    scheduleLauncherAppsKey(homeRule.id), emptySet(),
+                ).orEmpty(),
+                restrictionApps = homeRule.packages,
+                allowOnlyDuringRange =
+                    homeRule.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                blockedApps = priorityDecision.scheduleHiddenPackages +
+                    priorityDecision.scheduleSuspendedPackages +
+                    priorityDecision.zoneHiddenPackages +
+                    priorityDecision.zoneSuspendedPackages,
+            )
+        } else null
         synchronized(ManulHomeLauncher) {
+            val overlayEditor = preferences.edit()
+            if (scheduledLauncherApps != null) {
+                overlayEditor
+                    .putString(PREF_SCHEDULED_LAUNCHER_MODE, guardedHome?.name)
+                    .putStringSet(PREF_SCHEDULED_LAUNCHER_APPS, scheduledLauncherApps)
+            } else {
+                overlayEditor
+                    .remove(PREF_SCHEDULED_LAUNCHER_MODE)
+                    .remove(PREF_SCHEDULED_LAUNCHER_APPS)
+            }
+            check(overlayEditor.commit()) { "Could not save scheduled launcher apps." }
             val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
             val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
             val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)

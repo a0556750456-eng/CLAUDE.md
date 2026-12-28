@@ -128,6 +128,25 @@ internal fun resolveTimeLocationPriority(
     }
 }
 
+/**
+ * Apps inside a scheduled launcher, kept separate from the schedule's
+ * restriction list. With [autoHomeApps] the Home-screen apps move into
+ * the launcher by themselves; otherwise only the separately chosen
+ * [launcherApps] are inside. In "open only during these hours" mode the
+ * restriction list is the open list, so those apps are inside too.
+ * Anything currently blocked by time/location priority stays out.
+ */
+internal fun resolveScheduledLauncherApps(
+    autoHomeApps: Boolean,
+    homeApps: Set<String>,
+    launcherApps: Set<String>,
+    restrictionApps: Set<String>,
+    allowOnlyDuringRange: Boolean,
+    blockedApps: Set<String>,
+): Set<String> =
+    ((if (autoHomeApps) homeApps else launcherApps) +
+        if (allowOnlyDuringRange) restrictionApps else emptySet()) - blockedApps
+
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
     val hiddenPackages: Set<String>,

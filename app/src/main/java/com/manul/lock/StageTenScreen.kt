@@ -189,6 +189,10 @@ private fun StageTenContent(
     var appPolicy by remember { mutableStateOf(ScheduledAppPolicy.BLOCK_DURING_RANGE) }
     var scheduledAppAction by remember { mutableStateOf(ScheduledAppAction.HIDE) }
     var homeMode by remember { mutableStateOf<ScheduledHomeMode?>(null) }
+    // Separate from the restriction list: apps inside the scheduled
+    // launcher, or Home apps moving in by themselves (default).
+    var launcherPackages by remember { mutableStateOf(emptySet<String>()) }
+    var launcherAutoHome by remember { mutableStateOf(true) }
     // Null until a picker button is tapped; "weekly" here opened the
     // app picker on entry.
     var picker by remember { mutableStateOf<String?>(null) }
@@ -503,6 +507,8 @@ private fun StageTenContent(
             appPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             scheduledAppAction = ScheduledAppAction.HIDE
             homeMode = null
+            launcherPackages = emptySet()
+            launcherAutoHome = true
             scheduleRestrictions = emptySet()
             status = ""
             showScheduleEditor = true
@@ -654,6 +660,56 @@ private fun StageTenContent(
                 if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL && when (homeMode) { ScheduledHomeMode.CONSOLE -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew)
                 }
+                // Separation, all inside time management: the
+                // restriction list above is not the launcher list.
+                if (homeMode == ScheduledHomeMode.CONSOLE ||
+                    homeMode == ScheduledHomeMode.MULTI_KIOSK
+                ) {
+                    Text(
+                        if (hebrew) "אפליקציות בתוך הלאונצ׳ר" else "Apps inside the launcher",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (hebrew)
+                            "זו רשימה נפרדת מרשימת החסימה. במצב פתוח רק בשעות האלה, האפליקציות הפתוחות נכנסות ללאונצ׳ר לבד."
+                        else
+                            "This list is separate from the restriction list. In open-only mode, the open apps enter the launcher by themselves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (hebrew) "אפליקציות מסך הבית יעברו לבד ללאונצ׳ר"
+                                else "Home-screen apps move into the launcher by themselves",
+                            )
+                            Text(
+                                if (launcherAutoHome) {
+                                    if (hebrew) "דולק: מה שעל מסך הבית יופיע בתוך הלאונצ׳ר בזמן הלוח."
+                                    else "On: whatever is on Home appears inside the launcher during the schedule."
+                                } else if (hebrew) {
+                                    "כבוי: רק האפליקציות שבחרתם כאן למטה יהיו בתוך הלאונצ׳ר."
+                                } else {
+                                    "Off: only the apps chosen below are inside the launcher."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = launcherAutoHome,
+                            colors = manulSwitchColors(),
+                            onCheckedChange = { launcherAutoHome = it },
+                        )
+                    }
+                    if (!launcherAutoHome) {
+                        AppPickerButton(
+                            launcherPackages.size,
+                            hebrew,
+                            label = if (hebrew) "בחירת אפליקציות ללאונצ׳ר" else "Choose launcher apps",
+                        ) { picker = "launcher" }
+                    }
+                }
                                 Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
                 presetSettingRestrictionOptions.forEach { (restriction, englishLabel) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -672,7 +728,11 @@ private fun StageTenContent(
                         )
                     }
                 }
-                AppPickerButton(selectedPackages.size, hebrew) { picker = "weekly" }
+                AppPickerButton(
+                    selectedPackages.size,
+                    hebrew,
+                    label = if (hebrew) "בחירת אפליקציות לחסימה / פתיחה" else "Choose apps to block / open",
+                ) { picker = "weekly" }
             }
             // Approve/save is always visible, never buried in the scroll.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -685,6 +745,8 @@ private fun StageTenContent(
                     days = emptySet()
                     ranges = listOf("" to "")
                     selectedPackages = emptySet()
+                    launcherPackages = emptySet()
+                    launcherAutoHome = true
                     scheduleRestrictions = emptySet()
                 }) { Text(if (hebrew) "ביטול" else "Cancel") }
                 Button(modifier = Modifier.weight(1f), onClick = {
@@ -762,16 +824,28 @@ private fun StageTenContent(
                                     homeMode = homeMode?.name,
                                     presetId = linkedPresetId,
                                 )
-                                app.database.weeklyScheduleDao().save(
+                                val savedScheduleId = app.database.weeklyScheduleDao().save(
                                     scheduleEntity,
                                     parsed,
                                     selectedPackages.map { WeeklyScheduleAppEntity(0, it) },
                                 )
+                                preferences.edit()
+                                    .putStringSet(
+                                        StageTenAutomation.scheduleLauncherAppsKey(savedScheduleId),
+                                        launcherPackages,
+                                    )
+                                    .putBoolean(
+                                        StageTenAutomation.scheduleLauncherAutoHomeKey(savedScheduleId),
+                                        launcherAutoHome,
+                                    )
+                                    .apply()
                                 }
                                 val savedEnabled = editingScheduleEnabled
                                 name = ""
                                 days = emptySet()
                                 selectedPackages = emptySet()
+                                launcherPackages = emptySet()
+                                launcherAutoHome = true
                                 editingScheduleId = null
                                 preservedLegacyPresetId = null
                                 editingScheduleEnabled = false
@@ -922,6 +996,14 @@ private fun StageTenContent(
                             appPolicy = rule.appPolicy
                             scheduledAppAction = rule.appAction
                             homeMode = rule.homeMode
+                            launcherPackages = preferences.getStringSet(
+                                StageTenAutomation.scheduleLauncherAppsKey(stored.schedule.id),
+                                emptySet(),
+                            ).orEmpty()
+                            launcherAutoHome = preferences.getBoolean(
+                                StageTenAutomation.scheduleLauncherAutoHomeKey(stored.schedule.id),
+                                true,
+                            )
                             scheduleRestrictions = presets.firstOrNull { it.id == stored.schedule.presetId }
                                 ?.userRestrictions?.parsePackageList().orEmpty()
                             showScheduleEditor = true
@@ -932,6 +1014,10 @@ private fun StageTenContent(
                                 try {
                                     val presetId = stored.schedule.presetId
                                     app.database.weeklyScheduleDao().delete(stored.schedule.id)
+                                    preferences.edit()
+                                        .remove(StageTenAutomation.scheduleLauncherAppsKey(stored.schedule.id))
+                                        .remove(StageTenAutomation.scheduleLauncherAutoHomeKey(stored.schedule.id))
+                                        .apply()
                                     // The linked personal preset belongs to this
                                     // schedule; leaving it would resurrect the
                                     // deleted mode in the personal list below.
@@ -1972,6 +2058,7 @@ private fun StageTenContent(
     picker?.let { target ->
         val selected = when (target) {
             "weekly" -> selectedPackages
+            "launcher" -> launcherPackages
             "quota" -> quotaPackages.parsePackageList()
             else -> zonePackages.parsePackageList()
         }
@@ -1998,6 +2085,7 @@ private fun StageTenContent(
         ) { updated ->
             when (target) {
                 "weekly" -> selectedPackages = updated
+                "launcher" -> launcherPackages = updated
                 "quota" -> quotaPackages = updated.encodePackageList()
                 else -> zonePackages = updated.encodePackageList()
             }
@@ -2195,9 +2283,17 @@ private fun ScheduleSection(
 }
 
 @Composable
-private fun AppPickerButton(count: Int, hebrew: Boolean, onClick: () -> Unit) {
+private fun AppPickerButton(
+    count: Int,
+    hebrew: Boolean,
+    label: String? = null,
+    onClick: () -> Unit,
+) {
     TextButton(onClick = onClick) {
-        Text(if (hebrew) "בחר אפליקציות ($count נבחרו)" else "Choose apps ($count selected)")
+        Text(
+            (label ?: if (hebrew) "בחר אפליקציות" else "Choose apps") +
+                if (hebrew) " ($count נבחרו)" else " ($count selected)",
+        )
     }
 }
 
