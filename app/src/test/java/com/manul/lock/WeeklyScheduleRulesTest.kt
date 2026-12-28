@@ -538,4 +538,28 @@ class WeeklyScheduleRulesTest {
             ),
         )
     }
+
+    @Test
+    fun openOnlyDoesNothingOnUnselectedDay() {
+        val rule = WeeklyScheduleRule(
+            id = 61,
+            enabled = true,
+            days = monday,
+            ranges = listOf(range("09:00", "10:00")),
+            packages = setOf("app"),
+            appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+        )
+        // Tuesday: not a selected day -- no block, no governing, not active.
+        val tuesday = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-02T11:00:00Z"), zone)
+        assertEquals(emptySet<String>(), tuesday.blockedPackages)
+        assertEquals(emptySet<String>(), tuesday.governedPackages)
+        assertEquals(false, rule.isBlockingNow(activeWindow = false, daySelected = false))
+        // Monday outside the window still closes, Monday inside opens.
+        val mondayOutside = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T11:00:00Z"), zone)
+        assertEquals(setOf("app"), mondayOutside.blockedPackages)
+        assertEquals(Instant.parse("2024-01-02T00:00:00Z"), mondayOutside.nextBoundary)
+        val mondayInside = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T09:30:00Z"), zone)
+        assertEquals(emptySet<String>(), mondayInside.blockedPackages)
+        assertEquals(setOf("app"), mondayInside.openPackages)
+    }
 }

@@ -74,11 +74,20 @@ internal fun isVisibleInTimeManagementPicker(
     packageName !in permanentlyDisabledPackages &&
         (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
 
-/** True when this rule is restricting its apps right now. */
-internal fun WeeklyScheduleRule.isBlockingNow(activeWindow: Boolean): Boolean =
+/**
+ * True when this rule is restricting its apps right now. The selected
+ * days are the schedule's active days in both policies: "open only
+ * during these hours" closes outside the window only on a selected
+ * day, and on a day that was not selected the schedule does nothing
+ * at all -- it must not light up or block on the wrong day.
+ */
+internal fun WeeklyScheduleRule.isBlockingNow(
+    activeWindow: Boolean,
+    daySelected: Boolean,
+): Boolean =
     enabled && when (appPolicy) {
         ScheduledAppPolicy.BLOCK_DURING_RANGE -> activeWindow
-        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> !activeWindow
+        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> daySelected && !activeWindow
     }
 
 /** Which side wins when a package is governed by both time and location. */
@@ -281,7 +290,10 @@ internal fun resolveWeeklySchedules(
     val blockingRules = enabled.filter { rule ->
         when (rule.appPolicy) {
             ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
-            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> rule.id !in activeIds
+            // Selected days only: on an unselected day an open-only
+            // schedule neither opens nor closes anything.
+            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE ->
+                today.dayOfWeek in rule.days && rule.id !in activeIds
         }
     }
     // Automatic open mode: inside an "open only during these hours"
@@ -315,15 +327,29 @@ internal fun resolveWeeklySchedules(
                 .thenBy { it.rule.id },
         )
         .firstOrNull()
-    val nextBoundary = windows.asSequence()
-        .flatMap { sequenceOf(it.start, it.end) }
+    val nextBoundary = (
+        windows.asSequence().flatMap { sequenceOf(it.start, it.end) } +
+            // Open-only blocking starts/ends at midnight of a selected
+            // day, which is not a window edge.
+            if (enabled.any { it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE }) {
+                (0L..7L).asSequence().map {
+                    today.plusDays(it).atStartOfDay(zone).toInstant()
+                }
+            } else {
+                emptySequence()
+            }
+        )
         .filter { it > now }
         .minOrNull()
     return WeeklyScheduleDecision(
         blockedPackages = blocked,
         hiddenPackages = hidden,
         suspendedPackages = suspended,
-        governedPackages = enabled.flatMapTo(mutableSetOf()) { it.packages },
+        // Governs only on its selected days (or while an overnight
+        // window from a selected day is still running).
+        governedPackages = enabled
+            .filter { today.dayOfWeek in it.days || it.id in activeIds }
+            .flatMapTo(mutableSetOf()) { it.packages },
         openPackages = openPackages,
         homeMode = homeWindow?.rule?.homeMode,
         activePresetIds = active.mapNotNullTo(mutableSetOf()) { it.rule.presetId },
