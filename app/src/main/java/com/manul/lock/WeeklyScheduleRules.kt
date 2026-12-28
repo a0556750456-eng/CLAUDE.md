@@ -52,6 +52,22 @@ internal data class WeeklyScheduleRule(
     val presetId: Long? = null,
 )
 
+/**
+ * Time-management picker visibility: a permanently disabled app is never
+ * offered, while an app already managed by another schedule always stays
+ * visible (even when that schedule currently suspends/hides it and Android
+ * therefore reports no launch intent), so it can be added here too.
+ */
+internal fun isVisibleInTimeManagementPicker(
+    packageName: String,
+    permanentlyDisabledPackages: Set<String>,
+    otherSchedulePackages: Set<String>,
+    selectedPackages: Set<String>,
+    hasLaunchIntent: Boolean,
+): Boolean =
+    packageName !in permanentlyDisabledPackages &&
+        (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
+
 internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
     val hiddenPackages: Set<String>,

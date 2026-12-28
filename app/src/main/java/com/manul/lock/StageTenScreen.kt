@@ -1720,6 +1720,20 @@ private fun StageTenContent(
             apps = apps,
             selected = selected,
             hebrew = hebrew,
+            // Weekly schedules and quotas are time management: permanently
+            // disabled apps are not offered there, but an app already in
+            // another schedule always stays visible (with a badge) so it
+            // can be added here even while that schedule disables it.
+            timeManagement = target != "zone",
+            permanentlyDisabledPackages = PolicyEnforcementManager.sourcePackages(
+                preferences, RestrictionSource.DISABLED,
+            ),
+            otherSchedulePackages = schedules
+                .filter { target != "weekly" || it.schedule.id != editingScheduleId }
+                .flatMapTo(mutableSetOf()) { stored -> stored.apps.map { it.packageName } },
+            scheduleDisabledPackages = PolicyEnforcementManager.sourcePackages(
+                preferences, RestrictionSource.SCHEDULE,
+            ),
             onDismiss = { picker = null },
         ) { updated ->
             when (target) {
@@ -1866,6 +1880,10 @@ private fun AppPickerDialog(
     apps: List<LauncherApp>,
     selected: Set<String>,
     hebrew: Boolean,
+    timeManagement: Boolean = false,
+    permanentlyDisabledPackages: Set<String> = emptySet(),
+    otherSchedulePackages: Set<String> = emptySet(),
+    scheduleDisabledPackages: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit,
 ) {
@@ -1879,24 +1897,43 @@ private fun AppPickerDialog(
             .map { it.packageName }
             .toSet()
     }
-    var checked by remember(selected, essentialPackages) {
-        mutableStateOf(selected - essentialPackages)
+    var checked by remember(selected, essentialPackages, timeManagement, permanentlyDisabledPackages) {
+        mutableStateOf(
+            selected - essentialPackages -
+                if (timeManagement) permanentlyDisabledPackages else emptySet(),
+        )
     }
     // Show only apps that have a real launcher icon, plus Android's
     // system file picker. Keep already-selected non-launcher packages
     // visible so an existing schedule can still be edited or cleared.
-    val eligiblePackages = remember(apps, selected, context) {
+    // In time management, permanently disabled apps are never offered,
+    // while apps from another schedule stay visible even when that
+    // schedule currently disables them (no launch intent then).
+    val eligiblePackages = remember(
+        apps, selected, context, timeManagement,
+        permanentlyDisabledPackages, otherSchedulePackages,
+    ) {
         val fileManagerPackages = setOf(
             "com.android.documentsui",
             "com.google.android.documentsui",
         )
         apps.asSequence()
             .filter { app ->
-                app.packageName in selected ||
-                    app.packageName in fileManagerPackages ||
+                val hasLaunchIntent = app.packageName in fileManagerPackages ||
                     runCatching {
                         context.packageManager.getLaunchIntentForPackage(app.packageName) != null
                     }.getOrDefault(false)
+                if (timeManagement) {
+                    isVisibleInTimeManagementPicker(
+                        packageName = app.packageName,
+                        permanentlyDisabledPackages = permanentlyDisabledPackages,
+                        otherSchedulePackages = otherSchedulePackages,
+                        selectedPackages = selected,
+                        hasLaunchIntent = hasLaunchIntent,
+                    )
+                } else {
+                    app.packageName in selected || hasLaunchIntent
+                }
             }
             .map { it.packageName }
             .toSet()
@@ -1927,6 +1964,25 @@ private fun AppPickerDialog(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(item.label)
                                     if (item.hidden) HiddenAppBadge(hebrew)
+                                    if (timeManagement && item.packageName in scheduleDisabledPackages) {
+                                        DisabledAppBadge(hebrew)
+                                    }
+                                    if (timeManagement && item.packageName in otherSchedulePackages) {
+                                        Box(
+                                            Modifier
+                                                .background(
+                                                    MaterialTheme.colorScheme.primaryContainer,
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                if (hebrew) "כבר בניהול זמנים אחר" else "In another schedule",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }

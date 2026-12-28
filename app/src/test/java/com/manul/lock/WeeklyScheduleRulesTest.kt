@@ -263,4 +263,30 @@ class WeeklyScheduleRulesTest {
     fun rejectsAmbiguousEqualEndpoints() {
         range("09:00", "09:00")
     }
+
+    @Test
+    fun timePickerHidesPermanentButKeepsOtherScheduleApps() {
+        // Permanently disabled: never offered, even if selected elsewhere.
+        assertEquals(
+            false,
+            isVisibleInTimeManagementPicker(
+                "perm.app", setOf("perm.app"), setOf("perm.app"), setOf("perm.app"), true,
+            ),
+        )
+        // Managed by another schedule and currently suspended (no launch
+        // intent): still visible so it can be added to this schedule.
+        assertEquals(
+            true,
+            isVisibleInTimeManagementPicker(
+                "sched.app", emptySet(), setOf("sched.app"), emptySet(), false,
+            ),
+        )
+        // Ordinary app without a launcher icon stays out.
+        assertEquals(
+            false,
+            isVisibleInTimeManagementPicker(
+                "plain.app", emptySet(), emptySet(), emptySet(), false,
+            ),
+        )
+    }
 }
