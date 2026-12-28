@@ -11,6 +11,7 @@ internal enum class SettingRestrictionSource(val preferenceKey: String) {
     REMOTE("setting_policy_remote"),
     REMOTE_PROTECTION("setting_policy_remote_protections"),
     HOTSPOT("setting_policy_hotspot"),
+    LOCATION_ZONES("setting_policy_location_zones"),
 }
 
 internal val presetSettingRestrictionOptions = listOf(

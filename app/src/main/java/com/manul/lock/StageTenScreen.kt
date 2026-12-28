@@ -1497,7 +1497,7 @@ private fun StageTenContent(
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values.toList()
         ScheduleSection(if (hebrew) "אזורי מיקום - Geofencing" else "Location zones - Geofencing", zoneGroups.size, expandedSection == "zones", { expandedSection = if (expandedSection == "zones") null else "zones" }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) אחרי האישור ייפתחו הגדרות המיקום — בחרו אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. עשוי להשפיע על הסוללה." else "Location permission in two steps: 1) precise location here, 2) after approval Location settings open — choose Allow all the time. Without step 2 the zone stays disabled. May affect battery.", modifier = Modifier.weight(1f))
+            Text(if (hebrew) "הרשאת מיקום בשני שלבים: 1) מיקום מדויק כאן, 2) אחרי האישור ייפתחו הגדרות המיקום — בחרו אפשר תמיד. בלי שלב 2 האזור נשמר כבוי ולא יעבוד. כשאזור מיקום דולק, המיקום במכשיר נשאר דולק קבוע ואי אפשר לכבות אותו עד שמכבים את האזור האחרון. אין GPS רציף: האזור נבדק ברקע בצורה חסכונית, ו־GPS נדלק רק לרגע לאימות כניסה." else "Location permission in two steps: 1) precise location here, 2) after approval Location settings open — choose Allow all the time. Without step 2 the zone stays disabled. While a location zone is on, device Location stays on and cannot be turned off until the last zone is off. No continuous GPS: zones are checked passively and GPS runs only briefly to verify entry.", modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 openLocationSettingsAfterGrant = true
                 locationPermissionLauncher.launch(
@@ -1583,14 +1583,6 @@ private fun StageTenContent(
                             )
                         }
                         Switch(checked = groupEnabled, colors = manulSwitchColors(), onCheckedChange = { enabled ->
-                            if (enabled && !hasLocationServices()) {
-                                status = if (hebrew) {
-                                    "יש להפעיל את שירותי המיקום במכשיר ואז להפעיל את אזור המיקום."
-                                } else {
-                                    "Turn on device Location services, then enable the location zone."
-                                }
-                                return@Switch
-                            }
                             if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                                 openLocationSettingsAfterGrant = false
                                 locationPermissionLauncher.launch(
@@ -1604,6 +1596,17 @@ private fun StageTenContent(
                             ) {
                                 status = if (hebrew) "אפשרו מיקום תמיד ואז הפעילו שוב." else "Allow location all the time, then enable the zone again."
                                 backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                return@Switch
+                            }
+                            if (enabled && !runCatching {
+                                    GeofenceAutomation.syncLocationLock(context, 1)
+                                }.getOrDefault(false)
+                            ) {
+                                status = if (hebrew) {
+                                    "יש להפעיל את שירותי המיקום במכשיר ואז להפעיל את אזור המיקום."
+                                } else {
+                                    "Turn on device Location services, then enable the location zone."
+                                }
                                 return@Switch
                             }
                             scope.launch {
@@ -1623,6 +1626,14 @@ private fun StageTenContent(
                                         StageTenAutomation.releaseSourcePackages(
                                             app, RestrictionSource.GEOFENCE, HiddenAppSources.GEOFENCE,
                                             first.packageNames.parsePackageList(),
+                                        )
+                                    }
+                                    runCatching {
+                                        GeofenceAutomation.syncLocationLock(
+                                            context,
+                                            zones.map { zone ->
+                                                updatedGroup.firstOrNull { it.id == zone.id } ?: zone
+                                            }.count { it.enabled },
                                         )
                                     }
                                     ScheduleBoundaryReceiver.requestRefresh(context)
@@ -1677,6 +1688,12 @@ private fun StageTenContent(
                                 )
                                 val active = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty() - group.map { it.id }.toSet()
                                 preferences.edit().putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active).apply()
+                                runCatching {
+                                    GeofenceAutomation.syncLocationLock(
+                                        context,
+                                        zones.count { it.effectiveGroupId != first.effectiveGroupId && it.enabled },
+                                    )
+                                }
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                                     runCatching {
                                         GeofenceAutomation.replaceZones(
@@ -1918,7 +1935,12 @@ private fun StageTenContent(
                             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
                                 (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
                                     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
-                        val locationServicesEnabled = hasLocationServices()
+                        val locationServicesEnabled = if (editingZoneEnabled && hasLocationPermission) {
+                            runCatching { GeofenceAutomation.syncLocationLock(context, 1) }
+                                .getOrDefault(false)
+                        } else {
+                            hasLocationServices()
+                        }
                         val savedEnabled = editingZoneEnabled && hasLocationPermission && (locationServicesEnabled || zoneCellOnly)
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
@@ -1952,6 +1974,13 @@ private fun StageTenContent(
                                     .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
                                     .putStringSet(CellZoneManager.prefKey(groupId), if (zoneCellOnly) CellZoneManager.currentCells(context) else emptySet())
                                     .apply()
+                                runCatching {
+                                    GeofenceAutomation.syncLocationLock(
+                                        context,
+                                        zones.count { it.effectiveGroupId != groupId && it.enabled } +
+                                            newZones.count { it.enabled },
+                                    )
+                                }
                                 val oldGroup = zones.filter { it.effectiveGroupId == groupId }
                                 val oldById = oldGroup.associateBy { it.id }
                                 val newIds = newZones.mapTo(mutableSetOf()) { it.id }

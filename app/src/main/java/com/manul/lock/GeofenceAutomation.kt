@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.Manifest
 import android.app.PendingIntent
+import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.CancellationSignal
 import android.os.Build
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -37,6 +39,8 @@ internal object GeofenceAutomation {
     private const val REGISTERED_SIGNATURE = "stage10_registered_geofence_signature"
     private const val REGISTRATION_COUNT = "stage10_registered_geofence_count"
     private const val MAX_REGISTERED_GEOFENCES = 100
+    private const val PREF_LOCATION_LOCK_OWNED = "location_zones_lock_owned"
+    private const val PREF_LOCATION_WAS_ON = "location_zones_was_on_before_lock"
 
     private data class RegistrationRequest(
         val context: Context,
@@ -49,6 +53,10 @@ internal object GeofenceAutomation {
     private var queuedRequest: RegistrationRequest? = null
 
     fun replaceZones(context: Context, zones: List<GeofenceZoneEntity>, force: Boolean = false) {
+        // Location lock follows the newest desired zone set immediately,
+        // even if geofence registration itself is queued behind another.
+        runCatching { syncLocationLock(context, zones.count { it.enabled }) }
+            .onFailure { Log.e(TAG, "Could not sync location lock", it) }
         val request = RegistrationRequest(context.applicationContext, zones.toList(), force)
         val shouldStart = synchronized(registrationLock) {
             if (registrationInProgress) {
@@ -64,6 +72,85 @@ internal object GeofenceAutomation {
         if (shouldStart) applyRequest(request)
     }
 
+
+    /**
+     * While any location zone is on, device Location stays on and cannot
+     * be turned off: as Device Owner Manul turns it on with
+     * setLocationEnabled and holds DISALLOW_CONFIG_LOCATION from its own
+     * LOCATION_ZONES source, so a manual/preset/remote lock is a separate
+     * holder and is never cleared here. Turning the last zone off releases
+     * only this source and restores the exact prior state (off again only
+     * if it was off before the lock and no other source holds the lock).
+     *
+     * Battery: Location services being on is not continuous GPS. Zones
+     * use passive Play-services geofences; satellite GPS runs only for the
+     * short verification fix on ENTER/DWELL. No polling is added here.
+     *
+     * Returns whether Location services are on afterwards. Without Device
+     * Owner Android does not allow forcing it, so this only reports state.
+     */
+    fun syncLocationLock(context: Context, enabledZoneCount: Int): Boolean {
+        val app = context.applicationContext as? ManulApplication ?: return isLocationOn(context)
+        val preferences = app.securePreferences
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        val isDeviceOwner = dpm?.isDeviceOwnerApp(context.packageName) == true
+        if (LocationLockPolicy.shouldLock(enabledZoneCount)) {
+            if (!preferences.getBoolean(PREF_LOCATION_LOCK_OWNED, false)) {
+                check(
+                    preferences.edit()
+                        .putBoolean(PREF_LOCATION_WAS_ON, isLocationOn(context))
+                        .putBoolean(PREF_LOCATION_LOCK_OWNED, true)
+                        .commit(),
+                ) { "Could not record location lock ownership." }
+            }
+            // Lock first, then turn on: the owner may still call
+            // setLocationEnabled while DISALLOW_CONFIG_LOCATION is held,
+            // and there is no window to switch it back off in between.
+            SettingPolicyEnforcementManager.setSourceRestrictions(
+                context,
+                SettingRestrictionSource.LOCATION_ZONES,
+                setOf(UserManager.DISALLOW_CONFIG_LOCATION),
+            )
+            if (isDeviceOwner && dpm != null && !isLocationOn(context)) {
+                dpm.setLocationEnabled(manulAdminComponent(context), true)
+            }
+            return isLocationOn(context)
+        }
+        // No enabled zones: release only the location-zones source.
+        SettingPolicyEnforcementManager.setSourceRestrictions(
+            context,
+            SettingRestrictionSource.LOCATION_ZONES,
+            emptySet(),
+        )
+        if (preferences.getBoolean(PREF_LOCATION_LOCK_OWNED, false)) {
+            val wasOn = preferences.getBoolean(PREF_LOCATION_WAS_ON, true)
+            val heldElsewhere = SettingPolicyEnforcementManager.isRestrictionRequested(
+                context, UserManager.DISALLOW_CONFIG_LOCATION,
+            )
+            if (LocationLockPolicy.shouldRestoreOff(wasOn, heldElsewhere) &&
+                isDeviceOwner && dpm != null && isLocationOn(context)
+            ) {
+                dpm.setLocationEnabled(manulAdminComponent(context), false)
+            }
+            preferences.edit()
+                .remove(PREF_LOCATION_LOCK_OWNED)
+                .remove(PREF_LOCATION_WAS_ON)
+                .apply()
+        }
+        return isLocationOn(context)
+    }
+
+    private fun isLocationOn(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+        } else {
+            Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.LOCATION_MODE,
+                Settings.Secure.LOCATION_MODE_OFF,
+            ) != Settings.Secure.LOCATION_MODE_OFF
+        }
+
     private fun applyRequest(request: RegistrationRequest) {
         val context = request.context
         val app = context as? ManulApplication
@@ -71,6 +158,7 @@ internal object GeofenceAutomation {
         try {
             check(app != null && preferences != null) { "Manul application context is unavailable." }
             val zones = request.zones.filter { it.enabled }
+            syncLocationLock(context, zones.size)
             require(zones.size <= MAX_REGISTERED_GEOFENCES) {
                 "Android supports at most $MAX_REGISTERED_GEOFENCES registered location places."
             }
@@ -289,6 +377,15 @@ internal object GeofenceAutomation {
         )
 
     const val ACTION_GEOFENCE = "com.manul.lock.GEOFENCE_TRANSITION"
+}
+
+/** Pure decision for the always-on location lock. */
+internal object LocationLockPolicy {
+    fun shouldLock(enabledZoneCount: Int): Boolean = enabledZoneCount > 0
+
+    /** Restore off only if it was off before and nobody else holds the lock. */
+    fun shouldRestoreOff(wasOnBeforeLock: Boolean, heldByOtherSource: Boolean): Boolean =
+        !wasOnBeforeLock && !heldByOtherSource
 }
 
 /**
