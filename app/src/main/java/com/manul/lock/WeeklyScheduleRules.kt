@@ -129,6 +129,82 @@ internal fun resolveTimeLocationPriority(
 }
 
 /**
+ * The automatic "open only during these hours" override that may
+ * actually open apps right now. Inside its clock window it opens
+ * immediately, but when location is stronger and an in-force zone
+ * governs the same app, the zone alone decides open or closed: a
+ * zone that leaves it open needs no schedule override, and a zone
+ * that closes it must not be undone by the clock, whatever the hour.
+ */
+internal fun effectiveOpenWindowPackages(
+    priority: TimeLocationPriority,
+    openPackages: Set<String>,
+    zoneGovernedPackages: Set<String>,
+): Set<String> = when (priority) {
+    TimeLocationPriority.LOCATION_STRONGER -> openPackages - zoneGovernedPackages
+    TimeLocationPriority.TIME_STRONGER -> openPackages
+}
+
+/**
+ * Whether a schedule's decision is acting right now, for its status
+ * badge. "Open only during these hours" inside its window is acting
+ * now (open now), not waiting; blocking inside/outside its window is
+ * acting too. Only "closed during these hours" outside the window
+ * waits. With location stronger, an app an in-force zone governs is
+ * decided by the zone alone: acting exactly when the zone is acting
+ * for it now (closing it, or opening it inside an "open only in this
+ * zone" stay), never disabled/waiting because of the clock. Apps the
+ * zone does not govern keep the schedule's own state, even in a
+ * mixed list.
+ */
+internal fun isScheduleDecisionActiveNow(
+    priority: TimeLocationPriority,
+    packages: Set<String>,
+    scheduleWindowActive: Boolean,
+    scheduleBlockingNow: Boolean,
+    zoneGovernedPackages: Set<String>,
+    zoneActivePackages: Set<String>,
+): Boolean {
+    if (packages.isEmpty()) return scheduleWindowActive
+    return packages.any { packageName ->
+        if (priority == TimeLocationPriority.LOCATION_STRONGER &&
+            packageName in zoneGovernedPackages
+        ) {
+            packageName in zoneActivePackages
+        } else {
+            scheduleWindowActive || scheduleBlockingNow
+        }
+    }
+}
+
+/**
+ * Whether a location zone's decision is acting right now, mirroring
+ * [isScheduleDecisionActiveNow]: "open only in this zone" while inside
+ * is acting now (open now), not waiting, and "closed in this zone"
+ * while outside waits. With time stronger, an app an enabled schedule
+ * governs is decided by the clock alone; apps no schedule governs
+ * keep the zone's own acting state.
+ */
+internal fun isZoneDecisionActiveNow(
+    priority: TimeLocationPriority,
+    packages: Set<String>,
+    zoneActivePackages: Set<String>,
+    scheduleGovernedPackages: Set<String>,
+    scheduleActivePackages: Set<String>,
+): Boolean {
+    if (packages.isEmpty()) return false
+    return packages.any { packageName ->
+        if (priority == TimeLocationPriority.TIME_STRONGER &&
+            packageName in scheduleGovernedPackages
+        ) {
+            packageName in scheduleActivePackages
+        } else {
+            packageName in zoneActivePackages
+        }
+    }
+}
+
+/**
  * Apps inside a scheduled launcher, kept completely separate from the
  * schedule's restriction list. Launcher mode neither blocks nor opens
  * any app: with [autoHomeApps] the Home-screen apps move into the

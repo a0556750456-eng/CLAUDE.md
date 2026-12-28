@@ -260,16 +260,26 @@ internal object StageTenAutomation {
         )
         val zoneSuspendedPackages = priorityDecision.zoneSuspendedPackages
         val zoneHiddenPackages = priorityDecision.zoneHiddenPackages
-        // Automatic open truly opens: publish the open set before any
-        // source is applied, so suspension reconciliation drops these
-        // packages from every source, and unhide them below.
+        // Automatic open truly opens inside its clock window, right
+        // now -- except where location is stronger and an in-force
+        // zone governs the same app: there the zone alone decides
+        // open or closed, and the clock must not reopen a zone-closed
+        // app or keep a zone-open app disabled. Publish only that
+        // effective open set before any source is applied, so
+        // suspension reconciliation drops these packages from every
+        // source, and unhide them below.
+        val effectiveOpenPackages = effectiveOpenWindowPackages(
+            priority = priority,
+            openPackages = schedule.openPackages,
+            zoneGovernedPackages = zoneGovernedPackages,
+        )
         val previousOpenPackages = preferences.getStringSet(
             "stage10_open_window_packages", emptySet(),
         ).orEmpty()
         preferences.edit()
-            .putStringSet("stage10_open_window_packages", schedule.openPackages)
+            .putStringSet("stage10_open_window_packages", effectiveOpenPackages)
             .apply()
-        (previousOpenPackages - schedule.openPackages).forEach { packageName ->
+        (previousOpenPackages - effectiveOpenPackages).forEach { packageName ->
             runCatching { setOpenWindowHiddenOverride(app, packageName, open = false) }
         }
 
@@ -290,8 +300,8 @@ internal object StageTenAutomation {
                         RestrictionSource.SCHEDULE,
                         priorityDecision.scheduleSuspendedPackages,
                     )
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages - schedule.openPackages)
-                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages - schedule.openPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.PRESET, presetPackages - effectiveOpenPackages)
+                    PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.QUOTA, quotaDecision.blockedPackages - effectiveOpenPackages)
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.SHABBAT, emptySet())
                     PolicyEnforcementManager.setSourcePackages(app, RestrictionSource.GEOFENCE, zoneSuspendedPackages)
                     SettingPolicyEnforcementManager.setSourceRestrictions(
@@ -406,7 +416,7 @@ internal object StageTenAutomation {
                         app.recordLog("ERROR", "החזרת ${record.label} ביציאה מהאזור נכשלה: ${error.message}")
                     }
             }
-        schedule.openPackages.forEach { packageName ->
+        effectiveOpenPackages.forEach { packageName ->
             runCatching { setOpenWindowHiddenOverride(app, packageName, open = true) }
                 .onFailure { Log.e(TAG, "Could not open $packageName", it) }
         }
@@ -638,13 +648,20 @@ internal object StageTenAutomation {
                 .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         } else emptySet()
         val overlap = decision.governedPackages intersect zoneGoverned
+        // Same priority for the immediate path: an open clock window
+        // opens now, but never over a stronger in-force zone.
+        val effectiveOpenPackages = effectiveOpenWindowPackages(
+            priority = timeLocationPriority(preferences),
+            openPackages = decision.openPackages,
+            zoneGovernedPackages = zoneGoverned,
+        )
         val previousOpen = preferences.getStringSet(
             "stage10_open_window_packages", emptySet(),
         ).orEmpty()
         preferences.edit()
-            .putStringSet("stage10_open_window_packages", decision.openPackages)
+            .putStringSet("stage10_open_window_packages", effectiveOpenPackages)
             .apply()
-        (previousOpen - decision.openPackages).forEach { packageName ->
+        (previousOpen - effectiveOpenPackages).forEach { packageName ->
             runCatching { setOpenWindowHiddenOverride(app, packageName, open = false) }
         }
         PolicyEnforcementManager.setSourcePackages(
@@ -677,7 +694,7 @@ internal object StageTenAutomation {
             .forEach { record ->
                 unhideManulApplicationForSource(app, record.packageName, HiddenAppSources.SCHEDULE)
             }
-        decision.openPackages.forEach { packageName ->
+        effectiveOpenPackages.forEach { packageName ->
             runCatching { setOpenWindowHiddenOverride(app, packageName, open = true) }
         }
         // Re-apply suspensions now that the open set is published, so

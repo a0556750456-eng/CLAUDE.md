@@ -172,6 +172,14 @@ private fun StageTenContent(
         scheduleRulesUi.filter { it.isBlockingNow(it.id in activeScheduleIdsUi) }
             .flatMapTo(mutableSetOf()) { it.packages }
     }
+    // "Open only during these hours" inside its window: open now.
+    val scheduleOpenPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi) {
+        scheduleRulesUi.filter {
+            it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
+                it.id in activeScheduleIdsUi
+        }.flatMapTo(mutableSetOf()) { it.packages }
+    }
+    val scheduleActivePackagesUi = scheduleBlockingPackagesUi + scheduleOpenPackagesUi
     // Actual in-force zone state, mirroring automation: enabled, in
     // days/hours, place really known. Merely existing must not make a
     // schedule inside its hours read "waiting".
@@ -196,6 +204,7 @@ private fun StageTenContent(
         val placeActiveIds = geofenceActiveIds + cellActiveIds
         val governed = mutableSetOf<String>()
         val blocking = mutableSetOf<String>()
+        val openNow = mutableSetOf<String>()
         enabledGroups.forEach { group ->
             val first = group.first()
             val cellOnly = preferences.getBoolean(
@@ -213,11 +222,16 @@ private fun StageTenContent(
                 else -> inside
             }
             if (blocks) blocking += packages
+            // "Open only in this zone" while inside: open now.
+            if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name && inside) {
+                openNow += packages
+            }
         }
-        governed to blocking
+        Triple(governed, blocking, openNow)
     }
     val zoneGovernedPackagesUi = zoneStateUi.first
     val zoneBlockingPackagesUi = zoneStateUi.second
+    val zoneActivePackagesUi = zoneStateUi.second + zoneStateUi.third
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
@@ -1026,15 +1040,21 @@ private fun StageTenContent(
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
         schedules.forEach { stored ->
             val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
-            val overriddenByLocation = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
-                storedRule != null && storedRule.packages.isNotEmpty() &&
-                storedRule.packages.all { it in zoneGovernedPackagesUi }
-            val locationBlockingNow = storedRule != null &&
-                storedRule.packages.isNotEmpty() &&
-                storedRule.packages.all { it in zoneBlockingPackagesUi }
-            val blockingNow = locationBlockingNow ||
-                (!overriddenByLocation &&
-                    storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIdsUi) == true)
+            // Per app, not all-or-nothing: with location stronger an
+            // app an in-force zone governs is decided by the zone now
+            // (open or closed), never shown disabled by the clock;
+            // "open only during these hours" inside its window is
+            // open now, not waiting.
+            val blockingNow = storedRule != null && isScheduleDecisionActiveNow(
+                priority = timeLocationPriority,
+                packages = storedRule.packages,
+                scheduleWindowActive = stored.schedule.id in activeScheduleIdsUi,
+                scheduleBlockingNow = storedRule.isBlockingNow(
+                    stored.schedule.id in activeScheduleIdsUi,
+                ),
+                zoneGovernedPackages = zoneGovernedPackagesUi,
+                zoneActivePackages = zoneActivePackagesUi,
+            )
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
@@ -1534,15 +1554,18 @@ private fun StageTenContent(
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
             val zonePackagesUi = first.packageNames.parsePackageList()
-            val overriddenByTime = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
-                zonePackagesUi.isNotEmpty() &&
-                zonePackagesUi.all { it in scheduleGovernedPackagesUi }
-            val scheduleBlockingNow = zonePackagesUi.isNotEmpty() &&
-                zonePackagesUi.all { it in scheduleBlockingPackagesUi }
-            val zoneBlockingNow = scheduleBlockingNow ||
-                (!overriddenByTime && groupEnabled &&
-                    zonePackagesUi.isNotEmpty() &&
-                    zonePackagesUi.all { it in zoneBlockingPackagesUi })
+            // Mirror of the schedule card: the stronger side alone
+            // decides, per app; "open only in this zone" inside the
+            // zone is open now, not waiting. A zone is in force for
+            // its apps exactly when they are in the governed set.
+            val zoneBlockingNow = (groupEnabled || groupPartial) &&
+                isZoneDecisionActiveNow(
+                    priority = timeLocationPriority,
+                    packages = zonePackagesUi,
+                    zoneActivePackages = zoneActivePackagesUi,
+                    scheduleGovernedPackages = scheduleGovernedPackagesUi,
+                    scheduleActivePackages = scheduleActivePackagesUi,
+                )
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
@@ -2073,16 +2096,19 @@ private fun StageTenContent(
                     val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
                         if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
                     } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
-                    val overridden = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
-                        rule != null && rule.packages.isNotEmpty() &&
-                        rule.packages.all { it in summaryZoneGoverned }
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
                         (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
-                        (rule != null && rule.packages.isNotEmpty() &&
-                            rule.packages.all { it in zoneBlockingPackagesUi }) ||
-                            (!overridden &&
-                                rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true),
+                        rule != null && isScheduleDecisionActiveNow(
+                            priority = timeLocationPriority,
+                            packages = rule.packages,
+                            scheduleWindowActive = stored.schedule.id in summaryActiveScheduleIds,
+                            scheduleBlockingNow = rule.isBlockingNow(
+                                stored.schedule.id in summaryActiveScheduleIds,
+                            ),
+                            zoneGovernedPackages = summaryZoneGoverned,
+                            zoneActivePackages = zoneActivePackagesUi,
+                        ),
                     ))
                 }
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
@@ -2091,16 +2117,16 @@ private fun StageTenContent(
                         if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone"
                     } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
                     val zonePackages = first.packageNames.parsePackageList()
-                    val overridden = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
-                        zonePackages.isNotEmpty() &&
-                        zonePackages.all { it in summaryScheduleGoverned }
                     add(Triple(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
-                        (zonePackages.isNotEmpty() &&
-                            zonePackages.all { it in scheduleBlockingPackagesUi }) ||
-                            (!overridden && zonePackages.isNotEmpty() &&
-                                zonePackages.all { it in zoneBlockingPackagesUi }),
+                        isZoneDecisionActiveNow(
+                            priority = timeLocationPriority,
+                            packages = zonePackages,
+                            zoneActivePackages = zoneActivePackagesUi,
+                            scheduleGovernedPackages = summaryScheduleGoverned,
+                            scheduleActivePackages = scheduleActivePackagesUi,
+                        ),
                     ))
                 }
                 quotas.filter { it.enabled }.forEach { quota ->

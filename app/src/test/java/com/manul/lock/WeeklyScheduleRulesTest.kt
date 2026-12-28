@@ -348,6 +348,141 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
+    fun openWindowDoesNotOverrideStrongerLocation() {
+        // Clock window is open now, but location is stronger and an
+        // in-force zone governs the shared app: the zone alone decides
+        // open or closed, so the clock override must not reopen it.
+        // An app no zone governs still opens immediately in its window.
+        assertEquals(
+            setOf("time.only"),
+            effectiveOpenWindowPackages(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                openPackages = setOf("shared.app", "time.only"),
+                zoneGovernedPackages = setOf("shared.app"),
+            ),
+        )
+        // Time stronger: the open clock window opens now, zone or not.
+        assertEquals(
+            setOf("shared.app"),
+            effectiveOpenWindowPackages(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                openPackages = setOf("shared.app"),
+                zoneGovernedPackages = setOf("shared.app"),
+            ),
+        )
+    }
+
+    @Test
+    fun openOnlyDuringHoursInsideWindowIsActiveNowNotWaiting() {
+        // "Open only during these hours" and the clock is inside the
+        // window right now: open now, badge active, not waiting.
+        assertEquals(
+            true,
+            isScheduleDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("app"),
+                scheduleWindowActive = true,
+                scheduleBlockingNow = false,
+                zoneGovernedPackages = emptySet(),
+                zoneActivePackages = emptySet(),
+            ),
+        )
+        // "Closed during these hours" outside the window still waits.
+        assertEquals(
+            false,
+            isScheduleDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("app"),
+                scheduleWindowActive = false,
+                scheduleBlockingNow = false,
+                zoneGovernedPackages = emptySet(),
+                zoneActivePackages = emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun strongerLocationDecisionIsWhatScheduleBadgeShows() {
+        // Location stronger, zone governs the app and is acting for it
+        // now (closing it, or opening it in an open-only stay): active
+        // even though the clock window itself is not.
+        assertEquals(
+            true,
+            isScheduleDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("shared.app"),
+                scheduleWindowActive = false,
+                scheduleBlockingNow = true,
+                zoneGovernedPackages = setOf("shared.app"),
+                zoneActivePackages = setOf("shared.app"),
+            ),
+        )
+        // Zone governs it but is not acting (open normally, outside a
+        // closed-in-zone area): the clock must not show it disabled.
+        assertEquals(
+            false,
+            isScheduleDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("shared.app"),
+                scheduleWindowActive = false,
+                scheduleBlockingNow = true,
+                zoneGovernedPackages = setOf("shared.app"),
+                zoneActivePackages = emptySet(),
+            ),
+        )
+        // Mixed list: the schedule-only app still acts by the clock.
+        assertEquals(
+            true,
+            isScheduleDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("shared.app", "time.only"),
+                scheduleWindowActive = false,
+                scheduleBlockingNow = true,
+                zoneGovernedPackages = setOf("shared.app"),
+                zoneActivePackages = emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun strongerTimeDecisionIsWhatZoneBadgeShows() {
+        // Time stronger and the clock is acting for the shared app
+        // (blocking, or open now in its window): zone badge active.
+        assertEquals(
+            true,
+            isZoneDecisionActiveNow(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                packages = setOf("shared.app"),
+                zoneActivePackages = emptySet(),
+                scheduleGovernedPackages = setOf("shared.app"),
+                scheduleActivePackages = setOf("shared.app"),
+            ),
+        )
+        // Clock governs it but is waiting: zone must not show disabled.
+        assertEquals(
+            false,
+            isZoneDecisionActiveNow(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                packages = setOf("shared.app"),
+                zoneActivePackages = setOf("shared.app"),
+                scheduleGovernedPackages = setOf("shared.app"),
+                scheduleActivePackages = emptySet(),
+            ),
+        )
+        // Location stronger: the zone's own acting state decides.
+        assertEquals(
+            true,
+            isZoneDecisionActiveNow(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                packages = setOf("shared.app"),
+                zoneActivePackages = setOf("shared.app"),
+                scheduleGovernedPackages = setOf("shared.app"),
+                scheduleActivePackages = emptySet(),
+            ),
+        )
+    }
+
+    @Test
     fun scheduledLauncherAppsAreSeparateFromRestrictionList() {
         // Manual launcher list only: what is marked for the launcher
         // appears inside it, nothing else is added by a block/open rule.
