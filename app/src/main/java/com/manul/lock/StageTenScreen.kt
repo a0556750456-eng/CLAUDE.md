@@ -2178,19 +2178,19 @@ private fun ScheduleSection(
     showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth(), colors = manulCardColors(), shape = ManulShapes.large, border = CardDefaults.outlinedCardBorder()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (showHeader) {
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
-                }
+    // No outer frame around the section: only the inner cards are
+    // framed, so there is never a double border on screen.
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (showHeader) {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text("$count  ${if (expanded) "▴" else "▾"}", color = MaterialTheme.colorScheme.primary)
             }
-            if (expanded) content()
         }
+        if (expanded) content()
     }
 }
 
