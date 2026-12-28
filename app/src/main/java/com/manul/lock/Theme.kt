@@ -39,22 +39,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
 
 internal object ManulPalette {
-    val background = Color(0xFF050816)
-    val surface = Color(0xFF141B3D)
-    val surfaceSecondary = Color(0xFF1E2652)
-    val border = Color(0xFF4C5FD5)
+    val background = Color(0xFF101A33)
+    val surface = Color(0xFF1B2748)
+    val surfaceSecondary = Color(0xFF27355E)
+    val border = Color(0xFF7C9BFF)
     val primary = Color(0xFF2563EB)
     val secondary = Color(0xFF9B7BFF)
-    val secondaryBorder = Color(0xFF4C5FD5)
+    val secondaryBorder = Color(0xFFA9BCFF)
     val text = Color(0xFFF8FAFC)
     val secondaryText = Color(0xFFCBD5E1)
     val onPrimary = Color(0xFFFFFFFF)
     val primaryContainer = Color(0xFF27337A)
-    val navyDeep = Color(0xFF03051A)
-    val navy = Color(0xFF0A1238)
-    val navyRaised = Color(0xFF1D2A6B)
-    val steel = Color(0xFF3B4A8F)
-    val steelLight = Color(0xFF8EA2FF)
+    val navyDeep = Color(0xFF16213F)
+    val navy = Color(0xFF1E2C52)
+    val navyRaised = Color(0xFF2C3E73)
+    val steel = Color(0xFF4A5FA5)
+    val steelLight = Color(0xFFA9BCFF)
     val scrim = Color(0xB8000000)
     val lightBackground = Color(0xFFEEF2FF)
     val lightSurface = Color(0xFFFFFFFF)
@@ -330,7 +330,7 @@ internal fun manulHomeTheme(darkMode: Boolean, hebrew: Boolean, content: @Compos
 // surfaces, large radii, glowing switches. No Sony/PS5 branding, and
 // beauty is not sacrificed for battery saving (static gradient only).
 internal val ManulGradient = Brush.linearGradient(
-    listOf(Color(0xFF03051A), Color(0xFF0A1B5C), Color(0xFF1B2A7A), Color(0xFF3B2A7A))
+    listOf(Color(0xFF16213F), Color(0xFF24407C), Color(0xFF33509E), Color(0xFF4B3E8F))
 )
 
 // Light counterpart of the home gradient, so switching to light mode
@@ -342,7 +342,7 @@ internal val ManulLightGradient = Brush.linearGradient(
 internal fun manulHomeGradient(darkMode: Boolean): Brush =
     if (darkMode) ManulGradient else ManulLightGradient
 
-internal val ManulGlassBorder = Color(0xFF7C9BFF).copy(alpha = 0.45f)
+internal val ManulGlassBorder = Color(0xFF9DB4FF).copy(alpha = 0.80f)
 
 @Composable
 internal fun ManulGradientBackground(content: @Composable () -> Unit) {

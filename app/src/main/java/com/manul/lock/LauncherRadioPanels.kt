@@ -209,7 +209,7 @@ internal fun ManulWifiPopupDialog(
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
         }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
     val enabled = remember(revision) { wifi.isWifiEnabled }
@@ -521,6 +521,11 @@ internal fun ManulBluetoothPopupDialog(
     var pendingConnectAddress by remember { mutableStateOf<String?>(null) }
     var profileProxies by remember { mutableStateOf<Map<Int, BluetoothProfile>>(emptyMap()) }
     val popupDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val bleScanRef = remember {
+        java.util.concurrent.atomic.AtomicReference<
+            Pair<android.bluetooth.le.BluetoothLeScanner, android.bluetooth.le.ScanCallback>?,
+            >(null)
+    }
     // Android 12+: BLUETOOTH_SCAN (neverForLocation) + BLUETOOTH_CONNECT,
     // no location permission. Older Android needs fine location only for
     // discovery; turning Bluetooth on/off itself needs no runtime grant.
@@ -700,7 +705,59 @@ internal fun ManulBluetoothPopupDialog(
         )
         return false
     }
+    fun stopBleScan() {
+        val active = bleScanRef.getAndSet(null) ?: return
+        runCatching { active.first.stopScan(active.second) }
+            .onFailure { android.util.Log.w("ManulBluetooth", "Cannot stop BLE scan", it) }
+    }
+    fun startBleScan(): Boolean {
+        val scanner = adapter?.bluetoothLeScanner ?: return false
+        if (bleScanRef.get() != null) return true
+        val callback = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult?) {
+                if (result == null || popupDisposed.get()) return
+                handleBleResult(result)
+            }
+            override fun onBatchScanResults(results: MutableList<android.bluetooth.le.ScanResult>?) {
+                if (popupDisposed.get()) return
+                results.orEmpty().forEach { handleBleResult(it) }
+            }
+            override fun onScanFailed(errorCode: Int) {
+                android.util.Log.w("ManulBluetooth", "BLE scan failed: $errorCode")
+            }
+            private fun handleBleResult(result: android.bluetooth.le.ScanResult) {
+                try {
+                    val device = result.device ?: return
+                    val address = device.address ?: return
+                    if (address.isBlank()) return
+                    val foundName = cleanBluetoothName(result.scanRecord?.deviceName, address)
+                        ?: cleanBluetoothName(runCatching { device.name }.getOrNull(), address)
+                        ?: cleanBluetoothName(
+                            runCatching {
+                                if (Build.VERSION.SDK_INT >= 30) device.alias else null
+                            }.getOrNull(), address,
+                        )
+                    if (foundName != null) nearbyNames = nearbyNames + (address to foundName)
+                    nearby = nearby + (address to (device to result.rssi))
+                } catch (error: RuntimeException) {
+                    android.util.Log.w("ManulBluetooth", "BLE result unreadable", error)
+                }
+            }
+        }
+        val settings = android.bluetooth.le.ScanSettings.Builder()
+            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        return try {
+            scanner.startScan(null, settings, callback)
+            bleScanRef.set(scanner to callback)
+            true
+        } catch (error: RuntimeException) {
+            android.util.Log.w("ManulBluetooth", "BLE scan denied", error)
+            false
+        }
+    }
     fun stopDiscovery() {
+        stopBleScan()
         if (adapter != null) {
             try { adapter.cancelDiscovery() }
             catch (error: RuntimeException) {
@@ -743,10 +800,12 @@ internal fun ManulBluetoothPopupDialog(
         }
         nearby = emptyMap()
         nearbyNames = emptyMap()
-        // Classic discovery only, like Switch: BLE advertisements are
-        // mostly anonymous numbers/MACs, while classic discovery asks
-        // the remote device for its real name (ACTION_NAME_CHANGED).
+        // Classic discovery and BLE scan together, like Switch: classic
+        // asks for the real name, many devices advertise theirs only in
+        // the BLE scan record. Either source fills the row name.
+        val bleStarted = startBleScan()
         val classicStarted = try {
+
             adapter.startDiscovery()
         } catch (error: SecurityException) {
             android.util.Log.w("ManulBluetooth", "Classic discovery denied", error)
@@ -755,8 +814,8 @@ internal fun ManulBluetoothPopupDialog(
             android.util.Log.w("ManulBluetooth", "Classic discovery failed", error)
             false
         }
-        discovering = classicStarted
-        if (classicStarted) {
+        discovering = classicStarted || bleStarted
+        if (discovering) {
             showMessage(if (hebrew) "מחפש מכשירים…" else "Searching for devices…")
         } else {
             showMessage(
@@ -867,8 +926,8 @@ internal fun ManulBluetoothPopupDialog(
                 when (intent.action) {
                     BluetoothAdapter.ACTION_DISCOVERY_STARTED -> discovering = true
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                        discovering = false
-                        if (nearby.isEmpty()) {
+                        if (bleScanRef.get() == null) discovering = false
+                        if (nearby.isEmpty() && bleScanRef.get() == null) {
                             showMessage(
                                 if (hebrew) {
                                     "לא נמצאו מכשירים. ודאו שהמכשיר במצב צימוד ונסו שוב."
@@ -952,7 +1011,7 @@ internal fun ManulBluetoothPopupDialog(
             addAction(BluetoothDevice.ACTION_NAME_CHANGED)
             if (android.os.Build.VERSION.SDK_INT >= 30) addAction(BluetoothDevice.ACTION_ALIAS_CHANGED)
         }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         onDispose {
             // Never write Compose state from onDispose: disposal runs
             // while composition changes are applied, and the old
@@ -960,6 +1019,9 @@ internal fun ManulBluetoothPopupDialog(
             // scans directly; the panel is gone either way.
             popupDisposed.set(true)
             runCatching { context.unregisterReceiver(receiver) }
+            bleScanRef.getAndSet(null)?.let { active ->
+                runCatching { active.first.stopScan(active.second) }
+            }
             if (adapter != null) {
                 runCatching { adapter.cancelDiscovery() }
             }
@@ -1185,7 +1247,13 @@ internal fun ManulBluetoothPopupDialog(
                                     if (android.os.Build.VERSION.SDK_INT >= 30) device.alias else null
                                 }.getOrNull(), address,
                             )
-                            ?: if (hebrew) "מכשיר Bluetooth" else "Bluetooth device"
+                            ?: if (discovering) {
+                                if (hebrew) "מחפש שם…" else "Finding name…"
+                            } else if (hebrew) {
+                                "מכשיר Bluetooth"
+                            } else {
+                                "Bluetooth device"
+                            }
                         OutlinedButton(onClick = {
                             try {
                                 stopDiscovery()
@@ -1305,12 +1373,20 @@ private fun invokeBluetoothRemoveBond(device: BluetoothDevice): Boolean = try {
     false
 }
 
-/** Real device name only: reject MACs, pure numbers/hex and signal values. */
+/**
+ * Real device name only: reject MACs, UUIDs and signal values.
+ * A name Android reports is trusted otherwise, including hex-looking
+ * or numeric model names (BEATS, DELL, 1234) that an earlier filter
+ * silently erased, leaving rows with no name at all.
+ */
 internal fun cleanBluetoothName(name: String?, address: String?): String? {
     val cleaned = name?.trim()?.takeIf { it.isNotBlank() } ?: return null
     if (cleaned.equals(address, ignoreCase = true)) return null
     if (cleaned.matches(Regex("([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}"))) return null
-    if (cleaned.matches(Regex("[0-9A-Fa-f:._\\- ]+"))) return null
+    if (cleaned.matches(
+            Regex("[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"),
+        )
+    ) return null
     if (cleaned.contains("dBm", ignoreCase = true)) return null
     return cleaned
 }

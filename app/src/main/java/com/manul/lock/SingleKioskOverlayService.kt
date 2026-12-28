@@ -451,8 +451,7 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
 
         fun shouldRun(context: Context, preferences: SharedPreferences): Boolean =
             ManulHomeLauncher.currentMode(preferences) == ManulHomeLauncher.MODE_SINGLE &&
-                !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null)
-                    .isNullOrBlank() &&
+                ManulHomeLauncher.effectiveSingleKioskTarget(preferences).isNotBlank() &&
                 Settings.canDrawOverlays(context)
 
         /** Starts the overlay just before the locked app is launched. */

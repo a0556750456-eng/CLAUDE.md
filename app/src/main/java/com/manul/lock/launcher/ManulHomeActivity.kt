@@ -304,7 +304,7 @@ class ManulHomeActivity : ComponentActivity() {
         activeLaunchConfig = launchConfig(mode, preferences)
         applyImmersiveIfActive()
         if (mode == "single" &&
-            !preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, null).isNullOrBlank() &&
+            ManulHomeLauncher.effectiveSingleKioskTarget(preferences).isNotBlank() &&
             !android.provider.Settings.canDrawOverlays(this)
         ) {
             android.widget.Toast.makeText(
@@ -540,7 +540,7 @@ class ManulHomeActivity : ComponentActivity() {
     // launchers do not use it.
     private fun launchConfig(mode: String, preferences: android.content.SharedPreferences): String =
         if (mode == ManulHomeLauncher.MODE_SINGLE) {
-            "$mode:${preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_TARGET, "").orEmpty()}:" +
+            "$mode:${ManulHomeLauncher.effectiveSingleKioskTarget(preferences)}:" +
                 preferences.getString(ManulHomeLauncher.SINGLE_KIOSK_WEBSITE, "").orEmpty()
         } else {
             mode

@@ -138,6 +138,83 @@ private fun StageTenContent(
     val presets by app.database.automationPresetDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val quotas by app.database.dailyQuotaDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val zones by app.database.geofenceZoneDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    // Live clock for every "blocking now / waiting" badge. Badges used
+    // to be remembered only on the schedule list, so a screen left open
+    // across a start boundary kept saying "waiting" inside the hours.
+    var scheduleNow by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000L)
+            scheduleNow = Instant.now()
+        }
+    }
+    val activeScheduleIdsUi = remember(schedules, scheduleNow) {
+        runCatching {
+            resolveWeeklySchedules(
+                schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+                    .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
+                scheduleNow,
+                ZoneId.systemDefault(),
+            ).activeScheduleIds
+        }.getOrDefault(emptySet())
+    }
+    val scheduleRulesUi = remember(schedules) {
+        schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
+            .filter { it.enabled }
+    }
+    val scheduleGovernedPackagesUi = remember(scheduleRulesUi) {
+        scheduleRulesUi.flatMapTo(mutableSetOf()) { it.packages }
+    }
+    val scheduleBlockingPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi) {
+        scheduleRulesUi.filter { it.isBlockingNow(it.id in activeScheduleIdsUi) }
+            .flatMapTo(mutableSetOf()) { it.packages }
+    }
+    // Actual in-force zone state, mirroring automation: enabled, in
+    // days/hours, place really known. Merely existing must not make a
+    // schedule inside its hours read "waiting".
+    val zoneStateUi = remember(zones, scheduleNow) {
+        val geofenceFailed = preferences.contains(StageTenAutomation.PREF_GEOFENCE_ERROR)
+        val geofenceActiveIds = preferences.getStringSet(
+            GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+        ).orEmpty()
+        val enabledGroups = zones.filter { it.enabled }
+            .groupBy { it.effectiveGroupId }.values
+        val anyCellOnly = enabledGroups.any { group ->
+            preferences.getBoolean(CellZoneManager.enabledKey(group.first().effectiveGroupId), false)
+        }
+        val currentCells = if (anyCellOnly) {
+            runCatching { CellZoneManager.currentCells(context) }.getOrDefault(emptySet())
+        } else emptySet()
+        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
+            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
+                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
+                    .orEmpty().any { it in currentCells }
+        }.map { it.id }.toSet()
+        val placeActiveIds = geofenceActiveIds + cellActiveIds
+        val governed = mutableSetOf<String>()
+        val blocking = mutableSetOf<String>()
+        enabledGroups.forEach { group ->
+            val first = group.first()
+            val cellOnly = preferences.getBoolean(
+                CellZoneManager.enabledKey(first.effectiveGroupId), false,
+            )
+            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
+            if (!placeKnown || !first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
+                return@forEach
+            }
+            val packages = first.packageNames.parsePackageList()
+            governed += packages
+            val inside = group.any { it.id in placeActiveIds }
+            val blocks = when (first.appPolicy) {
+                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !inside
+                else -> inside
+            }
+            if (blocks) blocking += packages
+        }
+        governed to blocking
+    }
+    val zoneGovernedPackagesUi = zoneStateUi.first
+    val zoneBlockingPackagesUi = zoneStateUi.second
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
@@ -683,7 +760,7 @@ private fun StageTenContent(
                 // the user pick the floating-menu icons here too, exactly
                 // like in kiosk settings.
                 if (homeMode != null && homeMode != ScheduledHomeMode.NORMAL && when (homeMode) { ScheduledHomeMode.CONSOLE -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK -> singleKioskOptionVisible; else -> false }) {
-                    FloatingMenuIconsButton(preferences, hebrew)
+                    FloatingMenuIconsButton(preferences, hebrew, homeMode?.name)
                 }
                 // Separation, all inside time management: the
                 // restriction list above is not the launcher list.
@@ -696,9 +773,9 @@ private fun StageTenContent(
                     )
                     Text(
                         if (hebrew)
-                            "זו רשימה נפרדת מרשימת החסימה. במצב פתוח רק בשעות האלה, האפליקציות הפתוחות נכנסות ללאונצ׳ר לבד."
+                            "מצב לאונצ׳ר לא חוסם ולא פותח שום אפליקציה. מה שמסומן כאן מופיע בתוך הלאונצ׳ר בלבד, והחסימות ממשיכות כרגיל."
                         else
-                            "This list is separate from the restriction list. In open-only mode, the open apps enter the launcher by themselves.",
+                            "Launcher mode neither blocks nor opens any app. What is marked here appears inside the launcher only, and blocks continue as usual.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -734,6 +811,26 @@ private fun StageTenContent(
                             label = if (hebrew) "בחירת אפליקציות ללאונצ׳ר" else "Choose launcher apps",
                         ) { picker = "launcher" }
                     }
+                }
+                if (homeMode == ScheduledHomeMode.SINGLE_KIOSK) {
+                    Text(
+                        if (hebrew) "אפליקציה אחת בתוך הקיוסק" else "One app inside the kiosk",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (hebrew) {
+                            "רק האפליקציה האחת שנבחרת כאן תהיה בתוך קיוסק יחיד בזמן הלוח, עם הכפתורים של המצב. שום אפליקציה לא מוסתרת או מושבתת בגלל זה; חסימות רגילות ממשיכות כרגיל. בלי בחירה נשארת הבחירה הקבועה של קיוסק יחיד."
+                        } else {
+                            "Only the one app chosen here is inside single kiosk during the schedule, with this mode's buttons. Nothing is hidden or disabled by this; regular blocks continue as usual. With no choice, the permanent single selection stays."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    AppPickerButton(
+                        launcherPackages.size,
+                        hebrew,
+                        label = if (hebrew) "בחירת אפליקציה אחת לקיוסק" else "Choose one kiosk app",
+                    ) { picker = "launcher" }
                 }
                                 Text(if (hebrew) "הגבלות נוספות במצב (אופציונלי)" else "Extra restrictions in this mode (optional)")
                 presetSettingRestrictionOptions.forEach { (restriction, englishLabel) ->
@@ -789,6 +886,13 @@ private fun StageTenContent(
                             }
                             WeeklyTimeRange(start, end)
                             WeeklyScheduleRangeEntity(0, i, start.toSecondOfDay() / 60, end.toSecondOfDay() / 60)
+                        }
+                        require(
+                            homeMode != ScheduledHomeMode.SINGLE_KIOSK ||
+                                launcherPackages.size <= 1,
+                        ) {
+                            if (hebrew) "בקיוסק יחיד בוחרים אפליקציה אחת בלבד."
+                            else "Single-app kiosk takes exactly one app."
                         }
                         require(scheduleRestrictions.all { restriction -> presetSettingRestrictionOptions.any { it.first == restriction } }) {
                             if (hebrew) "נבחרה הגבלת הגדרות לא נתמכת." else "An unsupported settings restriction was selected."
@@ -917,31 +1021,17 @@ private fun StageTenContent(
             }
         }
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
-        // Real "running now" state from the same resolver automation uses.
-        val activeScheduleIds = remember(schedules) {
-            runCatching {
-                resolveWeeklySchedules(
-                    schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
-                        .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
-                    Instant.now(),
-                    ZoneId.systemDefault(),
-                ).activeScheduleIds
-            }.getOrDefault(emptySet())
-        }
-        // Packages an in-force zone governs, for priority-aware badges:
-        // with location stronger, a schedule whose apps are all governed
-        // by a zone is not the one blocking them.
-        val zoneGovernedPackagesUi = zones.filter { it.enabled }
-            .groupBy { it.effectiveGroupId }.values.map { it.first() }
-            .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         schedules.forEach { stored ->
             val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
             val overriddenByLocation = timeLocationPriority == TimeLocationPriority.LOCATION_STRONGER &&
                 storedRule != null && storedRule.packages.isNotEmpty() &&
                 storedRule.packages.all { it in zoneGovernedPackagesUi }
-            val blockingNow = !overriddenByLocation &&
-                storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIds) == true
+            val locationBlockingNow = storedRule != null &&
+                storedRule.packages.isNotEmpty() &&
+                storedRule.packages.all { it in zoneBlockingPackagesUi }
+            val blockingNow = locationBlockingNow ||
+                (!overriddenByLocation &&
+                    storedRule?.isBlockingNow(stored.schedule.id in activeScheduleIdsUi) == true)
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
@@ -1446,23 +1536,16 @@ private fun StageTenContent(
             // on only when every place in the group is enabled.
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
-            val zoneInside = group.any {
-                it.id in preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
-            }
-            val scheduleGovernedPackagesUi = schedules
-                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
-                .filter { it.enabled }
-                .flatMapTo(mutableSetOf()) { it.packages }
             val zonePackagesUi = first.packageNames.parsePackageList()
             val overriddenByTime = timeLocationPriority == TimeLocationPriority.TIME_STRONGER &&
                 zonePackagesUi.isNotEmpty() &&
                 zonePackagesUi.all { it in scheduleGovernedPackagesUi }
-            val zoneBlockingNow = !overriddenByTime && groupEnabled &&
-                first.isActiveAt(java.time.ZonedDateTime.now()) &&
-                when (first.appPolicy) {
-                    ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !zoneInside
-                    else -> zoneInside
-                }
+            val scheduleBlockingNow = zonePackagesUi.isNotEmpty() &&
+                zonePackagesUi.all { it in scheduleBlockingPackagesUi }
+            val zoneBlockingNow = scheduleBlockingNow ||
+                (!overriddenByTime && groupEnabled &&
+                    zonePackagesUi.isNotEmpty() &&
+                    zonePackagesUi.all { it in zoneBlockingPackagesUi })
             Card(
                 Modifier.fillMaxWidth(),
                 colors = manulCardColors(),
@@ -1734,7 +1817,7 @@ private fun StageTenContent(
                         }
                 }
                 if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name && when (zoneHomeMode) { ScheduledHomeMode.CONSOLE.name -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK.name -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK.name -> singleKioskOptionVisible; else -> false }) {
-                    FloatingMenuIconsButton(preferences, hebrew)
+                    FloatingMenuIconsButton(preferences, hebrew, zoneHomeMode)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1956,27 +2039,9 @@ private fun StageTenContent(
             // Ordered summary at the bottom: every marked (enabled)
             // management item on its own row, clearly running now or
             // waiting for its time/place.
-            val summaryActiveScheduleIds = remember(schedules) {
-                runCatching {
-                    resolveWeeklySchedules(
-                        schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
-                            .filter { it.enabled && it.days.isNotEmpty() && it.ranges.isNotEmpty() },
-                        Instant.now(),
-                        ZoneId.systemDefault(),
-                    ).activeScheduleIds
-                }.getOrDefault(emptySet())
-            }
-            val summaryActiveZoneIds = preferences.getStringSet(
-                GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
-            ).orEmpty()
-            val summaryZoneGoverned = zones.filter { it.enabled }
-                .groupBy { it.effectiveGroupId }.values.map { it.first() }
-                .filter { it.isActiveAt(java.time.ZonedDateTime.now()) }
-                .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-            val summaryScheduleGoverned = schedules
-                .mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
-                .filter { it.enabled }
-                .flatMapTo(mutableSetOf()) { it.packages }
+            val summaryActiveScheduleIds = activeScheduleIdsUi
+            val summaryZoneGoverned = zoneGovernedPackagesUi
+            val summaryScheduleGoverned = scheduleGovernedPackagesUi
             val summaryRows = buildList {
                 schedules.filter { it.schedule.enabled }.forEach { stored ->
                     val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
@@ -1989,8 +2054,10 @@ private fun StageTenContent(
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
                         (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
-                        !overridden &&
-                            rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true,
+                        (rule != null && rule.packages.isNotEmpty() &&
+                            rule.packages.all { it in zoneBlockingPackagesUi }) ||
+                            (!overridden &&
+                                rule?.isBlockingNow(stored.schedule.id in summaryActiveScheduleIds) == true),
                     ))
                 }
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
@@ -2005,12 +2072,10 @@ private fun StageTenContent(
                     add(Triple(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
-                        !overridden &&
-                            first.isActiveAt(java.time.ZonedDateTime.now()) && when (first.appPolicy) {
-                                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name ->
-                                    group.none { it.id in summaryActiveZoneIds }
-                                else -> group.any { it.id in summaryActiveZoneIds }
-                            },
+                        (zonePackages.isNotEmpty() &&
+                            zonePackages.all { it in scheduleBlockingPackagesUi }) ||
+                            (!overridden && zonePackages.isNotEmpty() &&
+                                zonePackages.all { it in zoneBlockingPackagesUi }),
                     ))
                 }
                 quotas.filter { it.enabled }.forEach { quota ->
@@ -2176,17 +2241,18 @@ private fun ZoneTimeField(label: String, value: String, modifier: Modifier = Mod
 private fun FloatingMenuIconsButton(
     preferences: android.content.SharedPreferences,
     hebrew: Boolean,
+    mode: String?,
 ) {
     var showFloatingIcons by remember { mutableStateOf(false) }
     var floatingIconsRevision by remember { mutableIntStateOf(0) }
-    val enabledFloatingCount = remember(floatingIconsRevision) {
-        enabledKioskFloatingIcons(preferences).size
+    val enabledFloatingCount = remember(floatingIconsRevision, mode) {
+        enabledKioskFloatingIcons(preferences, mode).size
     }
     Text(
         if (hebrew) {
-            "הגדרה כללית לכל מצבי קונסולה/קיוסק, חלה מיד. רק אייקון שהופעל כאן יופיע בתפריט הצף; מה שלא הופעל לא יופיע."
+            "כפתורים למצב הזה בלבד, חלים מיד. רק כפתור שהופעל כאן יופיע בתוך המצב; מה שלא הופעל לא יופיע."
         } else {
-            "Only icons switched on here are added automatically to the floating menu inside console/kiosk mode. Anything left off never appears."
+            "Buttons for this mode only, applied at once. Only buttons switched on here appear inside the mode; anything left off never appears."
         },
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
@@ -2210,6 +2276,7 @@ private fun FloatingMenuIconsButton(
             else "Appears in the floating menu and shade inside the mode.",
             onDismiss = { showFloatingIcons = false },
             onCommitted = { floatingIconsRevision++ },
+            mode = mode,
         )
     }
 }
