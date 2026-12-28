@@ -6,7 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
+import android.os.CancellationSignal
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -19,6 +22,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 /**
  * Serializes geofence replacement. The Play services API is asynchronous;
@@ -152,11 +159,17 @@ internal object GeofenceAutomation {
                     .setRequestId(zone.id)
                     .setCircularRegion(zone.latitude, zone.longitude, zone.radiusMeters)
                     .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                    .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                    // Battery: five-minute responsiveness lets Android
-                    // batch location work instead of waking for every
-                    // small movement near a zone boundary.
-                    .setNotificationResponsiveness(5 * 60 * 1000)
+                    .setTransitionTypes(
+                        Geofence.GEOFENCE_TRANSITION_ENTER or
+                            Geofence.GEOFENCE_TRANSITION_EXIT or
+                            Geofence.GEOFENCE_TRANSITION_DWELL,
+                    )
+                    // Second chance to verify with a real GPS fix if the
+                    // first ENTER arrived indoors with no satellite fix.
+                    .setLoiteringDelay(2 * 60 * 1000)
+                    // One minute: five minutes made zones feel stuck on
+                    // the wrong state long after arriving or leaving.
+                    .setNotificationResponsiveness(60 * 1000)
                     .build()
             }
             val geofencingRequest = GeofencingRequest.Builder()
@@ -278,6 +291,42 @@ internal object GeofenceAutomation {
     const val ACTION_GEOFENCE = "com.manul.lock.GEOFENCE_TRANSITION"
 }
 
+/**
+ * Pure decision for "real location only": a zone may turn on only from a
+ * fresh satellite (GPS) fix that is really inside it. Network/Wi-Fi
+ * locations are never proof of presence — a club or mall access point can
+ * be registered in Google's database at a completely different place,
+ * which made zones show "active now" in the wrong location.
+ */
+internal object RealLocationGate {
+    enum class Verdict { INSIDE, OUTSIDE, UNKNOWN }
+
+    const val MAX_ACCURACY_METERS = 75f
+    const val MAX_FIX_AGE_MS = 2 * 60 * 1000L
+
+    fun decide(
+        provider: String?,
+        isMock: Boolean,
+        fixAgeMs: Long,
+        accuracyMeters: Float,
+        distanceMeters: Float,
+        radiusMeters: Float,
+    ): Verdict {
+        if (provider != LocationManager.GPS_PROVIDER || isMock) return Verdict.UNKNOWN
+        if (fixAgeMs !in 0..MAX_FIX_AGE_MS) return Verdict.UNKNOWN
+        if (!accuracyMeters.isFinite() || accuracyMeters <= 0f ||
+            accuracyMeters > MAX_ACCURACY_METERS
+        ) return Verdict.UNKNOWN
+        if (!distanceMeters.isFinite() || !radiusMeters.isFinite()) return Verdict.UNKNOWN
+        // Clearly outside even after allowing for the fix error.
+        if (distanceMeters - accuracyMeters > radiusMeters) return Verdict.OUTSIDE
+        // Inside, allowing the same error at the edge so a real arrival
+        // at the boundary is not missed.
+        if (distanceMeters <= radiusMeters + accuracyMeters) return Verdict.INSIDE
+        return Verdict.UNKNOWN
+    }
+}
+
 class GeofenceTransitionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != GeofenceAutomation.ACTION_GEOFENCE) return
@@ -295,12 +344,80 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         }
         val ids = event.triggeringGeofences.orEmpty().mapTo(mutableSetOf()) { it.requestId }
         if (ids.isEmpty()) return
+        val transition = event.geofenceTransition
+        if (transition != Geofence.GEOFENCE_TRANSITION_ENTER &&
+            transition != Geofence.GEOFENCE_TRANSITION_EXIT &&
+            transition != Geofence.GEOFENCE_TRANSITION_DWELL
+        ) return
+        val pending = goAsync()
+        scope.launch {
+            try {
+                applyTransition(app, transition, ids, event.triggeringLocation)
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not apply geofence transition", error)
+                app.recordLog("ERROR", "הפעלת אוטומציית מיקום נכשלה: ${error.message}")
+                app.securePreferences.edit()
+                    .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "הפעלת פעולות אזור המיקום נכשלה: ${error.message}")
+                    .apply()
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private suspend fun applyTransition(
+        app: ManulApplication,
+        transition: Int,
+        ids: Set<String>,
+        triggeringLocation: Location?,
+    ) {
         val prefs = app.securePreferences
         val active = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty().toMutableSet()
-        when (event.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_ENTER -> active += ids
-            Geofence.GEOFENCE_TRANSITION_EXIT -> active -= ids
-            else -> return
+        if (transition == Geofence.GEOFENCE_TRANSITION_EXIT) {
+            // Leaving always releases immediately; no proof needed to open.
+            active -= ids
+        } else {
+            // ENTER/DWELL from Play services is only a hint: it is driven
+            // by network/Wi-Fi location. Verify with a real GPS fix before
+            // turning a zone on, so a mis-registered access point cannot
+            // activate a zone in the wrong place.
+            val zones = app.database.geofenceZoneDao().getAll()
+                .filter { it.enabled && it.id in ids }
+            val fix = realGpsFix(app, triggeringLocation)
+            for (zone in zones) {
+                val verdict = if (fix == null) {
+                    RealLocationGate.Verdict.UNKNOWN
+                } else {
+                    val distance = FloatArray(1)
+                    Location.distanceBetween(
+                        fix.latitude, fix.longitude, zone.latitude, zone.longitude, distance,
+                    )
+                    RealLocationGate.decide(
+                        provider = fix.provider,
+                        isMock = isMock(fix),
+                        fixAgeMs = System.currentTimeMillis() - fix.time,
+                        accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else Float.NaN,
+                        distanceMeters = distance[0],
+                        radiusMeters = zone.radiusMeters,
+                    )
+                }
+                when (verdict) {
+                    RealLocationGate.Verdict.INSIDE -> active += zone.id
+                    RealLocationGate.Verdict.OUTSIDE -> active -= zone.id
+                    RealLocationGate.Verdict.UNKNOWN -> {
+                        // No real fix (indoors / GPS off): do not turn on
+                        // from Wi-Fi. DWELL gives a second verification
+                        // chance after staying two minutes.
+                        // Also clears a stale "active" left by an old
+                        // Wi-Fi-driven entry that was never verified.
+                        active -= zone.id
+                        app.recordLog(
+                            "INFO",
+                            "אזור מיקום לא הופעל בלי מיקום GPS אמיתי: ${zone.name}",
+                        )
+                    }
+                }
+            }
         }
         if (!prefs.edit().putStringSet(ACTIVE_ZONES, active).commit()) {
             val message = "לא ניתן לשמור את מצב אזור המיקום; הגבלות המיקום שוחררו עד לרענון."
@@ -314,23 +431,81 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                 .onFailure { Log.e(TAG, "Could not reconcile failed geofence state write", it) }
             return
         }
-        val transitionName = if (event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER) "כניסה" else "יציאה"
+        val transitionName = when (transition) {
+            Geofence.GEOFENCE_TRANSITION_ENTER -> "כניסה"
+            Geofence.GEOFENCE_TRANSITION_DWELL -> "שהייה"
+            else -> "יציאה"
+        }
         Log.i(TAG, "Geofence $transitionName: ${ids.joinToString()}; active=${active.joinToString()}")
         app.recordLog("INFO", "זוהתה $transitionName לאזור מיקום: ${ids.joinToString()}")
-        val pending = goAsync()
-        scope.launch {
-            try {
-                // The same refresh applies/removes all source-owned policies
-                // and schedules the next boundary alarm.
-                ScheduleBoundaryReceiver.requestRefresh(app)
-            } catch (error: Exception) {
-                Log.e(TAG, "Could not apply geofence transition", error)
-                app.recordLog("ERROR", "הפעלת אוטומציית מיקום נכשלה: ${error.message}")
-                prefs.edit()
-                    .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "הפעלת פעולות אזור המיקום נכשלה: ${error.message}")
-                    .apply()
-            } finally {
-                pending.finish()
+        ScheduleBoundaryReceiver.requestRefresh(app)
+    }
+
+    private fun isMock(location: Location): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) location.isMock
+        else @Suppress("DEPRECATION") location.isFromMockProvider
+
+    /**
+     * A fresh satellite fix only. The triggering location is used solely
+     * when it already is such a fix; otherwise one GPS fix is requested
+     * with a short timeout. Network/Wi-Fi providers are never queried.
+     */
+    private suspend fun realGpsFix(app: ManulApplication, triggering: Location?): Location? {
+        if (triggering != null &&
+            triggering.provider == LocationManager.GPS_PROVIDER &&
+            !isMock(triggering) &&
+            System.currentTimeMillis() - triggering.time in 0..RealLocationGate.MAX_FIX_AGE_MS
+        ) return triggering
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return null
+        val manager = app.getSystemService(LocationManager::class.java) ?: return null
+        if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) return null
+        val last = runCatching {
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+        }.getOrNull()
+        if (last != null && !isMock(last) &&
+            System.currentTimeMillis() - last.time in 0..RealLocationGate.MAX_FIX_AGE_MS &&
+            last.hasAccuracy() && last.accuracy <= RealLocationGate.MAX_ACCURACY_METERS
+        ) return last
+        return withTimeoutOrNull(20_000) {
+            suspendCancellableCoroutine { continuation ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
+                    runCatching {
+                        manager.getCurrentLocation(
+                            LocationManager.GPS_PROVIDER,
+                            signal,
+                            Executors.newSingleThreadExecutor(),
+                        ) { location ->
+                            if (continuation.isActive) continuation.resume(location)
+                        }
+                    }.onFailure {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                } else {
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            manager.removeUpdates(this)
+                            if (continuation.isActive) continuation.resume(location)
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+                        override fun onProviderEnabled(provider: String) = Unit
+                        override fun onProviderDisabled(provider: String) {
+                            manager.removeUpdates(this)
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+                    continuation.invokeOnCancellation { manager.removeUpdates(listener) }
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        manager.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, null)
+                    }.onFailure {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
             }
         }
     }
