@@ -373,12 +373,23 @@ internal object StageTenAutomation {
         val safeZoneHiddenPackages = zoneHiddenPackages.filterNot { packageName ->
             isEssentialPackage(app, packageName)
         }.toSet()
+        val zoneHideFailures = mutableSetOf<String>()
         safeZoneHiddenPackages.forEach { packageName ->
             runCatching {
                 setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.GEOFENCE)
             }.onFailure { error ->
+                zoneHideFailures += packageName
                 Log.e(TAG, "Could not hide zone app $packageName", error)
-                app.recordLog("ERROR", "הסתרת אפליקציה לפי מיקום נכשלה ($packageName): ${error.message}")
+            }
+        }
+        if (zoneHideFailures.isNotEmpty()) {
+            zoneHideFailures.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.GEOFENCE) }
+            }
+            runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app, RestrictionSource.GEOFENCE, zoneSuspendedPackages + zoneHideFailures,
+                )
             }
         }
         hiddenAppLedger(app).values
@@ -395,13 +406,34 @@ internal object StageTenAutomation {
                 .onFailure { Log.e(TAG, "Could not open $packageName", it) }
         }
         if (scheduleHideFailures.isNotEmpty()) {
-            preferences.edit()
-                .putString(
-                    PREF_AUTOMATION_ERROR,
-                    "schedule-hide:${scheduleHideFailures.joinToString { it.first + ": " + it.second.message }}",
+            // Some packages refuse hiding (protected system apps).
+            // Fall back to suspension so they are still blocked, and
+            // never show the technical rejection to the user.
+            val fallback = scheduleHideFailures.map { it.first }.toSet()
+            fallback.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.SCHEDULE) }
+            }
+            val fallbackOk = runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app,
+                    RestrictionSource.SCHEDULE,
+                    priorityDecision.scheduleSuspendedPackages + fallback,
                 )
-                .apply()
-            return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+            }.isSuccess
+            if (!fallbackOk) {
+                preferences.edit()
+                    .putString(
+                        PREF_AUTOMATION_ERROR,
+                        "חלק מהאפליקציות לא נחסמו כרגע. זה ינוסה שוב אוטומטית.",
+                    )
+                    .apply()
+                return listOfNotNull(schedule.nextBoundary, now.plusSeconds(300)).minOrNull()
+            }
+            if (preferences.getString(PREF_AUTOMATION_ERROR, "").orEmpty()
+                    .startsWith("schedule-hide:")
+            ) {
+                preferences.edit().remove(PREF_AUTOMATION_ERROR).apply()
+            }
         }
 
         if (preferences.contains(PREF_AUTOMATION_ERROR) &&
@@ -605,10 +637,25 @@ internal object StageTenAutomation {
         )
         val safeHidden = (decision.hiddenPackages - overlap)
             .filterNot { isEssentialPackage(app, it) }.toSet()
+        val hideFailures = mutableSetOf<String>()
         safeHidden.forEach { packageName ->
             runCatching {
                 setManulApplicationHidden(app, packageName, hidden = true, source = HiddenAppSources.SCHEDULE)
-            }.onFailure { Log.e(TAG, "Could not hide scheduled app $packageName", it) }
+            }.onFailure {
+                hideFailures += packageName
+                Log.e(TAG, "Could not hide scheduled app $packageName", it)
+            }
+        }
+        if (hideFailures.isNotEmpty()) {
+            hideFailures.forEach { packageName ->
+                runCatching { removeHiddenAppSource(app, packageName, HiddenAppSources.SCHEDULE) }
+            }
+            runCatching {
+                PolicyEnforcementManager.setSourcePackages(
+                    app, RestrictionSource.SCHEDULE,
+                    decision.suspendedPackages - overlap + hideFailures,
+                )
+            }
         }
         hiddenAppLedger(app).values
             .filter { HiddenAppSources.SCHEDULE in it.sources && it.packageName !in safeHidden }

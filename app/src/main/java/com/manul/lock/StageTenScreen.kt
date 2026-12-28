@@ -443,6 +443,16 @@ private fun StageTenContent(
                 StageTenAutomation.PREF_GEOFENCE_ERROR,
             )
         }).mapNotNull { preferences.getString(it, null)?.takeIf(String::isNotBlank) }
+            .mapNotNull { message ->
+                // Never show technical errors to the user.
+                when {
+                    message.startsWith("schedule-hide:") -> null
+                    message.startsWith("schedule:") || message.startsWith("preset:") ->
+                        if (hebrew) "חלק מההגדרות לא הופעלו כרגע. זה ינוסה שוב אוטומטית."
+                        else "Some settings could not be applied right now. This will retry automatically."
+                    else -> message
+                }
+            }
             .distinct()
             .forEach { message ->
                 Text(message, color = MaterialTheme.colorScheme.error)

@@ -161,7 +161,7 @@ internal fun recordHiddenApp(
 @Synchronized
 private fun removeHiddenAppLedger(context: Context, packageName: String) {
     val preferences = hiddenPreferences(context) ?: return
-    val packages = hiddenAppLedger(context).keys - packageName
+    val packages = (hiddenPreferences(context)?.getStringSet(HIDDEN_LEDGER_PACKAGES, emptySet()).orEmpty()) - packageName
     check(
         preferences.edit()
             .putStringSet(HIDDEN_LEDGER_PACKAGES, packages)
@@ -171,7 +171,7 @@ private fun removeHiddenAppLedger(context: Context, packageName: String) {
 }
 
 @Synchronized
-private fun removeHiddenAppSource(context: Context, packageName: String, source: String) {
+internal fun removeHiddenAppSource(context: Context, packageName: String, source: String) {
     val record = hiddenAppRecord(context, packageName) ?: return
     val remaining = record.sources - source
     if (remaining.isEmpty()) {
