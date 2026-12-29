@@ -59,7 +59,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = manulConfigValue("manulVersionCode", "52").toInt()
-        versionName = manulConfigValue("manulVersionName", "1.4.5")
+        versionName = manulConfigValue("manulVersionName", "1.4.6")
         buildConfigField("String", "SUPABASE_URL", manulQuotedBuildConfig(supabaseUrl))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", manulQuotedBuildConfig(supabasePublishableKey))
         buildConfigField("String", "NFC_SUN_VERIFY_URL", manulQuotedBuildConfig(nfcSunVerifyUrl))
