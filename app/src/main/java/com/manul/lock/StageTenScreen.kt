@@ -679,7 +679,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות רק בשעות האלה" else "Open only during these hours") },
+                        label = { Text(if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours") },
                     )
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -1004,7 +1004,7 @@ private fun StageTenContent(
                                 val actionText = if (
                                     rule.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE
                                 ) {
-                                    if (hebrew) "פתוחות רק בשעות האלה" else "Open only during these hours"
+                                    if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours"
                                 } else if (rule.appAction == ScheduledAppAction.HIDE) {
                                     if (hebrew) "סגורות בשעות האלה · הסתרה" else "Closed during these hours · Hide"
                                 } else {
@@ -1715,7 +1715,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { zoneAppPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone") },
+                        label = { Text(if (hebrew) "פתוחות באזור הזה" else "Open only in this zone") },
                     )
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -2017,7 +2017,7 @@ private fun StageTenContent(
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
                     val first = group.first()
                     val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
-                        if (hebrew) "פתוחות רק באזור הזה" else "Open only in this zone"
+                        if (hebrew) "פתוחות באזור הזה" else "Open only in this zone"
                     } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
                     val zonePackages = first.packageNames.parsePackageList()
                     add(Triple(
