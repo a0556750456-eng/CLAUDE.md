@@ -355,6 +355,12 @@ internal object DnsFilterPolicy {
         "tmall.com",
         "umeng.com",
         "graph.facebook.com",
+        "aliexpress-media.com",
+        "aliimg.com",
+        "alibaba-inc.com",
+        "alibabacloud.com",
+        "cainiao.com",
+        "amap.com",
     )
 
     /**
@@ -454,9 +460,7 @@ internal object DnsFilterPolicy {
                         candidates = candidates xor bit
                         if (categoryIndex >= bestCategoryIndex) continue
                         val category = categories[categoryIndex]
-                        if (category.id == "ads_trackers" &&
-                            essentialConnectivityDomains.any { matchesDomain(domain, it) }
-                        ) {
+                        if (essentialConnectivityDomains.any { matchesDomain(domain, it) }) {
                             continue
                         }
                         bestCategoryIndex = categoryIndex
@@ -713,7 +717,7 @@ internal object DnsFilterPolicy {
 
         val appModes = packageNames.map { policy.appModes[it] ?: DnsAppMode.FILTERED }
         if (!policy.masterEnabled ||
-            (appModes.isNotEmpty() && appModes.all { it == DnsAppMode.EXCLUDED })
+            appModes.any { it == DnsAppMode.EXCLUDED }
         ) {
             return DnsDecision(false, normalized, "נוטר", "הסינון כבוי או האפליקציה מוחרגת מהסינון")
         }
@@ -839,9 +843,7 @@ internal object DnsFilterPolicy {
         rules: Set<String> = category.domains,
     ): Boolean {
         val normalized = normalizeDomain(domain)
-        if (category.id == "ads_trackers" &&
-            essentialConnectivityDomains.any { matchesDomain(normalized, it) }
-        ) {
+        if (essentialConnectivityDomains.any { matchesDomain(normalized, it) }) {
             return false
         }
         return rules.any { matchesDomain(normalized, it) }
