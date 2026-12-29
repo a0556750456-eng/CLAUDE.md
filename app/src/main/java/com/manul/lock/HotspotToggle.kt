@@ -91,23 +91,25 @@ internal object HotspotToggle {
             )
             return HotspotToggleResult.BLOCKED_BY_RESTRICTION
         }
-        // setWifiApEnabled enforces CHANGE_NETWORK_STATE (now declared)
-        // and the WRITE_SETTINGS app-op. Owner grant of that app-op is
-        // attempted and verified by canWrite read-back; if it is still
-        // missing, say exactly that instead of a generic denial.
-        QuickTileSupport.ensureWriteSecureSettings(context)
-        if (!QuickTileSupport.ensureWriteSettings(context) &&
-            !(attempt(context, target) && awaitState(context, target))
-        ) {
+        // setWifiApEnabled / TetheringManager enforce the
+        // WRITE_SETTINGS app-op (user-granted on Android's Modify
+        // system settings screen, or set by the installer; an owner
+        // cannot grant it). Try once even when it reads missing --
+        // some OEM paths accept the request anyway -- but never run
+        // the whole attempt twice: the old code started tethering,
+        // waited, then started it again, and mislabelled every
+        // failure as the missing grant.
+        val canWrite = QuickTileSupport.ensureWriteSettings(context)
+        if (attempt(context, target) && awaitState(context, target)) {
+            return HotspotToggleResult.SUCCESS
+        }
+        if (read(context) == target) return HotspotToggleResult.SUCCESS
+        if (!canWrite) {
             QuickTileSupport.logFailure(
                 context, "נקודה חמה", target,
                 "חסרה הרשאת שינוי הגדרות מערכת (WRITE_SETTINGS)",
             )
             return HotspotToggleResult.MISSING_WRITE_SETTINGS
-        }
-
-        if (attempt(context, target) && awaitState(context, target)) {
-            return HotspotToggleResult.SUCCESS
         }
         // The request may have been accepted but still be transitioning;
         // awaitState already waited, so only retry paths remain.

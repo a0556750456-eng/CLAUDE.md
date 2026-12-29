@@ -19,8 +19,9 @@ import android.provider.Settings
  * development permission, and DevicePolicyManager.setGlobalSetting only
  * accepts a small whitelist that excludes airplane mode / low_power),
  * while every failure was swallowed by runCatching and reported as one
- * generic denial. These helpers check the real grant, try the owner
- * grant where Android allows it and verify by read-back, and log the
+ * generic denial. These helpers check the real grant by read-back (owner grant
+ * attempts for these non-runtime permissions are a no-op at best
+ * and can reset a granted app-op) and log the
  * exact reason so the error log names what is missing.
  *
  * TileService is not a workaround for any of these tiles: it only lets
@@ -48,52 +49,28 @@ internal object QuickTileSupport {
 
     /**
      * True only when WRITE_SECURE_SETTINGS really reads back granted.
-     * Owner grant is attempted first (some builds accept it for the
-     * development permission); never assumed. Without it, airplane /
-     * battery-saver tiles honestly report the missing installer grant.
+     * It is signature|privileged|development, not a runtime
+     * permission, so Device/Profile Owner cannot grant it to itself
+     * (setPermissionGrantState is runtime-only); only the installer
+     * pm grant provides it. Do not attempt an owner grant here: at
+     * best it is a no-op, at worst it disturbs the installer grant.
      */
-    fun ensureWriteSecureSettings(context: Context): Boolean {
-        if (hasWriteSecureSettings(context)) return true
-        if (isOwner(context)) {
-            runCatching {
-                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                    as DevicePolicyManager
-                dpm.setPermissionGrantState(
-                    manulAdminComponent(context),
-                    context.packageName,
-                    Manifest.permission.WRITE_SECURE_SETTINGS,
-                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
-                )
-            }
-        }
-        return hasWriteSecureSettings(context)
-    }
+    fun ensureWriteSecureSettings(context: Context): Boolean =
+        hasWriteSecureSettings(context)
 
     fun canWriteSettings(context: Context): Boolean =
         runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
 
     /**
      * True only when Settings.System.canWrite really reads back true.
-     * Owner grant is attempted, never assumed: setPermissionGrantState
-     * is a runtime-permission API and silently does nothing for the
-     * WRITE_SETTINGS app-op on many builds.
+     * WRITE_SETTINGS is a signature|appop special access: the user
+     * grants it on ACTION_MANAGE_WRITE_SETTINGS (All permissions >
+     * Modify system settings) or the installer sets the app-op.
+     * setPermissionGrantState is runtime-only and must not be called
+     * for it, or the granted app-op can be reset to ignored.
      */
-    fun ensureWriteSettings(context: Context): Boolean {
-        if (canWriteSettings(context)) return true
-        if (isOwner(context)) {
-            runCatching {
-                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
-                    as DevicePolicyManager
-                dpm.setPermissionGrantState(
-                    manulAdminComponent(context),
-                    context.packageName,
-                    Manifest.permission.WRITE_SETTINGS,
-                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
-                )
-            }
-        }
-        return canWriteSettings(context)
-    }
+    fun ensureWriteSettings(context: Context): Boolean =
+        canWriteSettings(context)
 
     fun hasRestriction(context: Context, restriction: String): Boolean =
         runCatching {

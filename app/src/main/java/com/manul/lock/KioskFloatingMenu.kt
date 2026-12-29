@@ -1184,7 +1184,7 @@ private fun QuickSettingsShade(
                                     },
                                 )
                                 HotspotToggleResult.MISSING_WRITE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה הרשאת שינוי הגדרות מערכת. אשר אותה בכל ההרשאות."
+                                    if (hebrew) "חסרה הרשאה. צא עם סיסמה > כל ההרשאות > שינוי הגדרות מערכת."
                                     else "Manul lacks Modify system settings, so Android blocks the hotspot. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                                 )
                                 HotspotToggleResult.DENIED -> toast(
@@ -1357,7 +1357,7 @@ private fun QuickSettingsShade(
                                     },
                                 )
                                 QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה הרשאת מערכת מהמתקין למצב טיסה."
+                                    if (hebrew) "חסרה הרשאת מתקין. הרץ מתקין מנעול פעם אחת."
                                     else "Manul lacks the installer system grant, so Android blocks airplane mode here. Run the Manul installer or toggle from Android's panel outside the kiosk.",
                                 )
                                 QuickToggleResult.DENIED -> toast(
@@ -1417,7 +1417,7 @@ private fun QuickSettingsShade(
                                 "חסרה הרשאת שינוי הגדרות מערכת או שהכתיבה לא אומתה",
                             )
                             toast(
-                                if (hebrew) "חסרה הרשאת שינוי הגדרות מערכת. אשר אותה בכל ההרשאות."
+                                if (hebrew) "חסרה הרשאה. צא עם סיסמה > כל ההרשאות > שינוי הגדרות מערכת."
                                 else "Manul lacks Modify system settings. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                             )
                         }
@@ -1451,7 +1451,7 @@ private fun QuickSettingsShade(
                             when (result) {
                                 QuickToggleResult.SUCCESS -> Unit
                                 QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה הרשאת מערכת מהמתקין לחיסכון סוללה."
+                                    if (hebrew) "חסרה הרשאת מתקין. הרץ מתקין מנעול פעם אחת."
                                     else "Manul lacks the installer system grant, so Android blocks battery saver here. Run the Manul installer to grant it.",
                                 )
                                 else -> toast(
