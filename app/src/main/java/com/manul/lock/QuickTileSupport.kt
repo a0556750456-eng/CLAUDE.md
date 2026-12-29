@@ -46,6 +46,29 @@ internal object QuickTileSupport {
         context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
             PackageManager.PERMISSION_GRANTED
 
+    /**
+     * True only when WRITE_SECURE_SETTINGS really reads back granted.
+     * Owner grant is attempted first (some builds accept it for the
+     * development permission); never assumed. Without it, airplane /
+     * battery-saver tiles honestly report the missing installer grant.
+     */
+    fun ensureWriteSecureSettings(context: Context): Boolean {
+        if (hasWriteSecureSettings(context)) return true
+        if (isOwner(context)) {
+            runCatching {
+                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                    as DevicePolicyManager
+                dpm.setPermissionGrantState(
+                    manulAdminComponent(context),
+                    context.packageName,
+                    Manifest.permission.WRITE_SECURE_SETTINGS,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
+                )
+            }
+        }
+        return hasWriteSecureSettings(context)
+    }
+
     fun canWriteSettings(context: Context): Boolean =
         runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
 

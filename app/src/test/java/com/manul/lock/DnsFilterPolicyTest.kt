@@ -255,6 +255,22 @@ class DnsFilterPolicyTest {
         )
     }
 
+    @Test
+    fun removedDoh443ChoiceReturnsToRegularDns() {
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.REGULAR,
+            DnsFilterPolicy.transportModeFrom("DOH_443", false),
+        )
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT,
+            DnsFilterPolicy.transportModeFrom("PRIVATE_DOT", false),
+        )
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.REGULAR,
+            DnsFilterPolicy.transportModeFrom("REGULAR", true),
+        )
+    }
+
     private fun dnsQuery(domain: String): ByteArray {
         val question = java.io.ByteArrayOutputStream()
         domain.split('.').forEach { label ->

@@ -160,8 +160,14 @@ internal object DnsFilterPolicy {
         )
 
     fun transportModeFrom(stored: String?, privateDnsEnabled: Boolean): DnsTransportMode =
-        DnsTransportMode.entries.firstOrNull { it.name == stored }
-            ?: if (privateDnsEnabled) DnsTransportMode.PRIVATE_DOT else DnsTransportMode.REGULAR
+        // DOH_443 was removed as a user choice (it broke updates);
+        // anyone who had it selected returns to regular DNS (53).
+        when (stored) {
+            DnsTransportMode.PRIVATE_DOT.name -> DnsTransportMode.PRIVATE_DOT
+            DnsTransportMode.REGULAR.name -> DnsTransportMode.REGULAR
+            else -> if (privateDnsEnabled) DnsTransportMode.PRIVATE_DOT
+            else DnsTransportMode.REGULAR
+        }
 
     /**
      * Display-only domain counter for a category. Written once when a list

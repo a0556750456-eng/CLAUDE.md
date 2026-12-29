@@ -95,5 +95,16 @@ internal fun grantRuntimePermissionsIfOwner(context: Context): OwnerPermissionGr
             DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
         )
     }
+    // Best effort: some builds let an owner grant the development
+    // permission the airplane / battery-saver tiles need. Verified by
+    // read-back at the tile; if still missing, the tile says so.
+    runCatching {
+        dpm.setPermissionGrantState(
+            admin,
+            appContext.packageName,
+            Manifest.permission.WRITE_SECURE_SETTINGS,
+            DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
+        )
+    }
     return OwnerPermissionGrantResult(true, granted, failed)
 }

@@ -82,7 +82,7 @@ internal object SystemQuickToggles {
         }
 
         val blocker = secureSettingTileBlocker(
-            QuickTileSupport.hasWriteSecureSettings(context), false,
+            QuickTileSupport.ensureWriteSecureSettings(context), false,
         )
         if (blocker != null) {
             QuickTileSupport.logFailure(context, "מצב טיסה", target, blocker)
@@ -129,7 +129,7 @@ internal object SystemQuickToggles {
         if (readBatterySaver(context) == target) return QuickToggleResult.SUCCESS
 
         val blocker = secureSettingTileBlocker(
-            QuickTileSupport.hasWriteSecureSettings(context), false,
+            QuickTileSupport.ensureWriteSecureSettings(context), false,
         )
         if (blocker != null) {
             QuickTileSupport.logFailure(context, "חיסכון סוללה", target, blocker)
