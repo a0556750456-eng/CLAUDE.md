@@ -2702,7 +2702,7 @@ private fun StreetAddressPicker(
         searching = true
         val results = withContext(Dispatchers.IO) {
             val found = mutableListOf<PlaceSuggestion>()
-            val wantedScore = addressTokens(query).sumOf {
+            val wantedScore: Int = addressTokens(query).sumOf {
                 if (it.all(Char::isDigit)) 3 else 2
             }
             for (variant in addressQueryVariants(query)) {
