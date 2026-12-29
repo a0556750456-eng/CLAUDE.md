@@ -319,7 +319,10 @@ class DnsFilterPolicyTest {
                 else -> error("Unexpected preferences call: ${method.name}")
             }
         } as SharedPreferences
-        listOf("oauth2.googleapis.com", "accounts.google.com").forEach { domain ->
+        listOf(
+            "oauth2.googleapis.com", "accounts.google.com",
+            "appleid.apple.com", "login.microsoftonline.com",
+        ).forEach { domain ->
             assertFalse(domain, DnsFilterPolicy.evaluate(
                 preferences, listOf("com.example.app"), domain, true,
             ).blocked)
@@ -330,6 +333,17 @@ class DnsFilterPolicyTest {
                 preferences, listOf("com.example.app"), domain, true,
             ).blocked)
         }
+        // Sign-in never breaks a real block: fully blocked app and
+        // Strict still block even the account endpoints.
+        values[DnsFilterPolicy.appModeKey("com.example.app")] = DnsAppMode.BLOCKED.name
+        assertTrue(DnsFilterPolicy.evaluate(
+            preferences, listOf("com.example.app"), "accounts.google.com", true,
+        ).blocked)
+        values.remove(DnsFilterPolicy.appModeKey("com.example.app"))
+        values[DnsFilterPolicy.PREF_STRICT_NETFREE] = true
+        assertTrue(DnsFilterPolicy.evaluate(
+            preferences, listOf("com.example.app"), "accounts.google.com", false,
+        ).blocked)
     }
 
     private fun dnsQuery(domain: String): ByteArray {

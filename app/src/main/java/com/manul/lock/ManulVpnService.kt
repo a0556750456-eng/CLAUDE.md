@@ -299,19 +299,33 @@ internal object DnsFilterPolicy {
         "gvt1.com",
         "gvt2.com",
         "dl.google.com",
-        "accounts.google.com",
-        "oauth2.googleapis.com",
+
         "play-lh.googleusercontent.com",
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
-        // Only Google account sign-in stays open while filtering
-        // (accounts.google.com + oauth2.googleapis.com above);
-        // everything else returns to normal filtering.
+        // Account sign-in is handled separately below so a fully
+        // blocked app / Strict still blocks it.
         // Address search for location zones (one search line for every
         // street). Blocking it would leave the search empty whenever
         // filtering is on, exactly when zones are being set up.
         "nominatim.openstreetmap.org",
     )
+
+    // Account sign-in only, for every app: narrow login endpoints
+    // stay open while filtering, then everything else is filtered
+    // again. Checked AFTER fully-blocked app and Strict, so it never
+    // breaks a real block; checked before categories/blacklist/
+    // keywords so sign-in itself always works.
+    val accountSignInDomains = setOf(
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+    )
+
+    fun isAccountSignIn(domain: String): Boolean =
+        matchedRule(normalizeDomain(domain), accountSignInDomains) != null
 
     /**
      * Packages that carry Play installs end to end. Their DNS bypasses
@@ -726,6 +740,10 @@ internal object DnsFilterPolicy {
             } else {
                 DnsDecision(true, normalized, "חסום", "מצב Strict פעיל ולא זוהתה רשת NetFree")
             }
+        }
+
+        if (isAccountSignIn(normalized)) {
+            return DnsDecision(false, normalized, "מותר", "חיבור חשבון בלבד")
         }
 
         val appModes = packageNames.map { policy.appModes[it] ?: DnsAppMode.FILTERED }
