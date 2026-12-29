@@ -351,6 +351,17 @@ internal object DnsFilterPolicy {
     internal fun isEssentialConnectivityDomain(domain: String): Boolean =
         essentialConnectivityDomains.any { matchesDomain(normalizeDomain(domain), it) }
 
+    // AliExpress core: exempt from every category (not only ads),
+    // because another enabled category listing these broke the app
+    // partly ("חלק נפתח חלק לא"). Personal blacklist/keywords and a
+    // fully blocked app still win; Strict still wins.
+    private val aliExpressCoreDomains = setOf(
+        "aliexpress.com", "alicdn.com", "alibaba.com", "aliyuncs.com",
+        "alipay.com", "taobao.com", "tmall.com", "umeng.com",
+        "aliexpress-media.com", "aliimg.com", "alibaba-inc.com",
+        "alibabacloud.com", "cainiao.com", "amap.com",
+    )
+
     // Exempt from the ads/trackers category ONLY (every other category
     // still blocks them): connectivity checks, Google sign-in, and the
     // login/API/CDN domains shopping apps need to sign in at all. HaGeZi
@@ -373,17 +384,6 @@ internal object DnsFilterPolicy {
         "umeng.com",
         "graph.facebook.com",
     ) + aliExpressCoreDomains
-
-    // AliExpress core: exempt from every category (not only ads),
-    // because another enabled category listing these broke the app
-    // partly ("חלק נפתח חלק לא"). Personal blacklist/keywords and a
-    // fully blocked app still win; Strict still wins.
-    private val aliExpressCoreDomains = setOf(
-        "aliexpress.com", "alicdn.com", "alibaba.com", "aliyuncs.com",
-        "alipay.com", "taobao.com", "tmall.com", "umeng.com",
-        "aliexpress-media.com", "aliimg.com", "alibaba-inc.com",
-        "alibabacloud.com", "cainiao.com", "amap.com",
-    )
 
     private fun categoryExempt(category: Category, domain: String): Boolean =
         aliExpressCoreDomains.any { matchesDomain(domain, it) } ||
