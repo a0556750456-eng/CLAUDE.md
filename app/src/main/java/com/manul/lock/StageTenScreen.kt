@@ -195,9 +195,10 @@ private fun StageTenContent(
         val anyCellOnly = enabledGroups.any { group ->
             preferences.getBoolean(CellZoneManager.enabledKey(group.first().effectiveGroupId), false)
         }
-        val currentCells = if (anyCellOnly) {
-            runCatching { CellZoneManager.currentCells(context) }.getOrDefault(emptySet())
-        } else emptySet()
+        // Cellular cells only for the indoor city fallback; no
+        // Wi-Fi/Bluetooth location is ever consulted here.
+        val currentCells = runCatching { CellZoneManager.currentCells(context) }
+            .getOrDefault(emptySet())
         val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
             preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
                 preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
@@ -213,13 +214,26 @@ private fun StageTenContent(
                 CellZoneManager.enabledKey(first.effectiveGroupId), false,
             )
             val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            if (!placeKnown || !first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
+            if (!first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
                 return@forEach
             }
             val packages = first.packageNames.parsePackageList()
             val inside = group.any { it.id in placeActiveIds }
-            // Speak only inside a verified zone: open-in-zone is
-            // waiting (not acting, not blocking) outside / unknown.
+            val learnedCells = preferences.getStringSet(
+                GeofenceTransitionReceiver.cityCellsKey(first.effectiveGroupId), emptySet(),
+            ).orEmpty() + preferences.getStringSet(
+                CellZoneManager.prefKey(first.effectiveGroupId), emptySet(),
+            ).orEmpty()
+            val cityMatch = currentCells.isNotEmpty() && learnedCells.any { it in currentCells }
+            val gpsOutside = group.any {
+                it.id in GeofenceTransitionReceiver.freshGpsOutsideIds(preferences)
+            }
+            val presence = when {
+                gpsOutside -> ZonePresence.GPS_OUTSIDE
+                inside -> ZonePresence.GPS_INSIDE
+                cityMatch -> ZonePresence.CITY_MATCH
+                else -> ZonePresence.UNKNOWN
+            }
             val decision = resolveZoneRule(
                 policy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }
                     .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE),
@@ -227,8 +241,9 @@ private fun StageTenContent(
                     .getOrDefault(ScheduledAppAction.DISABLE),
                 insideVerified = inside,
                 inActiveHours = true,
-                placeKnown = placeKnown,
+                placeKnown = placeKnown || presence == ZonePresence.CITY_MATCH,
                 packages = packages,
+                presence = presence,
             )
             governed += decision.governedPackages
             blocking += decision.hiddenPackages + decision.suspendedPackages
@@ -1501,7 +1516,11 @@ private fun StageTenContent(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(first.name, style = MaterialTheme.typography.titleMedium)
-                            val placesText = if (hebrew) "${group.size} מקומות" else "${group.size} places"
+                            val byCity = preferences.getBoolean(
+                                GeofenceTransitionReceiver.cityActiveKey(first.effectiveGroupId), false,
+                            ) && zoneBlockingNow
+                            val placesText = (if (hebrew) "${group.size} מקומות" else "${group.size} places") +
+                                if (byCity) (if (hebrew) " · לפי עיר" else " · by city") else ""
                             val hoursText = if (!first.activeHoursEnabled) {
                                 if (hebrew) "פעיל תמיד" else "always active"
                             } else {

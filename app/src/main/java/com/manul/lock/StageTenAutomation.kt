@@ -217,19 +217,42 @@ internal object StageTenAutomation {
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
         val placeActiveGroupIds = zones.filter { it.id in activeZoneIds }
             .mapTo(mutableSetOf()) { it.effectiveGroupId }
+        // Indoor city fallback, cellular only (never Wi-Fi/Bluetooth
+        // location): cells learned while GPS verified this zone, plus
+        // cells captured for cellular-only, identify its city area.
+        // A fresh GPS-outside verdict overrides the city at once.
+        val gpsOutsideIds = GeofenceTransitionReceiver.freshGpsOutsideIds(preferences)
         val zoneDecisions = zoneGroups.map { group ->
             val zone = group.first()
             val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
             val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
+            val learnedCells = preferences.getStringSet(
+                GeofenceTransitionReceiver.cityCellsKey(zone.effectiveGroupId), emptySet(),
+            ).orEmpty() + preferences.getStringSet(
+                CellZoneManager.prefKey(zone.effectiveGroupId), emptySet(),
+            ).orEmpty()
+            val cityMatch = currentCells.isNotEmpty() && learnedCells.any { it in currentCells }
+            val presence = when {
+                group.any { it.id in gpsOutsideIds } -> ZonePresence.GPS_OUTSIDE
+                zone.effectiveGroupId in placeActiveGroupIds -> ZonePresence.GPS_INSIDE
+                cityMatch -> ZonePresence.CITY_MATCH
+                else -> ZonePresence.UNKNOWN
+            }
+            if (presence == ZonePresence.CITY_MATCH) {
+                preferences.edit().putBoolean(
+                    GeofenceTransitionReceiver.cityActiveKey(zone.effectiveGroupId), true,
+                ).apply()
+            }
             resolveZoneRule(
                 policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
                     .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE),
                 action = runCatching { ScheduledAppAction.valueOf(zone.appAction) }
                     .getOrDefault(ScheduledAppAction.DISABLE),
-                insideVerified = zone.effectiveGroupId in placeActiveGroupIds,
+                insideVerified = presence == ZonePresence.GPS_INSIDE,
                 inActiveHours = zone.isActiveAt(now.atZone(zone)),
-                placeKnown = placeKnown,
+                placeKnown = placeKnown || presence == ZonePresence.CITY_MATCH,
                 packages = zone.packageNames.parsePackageList(),
+                presence = presence,
             )
         }
         val rawZoneSuspendedPackages = zoneDecisions.flatMapTo(mutableSetOf()) { it.suspendedPackages }

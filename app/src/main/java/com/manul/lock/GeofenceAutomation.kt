@@ -13,7 +13,17 @@ import android.location.LocationManager
 import android.os.CancellationSignal
 import android.os.Build
 import android.os.UserManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
+import android.os.Looper
 import android.provider.Settings
+import android.telephony.CellInfo
+import android.telephony.PhoneStateListener
+import android.telephony.ServiceState
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.Geofence
@@ -57,6 +67,9 @@ internal object GeofenceAutomation {
         // even if geofence registration itself is queued behind another.
         runCatching { syncLocationLock(context, zones.count { it.enabled }) }
             .onFailure { Log.e(TAG, "Could not sync location lock", it) }
+        // Battery: event listeners exist only while a zone is on.
+        runCatching { syncEventListeners(context, zones.count { it.enabled }) }
+            .onFailure { Log.e(TAG, "Could not sync location event listeners", it) }
         val request = RegistrationRequest(context.applicationContext, zones.toList(), force)
         val shouldStart = synchronized(registrationLock) {
             if (registrationInProgress) {
@@ -150,6 +163,127 @@ internal object GeofenceAutomation {
                 Settings.Secure.LOCATION_MODE_OFF,
             ) != Settings.Secure.LOCATION_MODE_OFF
         }
+
+
+    // --- Battery-cheap wake events: cell change + significant motion.
+    // No continuous GPS, no polling, no Wi-Fi/Bluetooth scans, no
+    // wakelock. A decisive event re-evaluates immediately; a GPS
+    // burst is one short fix with a cooldown between bursts.
+    private var cellCallback: TelephonyCallback? = null
+    @Suppress("DEPRECATION")
+    private var phoneListener: PhoneStateListener? = null
+    private var motionListener: TriggerEventListener? = null
+    @Volatile private var lastGpsBurstMs = 0L
+    private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private const val GPS_BURST_COOLDOWN_MS = 5 * 60 * 1000L
+
+    @Synchronized
+    private fun syncEventListeners(context: Context, enabledZoneCount: Int) {
+        val app = context.applicationContext as? ManulApplication ?: return
+        if (enabledZoneCount == 0) {
+            unregisterEventListeners(context)
+            return
+        }
+        if (cellCallback == null && phoneListener == null) {
+            val tm = context.getSystemService(TelephonyManager::class.java)
+            if (tm != null && ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.ACCESS_FINE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val callback = object : TelephonyCallback(), TelephonyCallback.CellInfoListener,
+                        TelephonyCallback.ServiceStateListener {
+                        override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>) =
+                            onCellEvent(app)
+                        override fun onServiceStateChanged(serviceState: ServiceState) =
+                            onCellEvent(app)
+                    }
+                    runCatching {
+                        tm.registerTelephonyCallback(Executors.newSingleThreadExecutor(), callback)
+                        cellCallback = callback
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val listener = object : PhoneStateListener(Looper.getMainLooper()) {
+                        override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>?) =
+                            onCellEvent(app)
+                        override fun onServiceStateChanged(serviceState: ServiceState?) =
+                            onCellEvent(app)
+                    }
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        tm.listen(
+                            listener,
+                            PhoneStateListener.LISTEN_CELL_INFO or
+                                PhoneStateListener.LISTEN_SERVICE_STATE,
+                        )
+                        phoneListener = listener
+                    }
+                }
+            }
+        }
+        if (motionListener == null) {
+            val sensors = context.getSystemService(SensorManager::class.java)
+            val sensor = sensors?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+            if (sensors != null && sensor != null) {
+                val listener = object : TriggerEventListener() {
+                    override fun onTrigger(event: TriggerEvent?) {
+                        motionListener = null
+                        // Re-arm for the next significant motion, then
+                        // one short GPS burst to catch an exit outdoors.
+                        runCatching { syncEventListeners(app, 1) }
+                        gpsBurst(app)
+                    }
+                }
+                if (runCatching { sensors.requestTriggerSensor(listener, sensor) }.getOrDefault(false)) {
+                    motionListener = listener
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun unregisterEventListeners(context: Context) {
+        val tm = context.getSystemService(TelephonyManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            cellCallback?.let { cb -> runCatching { tm?.unregisterTelephonyCallback(cb) } }
+        }
+        @Suppress("DEPRECATION")
+        phoneListener?.let { listener ->
+            runCatching { tm?.listen(listener, PhoneStateListener.LISTEN_NONE) }
+        }
+        cellCallback = null
+        phoneListener = null
+        val sensors = context.getSystemService(SensorManager::class.java)
+        val sensor = sensors?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+        if (sensors != null && sensor != null) {
+            motionListener?.let { runCatching { sensors.cancelTriggerSensor(it, sensor) } }
+        }
+        motionListener = null
+    }
+
+    private fun onCellEvent(app: ManulApplication) {
+        // City may have changed: re-evaluate now (release is immediate
+        // in that same refresh), and if a zone is speaking by city,
+        // one short GPS burst can prove an exit outdoors.
+        ScheduleBoundaryReceiver.requestRefresh(app)
+        val prefs = app.securePreferences
+        val cityActive = prefs.all.keys.any {
+            it.startsWith("city_zone_active_") && prefs.getBoolean(it, false)
+        }
+        if (cityActive) gpsBurst(app)
+    }
+
+    /** One short satellite burst; stops on a decisive fix, cooldown after. */
+    internal fun gpsBurst(app: ManulApplication) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastGpsBurstMs < GPS_BURST_COOLDOWN_MS) return
+        lastGpsBurstMs = nowMs
+        eventScope.launch {
+            val fix = GeofenceTransitionReceiver.realGpsFix(app, null) ?: return@launch
+            GeofenceTransitionReceiver.applyGpsFix(app, fix)
+        }
+    }
 
     private fun applyRequest(request: RegistrationRequest) {
         val context = request.context
@@ -480,7 +614,7 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             // activate a zone in the wrong place.
             val zones = app.database.geofenceZoneDao().getAll()
                 .filter { it.enabled && it.id in ids }
-            val fix = realGpsFix(app, triggeringLocation)
+            val fix = realGpsFixInstance(app, triggeringLocation)
             for (zone in zones) {
                 val verdict = if (fix == null) {
                     RealLocationGate.Verdict.UNKNOWN
@@ -499,8 +633,26 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                     )
                 }
                 when (verdict) {
-                    RealLocationGate.Verdict.INSIDE -> active += zone.id
-                    RealLocationGate.Verdict.OUTSIDE -> active -= zone.id
+                    RealLocationGate.Verdict.INSIDE -> {
+                        active += zone.id
+                        markGpsOutside(prefs, zone.id, outside = false)
+                        // Learn this city's cellular cells for the
+                        // indoor fallback (cellular only, no Wi-Fi).
+                        val cells = runCatching { CellZoneManager.currentCells(app) }
+                            .getOrDefault(emptySet())
+                        if (cells.isNotEmpty()) {
+                            val key = cityCellsKey(zone.effectiveGroupId)
+                            val merged = prefs.getStringSet(key, emptySet()).orEmpty() + cells
+                            prefs.edit().putStringSet(key, merged.take(200).toSet()).apply()
+                        }
+                    }
+                    RealLocationGate.Verdict.OUTSIDE -> {
+                        // Proven exit: silent immediately, even in
+                        // the same city, until the fix is stale.
+                        active -= zone.id
+                        markGpsOutside(prefs, zone.id, outside = true)
+                        prefs.edit().putBoolean(cityActiveKey(zone.effectiveGroupId), false).apply()
+                    }
                     RealLocationGate.Verdict.UNKNOWN -> {
                         // No real fix (indoors / GPS off): do not turn on
                         // from Wi-Fi. DWELL gives a second verification
@@ -547,7 +699,7 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
      * when it already is such a fix; otherwise one GPS fix is requested
      * with a short timeout. Network/Wi-Fi providers are never queried.
      */
-    private suspend fun realGpsFix(app: ManulApplication, triggering: Location?): Location? {
+    internal suspend fun realGpsFixInstance(app: ManulApplication, triggering: Location?): Location? {
         if (triggering != null &&
             triggering.provider == LocationManager.GPS_PROVIDER &&
             !isMock(triggering) &&
@@ -609,6 +761,75 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTIVE_ZONES = "stage10_active_zones"
+        private const val GPS_OUTSIDE_ZONES = "stage10_gps_outside_zones"
+        private const val GPS_OUTSIDE_AT = "stage10_gps_outside_at"
+        fun cityCellsKey(groupId: String) = "city_zone_cells_$groupId"
+        fun cityActiveKey(groupId: String) = "city_zone_active_$groupId"
+
+        fun markGpsOutside(
+            prefs: android.content.SharedPreferences,
+            zoneId: String,
+            outside: Boolean,
+        ) {
+            val current = prefs.getStringSet(GPS_OUTSIDE_ZONES, emptySet()).orEmpty().toMutableSet()
+            if (outside) current += zoneId else current -= zoneId
+            prefs.edit()
+                .putStringSet(GPS_OUTSIDE_ZONES, current)
+                .putLong(GPS_OUTSIDE_AT, System.currentTimeMillis())
+                .apply()
+        }
+
+        /** GPS-outside proof only while the fix is still fresh. */
+        fun freshGpsOutsideIds(prefs: android.content.SharedPreferences): Set<String> {
+            val at = prefs.getLong(GPS_OUTSIDE_AT, 0L)
+            if (System.currentTimeMillis() - at !in 0..RealLocationGate.MAX_FIX_AGE_MS) {
+                return emptySet()
+            }
+            return prefs.getStringSet(GPS_OUTSIDE_ZONES, emptySet()).orEmpty()
+        }
+
+        internal suspend fun realGpsFix(app: ManulApplication, triggering: Location?): Location? =
+            GeofenceTransitionReceiver().realGpsFixInstance(app, triggering)
+
+        /** Apply one decisive GPS fix to every enabled zone, now. */
+        internal suspend fun applyGpsFix(app: ManulApplication, fix: Location) {
+            val prefs = app.securePreferences
+            val active = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty().toMutableSet()
+            val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
+            var changed = false
+            for (zone in zones) {
+                val distance = FloatArray(1)
+                Location.distanceBetween(
+                    fix.latitude, fix.longitude, zone.latitude, zone.longitude, distance,
+                )
+                val verdict = RealLocationGate.decide(
+                    provider = fix.provider,
+                    isMock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fix.isMock
+                    else @Suppress("DEPRECATION") fix.isFromMockProvider,
+                    fixAgeMs = System.currentTimeMillis() - fix.time,
+                    accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else Float.NaN,
+                    distanceMeters = distance[0],
+                    radiusMeters = zone.radiusMeters,
+                )
+                when (verdict) {
+                    RealLocationGate.Verdict.INSIDE -> {
+                        if (active.add(zone.id)) changed = true
+                        markGpsOutside(prefs, zone.id, outside = false)
+                    }
+                    RealLocationGate.Verdict.OUTSIDE -> {
+                        if (active.remove(zone.id)) changed = true
+                        markGpsOutside(prefs, zone.id, outside = true)
+                        prefs.edit().putBoolean(cityActiveKey(zone.effectiveGroupId), false).apply()
+                        changed = true
+                    }
+                    RealLocationGate.Verdict.UNKNOWN -> Unit
+                }
+            }
+            if (changed) {
+                prefs.edit().putStringSet(ACTIVE_ZONES, active).commit()
+                ScheduleBoundaryReceiver.requestRefresh(app)
+            }
+        }
         private const val TAG = "ManulGeofence"
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

@@ -195,6 +195,36 @@ internal data class ZoneRuleDecision(
  * with place unknown, it is silent: no block, no governing, no
  * suppression of the time side.
  */
+/** How presence in a zone is known right now. */
+internal enum class ZonePresence {
+    /** Fresh satellite GPS inside the marked zone. */
+    GPS_INSIDE,
+    /** Fresh satellite GPS outside: speaks never, even same city. */
+    GPS_OUTSIDE,
+    /** No GPS decision; cellular city matches the zone's city. */
+    CITY_MATCH,
+    /** Cellular city is a different city. */
+    CITY_OTHER,
+    /** No GPS decision and city unknown: silent, waiting. */
+    UNKNOWN,
+}
+
+/**
+ * GPS decides first; city is only the indoor fallback when GPS
+ * has not decided. City names compare trimmed, case-insensitive.
+ */
+internal fun decideZonePresence(
+    gpsInside: Boolean?,
+    zoneCity: String?,
+    currentCity: String?,
+): ZonePresence = when {
+    gpsInside == true -> ZonePresence.GPS_INSIDE
+    gpsInside == false -> ZonePresence.GPS_OUTSIDE
+    zoneCity.isNullOrBlank() || currentCity.isNullOrBlank() -> ZonePresence.UNKNOWN
+    zoneCity.trim().equals(currentCity.trim(), ignoreCase = true) -> ZonePresence.CITY_MATCH
+    else -> ZonePresence.CITY_OTHER
+}
+
 internal fun resolveZoneRule(
     policy: ScheduledAppPolicy,
     action: ScheduledAppAction,
@@ -202,8 +232,10 @@ internal fun resolveZoneRule(
     inActiveHours: Boolean,
     placeKnown: Boolean,
     packages: Set<String>,
+    presence: ZonePresence = if (insideVerified) ZonePresence.GPS_INSIDE else ZonePresence.UNKNOWN,
 ): ZoneRuleDecision {
-    if (!insideVerified || !inActiveHours || !placeKnown) {
+    val speaking = presence == ZonePresence.GPS_INSIDE || presence == ZonePresence.CITY_MATCH
+    if (!speaking || !inActiveHours || !placeKnown) {
         return ZoneRuleDecision(emptySet(), emptySet(), emptySet(), emptySet())
     }
     return when (policy) {
