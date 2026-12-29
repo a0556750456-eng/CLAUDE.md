@@ -358,13 +358,23 @@ internal object DnsFilterPolicy {
         "tmall.com",
         "umeng.com",
         "graph.facebook.com",
-        "aliexpress-media.com",
-        "aliimg.com",
-        "alibaba-inc.com",
-        "alibabacloud.com",
-        "cainiao.com",
-        "amap.com",
+    ) + aliExpressCoreDomains
+
+    // AliExpress core: exempt from every category (not only ads),
+    // because another enabled category listing these broke the app
+    // partly ("חלק נפתח חלק לא"). Personal blacklist/keywords and a
+    // fully blocked app still win; Strict still wins.
+    private val aliExpressCoreDomains = setOf(
+        "aliexpress.com", "alicdn.com", "alibaba.com", "aliyuncs.com",
+        "alipay.com", "taobao.com", "tmall.com", "umeng.com",
+        "aliexpress-media.com", "aliimg.com", "alibaba-inc.com",
+        "alibabacloud.com", "cainiao.com", "amap.com",
     )
+
+    private fun categoryExempt(category: Category, domain: String): Boolean =
+        aliExpressCoreDomains.any { matchesDomain(domain, it) } ||
+            (category.id == "ads_trackers" &&
+                essentialConnectivityDomains.any { matchesDomain(domain, it) })
 
     /**
      * Merged hash index over every enabled category list, built once in
@@ -463,7 +473,7 @@ internal object DnsFilterPolicy {
                         candidates = candidates xor bit
                         if (categoryIndex >= bestCategoryIndex) continue
                         val category = categories[categoryIndex]
-                        if (essentialConnectivityDomains.any { matchesDomain(domain, it) }) {
+                        if (categoryExempt(category, domain)) {
                             continue
                         }
                         bestCategoryIndex = categoryIndex
@@ -846,7 +856,7 @@ internal object DnsFilterPolicy {
         rules: Set<String> = category.domains,
     ): Boolean {
         val normalized = normalizeDomain(domain)
-        if (essentialConnectivityDomains.any { matchesDomain(normalized, it) }) {
+        if (categoryExempt(category, normalized)) {
             return false
         }
         return rules.any { matchesDomain(normalized, it) }
