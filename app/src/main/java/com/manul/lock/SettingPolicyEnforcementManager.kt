@@ -11,6 +11,7 @@ internal enum class SettingRestrictionSource(val preferenceKey: String) {
     REMOTE("setting_policy_remote"),
     REMOTE_PROTECTION("setting_policy_remote_protections"),
     HOTSPOT("setting_policy_hotspot"),
+    LOCATION_ZONES("setting_policy_location_zones"),
 }
 
 internal val presetSettingRestrictionOptions = listOf(
@@ -310,6 +311,16 @@ internal object SettingPolicyEnforcementManager {
 
         val updatedOwned = owned.toMutableSet()
         for (restriction in plan.add) {
+            if (restriction == android.os.UserManager.DISALLOW_CONFIG_VPN &&
+                ManulVpnLockSupport.tunnelWanted(preferences)
+            ) {
+                // Locking VPN settings must not kill Manul's own VPN:
+                // make Manul the Device Owner always-on VPN first
+                // (the one path Android exempts from the restriction).
+                check(ManulVpnLockSupport.ensureCanStart(context, preferences, force = true)) {
+                    "נעילת הגדרות VPN לא הופעלה כי מנעול לא הצליחה להפוך ל-Always-on VPN."
+                }
+            }
             dpm.addUserRestriction(admin, restriction)
             updatedOwned += restriction
             check(preferences.edit().putStringSet(MANAGED_KEY, updatedOwned.toSet()).commit()) {

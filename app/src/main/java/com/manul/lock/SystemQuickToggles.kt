@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.content.Context
 import android.content.Intent
+import android.app.admin.DevicePolicyManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -81,8 +82,29 @@ internal object SystemQuickToggles {
             return QuickToggleResult.BLOCKED_BY_RESTRICTION
         }
 
+        // Turning airplane mode OFF has a real owner path that needs
+        // no installer grant: adding DISALLOW_AIRPLANE_MODE makes
+        // Android itself clear AIRPLANE_MODE_ON and send the protected
+        // ACTION_AIRPLANE_MODE_CHANGED broadcast the radios obey
+        // (AOSP UserRestrictionsUtils), then the restriction is
+        // cleared again so nothing stays locked. The restriction was
+        // verified absent above, so this never touches Manul's own
+        // airplane protection. Writing the setting alone (the ON
+        // path below) only flips the stored value/UI on AOSP; the
+        // radios follow the protected broadcast, which no app may
+        // send, so ON still needs the installer grant and OEMs that
+        // observe the setting.
+        if (!target && turnAirplaneOffAsOwner(context) &&
+            awaitAirplane(context, false)
+        ) {
+            return QuickToggleResult.SUCCESS
+        }
+        if (!target && readAirplane(context) == false) {
+            return QuickToggleResult.SUCCESS
+        }
+
         val blocker = secureSettingTileBlocker(
-            QuickTileSupport.hasWriteSecureSettings(context), false,
+            QuickTileSupport.ensureWriteSecureSettings(context), false,
         )
         if (blocker != null) {
             QuickTileSupport.logFailure(context, "מצב טיסה", target, blocker)
@@ -98,6 +120,22 @@ internal object SystemQuickToggles {
             "Android לא שינתה את מצב הטיסה אחרי כתיבת AIRPLANE_MODE_ON עם WRITE_SECURE_SETTINGS",
         )
         return QuickToggleResult.DENIED
+    }
+
+    private fun turnAirplaneOffAsOwner(context: Context): Boolean {
+        if (!QuickTileSupport.isOwner(context)) return false
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager ?: return false
+        val admin = manulAdminComponent(context)
+        return runCatching {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_AIRPLANE_MODE)
+            try {
+                Thread.sleep(500L)
+            } finally {
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_AIRPLANE_MODE)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun writeAirplaneViaSetting(context: Context, target: Boolean): Boolean {
@@ -129,7 +167,7 @@ internal object SystemQuickToggles {
         if (readBatterySaver(context) == target) return QuickToggleResult.SUCCESS
 
         val blocker = secureSettingTileBlocker(
-            QuickTileSupport.hasWriteSecureSettings(context), false,
+            QuickTileSupport.ensureWriteSecureSettings(context), false,
         )
         if (blocker != null) {
             QuickTileSupport.logFailure(context, "חיסכון סוללה", target, blocker)

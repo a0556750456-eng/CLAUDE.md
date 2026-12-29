@@ -207,6 +207,7 @@ internal object FullRestore {
     private fun manualRestrictions(): List<String> = (
         devicePolicyProtections.mapNotNull { it.restriction } + listOf(
             UserManager.DISALLOW_CONFIG_WIFI,
+            UserManager.DISALLOW_BLUETOOTH,
             UserManager.DISALLOW_CONFIG_BLUETOOTH,
             UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
             UserManager.DISALLOW_OUTGOING_BEAM,
@@ -237,6 +238,8 @@ internal object FullRestore {
         SettingRestrictionSource.PRESET,
         SettingRestrictionSource.REMOTE,
         SettingRestrictionSource.REMOTE_PROTECTION,
+        SettingRestrictionSource.HOTSPOT,
+        SettingRestrictionSource.LOCATION_ZONES,
     )
 
     /**
@@ -1073,6 +1076,18 @@ internal object FullRestore {
             editor.putBoolean("mobile_networks", false)
             check(editor.commit()) {
                 t("לא ניתן לשמור כיבוי הגבלות.", "Could not save restriction shutdown.")
+            }
+            check(failures.isEmpty()) {
+                t("שחרור הגבלות נכשל עבור: ", "Releasing restrictions failed for: ") +
+                    failures.joinToString("; ")
+            }
+            // Bluetooth repair: a stuck pairing window/discovery or a
+            // leftover Bluetooth restriction breaks regular pairing
+            // and connection outside Manul; restore all of it here.
+            runCatching {
+                BluetoothPairingApprovalCenter.restoreBluetoothState(appContext)
+            }.onFailure {
+                failures += "bluetooth restore: ${it.localizedMessage ?: it.javaClass.simpleName}"
             }
             check(failures.isEmpty()) {
                 t("שחרור הגבלות נכשל עבור: ", "Releasing restrictions failed for: ") +

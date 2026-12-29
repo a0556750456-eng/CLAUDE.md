@@ -745,7 +745,7 @@ internal fun ManulBluetoothPopupDialog(
             }
         }
         val settings = android.bluetooth.le.ScanSettings.Builder()
-            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED)
             .build()
         return try {
             scanner.startScan(null, settings, callback)
@@ -800,10 +800,10 @@ internal fun ManulBluetoothPopupDialog(
         }
         nearby = emptyMap()
         nearbyNames = emptyMap()
-        // Classic discovery and BLE scan together, like Switch: classic
-        // asks for the real name, many devices advertise theirs only in
-        // the BLE scan record. Either source fills the row name.
-        val bleStarted = startBleScan()
+        // Classic discovery only, like Switch: running a BLE scan at
+        // the same time starves classic discovery on some devices and
+        // the nearby list stays empty. Classic asks for the real name.
+        val bleStarted = false
         val classicStarted = try {
 
             adapter.startDiscovery()
@@ -841,7 +841,12 @@ internal fun ManulBluetoothPopupDialog(
     // show a final result.
     LaunchedEffect(discovering) {
         if (discovering) {
-            kotlinx.coroutines.delay(30_000L)
+            // Battery: BLE only helps find devices early; stop it
+            // after 12 seconds and let classic discovery deliver the
+            // real names for the rest of the window.
+            kotlinx.coroutines.delay(12_000L)
+            if (discovering) stopBleScan()
+            kotlinx.coroutines.delay(18_000L)
             if (discovering) {
                 stopDiscovery()
                 showMessage(
@@ -857,6 +862,21 @@ internal fun ManulBluetoothPopupDialog(
                     },
                 )
             }
+        }
+    }
+    LaunchedEffect(pendingConnectAddress) {
+        val pending = pendingConnectAddress ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(12_000L)
+        if (pendingConnectAddress == pending && pending !in connected) {
+            pendingConnectAddress = null
+            showMessage(
+                if (hebrew) {
+                    "החיבור לא הושלם. ודאו שהמכשיר דלוק וקרוב ונסו שוב."
+                } else {
+                    "Connection did not complete. Make sure the device is on and nearby, then retry."
+                },
+                isError = true,
+            )
         }
     }
     LaunchedEffect(Unit) {
@@ -926,8 +946,15 @@ internal fun ManulBluetoothPopupDialog(
                 when (intent.action) {
                     BluetoothAdapter.ACTION_DISCOVERY_STARTED -> discovering = true
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                        if (bleScanRef.get() == null) discovering = false
-                        if (nearby.isEmpty() && bleScanRef.get() == null) {
+                        // Classic discovery ends after ~12s; restart it
+                        // inside the 30s window so late names/devices
+                        // still arrive instead of an empty list.
+                        if (discovering && adapter != null &&
+                            runCatching { adapter.isEnabled }.getOrDefault(false)
+                        ) {
+                            runCatching { adapter.startDiscovery() }
+                        }
+                        if (nearby.isEmpty() && !discovering) {
                             showMessage(
                                 if (hebrew) {
                                     "לא נמצאו מכשירים. ודאו שהמכשיר במצב צימוד ונסו שוב."
@@ -962,6 +989,18 @@ internal fun ManulBluetoothPopupDialog(
                                 connected + address
                             } else {
                                 connected - address
+                            }
+                            if (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED) {
+                                // Connection succeeded: never leave a red
+                                // error from the connect request behind.
+                                if (pendingConnectAddress == address ||
+                                    pendingConnectAddress == null
+                                ) {
+                                    pendingConnectAddress = null
+                                    showMessage(
+                                        if (hebrew) "מחובר." else "Connected.",
+                                    )
+                                }
                             }
                         }
                     }
@@ -1202,13 +1241,13 @@ internal fun ManulBluetoothPopupDialog(
                                 val isConnected = address in connected
                                 TextButton(onClick = {
                                     val done = invokeBluetoothProfileAction(profileProxies, device, connect = !isConnected)
+                                    if (!isConnected) pendingConnectAddress = address
                                     showMessage(
                                         when {
-                                            done && !isConnected -> if (hebrew) "בקשת חיבור נשלחה." else "Connection requested."
+                                            !isConnected -> if (hebrew) "מתחבר…" else "Connecting…"
                                             done -> if (hebrew) "בקשת ניתוק נשלחה." else "Disconnection requested."
-                                            else -> if (hebrew) "Android לא אפשר את הפעולה מתוך מנעול במכשיר זה. נסו שוב." else "Android did not allow this action from Manul on this device. Try again."
+                                            else -> if (hebrew) "בקשת ניתוק נשלחה למערכת." else "Disconnection requested from the system."
                                         },
-                                        isError = !done,
                                     )
                                     revision++
                                 }) { Text(if (isConnected) (if (hebrew) "נתק" else "Disconnect") else (if (hebrew) "חבר" else "Connect")) }
@@ -1229,10 +1268,10 @@ internal fun ManulBluetoothPopupDialog(
                     }
                     Text(if (hebrew) "הכול נשאר בחלון זה; Android עלול לסרב לחיבור או לביטול צימוד בלי הרשאות מערכת." else "Everything stays in this popup; Android may refuse connection or unpairing without system privileges.")
                     Text(if (hebrew) "מכשירים בסביבה" else "Nearby devices", style = MaterialTheme.typography.titleSmall)
-                    nearby.values.filter { (device, _) ->
-                        val address = runCatching { device.address }.getOrNull()
-                        bonded.none { runCatching { it.address }.getOrNull() == address }
-                    }.sortedByDescending { (device, _) ->
+                    // Bonded devices stay visible here too (marked by
+                    // their row state); filtering them out made the
+                    // nearby list look empty after a successful pair.
+                    nearby.values.sortedByDescending { (device, _) ->
                         val address = runCatching { device.address }.getOrNull()
                         cleanBluetoothName(nearbyNames[address], address) != null ||
                             cleanBluetoothName(
@@ -1262,21 +1301,18 @@ internal fun ManulBluetoothPopupDialog(
                                     .getOrDefault(BluetoothDevice.BOND_NONE)
                                 when {
                                     bondState == BluetoothDevice.BOND_BONDED -> {
-                                        val done = invokeBluetoothProfileAction(
+                                        invokeBluetoothProfileAction(
                                             profileProxies,
                                             device,
                                             connect = true,
                                         )
+                                        // Not a red error yet: the system
+                                        // often connects a moment later;
+                                        // ACL_CONNECTED confirms, and the
+                                        // pending timeout reports failure.
                                         showMessage(
-                                            if (done) {
-                                                if (hebrew) "בקשת חיבור נשלחה." else "Connection requested."
-                                            } else {
-                                                if (hebrew) "Android לא אפשר חיבור מתוך מנעול במכשיר זה. נסו שוב."
-                                                else "Android did not allow connecting from Manul on this device. Try again."
-                                            },
-                                            isError = !done,
+                                            if (hebrew) "מתחבר…" else "Connecting…",
                                         )
-                                        pendingConnectAddress = null
                                     }
                                     device.createBond() -> showMessage(
                                         if (hebrew) {

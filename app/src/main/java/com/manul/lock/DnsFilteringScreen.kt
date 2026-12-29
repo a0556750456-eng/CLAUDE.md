@@ -102,7 +102,16 @@ internal fun DnsFilteringScreen(
     }
     var activeTab by rememberSaveable { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
-    var fullTraffic by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) }
+    // DNS-only: full-traffic is retired; clear any stale preference.
+    var fullTraffic by remember {
+        if (preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
+            preferences.edit()
+                .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+                .putBoolean("dns_blocked_owns_full", false)
+                .commit()
+        }
+        mutableStateOf(false)
+    }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
     var filterHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, false)) }
@@ -299,6 +308,42 @@ internal fun DnsFilteringScreen(
     // the host is copied to the clipboard, the settings page opens,
     // and the result is confirmed on resume instead of dead-ending
     // with "Device Owner required".
+    // One filtering way at a time: Private DNS bypasses the local VPN,
+    // so turning either on turns the other off, never both silently.
+    fun turnOffVpnFiltering() {
+        val wasOn = masterEnabled || strictNetFree || alwaysOn
+        if (!wasOn) return
+        if (alwaysOn && devicePolicyManager.isDeviceOwnerApp(context.packageName)) {
+            runCatching {
+                val restorePackage = preferences
+                    .getString("always_on_vpn_restore_package", "")
+                    ?.takeIf { it.isNotBlank() }
+                val restoreLockdown = preferences
+                    .getBoolean("always_on_vpn_restore_lockdown", false)
+                devicePolicyManager.setAlwaysOnVpnPackage(
+                    adminComponent, restorePackage, restoreLockdown,
+                )
+            }
+        }
+        val editor = preferences.edit()
+            .putBoolean(DnsFilterPolicy.PREF_MASTER, false)
+            .putBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+            .putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)
+        writeOwners(editor, emptySet())
+        if (!commitOrStatus(editor)) return
+        masterEnabled = false
+        strictNetFree = false
+        alwaysOn = false
+        if (!preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) {
+            runCatching {
+                context.startService(
+                    Intent(context, ManulVpnService::class.java)
+                        .setAction(ManulVpnService.ACTION_STOP),
+                )
+            }
+        }
+    }
+
     fun activatePrivateDns(hostToActivate: String, onActivated: () -> Unit = {}) {
         if (privateDnsBusy || privateDnsEnabled) return
         privateDnsBusy = true
@@ -325,10 +370,11 @@ internal fun DnsFilteringScreen(
                         status = error
                     } else {
                         privateDnsEnabled = true
+                        turnOffVpnFiltering()
                         privateDnsHost = preferences.getString(
                             PrivateDnsManager.PREF_HOST, hostToActivate,
                         ) ?: hostToActivate
-                        status = if (hebrew) "DNS פרטי פעיל: $privateDnsHost"
+                        status = if (hebrew) "DNS פרטי פעיל. הסינון הרגיל (VPN) כובה."
                         else "Private DNS active: $privateDnsHost"
                         app.recordLog(
                             "INFO",
@@ -456,8 +502,9 @@ internal fun DnsFilteringScreen(
                     }
                     if (confirmed) {
                         privateDnsEnabled = true
+                        turnOffVpnFiltering()
                         privateDnsHost = pendingHost
-                        status = if (hebrew) "DNS פרטי פעיל: $pendingHost"
+                        status = if (hebrew) "DNS פרטי פעיל. הסינון הרגיל (VPN) כובה."
                         else "Private DNS active: $pendingHost"
                         app.recordLog(
                             "INFO",
@@ -581,6 +628,18 @@ internal fun DnsFilteringScreen(
         }
     }
 
+    fun turnOffPrivateDnsForVpn() {
+        if (privateDnsEnabled) {
+            deactivatePrivateDns {
+                if (dnsTransportMode == DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT) {
+                    saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.REGULAR)
+                }
+            }
+        } else if (dnsTransportMode == DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT) {
+            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.REGULAR)
+        }
+    }
+
     /**
      * Manual master toggle. Semantics, stated in the UI too: master
      * off stops category/blacklist/keyword filtering, but Strict,
@@ -594,6 +653,7 @@ internal fun DnsFilteringScreen(
         if (!commitOrStatus(editor)) return false
         masterEnabled = enabled
         if (enabled) {
+            turnOffPrivateDnsForVpn()
             pendingEnableRollback = "master"
             if (!startVpn()) {
                 pendingEnableRollback = null
@@ -640,6 +700,7 @@ internal fun DnsFilteringScreen(
         strictNetFree = enabled
         masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
         if (enabled) {
+            turnOffPrivateDnsForVpn()
             pendingEnableRollback = "strict"
             if (!startVpn(reconfigure = true)) {
                 pendingEnableRollback = null
@@ -660,7 +721,9 @@ internal fun DnsFilteringScreen(
      * releases the master only if it owned it and nothing else does.
      * Permission must already be granted when enabling.
      */
-    fun applyFullTraffic(enabled: Boolean): Boolean {
+    fun applyFullTraffic(requested: Boolean): Boolean {
+        // DNS-only: full-traffic can no longer be enabled.
+        val enabled = false
         val owners = masterOwners().toMutableSet()
         val editor = preferences.edit()
             .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled)
@@ -715,19 +778,14 @@ internal fun DnsFilteringScreen(
         val owners = masterOwners().toMutableSet()
         val editor = preferences.edit()
             .putString(DnsFilterPolicy.appModeKey(packageName), nextMode.name)
-        var turningFullOn = false
         if (nextMode == DnsAppMode.BLOCKED) {
-            if (!preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
-                editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
-                turningFullOn = true
-            }
-            // "blocked" owns the master only if it turned the master
-            // on; owning the full-traffic engine is tracked separately,
-            // so unblocking never kills a manually-enabled master.
+            // DNS-only: a blocked app gets every DNS query blocked;
+            // no full-traffic engine is started for it.
+            editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+            editor.putBoolean("dns_blocked_owns_full", false)
             if (!preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) {
                 owners += "blocked"
             }
-            if (turningFullOn) editor.putBoolean("dns_blocked_owns_full", true)
             editor.putBoolean(DnsFilterPolicy.PREF_MASTER, true)
         } else {
             val otherBlocked = preferences.all.entries.any { (key, value) ->
@@ -753,9 +811,10 @@ internal fun DnsFilteringScreen(
         fullTraffic = preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
         masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
         if (nextMode == DnsAppMode.BLOCKED) {
+            turnOffPrivateDnsForVpn()
             pendingEnableRollback = "blocked:$packageName"
-            status = if (hebrew) "הופעל מנוע מלא Strict כדי לחסום את האינטרנט של האפליקציה; אפליקציות חסומות תמיד במיקוד."
-            else "Strict full-traffic engine enabled to block this app's internet; blocked apps are always in focus."
+            status = if (hebrew) "האפליקציה חסומה ב-DNS בלבד: כל שאילתות ה-DNS שלה נחסמות, בלי להעביר את כל התנועה דרך ה-VPN."
+            else "App blocked at DNS only: all its DNS queries are blocked, without routing all traffic through the VPN."
         } else {
             status = ""
         }
@@ -854,6 +913,7 @@ internal fun DnsFilteringScreen(
             }
             alwaysOn = true
             status = ""
+            turnOffPrivateDnsForVpn()
             pendingEnableRollback = "always"
             if (!startVpn()) {
                 pendingEnableRollback = null
@@ -1040,29 +1100,14 @@ internal fun DnsFilteringScreen(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-            Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
+            Text(if (hebrew) "סינון" else "Filtering", style = MaterialTheme.typography.headlineSmall)
             Text(
-                if (hebrew) {
-                    if (fullTraffic && strictNetFree) {
-                        "מנוע מלא Strict + Strict NetFree פעילים: כל האפליקציות עוברות דרך החסימה וכל חיבור נבדק לפי אפליקציה ודומיין. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
-                    } else if (fullTraffic) {
-                        "מנוע מלא Strict פעיל (opt-in): רק דפדפנים, אפליקציות סיכון מוכרות ואפליקציות שסימנתם כחסומות/עם כללי דומיין עוברות דרך החסימה המלאה; שאר האפליקציות עוקפות את המנהרה לגמרי, כולל DNS. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853 לאפליקציות שבמיקוד. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
-                    } else {
-                        "ברירת מחדל — split-tunnel: רק שאילתות DNS מנותבות דרך ה-VPN המקומי ומסוננות; כל שאר התעבורה עוקפת את המנהרה ואינה נחסמת, כולל QUIC ו-DNS מוצפן. הפעילו מנוע מלא Strict כדי לבדוק כל חיבור של דפדפנים ואפליקציות סיכון."
-                    }
-                } else {
-                    if (fullTraffic && strictNetFree) {
-                        "Strict full-traffic + Strict NetFree on: every app passes through filtering and every connection is checked by app and domain. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode. Encrypted content itself is not opened; blocking is by connection domain."
-                    } else if (fullTraffic) {
-                        "Strict full-traffic engine on (opt-in): only browsers, known risk apps and apps you marked blocked or gave domain rules pass through full filtering; all other apps bypass the tunnel entirely, DNS included. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode, for the focused apps. Encrypted content itself is not opened; blocking is by connection domain."
-                    } else {
-                        "Default split-tunnel: only DNS queries are routed through the local VPN and filtered; all other traffic bypasses the tunnel and is not blocked, including QUIC and encrypted DNS. Enable the strict full-traffic engine to check every connection of browsers and risk apps."
-                    }
-                },
+                if (hebrew) "בחר דרך אחת: סינון רגיל או DNS פרטי. הפעלת אחד מכבה את השני."
+                else "Pick one: regular filtering or Private DNS. Turning one on turns the other off.",
                 style = MaterialTheme.typography.bodySmall,
             )
             DnsSwitchRow(
-                if (hebrew) "הפעלת VPN מקומי (Local VPN)" else "Enable Local VPN",
+                if (hebrew) "סינון רגיל (VPN מקומי)" else "Regular filtering (local VPN)",
                 masterEnabled,
                 onCheckedChange = ::toggleMaster,
             )
@@ -1070,21 +1115,21 @@ internal fun DnsFilteringScreen(
             Text(
                 when (vpnStatus.state) {
                     ManulVpnRunState.OFF ->
-                        if (hebrew) "מצב VPN בפועל: כבוי." else "Actual VPN state: off."
+                        if (hebrew) "כבוי" else "Actual VPN state: off."
                     ManulVpnRunState.STARTING ->
-                        if (hebrew) "מצב VPN בפועל: מתחיל…" else "Actual VPN state: starting…"
+                        if (hebrew) "מתחיל…" else "Actual VPN state: starting…"
                     ManulVpnRunState.RUNNING_SPLIT ->
-                        if (hebrew) "מצב VPN בפועל: פעיל — סינון DNS (split-tunnel)." else "Actual VPN state: running — DNS filtering (split-tunnel)."
+                        if (hebrew) "פעיל ✓" else "Actual VPN state: running — DNS filtering (split-tunnel)."
                     ManulVpnRunState.RUNNING_FULL ->
-                        if (hebrew) "מצב VPN בפועל: פעיל — מנוע מלא Strict." else "Actual VPN state: running — strict full-traffic engine."
+                        if (hebrew) "פעיל ✓" else "Actual VPN state: running — strict full-traffic engine."
                     ManulVpnRunState.DOWNGRADED_SPLIT ->
-                        if (hebrew) "מצב VPN בפועל: פעיל חלקית — מנוע מלא Strict לא נפתח, פועל סינון DNS בלבד."
+                        if (hebrew) "פעיל חלקית — DNS בלבד"
                         else "Actual VPN state: degraded — strict full-traffic could not open, DNS-only filtering is running."
                     ManulVpnRunState.FAILED ->
-                        if (hebrew) "מצב VPN בפועל: נכשל (${vpnStatus.detail}). הסינון אינו פעיל."
+                        if (hebrew) "נכשל: ${vpnStatus.detail}"
                         else "Actual VPN state: failed (${vpnStatus.detail}). Filtering is not active."
                     ManulVpnRunState.REVOKED ->
-                        if (hebrew) "מצב VPN בפועל: Android ביטל את ה-VPN. הסינון אינו פעיל."
+                        if (hebrew) "Android ביטל את ה-VPN"
                         else "Actual VPN state: Android revoked the VPN. Filtering is not active."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1103,29 +1148,10 @@ internal fun DnsFilteringScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            DnsSwitchRow(
-                if (hebrew) "מנוע מלא Strict (opt-in) — דפדפנים ואפליקציות סיכון בלבד" else "Strict full-traffic engine (opt-in) — browsers and risk apps only",
-                fullTraffic,
-            ) { enabled ->
-                if (enabled && requestVpnPermission("full")) {
-                    // Nothing written until permission is granted, so a
-                    // denial leaves no half-on switch behind.
-                    return@DnsSwitchRow
-                }
-                if (applyFullTraffic(enabled)) {
-                    status = if (enabled) {
-                        if (hebrew) "מנוע מלא Strict הופעל לדפדפנים ואפליקציות סיכון. רק במצב זה נחסמים QUIC, DoH ופורט 853; שאר האפליקציות עוקפות את המנהרה."
-                        else "Strict full-traffic engine enabled for browsers and risk apps. QUIC, DoH and port 853 are blocked only in this mode; other apps bypass the tunnel."
-                    } else {
-                        if (hebrew) "מנוע מלא Strict כובה; חזרה ל-split-tunnel — סינון DNS בלבד לכל האפליקציות."
-                        else "Strict full-traffic engine off; back to split-tunnel DNS-only filtering for all apps."
-                    }
-                }
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text(if (hebrew) "תוכן" else "Content") })
                 FilterChip(selected = activeTab == 1, onClick = { activeTab = 1 }, label = { Text(if (hebrew) "אפליקציות" else "Apps") })
+                FilterChip(selected = activeTab == 2, onClick = { activeTab = 2 }, label = { Text(if (hebrew) "DNS פרטי" else "Private DNS") })
             }
 
             if (activeTab == 0) {
@@ -1185,11 +1211,7 @@ internal fun DnsFilteringScreen(
                     )
                 }
                 Text(
-                    if (hebrew) {
-                        "עדכון אוטומטי מתוזמן בכל לילה בסביבות 03:00, כשיש חיבור לאינטרנט."
-                    } else {
-                        "Automatic refresh is scheduled nightly around 03:00 when internet is available."
-                    },
+                    if (hebrew) "מתעדכן לבד בלילה." else "Refreshes itself at night.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1305,7 +1327,7 @@ internal fun DnsFilteringScreen(
                     incognitoBlocked = ChromeIncognitoPolicy.isBlocked(context, devicePolicyManager, adminComponent)
                 }
                 Text(
-                    if (hebrew) "ההגדרה נאכפת ב-Chrome בלבד ודורשת Device Owner. בדפדפנים אחרים לא מובטחת חסימה." else
+                    if (hebrew) "Chrome בלבד." else
                         "This policy applies to Chrome only and requires Device Owner. Blocking in other browsers is not guaranteed.",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1326,8 +1348,8 @@ internal fun DnsFilteringScreen(
                     }
                 }
                 Text(
-                    if (hebrew) "רשימה לבנה קבועה: Supabase ו-GitHub (כולל תתי-דומיינים והורדות גרסאות) לעולם לא נחסמים ב-VPN/DNS."
-                    else "Permanent whitelist: Supabase and GitHub (including subdomains and release downloads) are never blocked by VPN/DNS.",
+                    if (hebrew) "Supabase ו-GitHub תמיד פתוחים."
+                    else "Supabase and GitHub are always open.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 DomainSetEditor(
@@ -1392,7 +1414,7 @@ internal fun DnsFilteringScreen(
                     }
                 }
                 Text(
-                    if (hebrew) "מוצגות חסימות ושגיאות בלבד; תעבורה מותרת אינה נרשמת."
+                    if (hebrew) "חסימות ושגיאות בלבד."
                     else "Blocks and errors only; allowed traffic is not logged.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1433,17 +1455,194 @@ internal fun DnsFilteringScreen(
                         }
                     }
                 }
-            } else {
+            } else if (activeTab == 2) {
+                Text(
+                    if (hebrew) "איך ה־DNS עובד" else "How DNS works",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) "53 = רגיל עם סינון. 853 = פרטי, בלי הסינון הרגיל."
+                    else "How DNS goes out. Blocked stays blocked in every mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                listOf(
+                    Triple(
+                        DnsFilterPolicy.DnsTransportMode.REGULAR,
+                        if (hebrew) "DNS רגיל (53)" else "Regular DNS (53)",
+                        if (hebrew) "עם הסינון הרגיל. לרוב הרשתות." else {
+                            "The normal choice for most networks. The VPN filters and forwards DNS as usual."
+                        },
+                    ),
+                    Triple(
+                        DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT,
+                        if (hebrew) "DNS פרטי (853)" else "Private DNS (853)",
+                        if (hebrew) "מוצפן למארח שלמטה. מכבה את הסינון הרגיל." else {
+                            "System encrypted DNS to the host below. It bypasses the local VPN DNS filtering."
+                        },
+                    ),
+                ).forEach { (mode, title, explanation) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = !privateDnsBusy) { selectDnsTransportMode(mode) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        RadioButton(
+                            selected = dnsTransportMode == mode,
+                            enabled = !privateDnsBusy,
+                            onClick = { selectDnsTransportMode(mode) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            Text(explanation, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Text(
+                    if (hebrew) "DNS פרטי" else "Private DNS",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (hebrew) "סינון דרך מארח DNS. מפעיל אותו — הסינון הרגיל נכבה."
+                    else "Filtering via a DNS host. Turning it on turns regular filtering off.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                // Warning, always visible before the field/switch:
+                // system Private DNS bypasses the local VPN's DNS
+                // filtering, so enabling it can silently un-filter
+                // name resolution even while every VPN switch is on.
+                Text(
+                    if (hebrew) "⚠ בחר מארח שמסנן בעצמו, אחרת אין סינון."
+                    else "Warning: pick a host that filters itself, or there is no filtering.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    if (hebrew) "ברירת מחדל: ${PrivateDnsManager.DEFAULT_HOST} (מסנן)"
+                    else "Default: ${PrivateDnsManager.DEFAULT_HOST} (filtered)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = privateDnsHost,
+                    onValueChange = { privateDnsHost = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = !privateDnsEnabled && !privateDnsBusy,
+                    label = {
+                        Text(if (hebrew) "מארח DNS" else "DNS host")
+                    },
+                )
+                Button(
+                    onClick = {
+                        // Activate, not just select: this button used to
+                        // only save the choice and point at the switch,
+                        // so pressing it looked like activation failed.
+                        privateDnsHost = PrivateDnsManager.DEFAULT_HOST
+                        activatePrivateDns(PrivateDnsManager.DEFAULT_HOST) {
+                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
+                        }
+                    },
+                    enabled = !privateDnsEnabled && !privateDnsBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (hebrew) "הפעל DNS פרטי (ברירת מחדל)"
+                        else "Activate Manul's default DNS",
+                    )
+                }
+                // FlowRow, not Row: the preset hostnames are long and
+                // overflowed off-screen in a single row, so some
+                // options could not be reached at all.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrivateDnsManager.presets.forEach { preset ->
+                        FilterChip(
+                            selected = privateDnsHost == preset,
+                            enabled = !privateDnsEnabled && !privateDnsBusy,
+                            onClick = {
+                                privateDnsHost = preset
+                                commitOrStatus(
+                                    preferences.edit()
+                                        .putString(PrivateDnsManager.PREF_HOST, preset),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (preset == PrivateDnsManager.DEFAULT_HOST) {
+                                        if (hebrew) "ברירת מחדל · $preset"
+                                        else "Default · $preset"
+                                    } else {
+                                        preset
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
                 DnsSwitchRow(
-                    if (hebrew) "מצב Strict: NetFree בלבד" else "Strict NetFree-only mode",
+                    if (hebrew) "DNS פרטי פעיל" else "Private DNS on",
+                    privateDnsEnabled,
+                    enabled = !privateDnsBusy,
+                ) { enabled ->
+                    if (enabled) {
+                        activatePrivateDns(privateDnsHost) {
+                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
+                        }
+                    } else {
+                        deactivatePrivateDns {
+                            if (dnsTransportMode == DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT) {
+                                saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.REGULAR)
+                            }
+                        }
+                    }
+                }
+                if (privateDnsBusy) {
+                    Text(
+                        if (hebrew) "בודק חיבור למארח ומפעיל… זה יכול לקחת כמה שניות."
+                        else "Checking the host connection and activating… this can take a few seconds.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                val privateDnsNow = remember(preferencesRevision, privateDnsEnabled) {
+                    PrivateDnsManager.current(context, adminComponent)
+                }
+                if (privateDnsNow != null) {
+                    Text(
+                        if (hebrew) {
+                            "מצב DNS פרטי בפועל: " + when (privateDnsNow.first) {
+                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
+                                    "מארח קבוע ${privateDnsNow.second ?: ""}"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "אוטומטי"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "כבוי"
+                                else -> "לא ידוע"
+                            }
+                        } else {
+                            "Actual Private DNS state: " + when (privateDnsNow.first) {
+                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
+                                    "specified host ${privateDnsNow.second ?: ""}"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "opportunistic"
+                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "off"
+                                else -> "unknown"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    if (hebrew) "הגנות נוספות" else "Extra protections",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                DnsSwitchRow(
+                    if (hebrew) "Strict: NetFree בלבד" else "Strict: NetFree only",
                     strictNetFree,
                 ) { enabled ->
                     if (enabled && requestVpnPermission("strict")) return@DnsSwitchRow
                     applyStrict(enabled)
                 }
                 Text(
-                    if (hebrew) "במצב זה רק netfree.link ו-api.internal.netfree.link מוחרגים מחסימה כשלא אומתה רשת NetFree. עם מנוע מלא Strict כל האפליקציות נכנסות למנהרה (בלי מיקוד דפדפנים/סיכון בלבד), ו-QUIC/DoH/853 נחסמים." else
-                        "When NetFree is not detected, only netfree.link and api.internal.netfree.link bypass strict DNS blocking. With the strict full-traffic engine every app enters the tunnel (no browsers/risk-only focus), and QUIC/DoH/853 are blocked.",
+                    if (hebrew) "רק NetFree. בלי NetFree — כמעט הכול חסום." else "NetFree only. Without NetFree, almost everything is blocked.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
@@ -1515,18 +1714,8 @@ internal fun DnsFilteringScreen(
                     )
                 }
                 Text(
-                    if (hebrew) {
-                        "אנדרואיד לא מעביר תנועת נקודה חמה דרך ה-VPN, גם עם Device Owner, ולכן הסינון עובד כפרוקסי: " +
-                            "במכשיר המחובר מגדירים בהגדרות ה-Wi-Fi פרוקסי ידני עם הכתובת והפורט שלמעלה, " +
-                            "ואז חלות עליו אותן חסימות רגילות (קטגוריות, רשימה שחורה/לבנה, מילות מפתח ו-Strict). " +
-                            "אפליקציות במכשיר המחובר שמתעלמות מהפרוקסי לא יסוננו. כיבוי המתג עוצר את הפרוקסי ומחזיר למצב הקודם."
-                    } else {
-                        "Android never routes hotspot traffic through the VPN, Device Owner included, so filtering " +
-                            "works as a proxy: set a manual Wi-Fi proxy on the connected device with the address and " +
-                            "port above and the same regular blocks apply (categories, blacklist/whitelist, keywords, " +
-                            "Strict). Apps on the connected device that ignore the proxy are not filtered. " +
-                            "Turning this off stops the proxy and restores the previous state."
-                    },
+                    if (hebrew) "במכשיר המחובר: פרוקסי ידני ב-Wi-Fi עם הכתובת והפורט שלמעלה."
+                    else "On the connected device: manual Wi-Fi proxy with the address and port above.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (filterHotspot) {
@@ -1552,221 +1741,12 @@ internal fun DnsFilteringScreen(
                     if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
                     applyAlwaysOn(enabled)
                 }
+            } else {
                 Text(
-                    if (hebrew) "איך ה־DNS עובד" else "How DNS works",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (hebrew) {
-                        "בחרו אחת משלוש האפשרויות. החלפה מפעילה מחדש את ה־VPN בבטחה. " +
-                            "בכל מצב, דומיינים חסומים נשארים חסומים וה־VPN נשאר מקומי במכשיר — הוא לא הופך ל־VPN חיצוני."
-                    } else {
-                        "Choose one of the three options. Switching safely restarts the VPN. " +
-                            "Blocked domains stay blocked in every mode and the VPN stays local."
-                    },
+                    if (hebrew) "לכל אפליקציה: מסונן / פתוח / חסום. חסום מדליק את הסינון הרגיל."
+                    else "Per app: filtered / open / blocked. Blocked turns regular filtering on.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                listOf(
-                    Triple(
-                        DnsFilterPolicy.DnsTransportMode.REGULAR,
-                        if (hebrew) "DNS רגיל" else "Regular DNS",
-                        if (hebrew) {
-                            "הבחירה הרגילה לרוב הרשתות. ה־VPN מסנן ומעביר את בקשות ה־DNS כרגיל. " +
-                                "אם הראוטר חוסם DNS, האינטרנט עלול לא לעבוד במצב הזה."
-                        } else {
-                            "The normal choice for most networks. The VPN filters and forwards DNS as usual."
-                        },
-                    ),
-                    Triple(
-                        DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT,
-                        if (hebrew) "DNS פרטי (פורט 853)" else "Private DNS (port 853)",
-                        if (hebrew) {
-                            "DNS מוצפן של המערכת למארח שלמטה. מתאים כשהרשת מאפשרת פורט 853. " +
-                                "שימו לב: הוא עוקף את סינון ה־DNS של ה־VPN המקומי, ולכן בחרו מארח שמסנן בעצמו."
-                        } else {
-                            "System encrypted DNS to the host below. It bypasses the local VPN DNS filtering."
-                        },
-                    ),
-                    Triple(
-                        DnsFilterPolicy.DnsTransportMode.DOH_443,
-                        if (hebrew) "DNS דרך HTTPS (פורט 443)" else "DNS over HTTPS (port 443)",
-                        if (hebrew) {
-                            "לראוטר שחוסם גם DNS רגיל (53) וגם DNS פרטי (853). כל בקשות ה־DNS של דומיינים מותרים עוברות מוצפן דרך פורט 443, " +
-                                "כך שהאינטרנט המותר עובד. תעבורת האתרים עצמה ממשיכה דרך ה־VPN/החיבור הרגיל עם הסינון; " +
-                                "דומיינים חסומים נשארים חסומים ולא נשלחים ל־DNS הזה."
-                        } else {
-                            "For routers blocking 53 and 853. Allowed-domain DNS goes encrypted over 443; " +
-                                "blocked domains stay blocked and are not sent there."
-                        },
-                    ),
-                ).forEach { (mode, title, explanation) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(enabled = !privateDnsBusy) { selectDnsTransportMode(mode) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        RadioButton(
-                            selected = dnsTransportMode == mode,
-                            enabled = !privateDnsBusy,
-                            onClick = { selectDnsTransportMode(mode) },
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(title, style = MaterialTheme.typography.titleSmall)
-                            Text(explanation, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                Text(
-                    if (hebrew) "DNS פרטי של המערכת (Private DNS)" else "System Private DNS",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    if (hebrew) {
-                        "הוסף שם מארח DNS פרטי (DoT) והפעל אותו כמנהל מערכת (Device Owner). " +
-                            "המצב הקודם נשמר, וכיבוי מחזיר אליו; אם המצב הקודם היה כבוי, Android מאפשר למנהל מערכת להחזיר רק למצב אוטומטי. בלי Device Owner ההפעלה פותחת את הגדרות המערכת עם המארח מועתק, והאישור נבדק בחזרה לכאן."
-                    } else {
-                        "Add a Private DNS (DoT) hostname and activate it as system manager " +
-                            "(Device Owner). The previous state is snapshotted and turning this " +
-                            "off restores it; if the previous state was off, Android lets a " +
-                            "Device Owner return only to automatic. Without Device Owner, activation opens system Settings with the host copied and is confirmed on return."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // Warning, always visible before the field/switch:
-                // system Private DNS bypasses the local VPN's DNS
-                // filtering, so enabling it can silently un-filter
-                // name resolution even while every VPN switch is on.
-                Text(
-                    if (hebrew) {
-                        "⚠ אזהרה: DNS פרטי עוקף את סינון ה־DNS של ה־VPN המקומי. השאילתות נשלחות מוצפנות (DoT) ישירות למארח שבחרתם, ולכן קטגוריות, רשימה שחורה, מילות מפתח ו־Strict NetFree של סינון ה־VPN עלולים לא לחול עליהן. אם הסינון חשוב, השאירו את ה־DNS הפרטי כבוי או בחרו מארח שמסנן בעצמו."
-                    } else {
-                        "Warning: Private DNS bypasses the local VPN's DNS filtering. Queries go encrypted (DoT) directly to the host you chose, so the VPN filter's categories, blacklist, keywords and Strict NetFree may not apply to them. If filtering matters, leave Private DNS off or choose a host that filters itself."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Text(
-                    if (hebrew) {
-                        "ברירת המחדל של מנעול: ${PrivateDnsManager.DEFAULT_HOST} " +
-                            "(Cloudflare Family, עם סינון). היא כבר ממולאת בשדה; " +
-                            "הכפתור שלמטה מפעיל אותה מיד, או בחרו DNS אחר / רשמו מארח משלכם והפעילו במתג."
-                    } else {
-                        "Manul's default: ${PrivateDnsManager.DEFAULT_HOST} " +
-                            "(Cloudflare Family, filtered). It is already filled in below; " +
-                            "the button activates it immediately, or pick another DNS / type your own host and use the switch."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = privateDnsHost,
-                    onValueChange = { privateDnsHost = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    enabled = !privateDnsEnabled && !privateDnsBusy,
-                    label = {
-                        Text(if (hebrew) "שם מארח DNS, למשל one.one.one.one" else "DNS hostname, e.g. one.one.one.one")
-                    },
-                )
-                Button(
-                    onClick = {
-                        // Activate, not just select: this button used to
-                        // only save the choice and point at the switch,
-                        // so pressing it looked like activation failed.
-                        privateDnsHost = PrivateDnsManager.DEFAULT_HOST
-                        activatePrivateDns(PrivateDnsManager.DEFAULT_HOST) {
-                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
-                        }
-                    },
-                    enabled = !privateDnsEnabled && !privateDnsBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (hebrew) "הפעלת DNS ברירת המחדל של מנעול"
-                        else "Activate Manul's default DNS",
-                    )
-                }
-                // FlowRow, not Row: the preset hostnames are long and
-                // overflowed off-screen in a single row, so some
-                // options could not be reached at all.
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PrivateDnsManager.presets.forEach { preset ->
-                        FilterChip(
-                            selected = privateDnsHost == preset,
-                            enabled = !privateDnsEnabled && !privateDnsBusy,
-                            onClick = {
-                                privateDnsHost = preset
-                                commitOrStatus(
-                                    preferences.edit()
-                                        .putString(PrivateDnsManager.PREF_HOST, preset),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    if (preset == PrivateDnsManager.DEFAULT_HOST) {
-                                        if (hebrew) "ברירת מחדל · $preset"
-                                        else "Default · $preset"
-                                    } else {
-                                        preset
-                                    },
-                                )
-                            },
-                        )
-                    }
-                }
-                DnsSwitchRow(
-                    if (hebrew) "הפעלת DNS פרטי כמנהל מערכת" else "Activate Private DNS as system manager",
-                    privateDnsEnabled,
-                    enabled = !privateDnsBusy,
-                ) { enabled ->
-                    if (enabled) {
-                        activatePrivateDns(privateDnsHost) {
-                            saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT)
-                        }
-                    } else {
-                        deactivatePrivateDns {
-                            if (dnsTransportMode == DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT) {
-                                saveDnsTransportMode(DnsFilterPolicy.DnsTransportMode.REGULAR)
-                            }
-                        }
-                    }
-                }
-                if (privateDnsBusy) {
-                    Text(
-                        if (hebrew) "בודק חיבור למארח ומפעיל… זה יכול לקחת כמה שניות."
-                        else "Checking the host connection and activating… this can take a few seconds.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                val privateDnsNow = remember(preferencesRevision, privateDnsEnabled) {
-                    PrivateDnsManager.current(context, adminComponent)
-                }
-                if (privateDnsNow != null) {
-                    Text(
-                        if (hebrew) {
-                            "מצב DNS פרטי בפועל: " + when (privateDnsNow.first) {
-                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
-                                    "מארח קבוע ${privateDnsNow.second ?: ""}"
-                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "אוטומטי"
-                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "כבוי"
-                                else -> "לא ידוע"
-                            }
-                        } else {
-                            "Actual Private DNS state: " + when (privateDnsNow.first) {
-                                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ->
-                                    "specified host ${privateDnsNow.second ?: ""}"
-                                DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC -> "opportunistic"
-                                DevicePolicyManager.PRIVATE_DNS_MODE_OFF -> "off"
-                                else -> "unknown"
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Text(if (hebrew) "אפליקציות" else "Applications", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(
                     value = appSearchQuery,
                     onValueChange = { appSearchQuery = it },
@@ -1907,9 +1887,9 @@ private fun DnsAppPolicyCard(
                 }
                 Text(app.packageName, style = MaterialTheme.typography.bodySmall)
                 listOf(
-                    DnsAppMode.BLOCKED to if (hebrew) "חסום — בלי אינטרנט" else "Blocked — no internet",
-                    DnsAppMode.EXCLUDED to if (hebrew) "פתוח – ללא סינון VPN" else "Open – bypass VPN filtering",
-                    DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
+                    DnsAppMode.BLOCKED to if (hebrew) "חסום" else "Blocked",
+                    DnsAppMode.EXCLUDED to if (hebrew) "פתוח" else "Open",
+                    DnsAppMode.FILTERED to if (hebrew) "מסונן" else "Filtered",
                 ).forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
@@ -1932,8 +1912,7 @@ private fun DnsAppPolicyCard(
                 }
                 if (mode == DnsAppMode.BLOCKED) {
                     Text(
-                        if (hebrew) "כל חיבורי האפליקציה נחסמים במנוע מלא Strict (אפליקציות חסומות תמיד במיקוד); האפליקציה עצמה ממשיכה לעבוד בלי אינטרנט." else
-                            "All of this app's connections are blocked by the strict full-traffic engine (blocked apps are always in focus); the app itself keeps working offline.",
+                        if (hebrew) "בלי אינטרנט לאפליקציה זו." else "No internet for this app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

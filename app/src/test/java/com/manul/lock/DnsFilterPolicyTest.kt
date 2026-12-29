@@ -215,6 +215,137 @@ class DnsFilterPolicyTest {
         assertEquals(setOf("valid.example.com"), parsed)
     }
 
+
+    @Test
+    fun aliExpressFilteredAppKeepsInternetAndBlockedAppBlocksDns() {
+        val ads = DnsFilterPolicy.categories.first { it.id == "ads_trackers" }
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            ads.preferenceKey to true,
+            ads.listKey to setOf("aliexpress.com", "alicdn.com", "alibaba.com"),
+            DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd") to DnsAppMode.FILTERED.name,
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        // Filtered: essential AliExpress domains are not blocked by the
+        // ads/trackers list, so the app keeps its internet.
+        listOf("www.aliexpress.com", "ae01.alicdn.com", "gw.alibaba.com").forEach { domain ->
+            assertFalse(
+                domain,
+                DnsFilterPolicy.evaluate(
+                    preferences, listOf("com.alibaba.aliexpresshd"), domain, true,
+                ).blocked,
+            )
+        }
+        assertTrue(DnsFilterPolicy.isEssentialConnectivityDomain("ae01.alicdn.com"))
+        // Blocked mode blocks the app's DNS outright (DNS-only).
+        values[DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd")] = DnsAppMode.BLOCKED.name
+        assertTrue(
+            DnsFilterPolicy.evaluate(
+                preferences, listOf("com.alibaba.aliexpresshd"), "www.aliexpress.com", true,
+            ).blocked,
+        )
+    }
+
+    @Test
+    fun removedDoh443ChoiceReturnsToRegularDns() {
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.REGULAR,
+            DnsFilterPolicy.transportModeFrom("DOH_443", false),
+        )
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.PRIVATE_DOT,
+            DnsFilterPolicy.transportModeFrom("PRIVATE_DOT", false),
+        )
+        assertEquals(
+            DnsFilterPolicy.DnsTransportMode.REGULAR,
+            DnsFilterPolicy.transportModeFrom("REGULAR", true),
+        )
+    }
+
+    @Test
+    fun aliExpressOpenWinsAndCoreDomainsPassEveryCategory() {
+        val nsfw = DnsFilterPolicy.categories.first { it.id == "nsfw" }
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            nsfw.preferenceKey to true,
+            nsfw.listKey to setOf("aliexpress.com", "alicdn.com", "aliexpress-media.com"),
+            DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd") to DnsAppMode.FILTERED.name,
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+        // Filtered: core domains pass even a non-ads category.
+        listOf("www.aliexpress.com", "ae01.alicdn.com", "img.aliexpress-media.com").forEach { domain ->
+            assertFalse(domain, DnsFilterPolicy.evaluate(
+                preferences, listOf("com.alibaba.aliexpresshd"), domain, true,
+            ).blocked)
+        }
+        // Explicitly open wins even if attribution also lists another app.
+        values[DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd")] = DnsAppMode.EXCLUDED.name
+        assertFalse(DnsFilterPolicy.evaluate(
+            preferences,
+            listOf("com.alibaba.aliexpresshd", "com.example.other"),
+            "example.com", true,
+        ).blocked)
+    }
+
+    @Test
+    fun onlyGoogleAccountSignInAlwaysAllowed() {
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            DnsFilterPolicy.PREF_BLACKLIST to setOf("google.com", "googleapis.com", "gstatic.com"),
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+        listOf(
+            "oauth2.googleapis.com", "accounts.google.com",
+            "appleid.apple.com", "login.microsoftonline.com",
+        ).forEach { domain ->
+            assertFalse(domain, DnsFilterPolicy.evaluate(
+                preferences, listOf("com.example.app"), domain, true,
+            ).blocked)
+        }
+        // Everything else is back under filtering.
+        listOf("fcm.googleapis.com", "ssl.gstatic.com", "www.google.com").forEach { domain ->
+            assertTrue(domain, DnsFilterPolicy.evaluate(
+                preferences, listOf("com.example.app"), domain, true,
+            ).blocked)
+        }
+        // Sign-in never breaks a real block: fully blocked app and
+        // Strict still block even the account endpoints.
+        values[DnsFilterPolicy.appModeKey("com.example.app")] = DnsAppMode.BLOCKED.name
+        assertTrue(DnsFilterPolicy.evaluate(
+            preferences, listOf("com.example.app"), "accounts.google.com", true,
+        ).blocked)
+        values.remove(DnsFilterPolicy.appModeKey("com.example.app"))
+        values[DnsFilterPolicy.PREF_STRICT_NETFREE] = true
+        assertTrue(DnsFilterPolicy.evaluate(
+            preferences, listOf("com.example.app"), "accounts.google.com", false,
+        ).blocked)
+    }
+
     private fun dnsQuery(domain: String): ByteArray {
         val question = java.io.ByteArrayOutputStream()
         domain.split('.').forEach { label ->

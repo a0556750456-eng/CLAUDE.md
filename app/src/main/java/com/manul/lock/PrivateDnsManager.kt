@@ -38,6 +38,10 @@ internal object PrivateDnsManager {
     const val PREF_HOST = "private_dns_host"
     const val PREF_RESTORE_MODE = "private_dns_restore_mode"
     private const val PREF_RESTORE_HOST = "private_dns_restore_host"
+    private const val PREF_VPN_RESTORE_MODE = "private_dns_vpn_restore_mode"
+    private const val PREF_VPN_RESTORE_HOST = "private_dns_vpn_restore_host"
+    private const val PREF_VPN_MANUL_ENABLED = "private_dns_vpn_manul_enabled"
+    private const val PREF_VPN_TRANSPORT = "private_dns_vpn_transport"
 
     /**
      * Epoch millis until which an activation attempt is in flight.
@@ -729,6 +733,130 @@ internal object PrivateDnsManager {
                 else -> RestoreResult(RestoreOutcome.FAILED, snapshotDiscarded)
             }
         }
+    }
+
+
+    /**
+     * A specified-host Private DNS (DoT) bypasses the local VPN's DNS
+     * filtering and, when that host is unreachable, looks like the whole
+     * internet is blocked. Turning Manul's VPN on therefore turns a
+     * hostname Private DNS off automatically (to opportunistic, the
+     * closest state a Device Owner can set) and snapshots it;
+     * [restoreAfterVpn] puts it back when the VPN is turned off.
+     * Opportunistic/off need no change. Returns an error message only
+     * when a hostname is active but could not be turned off.
+     * Blocking: call off the UI thread.
+     */
+    fun disableForVpn(
+        context: Context,
+        admin: ComponentName,
+        preferences: SharedPreferences,
+    ): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val (mode, host) = current(context, admin) ?: return null
+        if (mode != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME) return null
+        if (!isOwner(context)) {
+            return "DNS פרטי עם מארח קבוע ($host) פעיל ועוקף את סינון ה-VPN; בלי Device Owner אי אפשר לכבות אותו אוטומטית. כבו אותו בהגדרות Android > רשת ואינטרנט > DNS פרטי."
+        }
+        if (!preferences.contains(PREF_VPN_RESTORE_MODE)) {
+            val saved = preferences.edit()
+                .putInt(PREF_VPN_RESTORE_MODE, mode)
+                .putString(PREF_VPN_RESTORE_HOST, host ?: "")
+                .putBoolean(PREF_VPN_MANUL_ENABLED, preferences.getBoolean(PREF_ENABLED, false))
+                .putString(
+                    PREF_VPN_TRANSPORT,
+                    preferences.getString(DnsFilterPolicy.PREF_TRANSPORT_MODE, "") ?: "",
+                )
+                .commit()
+            if (!saved) return "שמירת מצב ה-DNS הפרטי לפני כיבוי אוטומטי נכשלה."
+        }
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+            ?: return "שירות מדיניות המכשיר אינו זמין לכיבוי DNS פרטי."
+        val applied = runCatching {
+            dpm.setGlobalPrivateDnsModeOpportunistic(admin)
+            true
+        }.getOrDefault(false)
+        val after = current(context, admin)
+        if (!applied || after?.first ==
+            DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME
+        ) {
+            return "Android לא כיבה את ה-DNS הפרטי ($host) לפני הפעלת ה-VPN."
+        }
+        preferences.edit()
+            .putBoolean(PREF_ENABLED, false)
+            .putString(
+                DnsFilterPolicy.PREF_TRANSPORT_MODE,
+                DnsFilterPolicy.DnsTransportMode.REGULAR.name,
+            )
+            .remove(PREF_ACTIVATING_UNTIL)
+            .commit()
+        return null
+    }
+
+    /**
+     * Restores the Private DNS snapshot taken by [disableForVpn] when
+     * the VPN is turned off. A different hostname set manually while
+     * the VPN was on is preserved. Blocking: call off the UI thread.
+     */
+    fun restoreAfterVpn(
+        context: Context,
+        admin: ComponentName,
+        preferences: SharedPreferences,
+    ): String? {
+        if (!preferences.contains(PREF_VPN_RESTORE_MODE)) return null
+        val mode = runCatching { preferences.getInt(PREF_VPN_RESTORE_MODE, -1) }
+            .getOrDefault(-1)
+        val host = preferences.getString(PREF_VPN_RESTORE_HOST, "")
+            ?.let { normalizeHost(it) }
+        val manulEnabled = preferences.getBoolean(PREF_VPN_MANUL_ENABLED, false)
+        val transport = preferences.getString(PREF_VPN_TRANSPORT, "") ?: ""
+        fun clearSnapshot() {
+            preferences.edit()
+                .remove(PREF_VPN_RESTORE_MODE)
+                .remove(PREF_VPN_RESTORE_HOST)
+                .remove(PREF_VPN_MANUL_ENABLED)
+                .remove(PREF_VPN_TRANSPORT)
+                .commit()
+        }
+        if (mode != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME || host == null) {
+            clearSnapshot()
+            return null
+        }
+        val now = current(context, admin)
+        if (now?.first == DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME &&
+            now.second != host
+        ) {
+            // Set manually while the VPN was on: do not override it.
+            clearSnapshot()
+            return null
+        }
+        if (!isOwner(context)) {
+            clearSnapshot()
+            return "ה-DNS הפרטי $host כובה בהפעלת ה-VPN, אבל בלי Device Owner אי אפשר להחזיר אותו אוטומטית."
+        }
+        val dpm = context.getSystemService(DevicePolicyManager::class.java)
+            ?: return "שירות מדיניות המכשיר אינו זמין לשחזור DNS פרטי."
+        val result = runCatching {
+            dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host)
+        }.getOrNull()
+        val after = current(context, admin)
+        if (result != DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR ||
+            after?.first != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME ||
+            after.second != host
+        ) {
+            return "שחזור ה-DNS הפרטי $host אחרי כיבוי ה-VPN נכשל; המצב נשמר לניסיון נוסף."
+        }
+        preferences.edit()
+            .putBoolean(PREF_ENABLED, manulEnabled)
+            .putString(PREF_HOST, host)
+            .apply {
+                if (transport.isNotBlank()) {
+                    putString(DnsFilterPolicy.PREF_TRANSPORT_MODE, transport)
+                }
+            }
+            .commit()
+        clearSnapshot()
+        return null
     }
 
     /**

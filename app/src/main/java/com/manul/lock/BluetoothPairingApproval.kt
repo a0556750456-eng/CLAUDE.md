@@ -172,6 +172,26 @@ internal object BluetoothPairingApprovalCenter {
         }
     }
 
+    /**
+     * Full restore / repair: drop any pending pairing request, cancel
+     * the pairing notification, restore the Lock Task pairing window
+     * exactly, and stop any discovery Manul left running, so regular
+     * Bluetooth pairing/connection outside Manul works again.
+     */
+    fun restoreBluetoothState(context: Context) {
+        _request.value = null
+        cancelPairingNotification(context)
+        restoreSystemPairingWindow(context)
+        runCatching {
+            val adapter = context.getSystemService(
+                android.bluetooth.BluetoothManager::class.java,
+            )?.adapter
+            if (adapter != null && adapter.isDiscovering) {
+                adapter.cancelDiscovery()
+            }
+        }
+    }
+
     fun promptHostVisible(visible: Boolean) {
         if (visible) promptHosts.incrementAndGet()
         else promptHosts.updateAndGet { (it - 1).coerceAtLeast(0) }

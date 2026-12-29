@@ -944,34 +944,16 @@ private fun QuickSettingsShade(
                 // setWifiEnabled call Android is guaranteed to refuse.
                 onClick = {
                     val target = !wifiOn
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = true)) {
-                            QuickTileSupport.logFailure(
-                                context, "Wi-Fi", target,
-                                "הדלקה שקטה חסומה ב־Android 10+ ופאנל Wi-Fi לא נפתח בתוך Lock Task",
-                            )
-                            toast(
-                                if (hebrew) {
-                                    "Android חוסמת הדלקת/כיבוי Wi-Fi מאפליקציה בתוך הקיוסק. צאו עם סיסמת מנהל, ואז לחצו שוב כדי לפתוח את חלון ה־Wi-Fi של Android מעל מנעול."
-                                } else {
-                                    "Android blocks app Wi-Fi toggles inside the kiosk. Exit with the master password, then tap again to open Android's Wi-Fi panel above Manul."
-                                },
-                            )
-                        }
-                    } else {
-                        try {
-                            @Suppress("DEPRECATION")
-                            wifi.setWifiEnabled(target)
-                        } catch (security: SecurityException) {
-                            QuickTileSupport.logFailure(
-                                context, "Wi-Fi", target,
-                                "setWifiEnabled נדחה", security,
-                            )
-                            toast(
-                                if (hebrew) "Android דחתה את שינוי ה־Wi-Fi. הפרטים נרשמו ביומן התקלות."
-                                else "Android denied the Wi-Fi change. Details were logged.",
-                            )
-                        }
+                    // Device/Profile Owner is exempt from the Android 10
+                    // silent Wi-Fi block, so try the direct toggle first
+                    // and verify; only if Android refuses, fall back to
+                    // its floating panel (outside Lock Task).
+                    val silent = (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                        QuickTileSupport.isOwner(context)) && runCatching {
+                        @Suppress("DEPRECATION")
+                        wifi.setWifiEnabled(target)
+                    }.getOrDefault(false)
+                    if (silent) {
                         Thread {
                             val deadline = System.currentTimeMillis() + 5_000L
                             while (System.currentTimeMillis() < deadline &&
@@ -983,16 +965,27 @@ private fun QuickSettingsShade(
                                 if (wifi.isWifiEnabled != target) {
                                     QuickTileSupport.logFailure(
                                         context, "Wi-Fi", target,
-                                        "setWifiEnabled לא שינה מצב",
+                                        "setWifiEnabled לא שינה מצב (owner=${QuickTileSupport.isOwner(context)})",
                                     )
-                                    toast(
-                                        if (hebrew) "Android לא שינתה את ה־Wi-Fi. הפרטים נרשמו ביומן התקלות."
-                                        else "Android did not change Wi-Fi. Details were logged.",
-                                    )
+                                    if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = true)) {
+                                        toast(
+                                            if (hebrew) "Android חוסמת Wi-Fi מכאן. צא עם סיסמת מנהל ונסה שוב."
+                                            else "Android blocks Wi-Fi here. Exit with the master password and retry.",
+                                        )
+                                    }
                                 }
                                 revision++
                             }
                         }.apply { isDaemon = true }.start()
+                    } else if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = true)) {
+                        QuickTileSupport.logFailure(
+                            context, "Wi-Fi", target,
+                            "הדלקה שקטה חסומה ופאנל Wi-Fi לא נפתח בתוך Lock Task",
+                        )
+                        toast(
+                            if (hebrew) "Android חוסמת Wi-Fi מכאן. צא עם סיסמת מנהל ונסה שוב."
+                            else "Android blocks Wi-Fi here. Exit with the master password and retry.",
+                        )
                     }
                     revision++
                 },
@@ -1035,7 +1028,7 @@ private fun QuickSettingsShade(
                             }.getOrDefault(false)
                             if (target && bluetoothBlocked) {
                                 toast(
-                                    if (hebrew) "Bluetooth חסום בהגנה פעילה. כבו את החסימה בהגדרות עם סיסמת מנהל."
+                                    if (hebrew) "Bluetooth חסום בהגנה. כבה אותה בהגדרות."
                                     else "Bluetooth is blocked by an active protection. Turn the block off in settings with the master password.",
                                 )
                                 revision++
@@ -1123,7 +1116,7 @@ private fun QuickSettingsShade(
                         )
                     if (blocked && target) {
                         toast(
-                            if (hebrew) "נתונים סלולריים חסומים בהגנה פעילה. כבו אותה בהגדרות עם סיסמת מנהל."
+                            if (hebrew) "נתונים סלולריים חסומים בהגנה."
                             else "Mobile data is blocked by an active protection. Turn it off in settings with the master password.",
                         )
                     } else {
@@ -1150,7 +1143,7 @@ private fun QuickSettingsShade(
                                 )
                                 if (!QuickTileSupport.openConnectivityPanel(context, wifiOnly = false)) {
                                     toast(
-                                        if (hebrew) "Android לא נותנת לאפליקציה לשנות נתונים סלולריים. מחוץ לקיוסק ייפתח חלון החיבור של Android; בתוך קיוסק צריך לצאת עם סיסמת מנהל."
+                                        if (hebrew) "Android חוסמת נתונים סלולריים מכאן."
                                         else "Android does not let an app toggle mobile data. Outside the kiosk Android's connectivity panel opens; inside, exit with the master password.",
                                     )
                                 }
@@ -1185,17 +1178,17 @@ private fun QuickSettingsShade(
                                 HotspotToggleResult.SUCCESS -> Unit
                                 HotspotToggleResult.BLOCKED_BY_RESTRICTION -> toast(
                                     if (hebrew) {
-                                        "נקודה חמה חסומה בהגנה פעילה (נעילת הגדרות נקודה חמה / חסימת נקודה חמה). כבו אותה בהגדרות כדי להפעיל."
+                                        "נקודה חמה חסומה בהגנה. כבה אותה בהגדרות."
                                     } else {
                                         "Hotspot is blocked by an active protection (lock hotspot settings / block hotspot). Turn it off in settings to enable."
                                     },
                                 )
                                 HotspotToggleResult.MISSING_WRITE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה למנעול הרשאת שינוי הגדרות מערכת, ולכן Android חוסמת נקודה חמה. צאו עם סיסמת מנהל > כל ההרשאות > שינוי הגדרות מערכת, אשרו וחזרו."
+                                    if (hebrew) "חסרה הרשאה. צא עם סיסמה > כל ההרשאות > שינוי הגדרות מערכת."
                                     else "Manul lacks Modify system settings, so Android blocks the hotspot. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                                 )
                                 HotspotToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android או הספק חסמו את הנקודה החמה גם אחרי כל הניסיונות. הפרטים נרשמו ביומן התקלות."
+                                    if (hebrew) "Android חסמה נקודה חמה. נרשם ביומן."
                                     else "Android or the carrier blocked the hotspot after every attempt. Details were logged.",
                                 )
                             }
@@ -1223,7 +1216,7 @@ private fun QuickSettingsShade(
                         QuickTileSupport.hasRestriction(
                             context, UserManager.DISALLOW_CONFIG_LOCATION,
                         ) -> toast(
-                            if (hebrew) "הגדרות מיקום נעולות בהגנה פעילה. כבו את נעילת המיקום בהגדרות עם סיסמת מנהל."
+                            if (hebrew) "מיקום נעול בהגנה. כבה אותה בהגדרות."
                             else "Location settings are locked by an active protection. Turn the location lock off in settings with the master password.",
                         )
                         // setLocationEnabled is Device Owner only; a
@@ -1269,7 +1262,7 @@ private fun QuickSettingsShade(
                             }
                         }
                         else -> toast(
-                            if (hebrew) "שינוי מיקום מכאן דורש שמנעול תהיה מנהל המכשיר (Device Owner). בלי זה צריך לצאת עם סיסמת מנהל ולהדליק בהגדרות Android."
+                            if (hebrew) "מיקום מכאן דורש Device Owner."
                             else "Toggling location here requires Manul to be Device Owner. Otherwise exit with the master password and toggle in Android Settings.",
                         )
                     }
@@ -1291,7 +1284,7 @@ private fun QuickSettingsShade(
                             "חסרה גישת מדיניות התראות (Notification Policy Access)",
                         )
                         toast(
-                            if (hebrew) "חסרה למנעול גישת נא לא להפריע. צאו עם סיסמת מנהל > כל ההרשאות > גישת נא לא להפריע, אשרו וחזרו."
+                            if (hebrew) "חסרה גישת נא לא להפריע. אשר אותה בכל ההרשאות."
                             else "Manul lacks Do Not Disturb access. Exit with the master password > All permissions > Do Not Disturb access, grant it and return.",
                         )
                     } else try {
@@ -1358,17 +1351,17 @@ private fun QuickSettingsShade(
                                 QuickToggleResult.SUCCESS -> Unit
                                 QuickToggleResult.BLOCKED_BY_RESTRICTION -> toast(
                                     if (hebrew) {
-                                        "מצב טיסה חסום בהגנה פעילה (נעילת מצב טיסה). כבו אותה בהגדרות כדי לשנות."
+                                        "מצב טיסה חסום בהגנה. כבה אותה בהגדרות."
                                     } else {
                                         "Airplane mode is blocked by an active protection (lock airplane mode). Turn it off in settings to change."
                                     },
                                 )
                                 QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה למנעול הרשאת מערכת מהמתקין, ולכן Android חוסמת מצב טיסה מכאן. צריך להריץ את מתקין מנעול או לאשר מהחלון של Android מחוץ לקיוסק."
+                                    if (hebrew) "חסרה הרשאת מתקין. הרץ מתקין מנעול פעם אחת."
                                     else "Manul lacks the installer system grant, so Android blocks airplane mode here. Run the Manul installer or toggle from Android's panel outside the kiosk.",
                                 )
                                 QuickToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android לא שינתה את מצב הטיסה. הפרטים נרשמו ביומן התקלות."
+                                    if (hebrew) "Android לא שינתה מצב טיסה. נרשם ביומן."
                                     else "Android did not change airplane mode. Details were logged.",
                                 )
                             }
@@ -1424,7 +1417,7 @@ private fun QuickSettingsShade(
                                 "חסרה הרשאת שינוי הגדרות מערכת או שהכתיבה לא אומתה",
                             )
                             toast(
-                                if (hebrew) "חסרה למנעול הרשאת שינוי הגדרות מערכת. צאו עם סיסמת מנהל > כל ההרשאות > שינוי הגדרות מערכת, אשרו וחזרו."
+                                if (hebrew) "חסרה הרשאה. צא עם סיסמה > כל ההרשאות > שינוי הגדרות מערכת."
                                 else "Manul lacks Modify system settings. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                             )
                         }
@@ -1458,11 +1451,11 @@ private fun QuickSettingsShade(
                             when (result) {
                                 QuickToggleResult.SUCCESS -> Unit
                                 QuickToggleResult.MISSING_WRITE_SECURE_SETTINGS -> toast(
-                                    if (hebrew) "חסרה למנעול הרשאת מערכת מהמתקין, ולכן Android חוסמת חיסכון סוללה מכאן. צריך להריץ את מתקין מנעול כדי לתת אותה."
+                                    if (hebrew) "חסרה הרשאת מתקין. הרץ מתקין מנעול פעם אחת."
                                     else "Manul lacks the installer system grant, so Android blocks battery saver here. Run the Manul installer to grant it.",
                                 )
                                 else -> toast(
-                                    if (hebrew) "Android לא שינתה את חיסכון הסוללה. הפרטים נרשמו ביומן התקלות."
+                                    if (hebrew) "Android לא שינתה חיסכון סוללה. נרשם ביומן."
                                     else "Android did not change battery saver. Details were logged.",
                                 )
                             }
@@ -1490,7 +1483,7 @@ private fun QuickSettingsShade(
                             "שירות הנגישות של מנעול לא פעיל או דחה את הצילום",
                         )
                         toast(
-                            if (hebrew) "צילום מסך דורש ששירות הנגישות של מנעול יהיה פעיל."
+                            if (hebrew) "צילום מסך דורש נגישות פעילה."
                             else "Screenshot requires Manul's accessibility service to be on.",
                         )
                     }

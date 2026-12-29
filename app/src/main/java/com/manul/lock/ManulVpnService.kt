@@ -160,8 +160,14 @@ internal object DnsFilterPolicy {
         )
 
     fun transportModeFrom(stored: String?, privateDnsEnabled: Boolean): DnsTransportMode =
-        DnsTransportMode.entries.firstOrNull { it.name == stored }
-            ?: if (privateDnsEnabled) DnsTransportMode.PRIVATE_DOT else DnsTransportMode.REGULAR
+        // DOH_443 was removed as a user choice (it broke updates);
+        // anyone who had it selected returns to regular DNS (53).
+        when (stored) {
+            DnsTransportMode.PRIVATE_DOT.name -> DnsTransportMode.PRIVATE_DOT
+            DnsTransportMode.REGULAR.name -> DnsTransportMode.REGULAR
+            else -> if (privateDnsEnabled) DnsTransportMode.PRIVATE_DOT
+            else DnsTransportMode.REGULAR
+        }
 
     /**
      * Display-only domain counter for a category. Written once when a list
@@ -293,12 +299,33 @@ internal object DnsFilterPolicy {
         "gvt1.com",
         "gvt2.com",
         "dl.google.com",
-        "accounts.google.com",
-        "oauth2.googleapis.com",
+
         "play-lh.googleusercontent.com",
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
+        // Account sign-in is handled separately below so a fully
+        // blocked app / Strict still blocks it.
+        // Address search for location zones (one search line for every
+        // street). Blocking it would leave the search empty whenever
+        // filtering is on, exactly when zones are being set up.
+        "nominatim.openstreetmap.org",
     )
+
+    // Account sign-in only, for every app: narrow login endpoints
+    // stay open while filtering, then everything else is filtered
+    // again. Checked AFTER fully-blocked app and Strict, so it never
+    // breaks a real block; checked before categories/blacklist/
+    // keywords so sign-in itself always works.
+    val accountSignInDomains = setOf(
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+    )
+
+    fun isAccountSignIn(domain: String): Boolean =
+        matchedRule(normalizeDomain(domain), accountSignInDomains) != null
 
     /**
      * Packages that carry Play installs end to end. Their DNS bypasses
@@ -319,6 +346,21 @@ internal object DnsFilterPolicy {
 
     fun isPermanentAllowed(domain: String): Boolean =
         matchedRule(normalizeDomain(domain), permanentAllowlistDomains) != null
+
+    /** Login/API/CDN domains an app needs to work at all (e.g. AliExpress). */
+    internal fun isEssentialConnectivityDomain(domain: String): Boolean =
+        essentialConnectivityDomains.any { matchesDomain(normalizeDomain(domain), it) }
+
+    // AliExpress core: exempt from every category (not only ads),
+    // because another enabled category listing these broke the app
+    // partly ("חלק נפתח חלק לא"). Personal blacklist/keywords and a
+    // fully blocked app still win; Strict still wins.
+    private val aliExpressCoreDomains = setOf(
+        "aliexpress.com", "alicdn.com", "alibaba.com", "aliyuncs.com",
+        "alipay.com", "taobao.com", "tmall.com", "umeng.com",
+        "aliexpress-media.com", "aliimg.com", "alibaba-inc.com",
+        "alibabacloud.com", "cainiao.com", "amap.com",
+    )
 
     // Exempt from the ads/trackers category ONLY (every other category
     // still blocks them): connectivity checks, Google sign-in, and the
@@ -341,7 +383,12 @@ internal object DnsFilterPolicy {
         "tmall.com",
         "umeng.com",
         "graph.facebook.com",
-    )
+    ) + aliExpressCoreDomains
+
+    private fun categoryExempt(category: Category, domain: String): Boolean =
+        aliExpressCoreDomains.any { matchesDomain(domain, it) } ||
+            (category.id == "ads_trackers" &&
+                essentialConnectivityDomains.any { matchesDomain(domain, it) })
 
     /**
      * Merged hash index over every enabled category list, built once in
@@ -440,9 +487,7 @@ internal object DnsFilterPolicy {
                         candidates = candidates xor bit
                         if (categoryIndex >= bestCategoryIndex) continue
                         val category = categories[categoryIndex]
-                        if (category.id == "ads_trackers" &&
-                            essentialConnectivityDomains.any { matchesDomain(domain, it) }
-                        ) {
+                        if (categoryExempt(category, domain)) {
                             continue
                         }
                         bestCategoryIndex = categoryIndex
@@ -697,9 +742,13 @@ internal object DnsFilterPolicy {
             }
         }
 
+        if (isAccountSignIn(normalized)) {
+            return DnsDecision(false, normalized, "מותר", "חיבור חשבון בלבד")
+        }
+
         val appModes = packageNames.map { policy.appModes[it] ?: DnsAppMode.FILTERED }
         if (!policy.masterEnabled ||
-            (appModes.isNotEmpty() && appModes.all { it == DnsAppMode.EXCLUDED })
+            appModes.any { it == DnsAppMode.EXCLUDED }
         ) {
             return DnsDecision(false, normalized, "נוטר", "הסינון כבוי או האפליקציה מוחרגת מהסינון")
         }
@@ -825,9 +874,7 @@ internal object DnsFilterPolicy {
         rules: Set<String> = category.domains,
     ): Boolean {
         val normalized = normalizeDomain(domain)
-        if (category.id == "ads_trackers" &&
-            essentialConnectivityDomains.any { matchesDomain(normalized, it) }
-        ) {
+        if (categoryExempt(category, normalized)) {
             return false
         }
         return rules.any { matchesDomain(normalized, it) }
@@ -882,6 +929,98 @@ data class ManulVpnStatus(
     val state: ManulVpnRunState = ManulVpnRunState.OFF,
     val detail: String = "",
 )
+
+
+/**
+ * DISALLOW_CONFIG_VPN ("נעילת הגדרות VPN") also prevents VPNs from
+ * starting, except an always-on VPN created by the Device Owner. So
+ * locking VPN settings must never lock Manul's own VPN out: when the
+ * restriction is enforced and Manul's tunnel is wanted, Manul is made
+ * the always-on package first (previous package/lockdown snapshotted),
+ * and that assignment is released again when the tunnel is turned off
+ * unless the user enabled Always-on themselves.
+ */
+internal object ManulVpnLockSupport {
+    private const val PREF_OWNED = "dns_vpn_lock_always_on_owned"
+    private const val PREF_RESTORE_PACKAGE = "dns_vpn_lock_restore_package"
+    private const val PREF_RESTORE_LOCKDOWN = "dns_vpn_lock_restore_lockdown"
+
+    fun tunnelWanted(preferences: android.content.SharedPreferences): Boolean =
+        preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
+            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+
+    fun isOwned(preferences: android.content.SharedPreferences): Boolean =
+        preferences.getBoolean(PREF_OWNED, false)
+
+    /** True when Manul's VPN may start despite the VPN-settings lock. */
+    fun ensureCanStart(
+        context: Context,
+        preferences: android.content.SharedPreferences,
+        force: Boolean = false,
+    ): Boolean {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager ?: return true
+        val admin = manulAdminComponent(context)
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName)
+        if (!isOwner) return true
+        val locked = runCatching {
+            dpm.getUserRestrictions(admin)
+                .getBoolean(UserManager.DISALLOW_CONFIG_VPN, false)
+        }.getOrDefault(false)
+        if (!locked && !force) return true
+        val current = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
+        if (current == context.packageName) return true
+        if (!isOwned(preferences)) {
+            val lockdown = runCatching {
+                dpm.isAlwaysOnVpnLockdownEnabled(admin)
+            }.getOrDefault(false)
+            val saved = preferences.edit()
+                .putBoolean(PREF_OWNED, true)
+                .putString(PREF_RESTORE_PACKAGE, current ?: "")
+                .putBoolean(PREF_RESTORE_LOCKDOWN, lockdown)
+                .commit()
+            if (!saved) return false
+        }
+        val applied = runCatching {
+            dpm.setAlwaysOnVpnPackage(admin, context.packageName, false)
+            true
+        }.getOrDefault(false)
+        val verified = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
+        return applied && verified == context.packageName
+    }
+
+    /** Releases the always-on assignment [ensureCanStart] took. */
+    fun releaseIfOwned(
+        context: Context,
+        preferences: android.content.SharedPreferences,
+    ) {
+        if (!isOwned(preferences)) return
+        if (preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)) return
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager ?: return
+        val admin = manulAdminComponent(context)
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName)
+        if (!isOwner) return
+        val restorePackage = preferences.getString(PREF_RESTORE_PACKAGE, "")
+            ?.takeIf { it.isNotBlank() }
+        val restoreLockdown = preferences.getBoolean(PREF_RESTORE_LOCKDOWN, false)
+        val current = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
+        if (current == context.packageName) {
+            runCatching {
+                dpm.setAlwaysOnVpnPackage(admin, restorePackage, restoreLockdown)
+            }
+        }
+        preferences.edit()
+            .remove(PREF_OWNED)
+            .remove(PREF_RESTORE_PACKAGE)
+            .remove(PREF_RESTORE_LOCKDOWN)
+            .commit()
+    }
+}
 
 class ManulVpnService : VpnService() {
     private inner class TunnelSession(
@@ -967,7 +1106,29 @@ class ManulVpnService : VpnService() {
             startJob = null
             stopFiltering()
             publishStatus(ManulVpnRunState.OFF)
-            stopSelf(startId)
+            // Restore what turning the VPN on changed (Private DNS
+            // hostname, VPN-lock always-on assignment), off-thread.
+            val stopPreferences = (application as ManulApplication).securePreferences
+            if (!ManulVpnLockSupport.tunnelWanted(stopPreferences)) {
+                serviceScope.launch {
+                    withContext(Dispatchers.IO) {
+                        PrivateDnsManager.restoreAfterVpn(
+                            this@ManulVpnService,
+                            manulAdminComponent(this@ManulVpnService),
+                            stopPreferences,
+                        )?.let { error ->
+                            (application as ManulApplication)
+                                .recordLog("WARN", error)
+                        }
+                        ManulVpnLockSupport.releaseIfOwned(
+                            this@ManulVpnService, stopPreferences,
+                        )
+                    }
+                    stopSelf(startId)
+                }
+            } else {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         // ACTION_START/RECONFIGURE (including a system restart of a
@@ -980,17 +1141,29 @@ class ManulVpnService : VpnService() {
             val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             dpm.getAlwaysOnVpnPackage(manulAdminComponent(this)) == packageName
         }.getOrDefault(false)
-        val tunnelWanted = systemAlwaysOn ||
-            preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false) ||
-            preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false) ||
-            preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false) ||
-            preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)
+        // A lock-owned always-on assignment alone is not a reason to
+        // run: it exists only so the VPN-settings lock cannot block
+        // Manul's own VPN while a switch wants the tunnel.
+        val tunnelWanted = ManulVpnLockSupport.tunnelWanted(preferences) ||
+            (systemAlwaysOn && !ManulVpnLockSupport.isOwned(preferences))
         if (!tunnelWanted) {
             startJob?.cancel()
             startJob = null
             stopFiltering()
             publishStatus(ManulVpnRunState.OFF)
-            stopSelf(startId)
+            serviceScope.launch {
+                withContext(Dispatchers.IO) {
+                    PrivateDnsManager.restoreAfterVpn(
+                        this@ManulVpnService,
+                        manulAdminComponent(this@ManulVpnService),
+                        preferences,
+                    )?.let { error ->
+                        (application as ManulApplication).recordLog("WARN", error)
+                    }
+                    ManulVpnLockSupport.releaseIfOwned(this@ManulVpnService, preferences)
+                }
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         try {
@@ -1009,6 +1182,31 @@ class ManulVpnService : VpnService() {
                         // behind a huge list load left the device with no
                         // DNS at all, and until the first load the bundled
                         // seed lists apply.
+                        // Before establish: a hostname Private DNS
+                        // bypasses this filter (and can look like no
+                        // internet at all), so turn it off
+                        // automatically; and DISALLOW_CONFIG_VPN must
+                        // not block Manul's own VPN (always-on path).
+                        val prepareError = withContext(Dispatchers.IO) {
+                            val admin = manulAdminComponent(this@ManulVpnService)
+                            PrivateDnsManager.disableForVpn(
+                                this@ManulVpnService, admin, preferences,
+                            )?.let { error ->
+                                (application as ManulApplication)
+                                    .recordLog("WARN", error)
+                            }
+                            if (ManulVpnLockSupport.ensureCanStart(
+                                    this@ManulVpnService, preferences,
+                                )
+                            ) {
+                                null
+                            } else {
+                                "נעילת הגדרות VPN חוסמת הפעלת VPN ומנעול לא הצליחה להפוך ל-Always-on; הסינון לא הופעל."
+                            }
+                        }
+                        if (prepareError != null) {
+                            error(prepareError)
+                        }
                         startFiltering(startId)
                     } catch (cancelled: CancellationException) {
                         // A newer start/reconfigure request owns the service now. Never let an
@@ -1269,8 +1467,20 @@ class ManulVpnService : VpnService() {
         // toggle must not resurrect the stale snapshot's mode. A dirty
         // snapshot is likewise ignored for app modes below.
         val snapshot = policySnapshot?.takeIf { !policyDirty.get() }
-        val requestedFullTraffic = overrideFullTraffic
-            ?: preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+        // DNS-only by design (battery): the tunnel routes only the
+        // DNS server address; all other traffic bypasses it. A stale
+        // full-traffic preference from older builds is cleared and
+        // never honored again.
+        if (preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
+            preferences.edit()
+                .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+                .putBoolean("dns_blocked_owns_full", false)
+                .commit()
+            (application as ManulApplication).recordLog(
+                "INFO", "מנוע מלא כובה: ה-VPN המקומי מעביר רק DNS.",
+            )
+        }
+        val requestedFullTraffic = false
         val strictNetFree = overrideStrictNetFree
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
         // Prefer the background snapshot; only the very first start (before

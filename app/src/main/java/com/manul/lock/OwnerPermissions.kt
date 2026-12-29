@@ -84,16 +84,15 @@ internal fun grantRuntimePermissionsIfOwner(context: Context): OwnerPermissionGr
         }.getOrDefault(false)
         if (ok) granted += permission else failed += permission
     }
-    // WRITE_SETTINGS is an app-op special permission; owners can often
-    // grant it through the same API, which the rotation/brightness tiles
-    // need. Best effort, verified by canWrite at the tile.
-    runCatching {
-        dpm.setPermissionGrantState(
-            admin,
-            appContext.packageName,
-            Manifest.permission.WRITE_SETTINGS,
-            DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED,
-        )
-    }
+    // WRITE_SETTINGS (signature|appop) and WRITE_SECURE_SETTINGS
+    // (signature|privileged|development) are NOT runtime permissions:
+    // setPermissionGrantState is documented for runtime permissions
+    // only, so an owner cannot grant either one, and calling it on
+    // every startup risks resetting the app-op / installer grant that
+    // the hotspot, airplane and battery-saver tiles depend on (they
+    // worked once, then reported the grant missing). Never touch
+    // them here: WRITE_SETTINGS is granted by the user on Android's
+    // ACTION_MANAGE_WRITE_SETTINGS screen, WRITE_SECURE_SETTINGS
+    // once by the installer via pm grant. Tiles verify by read-back.
     return OwnerPermissionGrantResult(true, granted, failed)
 }
