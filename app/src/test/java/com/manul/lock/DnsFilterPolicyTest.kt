@@ -304,6 +304,31 @@ class DnsFilterPolicyTest {
         ).blocked)
     }
 
+    @Test
+    fun googleConnectionAlwaysAllowedEvenWhenBlacklisted() {
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            DnsFilterPolicy.PREF_BLACKLIST to setOf("googleapis.com", "gstatic.com"),
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+        listOf(
+            "oauth2.googleapis.com", "fcm.googleapis.com",
+            "accounts.google.com", "ssl.gstatic.com", "mtalk.google.com",
+        ).forEach { domain ->
+            assertFalse(domain, DnsFilterPolicy.evaluate(
+                preferences, listOf("com.example.app"), domain, true,
+            ).blocked)
+        }
+    }
+
     private fun dnsQuery(domain: String): ByteArray {
         val question = java.io.ByteArrayOutputStream()
         domain.split('.').forEach { label ->

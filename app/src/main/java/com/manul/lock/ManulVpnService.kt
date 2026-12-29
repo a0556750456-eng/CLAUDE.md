@@ -304,6 +304,13 @@ internal object DnsFilterPolicy {
         "play-lh.googleusercontent.com",
         "connectivitycheck.gstatic.com",
         "clients3.google.com",
+        // Google connection (sign-in, GMS, push, APIs) always works,
+        // even with filtering on. Search itself (google.com) is not
+        // here, so SafeSearch/category filtering still applies to it.
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com",
+        "mtalk.google.com",
         // Address search for location zones (one search line for every
         // street). Blocking it would leave the search empty whenever
         // filtering is on, exactly when zones are being set up.
