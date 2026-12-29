@@ -90,7 +90,28 @@ class RealLocationGateTest {
         assertFalse(DrasticCellExit.isDrastic(learned, "far-cell", 0, 1, true, 120_000))
         assertFalse(DrasticCellExit.isDrastic(learned, "far-cell", 0, 2, false, 120_000))
         assertFalse(DrasticCellExit.isDrastic(learned, "far-cell", 0, 2, true, 30_000))
-        assertTrue(DrasticCellExit.isDrastic(learned, "far-cell", 0, 2, true, 61_000))
+        // Shelter: a few minutes on an unknown indoor cell, motion
+        // and repeated checks are not exit proof.
+        assertFalse(DrasticCellExit.isDrastic(learned, "shelter-cell", 0, 5, true, 5 * 60_000))
+        assertFalse(DrasticCellExit.isDrastic(learned, "shelter-cell", 0, 5, true, 29 * 60_000))
+        // Truly drastic: long stable absence of every learned cell.
+        assertTrue(DrasticCellExit.isDrastic(
+            learned, "far-cell", 0, 3, true, DrasticCellExit.STABLE_MS + 1_000))
+    }
+
+    @Test
+    fun shelterStayDoesNotExpireOpenZone() {
+        // Open permit and suspect grace must cover a normal shelter
+        // stay of a few minutes many times over; only exit proof or
+        // the long lease ends it.
+        assertTrue(GeofenceTransitionReceiver.OPEN_LEASE_MS >= 12 * 60 * 60 * 1000L)
+        assertTrue(GeofenceTransitionReceiver.SUSPECT_GRACE_MS >= 60 * 60 * 1000L)
+        // Grey reading in a shelter changes nothing.
+        assertEquals(RealLocationGate.Verdict.UNKNOWN,
+            decide(distanceMeters = 480f, accuracyMeters = 60f))
+        // Reliable small GPS exit still releases immediately.
+        assertEquals(RealLocationGate.Verdict.OUTSIDE,
+            decide(distanceMeters = 540f, accuracyMeters = 20f))
     }
 
     @Test

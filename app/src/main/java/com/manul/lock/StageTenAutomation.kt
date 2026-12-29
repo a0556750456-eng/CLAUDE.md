@@ -62,6 +62,7 @@ internal object StageTenAutomation {
     // being logged: a quota/geofence/enum problem must be visible where
     // the user configured it. Cleared on the next successful refresh.
     const val PREF_QUOTA_ERROR = "stage10_quota_error"
+    const val PREF_ACTIVE_QUOTA_IDS = "stage10_active_quota_ids"
     const val PREF_GEOFENCE_ERROR = "stage10_geofence_error"
     const val PREF_AUTOMATION_ERROR = "stage10_automation_error"
 
@@ -163,10 +164,12 @@ internal object StageTenAutomation {
                 if (suspectSince > 0L) {
                     noteBoundary(suspectSince + GeofenceTransitionReceiver.SUSPECT_GRACE_MS)
                 }
+                // No GPS in a shelter, a geofence EXIT hint, motion
+                // or an antenna change is not exit proof and never
+                // disconnects by itself. Only the long lease ending
+                // (or proven GPS / drastic cellular exit) ends it.
                 val leaseExpired = leaseUntil <= nowMs
-                val suspectExpired = suspectSince > 0L &&
-                    nowMs - suspectSince >= GeofenceTransitionReceiver.SUSPECT_GRACE_MS
-                if (leaseExpired || suspectExpired) {
+                if (leaseExpired) {
                     activeZoneIds -= group.map { it.id }.toSet()
                     preferences.edit()
                         .putBoolean(GeofenceTransitionReceiver.provenInsideKey(groupId), false)
@@ -261,6 +264,10 @@ internal object StageTenAutomation {
             preferences.edit().putString(PREF_QUOTA_ERROR, message).apply()
             QuotaDecision(emptyMap(), emptySet(), now.plusSeconds(300))
         }
+        preferences.edit().putStringSet(
+            PREF_ACTIVE_QUOTA_IDS,
+            quotaDecision.exhaustedQuotaIds.mapTo(mutableSetOf()) { it.toString() },
+        ).apply()
         // Geofence registration first: if it fails, the recorded active
         // zones are stale, so zone enforcement is dropped (and the
         // failure is a visible state) instead of enforcing old zones.

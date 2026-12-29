@@ -196,6 +196,7 @@ private fun StageTenContent(
         val governed = mutableSetOf<String>()
         val blocking = mutableSetOf<String>()
         val openNow = mutableSetOf<String>()
+        val speakingGroupIds = mutableSetOf<String>()
         enabledGroups.forEach { group ->
             val first = group.first()
             val provenInside = preferences.getBoolean(
@@ -223,7 +224,7 @@ private fun StageTenContent(
                 action = runCatching { ScheduledAppAction.valueOf(first.appAction) }
                     .getOrDefault(ScheduledAppAction.DISABLE),
                 insideVerified = inside,
-                inActiveHours = true,
+                inActiveHours = first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault())),
                 placeKnown = placeKnown,
                 packages = first.packageNames.parsePackageList(),
                 presence = presence,
@@ -231,12 +232,16 @@ private fun StageTenContent(
             governed += decision.governedPackages
             blocking += decision.hiddenPackages + decision.suspendedPackages
             openNow += decision.openPackages
+            if (inside && first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
+                speakingGroupIds += first.effectiveGroupId
+            }
         }
-        Triple(governed, blocking, openNow)
+        ZoneStateUi(governed, blocking, openNow, speakingGroupIds)
     }
-    val zoneGovernedPackagesUi = zoneStateUi.first
-    val zoneBlockingPackagesUi = zoneStateUi.second
-    val zoneActivePackagesUi = zoneStateUi.second + zoneStateUi.third
+    val zoneGovernedPackagesUi = zoneStateUi.governed
+    val zoneBlockingPackagesUi = zoneStateUi.blocking
+    val zoneActivePackagesUi = zoneStateUi.blocking + zoneStateUi.openNow
+    val speakingZoneGroupIdsUi = zoneStateUi.speakingGroupIds
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
@@ -1483,11 +1488,7 @@ private fun StageTenContent(
             // its apps exactly when they are in the governed set.
             val zoneBlockingNow = (groupEnabled || groupPartial) &&
                 isZoneDecisionActiveNow(
-                    priority = timeLocationPriority,
-                    packages = zonePackagesUi,
-                    zoneActivePackages = zoneActivePackagesUi,
-                    scheduleGovernedPackages = scheduleGovernedPackagesUi,
-                    scheduleActivePackages = scheduleActivePackagesUi,
+                    zoneSpeaking = first.effectiveGroupId in speakingZoneGroupIdsUi,
                 )
             Card(
                 Modifier.fillMaxWidth(),
@@ -2028,20 +2029,19 @@ private fun StageTenContent(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
                         isZoneDecisionActiveNow(
-                            priority = timeLocationPriority,
-                            packages = zonePackages,
-                            zoneActivePackages = zoneActivePackagesUi,
-                            scheduleGovernedPackages = summaryScheduleGoverned,
-                            scheduleActivePackages = scheduleActivePackagesUi,
+                            zoneSpeaking = first.effectiveGroupId in speakingZoneGroupIdsUi,
                         ),
                     ))
                 }
+                val activeQuotaIds = preferences.getStringSet(
+                    StageTenAutomation.PREF_ACTIVE_QUOTA_IDS, emptySet(),
+                ).orEmpty()
                 quotas.filter { it.enabled }.forEach { quota ->
                     add(Triple(
                         quota.name,
                         if (hebrew) "מכסת זמן · ${quota.allowanceMinutes / 60} שעות ו-${quota.allowanceMinutes % 60} דקות ביום"
                         else "Quota · ${quota.allowanceMinutes / 60}h ${quota.allowanceMinutes % 60}m per day",
-                        true,
+                        isQuotaDecisionActiveNow(quota.id.toString() in activeQuotaIds),
                     ))
                 }
                 presets.filter { it.id == activePresetId }.forEach { preset ->
@@ -2394,6 +2394,9 @@ private fun AppPickerDialog(
                         otherSchedulePackages = otherSchedulePackages,
                         selectedPackages = selected,
                         hasLaunchIntent = hasLaunchIntent,
+                        // Hidden by another rule: no launch intent,
+                        // but still editable inside Manul.
+                        hiddenPackages = if (app.hidden) setOf(app.packageName) else emptySet(),
                     )
                 } else {
                     app.packageName in selected || hasLaunchIntent
@@ -2831,6 +2834,13 @@ private fun StreetAddressPicker(
         }
     }
 }
+
+private data class ZoneStateUi(
+    val governed: Set<String>,
+    val blocking: Set<String>,
+    val openNow: Set<String>,
+    val speakingGroupIds: Set<String>,
+)
 
 @Composable
 private fun ScheduleStatusBadge(enabled: Boolean, activeNow: Boolean, hebrew: Boolean) {

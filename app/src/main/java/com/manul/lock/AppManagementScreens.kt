@@ -249,15 +249,22 @@ internal fun UninstallProtectionScreen(
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LauncherAppIcon(LauncherApp(app.label, app.packageName, 0), Modifier.size(40.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(app.label)
+                    Text(app.label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Text(
                         if (app.system) {
                             if (hebrew) "אפליקציית מערכת — מוגנת מהסרה" else "System app — protected from uninstall"
                         } else app.packageName,
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
+                    if (app.hidden || app.disabled || app.suspended == true) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (app.hidden) HiddenAppBadge(hebrew)
+                            if (app.disabled || app.suspended == true) DisabledAppBadge(hebrew)
+                        }
+                    }
                 }
-                if (app.hidden) HiddenAppBadge(hebrew)
                 if (!app.system) {
                     Switch(
                         colors = manulSwitchColors(),
@@ -285,8 +292,13 @@ internal fun UninstallProtectionScreen(
                                             )
                                         }
                                         devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, targetBlocked)
+                                        // Hidden packages read back as not
+                                        // blocked even when the setting was
+                                        // accepted; remembered state below
+                                        // is the truthful switch state.
                                         check(
                                             devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked ||
+                                                app.hidden ||
                                                 (!targetBlocked && globalUninstallBlocked(context)),
                                         ) {
                                             "Android rejected uninstall protection."
@@ -304,7 +316,13 @@ internal fun UninstallProtectionScreen(
                                 } catch (failure: kotlinx.coroutines.CancellationException) {
                                     throw failure
                                 } catch (failure: Exception) {
-                                    error = failure.localizedMessage ?: "Could not update uninstall protection."
+                                    // Never show a bare package name as the
+                                    // error (NameNotFoundException message).
+                                    val message = failure.localizedMessage.orEmpty()
+                                    error = if (message.isBlank() || message == app.packageName) {
+                                        if (hebrew) "לא הצלחנו לעדכן את חסימת ההסרה. נסה שוב."
+                                        else "Could not update uninstall protection."
+                                    } else message
                                 } finally {
                                     busy = false
                                 }
@@ -475,9 +493,9 @@ fun AppCatalogScreen(
             AppFilter.ALL -> true
             AppFilter.USER -> app.userInstalled && !app.hidden
             AppFilter.SYSTEM -> app.system && !app.hidden
-            AppFilter.BLOCKED -> app.uninstallBlocked == true && !app.hidden
-            AppFilter.DISABLED -> (app.disabled || app.suspended == true) && !app.hidden
-            AppFilter.PROTECTED -> app.packageName in parentalProtectedPackages && !app.hidden
+            AppFilter.BLOCKED -> app.uninstallBlocked == true
+            AppFilter.DISABLED -> app.disabled || app.suspended == true
+            AppFilter.PROTECTED -> app.packageName in parentalProtectedPackages
             AppFilter.HIDDEN -> app.hidden
         }
         matchesFilter && (
@@ -1058,6 +1076,7 @@ fun AppCatalogScreen(
                                         devicePolicyManager.setUninstallBlocked(adminComponent, app.packageName, targetBlocked)
                                         check(
                                             devicePolicyManager.isUninstallBlocked(adminComponent, app.packageName) == targetBlocked ||
+                                                app.hidden ||
                                                 (!targetBlocked && globalUninstallBlocked(context)),
                                         ) {
                                             strings.actionFailed
@@ -1124,7 +1143,12 @@ fun AppCatalogScreen(
 }
 
 internal fun requireUserAppForRestriction(context: Context, packageName: String) {
-    val info = context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL)
+    // Hidden by Device Owner counts as uninstalled for the user;
+    // MATCH_UNINSTALLED_PACKAGES still identifies it without unhiding.
+    val info = context.packageManager.getApplicationInfo(
+        packageName,
+        PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+    )
     check(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be disabled or blocked." }
 }
 
@@ -1146,8 +1170,11 @@ internal fun requireNonessentialApp(context: Context, packageName: String) {
             },
         )
     }
-    // MATCH_ALL: a hidden/disabled app must still classify.
-    context.packageManager.getApplicationInfo(packageName, PackageManager.MATCH_ALL)
+    // A hidden/disabled app must still classify, without unhiding it.
+    context.packageManager.getApplicationInfo(
+        packageName,
+        PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+    )
 }
 
 @Composable
@@ -1288,7 +1315,15 @@ private suspend fun loadManagedApps(
                     try {
                         val packageName = info.packageName
                         val suspended = packageManager.isPackageSuspended(packageName)
-                        val uninstallBlocked = if (owner) dpm.isUninstallBlocked(adminComponent, packageName) else false
+                        // isUninstallBlocked reports false for a package
+                        // hidden from the caller, so Manul's remembered
+                        // state keeps the switch truthful while hidden.
+                        val rememberedBlocked = AppStateMemory.read(
+                            (context.applicationContext as ManulApplication).securePreferences,
+                            packageName,
+                        )?.uninstallBlocked == true
+                        val uninstallBlocked = rememberedBlocked ||
+                            (owner && dpm.isUninstallBlocked(adminComponent, packageName))
                         val hidden = packageName in hiddenPackages
                         val enabledSetting = packageManager.getApplicationEnabledSetting(packageName)
                         // A hidden app may also carry Manul's extra
@@ -1338,7 +1373,10 @@ private suspend fun loadManagedApps(
                 userInstalled = true,
                 launcher = true,
                 suspended = null,
-                uninstallBlocked = null,
+                uninstallBlocked = AppStateMemory.read(
+                    (context.applicationContext as ManulApplication).securePreferences,
+                    record.packageName,
+                )?.uninstallBlocked ?: false,
                 hidden = true,
                 disabled = false,
             )

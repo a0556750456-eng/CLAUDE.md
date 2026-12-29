@@ -700,7 +700,10 @@ internal object RealLocationGate {
  * antenna change at home, IP or a city name alone decides nothing.
  */
 internal object DrasticCellExit {
-    const val STABLE_MS = 60 * 1000L
+    // A new serving cell indoors (shelter, lift, car park) is normal
+    // antenna behaviour, not far-exit proof. Require a long stable
+    // absence of every learned cell, repeated checks and motion.
+    const val STABLE_MS = 30 * 60 * 1000L
     const val MAX_LEARNED_CELLS = 12
     const val LEARNED_TTL_MS = 30L * 24 * 60 * 60 * 1000
 
@@ -715,7 +718,7 @@ internal object DrasticCellExit {
         learnedServingCells.isNotEmpty() &&
             !currentServingCell.isNullOrBlank() &&
             currentServingCell !in learnedServingCells &&
-            candidateChecks >= 2 &&
+            candidateChecks >= 3 &&
             motionSeen &&
             nowMs - candidateSinceMs >= STABLE_MS
 
@@ -744,8 +747,9 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         if (event.hasError()) {
             Log.e(TAG, "Geofence transition error ${event.errorCode}")
             app.recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
+            // A Play-services error (common in a shelter) is not exit
+            // proof: keep proven-inside zones exactly as they were.
             app.securePreferences.edit()
-                .putStringSet(ACTIVE_ZONES, emptySet())
                 .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "שגיאת שירותי מיקום: ${event.errorCode}")
                 .apply()
             ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(app)
@@ -867,12 +871,18 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         const val ACTIVE_ZONES = "stage10_active_zones"
         private const val GPS_OUTSIDE_ZONES = "stage10_gps_outside_zones"
         private const val PREF_REBOOT_UNKNOWN = "location_reboot_unknown"
-        const val OPEN_LEASE_MS = 60 * 60 * 1000L
+        // Open-in-zone permit is finite, but a normal shelter stay
+        // must not expire it: 12h, ended early only by exit proof.
+        const val OPEN_LEASE_MS = 12 * 60 * 60 * 1000L
         const val CLOSED_LEASE_MS = 12 * 60 * 60 * 1000L
-        const val SUSPECT_GRACE_MS = 10 * 60 * 1000L
+        // Suspect (geofence EXIT hint / motion / cell change) alone
+        // never disconnects; it only wakes GPS checks. Kept for
+        // boundary scheduling compatibility, effectively unbounded.
+        const val SUSPECT_GRACE_MS = 12 * 60 * 60 * 1000L
 
         fun leaseUntilKey(groupId: String) = "zone_lease_until_$groupId"
         fun provenInsideKey(groupId: String) = "zone_proven_inside_$groupId"
+        fun provenAtKey(groupId: String) = "zone_proven_at_$groupId"
         fun exitProvenKey(groupId: String) = "zone_exit_proven_$groupId"
         fun suspectSinceKey(groupId: String) = "zone_suspect_since_$groupId"
         fun servingCellsKey(groupId: String) = "zone_serving_cells_$groupId"
@@ -959,6 +969,7 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             }
             prefs.edit()
                 .putBoolean(provenInsideKey(groupId), true)
+                .putLong(provenAtKey(groupId), nowMs)
                 .putBoolean(exitProvenKey(groupId), false)
                 .putLong(leaseUntilKey(groupId), nowMs + leaseMs)
                 .remove(suspectSinceKey(groupId))
@@ -1060,7 +1071,14 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                         }
                         else -> Unit // Grey window reading: no flap.
                     }
-                    if (distance[0].isFinite()) {
+                    // Only a trustworthy fix may become the previous
+                    // distance; a grey/inaccurate shelter reading must
+                    // not set up the next reading as a fake easy exit.
+                    if (distance[0].isFinite() && !mock &&
+                        fix.provider == LocationManager.GPS_PROVIDER &&
+                        ageMs in 0..RealLocationGate.MAX_FIX_AGE_MS &&
+                        accuracy.isFinite() && accuracy <= 30f
+                    ) {
                         previousDistance = distance[0]
                         prefs.edit().putFloat(lastDistanceKey(zone.id), distance[0]).apply()
                     }
@@ -1102,6 +1120,19 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                     it.substringBeforeLast('|')
                 }
                 if (learned.isEmpty() || serving in learned) {
+                    prefs.edit()
+                        .remove(drasticCandidateKey(groupId))
+                        .remove(suspectSinceKey(groupId))
+                        .apply()
+                    continue
+                }
+                // Shortly after hard entry the phone often settles on
+                // an indoor/shelter cell that was not serving outside.
+                // Learn that one extra cell; learning is capped so a
+                // long trip cannot teach every far cell as "home".
+                val provenAt = prefs.getLong(provenAtKey(groupId), 0L)
+                if (learned.size < 2 && provenAt > 0L && nowMs - provenAt <= 30 * 60 * 1000L) {
+                    learnServingCell(app, groupId)
                     prefs.edit()
                         .remove(drasticCandidateKey(groupId))
                         .remove(suspectSinceKey(groupId))

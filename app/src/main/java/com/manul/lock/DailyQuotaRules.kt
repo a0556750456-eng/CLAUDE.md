@@ -28,6 +28,7 @@ internal data class QuotaDecision(
     val usedMillis: Map<Long, Long>,
     val blockedPackages: Set<String>,
     val nextDeadline: Instant?,
+    val exhaustedQuotaIds: Set<Long> = emptySet(),
 )
 
 /**
@@ -84,8 +85,8 @@ internal fun resolveDailyQuotas(
     }
     account(now)
 
-    val blocked = enabled.asSequence()
-        .filter { used.getValue(it.id) >= it.allowanceMillis }
+    val exhausted = enabled.filter { used.getValue(it.id) >= it.allowanceMillis }
+    val blocked = exhausted.asSequence()
         .flatMap { it.packages.asSequence() }
         .toSet()
     val deadline = enabled.asSequence()
@@ -93,5 +94,5 @@ internal fun resolveDailyQuotas(
         .map { now.plusMillis(it.allowanceMillis - used.getValue(it.id)) }
         .filter { it < nextDayStart }
         .minOrNull()
-    return QuotaDecision(used.toMap(), blocked, deadline)
+    return QuotaDecision(used.toMap(), blocked, deadline, exhausted.mapTo(mutableSetOf()) { it.id })
 }

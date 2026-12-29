@@ -418,21 +418,22 @@ class WeeklyScheduleRulesTest {
             zoneActivePackages = setOf("shared.app"),
         ))
         // Zone outside / unverified: waiting, even if a speaking
-        // schedule is acting on the same app.
-        assertEquals(false, isZoneDecisionActiveNow(
-            priority = TimeLocationPriority.TIME_STRONGER,
-            packages = setOf("shared.app"),
-            zoneActivePackages = emptySet(),
-            scheduleGovernedPackages = setOf("shared.app"),
-            scheduleActivePackages = setOf("shared.app"),
-        ))
-        // Speaking zone: active.
-        assertEquals(true, isZoneDecisionActiveNow(
-            priority = TimeLocationPriority.TIME_STRONGER,
-            packages = setOf("shared.app"),
-            zoneActivePackages = setOf("shared.app"),
-            scheduleGovernedPackages = setOf("shared.app"),
-            scheduleActivePackages = emptySet(),
+        // schedule is acting on the same app, and even if another
+        // zone blocks the same package.
+        assertEquals(false, isZoneDecisionActiveNow(zoneSpeaking = false))
+        // This zone itself speaking: active.
+        assertEquals(true, isZoneDecisionActiveNow(zoneSpeaking = true))
+        // Quota badge only when its own allowance is exhausted.
+        assertEquals(false, isQuotaDecisionActiveNow(quotaExhausted = false))
+        assertEquals(true, isQuotaDecisionActiveNow(quotaExhausted = true))
+        // Hidden by another rule stays visible in the picker.
+        assertEquals(true, isVisibleInTimeManagementPicker(
+            packageName = "hidden.app",
+            permanentlyDisabledPackages = emptySet(),
+            otherSchedulePackages = emptySet(),
+            selectedPackages = emptySet(),
+            hasLaunchIntent = false,
+            hiddenPackages = setOf("hidden.app"),
         ))
     }
 
