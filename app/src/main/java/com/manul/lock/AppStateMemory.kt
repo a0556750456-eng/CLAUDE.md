@@ -94,6 +94,15 @@ internal object AppStateMemory {
         )
     }
 
+    /**
+     * Switch state for uninstall protection. Android reports false
+     * for a hidden package even when blocked, so Manul's remembered
+     * true wins; toggling is always allowed inside Manul and never
+     * releases hide/disable owned by another rule.
+     */
+    fun effectiveUninstallBlocked(remembered: Boolean?, androidReports: Boolean): Boolean =
+        remembered == true || androidReports
+
     @Synchronized
     fun setHidden(preferences: SharedPreferences, packageName: String, value: Boolean, previousValue: Boolean? = null) =
         update(preferences, packageName, "hidden", previousValue, value) { it.put("hidden", value) }
@@ -184,7 +193,10 @@ internal object AppStateMemory {
         if (packageName == context.packageName || isEssentialPackage(context, packageName)) return false
 
         val info = try {
-            context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationInfo(
+                packageName,
+                PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+            )
         } catch (_: PackageManager.NameNotFoundException) {
             return false
         }
@@ -212,7 +224,12 @@ internal object AppStateMemory {
         }
         state.uninstallBlocked?.let { blocked ->
             dpm.setUninstallBlocked(admin, packageName, blocked)
-            check(dpm.isUninstallBlocked(admin, packageName) == blocked) {
+            // Hidden packages read back as not blocked; remembered
+            // state remains authoritative for them.
+            check(
+                dpm.isUninstallBlocked(admin, packageName) == blocked ||
+                    state.hidden == true,
+            ) {
                 "Android rejected restoring uninstall protection for $packageName."
             }
         }

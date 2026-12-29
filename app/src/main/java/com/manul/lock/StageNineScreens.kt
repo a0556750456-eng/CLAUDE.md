@@ -2023,12 +2023,21 @@ private fun loadRealAppIcon(context: Context, packageName: String): android.grap
         val probe = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setPackage(packageName)
+        // Hidden/disabled apps have no visible launcher entry; match
+        // uninstalled packages too so their real icon still shows
+        // inside Manul without unhiding them.
+        val flags = PackageManager.MATCH_ALL or PackageManager.MATCH_UNINSTALLED_PACKAGES
         val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(0))
+            pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(flags.toLong()))
         } else {
-            @Suppress("DEPRECATION") pm.queryIntentActivities(probe, 0)
+            @Suppress("DEPRECATION") pm.queryIntentActivities(probe, flags)
         }
-        resolved.firstOrNull()?.loadIcon(pm) ?: pm.getApplicationIcon(packageName)
+        resolved.firstOrNull()?.loadIcon(pm)
+            ?: runCatching {
+                pm.getApplicationInfo(packageName, flags).loadIcon(pm)
+            }.getOrNull()
+            ?: runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
+            ?: pm.defaultActivityIcon
     }.getOrNull() ?: return null
     val bitmap = runCatching {
         val result = android.graphics.Bitmap.createBitmap(

@@ -1111,6 +1111,16 @@ internal fun DnsFilteringScreen(
                 masterEnabled,
                 onCheckedChange = ::toggleMaster,
             )
+            // Always-on belongs at the top with the master switch,
+            // not buried at the bottom of the DNS list.
+            DnsSwitchRow(
+                if (hebrew) "VPN פעיל תמיד (Always-on)" else "Always-on VPN",
+                alwaysOn,
+            ) { enabled ->
+                // Off is always allowed, even without Device Owner.
+                if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
+                applyAlwaysOn(enabled)
+            }
             // Real tunnel state, not the switch position.
             Text(
                 when (vpnStatus.state) {
@@ -1732,14 +1742,6 @@ internal fun DnsFilteringScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                }
-                DnsSwitchRow(
-                    if (hebrew) "VPN פעיל תמיד (Always-on)" else "Always-on VPN",
-                    alwaysOn,
-                ) { enabled ->
-                    // Off is always allowed, even without Device Owner.
-                    if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
-                    applyAlwaysOn(enabled)
                 }
             } else {
                 Text(

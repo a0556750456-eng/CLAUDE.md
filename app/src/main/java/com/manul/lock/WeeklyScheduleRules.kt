@@ -70,9 +70,11 @@ internal fun isVisibleInTimeManagementPicker(
     otherSchedulePackages: Set<String>,
     selectedPackages: Set<String>,
     hasLaunchIntent: Boolean,
+    hiddenPackages: Set<String> = emptySet(),
 ): Boolean =
     packageName !in permanentlyDisabledPackages &&
-        (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
+        (hasLaunchIntent || packageName in otherSchedulePackages ||
+            packageName in selectedPackages || packageName in hiddenPackages)
 
 /**
  * True only when this rule is restricting its apps right now.
@@ -172,12 +174,14 @@ internal fun isScheduleDecisionActiveNow(
  * with no verified GPS, it is silent and waiting.
  */
 internal fun isZoneDecisionActiveNow(
-    priority: TimeLocationPriority,
-    packages: Set<String>,
-    zoneActivePackages: Set<String>,
-    scheduleGovernedPackages: Set<String>,
-    scheduleActivePackages: Set<String>,
-): Boolean = packages.isNotEmpty() && packages.any { it in zoneActivePackages }
+    // This zone group itself is speaking: proven inside, in its
+    // active days/hours, lease valid. Package overlap with another
+    // active zone or schedule must never light this badge.
+    zoneSpeaking: Boolean,
+): Boolean = zoneSpeaking
+
+/** A quota is running only when its own allowance is exhausted. */
+internal fun isQuotaDecisionActiveNow(quotaExhausted: Boolean): Boolean = quotaExhausted
 
 
 internal data class ZoneRuleDecision(
