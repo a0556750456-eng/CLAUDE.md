@@ -225,7 +225,7 @@ private fun StageTenContent(
                 insideVerified = inside,
                 inActiveHours = true,
                 placeKnown = placeKnown,
-                packages = packages,
+                packages = first.packageNames.parsePackageList(),
                 presence = presence,
             )
             governed += decision.governedPackages
