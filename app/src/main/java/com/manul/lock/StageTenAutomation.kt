@@ -109,7 +109,7 @@ internal object StageTenAutomation {
         // never revives a zone after exit proof; it only proves a
         // drastic far exit after entry. Open-in-zone is a finite
         // lease; closed-in-zone stays closed until exit proof.
-        runCatching { GeofenceTransitionReceiver.evaluateCellularExit(app) }
+        try { GeofenceTransitionReceiver.evaluateCellularExit(app) } catch (error: Exception) { Log.w(TAG, "Cellular exit check failed", error) }
         val rebootUnknown = GeofenceTransitionReceiver.consumeRebootUnknown(preferences)
         val activeZoneIds = preferences.getStringSet(
             GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
