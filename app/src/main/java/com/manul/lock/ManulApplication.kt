@@ -198,6 +198,12 @@ class ManulApplication : Application() {
         // hides Android's pairing notification, so Manul intercepts
         // the request only while a launcher mode is active and shows
         // its own approval card there. Other notifications stay off.
+        // Apps hidden before an update get the Settings-list layer
+        // re-applied on start, without toggling hide off and on.
+        loggingScope.launch {
+            runCatching { reapplyHiddenSettingsLayer(this@ManulApplication) }
+                .onFailure { Log.w("ManulHidden", "Could not reapply hidden Settings layer", it) }
+        }
         runCatching { BluetoothPairingApprovalCenter.start(this) }
             .onFailure { Log.w("ManulBluetooth", "Could not start pairing receiver", it) }
 

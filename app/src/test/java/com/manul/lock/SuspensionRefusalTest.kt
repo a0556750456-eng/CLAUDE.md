@@ -32,3 +32,14 @@ class SuspensionRefusalTest {
             "perm.app", setOf("perm.app"), setOf("perm.app"), emptySet(), false))
     }
 }
+
+class HiddenSettingsLayerTest {
+    @org.junit.Test
+    fun settingsLayerDecision() {
+        // Normal hidden app: apply. Essential or already applied: skip.
+        org.junit.Assert.assertTrue(shouldApplySettingsDisableLayer(false, false, 0))
+        org.junit.Assert.assertFalse(shouldApplySettingsDisableLayer(true, false, 0))
+        org.junit.Assert.assertFalse(shouldApplySettingsDisableLayer(false, true, 0))
+        org.junit.Assert.assertFalse(shouldApplySettingsDisableLayer(false, false, null))
+    }
+}
