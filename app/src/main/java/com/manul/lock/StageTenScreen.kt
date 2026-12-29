@@ -162,10 +162,10 @@ private fun StageTenContent(
         schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
             .filter { it.enabled }
     }
+    // Speaking schedules only: inside their window now.
     val scheduleGovernedPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi, scheduleNow) {
-        val today = scheduleNow.atZone(ZoneId.systemDefault()).dayOfWeek
         scheduleRulesUi
-            .filter { today in it.days || it.id in activeScheduleIdsUi }
+            .filter { it.id in activeScheduleIdsUi }
             .flatMapTo(mutableSetOf()) { it.packages }
     }
     val scheduleBlockingPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi, scheduleNow) {
@@ -174,7 +174,7 @@ private fun StageTenContent(
             it.isBlockingNow(it.id in activeScheduleIdsUi, today in it.days)
         }.flatMapTo(mutableSetOf()) { it.packages }
     }
-    // "Open only during these hours" inside its window: open now.
+    // "Open during these hours" inside its window: open now.
     val scheduleOpenPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi) {
         scheduleRulesUi.filter {
             it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
@@ -217,17 +217,22 @@ private fun StageTenContent(
                 return@forEach
             }
             val packages = first.packageNames.parsePackageList()
-            governed += packages
             val inside = group.any { it.id in placeActiveIds }
-            val blocks = when (first.appPolicy) {
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !inside
-                else -> inside
-            }
-            if (blocks) blocking += packages
-            // "Open only in this zone" while inside: open now.
-            if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name && inside) {
-                openNow += packages
-            }
+            // Speak only inside a verified zone: open-in-zone is
+            // waiting (not acting, not blocking) outside / unknown.
+            val decision = resolveZoneRule(
+                policy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }
+                    .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE),
+                action = runCatching { ScheduledAppAction.valueOf(first.appAction) }
+                    .getOrDefault(ScheduledAppAction.DISABLE),
+                insideVerified = inside,
+                inActiveHours = true,
+                placeKnown = placeKnown,
+                packages = packages,
+            )
+            governed += decision.governedPackages
+            blocking += decision.hiddenPackages + decision.suspendedPackages
+            openNow += decision.openPackages
         }
         Triple(governed, blocking, openNow)
     }
@@ -679,7 +684,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours") },
+                        label = { Text(if (hebrew) "פתוחות בשעות האלה" else "Open during these hours") },
                     )
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -1004,7 +1009,7 @@ private fun StageTenContent(
                                 val actionText = if (
                                     rule.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE
                                 ) {
-                                    if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours"
+                                    if (hebrew) "פתוחות בשעות האלה" else "Open during these hours"
                                 } else if (rule.appAction == ScheduledAppAction.HIDE) {
                                     if (hebrew) "סגורות בשעות האלה · הסתרה" else "Closed during these hours · Hide"
                                 } else {
@@ -1715,7 +1720,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { zoneAppPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות באזור הזה" else "Open only in this zone") },
+                        label = { Text(if (hebrew) "פתוחות באזור הזה" else "Open in this zone") },
                     )
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -1996,7 +2001,7 @@ private fun StageTenContent(
                 schedules.filter { it.schedule.enabled }.forEach { stored ->
                     val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
                     val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
-                        if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
+                        if (hebrew) "פתוחות בזמן הזה" else "Open during this time"
                     } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
@@ -2017,7 +2022,7 @@ private fun StageTenContent(
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
                     val first = group.first()
                     val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
-                        if (hebrew) "פתוחות באזור הזה" else "Open only in this zone"
+                        if (hebrew) "פתוחות באזור הזה" else "Open in this zone"
                     } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
                     val zonePackages = first.packageNames.parsePackageList()
                     add(Triple(

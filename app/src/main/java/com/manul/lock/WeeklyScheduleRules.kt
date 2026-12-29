@@ -75,20 +75,17 @@ internal fun isVisibleInTimeManagementPicker(
         (hasLaunchIntent || packageName in otherSchedulePackages || packageName in selectedPackages)
 
 /**
- * True when this rule is restricting its apps right now. The selected
- * days are the schedule's active days in both policies: "open only
- * during these hours" closes outside the window only on a selected
- * day, and on a day that was not selected the schedule does nothing
- * at all -- it must not light up or block on the wrong day.
+ * True only when this rule is restricting its apps right now.
+ * "Open in these hours" is an allow, never the reverse block:
+ * outside its window (or on an unselected day) it is silent and
+ * restricts nothing. [daySelected] is kept for call-site clarity;
+ * [activeWindow] already implies the window's start day was selected.
  */
 internal fun WeeklyScheduleRule.isBlockingNow(
     activeWindow: Boolean,
     daySelected: Boolean,
 ): Boolean =
-    enabled && when (appPolicy) {
-        ScheduledAppPolicy.BLOCK_DURING_RANGE -> activeWindow
-        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> daySelected && !activeWindow
-    }
+    enabled && appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE && activeWindow
 
 /** Which side wins when a package is governed by both time and location. */
 internal enum class TimeLocationPriority {
@@ -105,7 +102,7 @@ internal data class TimeLocationPriorityDecision(
 
 /**
  * The stronger side alone decides open/closed for a package governed by
- * both an enabled schedule and an in-force location zone: if the stronger
+ * both an enabled schedule and a speaking location zone: if the stronger
  * side leaves it open, the weaker side must not block it, and if the
  * stronger side blocks it, only its action (hide/disable) applies.
  * Packages governed by only one side are untouched, as are manual,
@@ -138,9 +135,9 @@ internal fun resolveTimeLocationPriority(
 }
 
 /**
- * The automatic "open only during these hours" override that may
+ * The automatic "open in these hours" override that may
  * actually open apps right now. Inside its clock window it opens
- * immediately, but when location is stronger and an in-force zone
+ * immediately, but when location is stronger and a speaking zone
  * governs the same app, the zone alone decides open or closed: a
  * zone that leaves it open needs no schedule override, and a zone
  * that closes it must not be undone by the clock, whatever the hour.
@@ -155,16 +152,10 @@ internal fun effectiveOpenWindowPackages(
 }
 
 /**
- * Whether a schedule's decision is acting right now, for its status
- * badge. "Open only during these hours" inside its window is acting
- * now (open now), not waiting; blocking inside/outside its window is
- * acting too. Only "closed during these hours" outside the window
- * waits. With location stronger, an app an in-force zone governs is
- * decided by the zone alone: acting exactly when the zone is acting
- * for it now (closing it, or opening it inside an "open only in this
- * zone" stay), never disabled/waiting because of the clock. Apps the
- * zone does not govern keep the schedule's own state, even in a
- * mixed list.
+ * A rule speaks only while its condition holds now: inside its
+ * window on the selected day it is active (open or closed as
+ * chosen); outside it is silent and its badge is waiting, whatever
+ * the other side (time/location) is doing.
  */
 internal fun isScheduleDecisionActiveNow(
     priority: TimeLocationPriority,
@@ -173,26 +164,12 @@ internal fun isScheduleDecisionActiveNow(
     scheduleBlockingNow: Boolean,
     zoneGovernedPackages: Set<String>,
     zoneActivePackages: Set<String>,
-): Boolean {
-    if (packages.isEmpty()) return scheduleWindowActive
-    return packages.any { packageName ->
-        if (priority == TimeLocationPriority.LOCATION_STRONGER &&
-            packageName in zoneGovernedPackages
-        ) {
-            packageName in zoneActivePackages
-        } else {
-            scheduleWindowActive || scheduleBlockingNow
-        }
-    }
-}
+): Boolean = scheduleWindowActive
 
 /**
- * Whether a location zone's decision is acting right now, mirroring
- * [isScheduleDecisionActiveNow]: "open only in this zone" while inside
- * is acting now (open now), not waiting, and "closed in this zone"
- * while outside waits. With time stronger, an app an enabled schedule
- * governs is decided by the clock alone; apps no schedule governs
- * keep the zone's own acting state.
+ * Mirror of [isScheduleDecisionActiveNow]: a zone speaks only
+ * inside a verified zone in its active days/hours. Outside, or
+ * with no verified GPS, it is silent and waiting.
  */
 internal fun isZoneDecisionActiveNow(
     priority: TimeLocationPriority,
@@ -200,15 +177,41 @@ internal fun isZoneDecisionActiveNow(
     zoneActivePackages: Set<String>,
     scheduleGovernedPackages: Set<String>,
     scheduleActivePackages: Set<String>,
-): Boolean {
-    if (packages.isEmpty()) return false
-    return packages.any { packageName ->
-        if (priority == TimeLocationPriority.TIME_STRONGER &&
-            packageName in scheduleGovernedPackages
-        ) {
-            packageName in scheduleActivePackages
-        } else {
-            packageName in zoneActivePackages
+): Boolean = packages.isNotEmpty() && packages.any { it in zoneActivePackages }
+
+
+internal data class ZoneRuleDecision(
+    val governedPackages: Set<String>,
+    val hiddenPackages: Set<String>,
+    val suspendedPackages: Set<String>,
+    val openPackages: Set<String>,
+)
+
+/**
+ * One location rule under the speak-only-when-true model: it speaks
+ * only inside a verified zone ([insideVerified] -- real satellite
+ * GPS, or a matched cellular zone) during its active days/hours.
+ * Closed-in-zone then blocks, open-in-zone then opens; outside, or
+ * with place unknown, it is silent: no block, no governing, no
+ * suppression of the time side.
+ */
+internal fun resolveZoneRule(
+    policy: ScheduledAppPolicy,
+    action: ScheduledAppAction,
+    insideVerified: Boolean,
+    inActiveHours: Boolean,
+    placeKnown: Boolean,
+    packages: Set<String>,
+): ZoneRuleDecision {
+    if (!insideVerified || !inActiveHours || !placeKnown) {
+        return ZoneRuleDecision(emptySet(), emptySet(), emptySet(), emptySet())
+    }
+    return when (policy) {
+        ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE ->
+            ZoneRuleDecision(packages, emptySet(), emptySet(), packages)
+        ScheduledAppPolicy.BLOCK_DURING_RANGE -> when (action) {
+            ScheduledAppAction.HIDE -> ZoneRuleDecision(packages, packages, emptySet(), emptySet())
+            ScheduledAppAction.DISABLE -> ZoneRuleDecision(packages, emptySet(), packages, emptySet())
         }
     }
 }
@@ -242,7 +245,7 @@ internal data class WeeklyScheduleDecision(
     val blockedPackages: Set<String>,
     val hiddenPackages: Set<String>,
     val suspendedPackages: Set<String>,
-    /** Packages of every enabled schedule, blocking or currently open. */
+    /** Packages of schedules speaking now (inside their window). */
     val governedPackages: Set<String>,
     /** Packages in their automatic open window right now. */
     val openPackages: Set<String>,
@@ -287,19 +290,13 @@ internal fun resolveWeeklySchedules(
     }
     val active = windows.filter { now >= it.start && now < it.end }
     val activeIds = active.mapTo(mutableSetOf()) { it.rule.id }
+    // A rule speaks only inside its window: closed-in-hours blocks
+    // there, open-in-hours opens there, and outside the window (or
+    // on an unselected day) both are silent -- open never turns
+    // into a block outside.
     val blockingRules = enabled.filter { rule ->
-        when (rule.appPolicy) {
-            ScheduledAppPolicy.BLOCK_DURING_RANGE -> rule.id in activeIds
-            // Selected days only: on an unselected day an open-only
-            // schedule neither opens nor closes anything.
-            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE ->
-                today.dayOfWeek in rule.days && rule.id !in activeIds
-        }
+        rule.appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE && rule.id in activeIds
     }
-    // Automatic open mode: inside an "open only during these hours"
-    // window the app is open by itself. Hide/disable from another
-    // schedule does not close it during that window; the action
-    // applies only outside the open window.
     val openPackages = enabled.asSequence()
         .filter {
             it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
@@ -327,28 +324,19 @@ internal fun resolveWeeklySchedules(
                 .thenBy { it.rule.id },
         )
         .firstOrNull()
-    val nextBoundary = (
-        windows.asSequence().flatMap { sequenceOf(it.start, it.end) } +
-            // Open-only blocking starts/ends at midnight of a selected
-            // day, which is not a window edge.
-            if (enabled.any { it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE }) {
-                (0L..7L).asSequence().map {
-                    today.plusDays(it).atStartOfDay(zone).toInstant()
-                }
-            } else {
-                emptySequence()
-            }
-        )
+    val nextBoundary = windows.asSequence()
+        .flatMap { sequenceOf(it.start, it.end) }
         .filter { it > now }
         .minOrNull()
     return WeeklyScheduleDecision(
         blockedPackages = blocked,
         hiddenPackages = hidden,
         suspendedPackages = suspended,
-        // Governs only on its selected days (or while an overnight
-        // window from a selected day is still running).
+        // Governs only while speaking: inside its window now
+        // (an overnight window belongs to its start day). Outside,
+        // it neither blocks nor suppresses the location side.
         governedPackages = enabled
-            .filter { today.dayOfWeek in it.days || it.id in activeIds }
+            .filter { it.id in activeIds }
             .flatMapTo(mutableSetOf()) { it.packages },
         openPackages = openPackages,
         homeMode = homeWindow?.rule?.homeMode,

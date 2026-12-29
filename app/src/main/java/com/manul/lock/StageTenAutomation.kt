@@ -208,46 +208,33 @@ internal object StageTenAutomation {
                 preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
         }
-        // Same two choices as weekly schedules, per zone group: block
-        // inside the zone, or allow only inside it (blocked outside).
-        // Unknown location (registration failure) enforces nothing.
+        // Speak-only-when-true, same as weekly schedules: a zone
+        // speaks only inside a verified zone (real GPS, or matched
+        // cellular cells) in its active days/hours. Closed-in-zone
+        // blocks there; open-in-zone opens there and never blocks
+        // outside. Outside / unknown place: silent, governs
+        // nothing, and does not suppress the time side.
         val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
         val placeActiveGroupIds = zones.filter { it.id in activeZoneIds }
             .mapTo(mutableSetOf()) { it.effectiveGroupId }
-        val blockingZones = zoneGroups.map { it.first() }.filter { zone ->
-            // Cell-only groups do not depend on geofence registration.
+        val zoneDecisions = zoneGroups.map { group ->
+            val zone = group.first()
             val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
-            if (geofenceFailed && !cellOnly) return@filter false
-            // Cellular-only with no readable cells: place is unknown,
-            // so it must neither block nor suppress a schedule that is
-            // inside its hours.
-            if (cellOnly && currentCells.isEmpty()) return@filter false
-            // Outside the active-hours window the zone enforces nothing,
-            // in both policies (allow-only must not block at night).
-            if (!zone.isActiveAt(now.atZone(ZoneId.systemDefault()))) return@filter false
-            val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
-                .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
-            when (policy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> zone.effectiveGroupId in placeActiveGroupIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in placeActiveGroupIds
-            }
-        }
-        val rawZoneSuspendedPackages = blockingZones
-            .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrDefault(ScheduledAppAction.DISABLE) == ScheduledAppAction.DISABLE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        val rawZoneHiddenPackages = blockingZones
-            .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrNull() == ScheduledAppAction.HIDE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        // A zone group is in force (governs its packages) only when it
-        // was actually evaluated above: enabled, inside its active
-        // days/hours, and location is known (or cellular-only). Outside
-        // its hours or on registration failure it governs nothing, so
-        // schedules keep applying in full.
-        val zoneGovernedPackages = zoneGroups.map { it.first() }.filter { group ->
-            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(group.effectiveGroupId), false)
             val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            placeKnown && group.isActiveAt(now.atZone(zone))
-        }.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+            resolveZoneRule(
+                policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
+                    .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE),
+                action = runCatching { ScheduledAppAction.valueOf(zone.appAction) }
+                    .getOrDefault(ScheduledAppAction.DISABLE),
+                insideVerified = zone.effectiveGroupId in placeActiveGroupIds,
+                inActiveHours = zone.isActiveAt(now.atZone(zone)),
+                placeKnown = placeKnown,
+                packages = zone.packageNames.parsePackageList(),
+            )
+        }
+        val rawZoneSuspendedPackages = zoneDecisions.flatMapTo(mutableSetOf()) { it.suspendedPackages }
+        val rawZoneHiddenPackages = zoneDecisions.flatMapTo(mutableSetOf()) { it.hiddenPackages }
+        val zoneGovernedPackages = zoneDecisions.flatMapTo(mutableSetOf()) { it.governedPackages }
         val priority = timeLocationPriority(preferences)
         val priorityDecision = resolveTimeLocationPriority(
             priority = priority,
@@ -622,7 +609,7 @@ internal object StageTenAutomation {
         val decision = resolveWeeklySchedules(schedules, now, ZoneId.systemDefault())
         // Respect time-vs-location priority in the immediate reconcile
         // too: with location stronger, a schedule must not re-block a
-        // package an in-force zone governs. The full refresh that
+        // package a speaking zone governs. The full refresh that
         // follows recomputes the zone side itself.
         val preferences = app.securePreferences
         val zoneGoverned = if (
@@ -631,25 +618,32 @@ internal object StageTenAutomation {
             val geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
             val currentCells = runCatching { CellZoneManager.currentCells(app) }
                 .getOrDefault(emptySet())
-            app.database.geofenceZoneDao().getAll().filter { it.enabled }
-                .groupBy { it.effectiveGroupId }.values.map { it.first() }
+            val allZones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
+            val activeIds = preferences.getStringSet(
+                GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+            ).orEmpty() + if (currentCells.isEmpty()) emptySet() else allZones.filter { zone ->
+                preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
+                    preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
+                        .orEmpty().any { it in currentCells }
+            }.map { it.id }.toSet()
+            // Speaking zones only: inside verified + active hours.
+            // A silent zone must not suppress a speaking schedule.
+            allZones.groupBy { it.effectiveGroupId }.values.map { it.first() }
                 .filter { zone ->
                     val cellOnly = preferences.getBoolean(
                         CellZoneManager.enabledKey(zone.effectiveGroupId), false,
                     )
-                    val placeKnown = if (cellOnly) {
-                        currentCells.isNotEmpty()
-                    } else {
-                        !geofenceFailed
-                    }
+                    val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
                     placeKnown &&
+                        zone.effectiveGroupId in allZones.filter { it.id in activeIds }
+                            .map { it.effectiveGroupId }.toSet() &&
                         zone.isActiveAt(now.atZone(ZoneId.systemDefault()))
                 }
                 .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
         } else emptySet()
         val overlap = decision.governedPackages intersect zoneGoverned
         // Same priority for the immediate path: an open clock window
-        // opens now, but never over a stronger in-force zone.
+        // opens now, but never over a stronger speaking zone.
         val effectiveOpenPackages = effectiveOpenWindowPackages(
             priority = timeLocationPriority(preferences),
             openPackages = decision.openPackages,
