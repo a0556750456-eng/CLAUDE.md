@@ -2131,16 +2131,25 @@ private fun StageTenContent(
             // disabled apps are not offered there, but an app already in
             // another schedule always stays visible (with a badge) so it
             // can be added here even while that schedule disables it.
-            timeManagement = target != "zone",
+            timeManagement = true,
             permanentlyDisabledPackages = PolicyEnforcementManager.sourcePackages(
                 preferences, RestrictionSource.DISABLED,
             ),
-            otherSchedulePackages = schedules
-                .filter { target != "weekly" || it.schedule.id != editingScheduleId }
-                .flatMapTo(mutableSetOf()) { stored -> stored.apps.map { it.packageName } },
-            scheduleDisabledPackages = PolicyEnforcementManager.sourcePackages(
-                preferences, RestrictionSource.SCHEDULE,
-            ),
+            otherSchedulePackages = (
+                schedules
+                    .filter { target != "weekly" || it.schedule.id != editingScheduleId }
+                    .flatMap { stored -> stored.apps.map { it.packageName } } +
+                    zones.flatMap { it.packageNames.parsePackageList() } +
+                    quotas.flatMap { it.packageNames.parsePackageList() }
+                ).toSet(),
+            scheduleDisabledPackages = listOf(
+                RestrictionSource.SCHEDULE,
+                RestrictionSource.GEOFENCE,
+                RestrictionSource.QUOTA,
+                RestrictionSource.PRESET,
+            ).flatMapTo(mutableSetOf()) { source ->
+                PolicyEnforcementManager.sourcePackages(preferences, source)
+            },
             onDismiss = { picker = null },
         ) { updated ->
             when (target) {

@@ -23,8 +23,29 @@ internal enum class RestrictionSource(val preferenceKey: String) {
  * Android exposes a single suspended bit per package. Keep each feature's desired set separately
  * and only release suspensions that this coordinator itself applied.
  */
+/** Pure refusal policy: protected system packages are never suspended,
+ *  and a package Android refused is not retried in a loop. */
+internal object SuspensionRefusal {
+    val protectedPackages = setOf(
+        "android",
+        "com.android.screenshot",
+        "com.android.systemui",
+        "com.android.phone",
+        "com.android.server.telecom",
+        "com.android.providers.telephony",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+    )
+    const val REFUSAL_TTL_MS = 24 * 60 * 60 * 1000L
+    fun isProtected(packageName: String): Boolean = packageName in protectedPackages
+    fun shouldAttempt(packageName: String, refusedAtMs: Long, nowMs: Long): Boolean =
+        !isProtected(packageName) &&
+            (refusedAtMs <= 0L || nowMs - refusedAtMs >= REFUSAL_TTL_MS)
+}
+
 internal object PolicyEnforcementManager {
     private const val OWNED_KEY = "policy_manager_owned_packages"
+    private const val REFUSED_KEY = "policy_suspension_refused_packages"
     private const val TAG = "ManulPolicy"
 
     fun sourcePackages(preferences: SharedPreferences, source: RestrictionSource): Set<String> =
@@ -36,7 +57,7 @@ internal object PolicyEnforcementManager {
         // Essential apps can never enter a suspension source — manual,
         // remote, schedule, quota, location, preset or watchdog alike.
         val safePackages = packages.filterTo(mutableSetOf()) {
-            !isEssentialPackage(context, it)
+            !isEssentialPackage(context, it) && !SuspensionRefusal.isProtected(it)
         }
         val app = context.applicationContext as ManulApplication
         val preferences = app.securePreferences
@@ -102,7 +123,8 @@ internal object PolicyEnforcementManager {
             "stage10_open_window_packages", emptySet(),
         ).orEmpty()
         val desired = allDesired.filterTo(mutableSetOf()) {
-            !isEssentialPackage(context, it) && isInstalledPackage(context, it) &&
+            !isEssentialPackage(context, it) && !SuspensionRefusal.isProtected(it) &&
+                isInstalledPackage(context, it) &&
                 it !in openWindowPackages
         }
         val owned = preferences.getStringSet(OWNED_KEY, emptySet()).orEmpty().toMutableSet()
@@ -136,9 +158,23 @@ internal object PolicyEnforcementManager {
                 "Could not persist coordinator-owned suspensions."
             }
         }
+        val refused = preferences.getStringSet(REFUSED_KEY, emptySet()).orEmpty()
+            .mapNotNull { entry ->
+                val at = entry.substringAfterLast('|').toLongOrNull() ?: return@mapNotNull null
+                entry.substringBeforeLast('|') to at
+            }.toMap().toMutableMap()
+        val nowMs = System.currentTimeMillis()
         for (packageName in plan.suspend) {
+            if (!SuspensionRefusal.shouldAttempt(packageName, refused[packageName] ?: 0L, nowMs)) {
+                // Android already refused this package (or it is a
+                // protected system package): skip quietly, no retry
+                // loop, no technical error shown to the user.
+                owned.remove(packageName)
+                continue
+            }
             val rejected = dpm.setPackagesSuspended(admin, arrayOf(packageName), true)
             if (rejected.isNotEmpty()) {
+                refused[packageName] = nowMs
                 Log.e(TAG, "Android refused to suspend $packageName")
                 rejectedPackages += packageName
                 // Not actually suspended: drop the intent entry so the
@@ -149,11 +185,23 @@ internal object PolicyEnforcementManager {
                 owned.remove(packageName)
             }
         }
-        check(preferences.edit().putStringSet(OWNED_KEY, owned).commit()) {
+        check(
+            preferences.edit()
+                .putStringSet(OWNED_KEY, owned)
+                .putStringSet(
+                    REFUSED_KEY,
+                    refused.filterValues { nowMs - it < SuspensionRefusal.REFUSAL_TTL_MS }
+                        .mapTo(mutableSetOf()) { "${it.key}|${it.value}" },
+                )
+                .commit(),
+        ) {
             "Could not persist coordinator-owned suspensions."
         }
-        check(rejectedPackages.isEmpty()) {
-            "Android refused suspension change for: ${rejectedPackages.joinToString()}"
+        // Refused suspensions are an internal device limit, not a
+        // user error: log only, never surface English technical text
+        // or a "will retry" message with no chance of success.
+        if (rejectedPackages.isNotEmpty()) {
+            Log.w(TAG, "Suspension refused, skipped quietly: ${rejectedPackages.joinToString()}")
         }
     }
 

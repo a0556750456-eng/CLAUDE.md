@@ -383,7 +383,7 @@ internal object StageTenAutomation {
             }
         }
         if (enforcementError != null) {
-            val message = "החלת הגבלות האוטומציה נכשלה ותנוסה שוב: ${enforcementError?.message}"
+            val message = "החלת הגבלות האוטומציה נכשלה. נסה שוב מאוחר יותר."
             app.recordLog("ERROR", message)
             preferences.edit().putString(PREF_AUTOMATION_ERROR, message).apply()
             // Do not change the Home mode on top of failed enforcement;
