@@ -40,9 +40,13 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                     val locationModeChanged = intent.action == LocationManager.MODE_CHANGED_ACTION
                     val reRegisterGeofences = bootRefresh || locationModeChanged
                     if (reRegisterGeofences) {
-                        app.securePreferences.edit()
-                            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
-                            .apply()
+                        // Reboot indoors starts unknown for open zones;
+                        // closed zones with entry proof stay closed
+                        // until exit proof. Refresh resolves by policy.
+                        GeofenceTransitionReceiver.markRebootUnknown(app.securePreferences)
+                    }
+                    if (intent.action == Intent.ACTION_USER_PRESENT) {
+                        GeofenceAutomation.onUseTrigger(app)
                     }
                     refresh(
                         app,
@@ -81,6 +85,7 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
             LocationManager.MODE_CHANGED_ACTION,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+            Intent.ACTION_USER_PRESENT,
         )
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val refreshLock = Mutex()

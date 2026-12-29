@@ -612,35 +612,42 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun cityFallbackAndImmediateReleaseMatrix() {
-        // No GPS + same city: speaks. Other/unknown city: silent.
-        assertEquals(ZonePresence.CITY_MATCH, decideZonePresence(null, "אלעד", "אלעד"))
-        assertEquals(ZonePresence.CITY_OTHER, decideZonePresence(null, "אלעד", "ירושלים"))
-        assertEquals(ZonePresence.UNKNOWN, decideZonePresence(null, "אלעד", null))
-        // GPS outside overrides same city at once; GPS inside speaks.
-        assertEquals(ZonePresence.GPS_OUTSIDE, decideZonePresence(false, "אלעד", "אלעד"))
-        assertEquals(ZonePresence.GPS_INSIDE, decideZonePresence(true, "אלעד", "ירושלים"))
-        // Open-in-zone by city: opens, never blocks first.
-        val openCity = resolveZoneRule(
+    fun cellularNeverEntersAndExitReleasesImmediately() {
+        // No GPS: unknown/waiting. Cellular alone never speaks.
+        assertEquals(ZonePresence.UNKNOWN, decideZonePresence(null))
+        assertEquals(ZonePresence.UNKNOWN, decideZonePresence(null, drasticExit = false))
+        assertEquals(ZonePresence.DRASTIC_EXIT, decideZonePresence(null, drasticExit = true))
+        assertEquals(ZonePresence.GPS_OUTSIDE, decideZonePresence(false))
+        assertEquals(ZonePresence.GPS_INSIDE, decideZonePresence(true))
+        // Open-in-zone without GPS entry: silent, never blocks first.
+        val openUnknown = resolveZoneRule(
             ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE, ScheduledAppAction.DISABLE,
             insideVerified = false, inActiveHours = true, placeKnown = true,
-            packages = setOf("app"), presence = ZonePresence.CITY_MATCH,
+            packages = setOf("app"), presence = ZonePresence.UNKNOWN,
         )
-        assertEquals(setOf("app"), openCity.openPackages)
-        assertEquals(emptySet<String>(), openCity.suspendedPackages)
-        // Closed-in-zone by city: blocks; GPS exit releases at once.
-        val closedCity = resolveZoneRule(
+        assertEquals(emptySet<String>(), openUnknown.openPackages)
+        assertEquals(emptySet<String>(), openUnknown.suspendedPackages)
+        assertEquals(emptySet<String>(), openUnknown.governedPackages)
+        // Closed-in-zone after hard entry blocks; GPS exit releases.
+        val closedInside = resolveZoneRule(
             ScheduledAppPolicy.BLOCK_DURING_RANGE, ScheduledAppAction.DISABLE,
-            insideVerified = false, inActiveHours = true, placeKnown = true,
-            packages = setOf("app"), presence = ZonePresence.CITY_MATCH,
+            insideVerified = true, inActiveHours = true, placeKnown = true,
+            packages = setOf("app"), presence = ZonePresence.GPS_INSIDE,
         )
-        assertEquals(setOf("app"), closedCity.suspendedPackages)
+        assertEquals(setOf("app"), closedInside.suspendedPackages)
         val released = resolveZoneRule(
             ScheduledAppPolicy.BLOCK_DURING_RANGE, ScheduledAppAction.DISABLE,
             insideVerified = false, inActiveHours = true, placeKnown = true,
             packages = setOf("app"), presence = ZonePresence.GPS_OUTSIDE,
         )
         assertEquals(emptySet<String>(), released.governedPackages + released.suspendedPackages)
+        val drasticReleased = resolveZoneRule(
+            ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE, ScheduledAppAction.DISABLE,
+            insideVerified = false, inActiveHours = true, placeKnown = true,
+            packages = setOf("app"), presence = ZonePresence.DRASTIC_EXIT,
+        )
+        assertEquals(emptySet<String>(),
+            drasticReleased.governedPackages + drasticReleased.openPackages)
         // Open-in-zone overriding closed time, then GPS exit: time
         // closes again immediately (zone governs nothing).
         val d = resolveTimeLocationPriority(
@@ -649,7 +656,6 @@ class WeeklyScheduleRulesTest {
             emptySet(), emptySet(), released.governedPackages,
         )
         assertEquals(setOf("app"), d.scheduleHiddenPackages)
-        // No GPS but still same city: not released for lack of signal.
-        assertEquals(setOf("app"), closedCity.governedPackages)
     }
+
 }

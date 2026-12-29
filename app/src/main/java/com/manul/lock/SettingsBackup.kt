@@ -324,7 +324,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
             name = o.optString("name"),
             latitude = latitude,
             longitude = longitude,
-            radiusMeters = o.optDouble("radiusMeters", 500.0).toFloat().coerceAtLeast(1f),
+            radiusMeters = RealLocationGate.normalizeRadius(o.optDouble("radiusMeters", 500.0).toFloat()),
             packageNames = o.optString("packageNames"),
             homeMode = o.optNullableString("homeMode"),
             presetId = o.optNullableLong("presetId"),

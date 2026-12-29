@@ -99,7 +99,7 @@ private data class ZonePlaceDraft(
     val id: String = UUID.randomUUID().toString(),
     val latitude: Double = 31.7767,
     val longitude: Double = 35.2345,
-    val radiusMeters: Float = 500f,
+    val radiusMeters: Float = RealLocationGate.MIN_RADIUS_METERS,
     val label: String = "",
     val locationChosen: Boolean = false,
 )
@@ -192,46 +192,29 @@ private fun StageTenContent(
         ).orEmpty()
         val enabledGroups = zones.filter { it.enabled }
             .groupBy { it.effectiveGroupId }.values
-        val anyCellOnly = enabledGroups.any { group ->
-            preferences.getBoolean(CellZoneManager.enabledKey(group.first().effectiveGroupId), false)
-        }
-        // Cellular cells only for the indoor city fallback; no
-        // Wi-Fi/Bluetooth location is ever consulted here.
-        val currentCells = runCatching { CellZoneManager.currentCells(context) }
-            .getOrDefault(emptySet())
-        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
-            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
-                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
-                    .orEmpty().any { it in currentCells }
-        }.map { it.id }.toSet()
-        val placeActiveIds = geofenceActiveIds + cellActiveIds
+        val placeActiveIds = geofenceActiveIds
         val governed = mutableSetOf<String>()
         val blocking = mutableSetOf<String>()
         val openNow = mutableSetOf<String>()
         enabledGroups.forEach { group ->
             val first = group.first()
-            val cellOnly = preferences.getBoolean(
-                CellZoneManager.enabledKey(first.effectiveGroupId), false,
+            val provenInside = preferences.getBoolean(
+                GeofenceTransitionReceiver.provenInsideKey(first.effectiveGroupId), false,
             )
-            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            if (!first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
-                return@forEach
-            }
-            val packages = first.packageNames.parsePackageList()
-            val inside = group.any { it.id in placeActiveIds }
-            val learnedCells = preferences.getStringSet(
-                GeofenceTransitionReceiver.cityCellsKey(first.effectiveGroupId), emptySet(),
-            ).orEmpty() + preferences.getStringSet(
-                CellZoneManager.prefKey(first.effectiveGroupId), emptySet(),
-            ).orEmpty()
-            val cityMatch = currentCells.isNotEmpty() && learnedCells.any { it in currentCells }
-            val gpsOutside = group.any {
-                it.id in GeofenceTransitionReceiver.freshGpsOutsideIds(preferences)
-            }
+            val exitProven = preferences.getBoolean(
+                GeofenceTransitionReceiver.exitProvenKey(first.effectiveGroupId), false,
+            )
+            val openPolicy =
+                first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name
+            val leaseValid = !openPolicy || preferences.getLong(
+                GeofenceTransitionReceiver.leaseUntilKey(first.effectiveGroupId), 0L,
+            ) > System.currentTimeMillis()
+            val inside = group.any { it.id in placeActiveIds } &&
+                provenInside && !exitProven && leaseValid
+            val placeKnown = !geofenceFailed || inside
             val presence = when {
-                gpsOutside -> ZonePresence.GPS_OUTSIDE
                 inside -> ZonePresence.GPS_INSIDE
-                cityMatch -> ZonePresence.CITY_MATCH
+                exitProven -> ZonePresence.GPS_OUTSIDE
                 else -> ZonePresence.UNKNOWN
             }
             val decision = resolveZoneRule(
@@ -241,7 +224,7 @@ private fun StageTenContent(
                     .getOrDefault(ScheduledAppAction.DISABLE),
                 insideVerified = inside,
                 inActiveHours = true,
-                placeKnown = placeKnown || presence == ZonePresence.CITY_MATCH,
+                placeKnown = placeKnown,
                 packages = packages,
                 presence = presence,
             )
@@ -340,7 +323,6 @@ private fun StageTenContent(
     // Optional active hours: off = always, on = clock-wheel ranges.
     var zoneActiveHoursEnabled by rememberSaveable { mutableStateOf(false) }
     var zoneDays by remember { mutableStateOf(DayOfWeek.values().toSet()) }
-    var zoneCellOnly by rememberSaveable { mutableStateOf(false) }
     var zoneRanges by remember { mutableStateOf(listOf("22:00" to "07:00")) }
     // Range index + isStart for the active-hours clock wheel.
     var zoneTimePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
@@ -1632,7 +1614,7 @@ private fun StageTenContent(
                             editingZoneEnabled = group.any { it.enabled }
                             zoneName = first.name
                             zonePlaces = group.map {
-                                ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters, locationChosen = true)
+                                ZonePlaceDraft(it.id, it.latitude, it.longitude, RealLocationGate.normalizeRadius(it.radiusMeters), locationChosen = true)
                             }
                             zonePackages = first.packageNames
                             zoneHomeMode = first.homeMode
@@ -1706,7 +1688,7 @@ private fun StageTenContent(
                     }
                     StreetAddressPicker(
                         hebrew = hebrew,
-                        radiusMeters = place.radiusMeters,
+                        radiusMeters = RealLocationGate.normalizeRadius(place.radiusMeters),
                         placeLabel = place.label,
                         onAddressEdited = {
                             zonePlaces = zonePlaces.mapIndexed { i, old ->
@@ -1781,13 +1763,11 @@ private fun StageTenContent(
                 if (zoneHomeMode != null && zoneHomeMode != ScheduledHomeMode.NORMAL.name && when (zoneHomeMode) { ScheduledHomeMode.CONSOLE.name -> consoleModeOptionVisible; ScheduledHomeMode.MULTI_KIOSK.name -> multiKioskOptionVisible; ScheduledHomeMode.SINGLE_KIOSK.name -> singleKioskOptionVisible; else -> false }) {
                     FloatingMenuIconsButton(preferences, hebrew, zoneHomeMode)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (hebrew) "סלולר בלבד, בלי Wi-Fi" else "Cellular only, no Wi-Fi")
-                        Text(if (hebrew) "לפי תאי הסלולר כאן, בלי Wi-Fi." else "By the cellular cells here, no Wi-Fi.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = zoneCellOnly, colors = manulSwitchColors(), onCheckedChange = { zoneCellOnly = it })
-                }
+                Text(
+                    if (hebrew) "אזור קבוע סביב המקום. כניסה קשה, יציאה קלה."
+                    else "Fixed area around the place. Hard entry, easy exit.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text(if (hebrew) "ימים פעילים" else "Active days", style = MaterialTheme.typography.labelLarge)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     hebrewDayOrder.forEach { day ->
@@ -1890,18 +1870,18 @@ private fun StageTenContent(
                         } else {
                             hasLocationServices()
                         }
-                        val savedEnabled = editingZoneEnabled && hasLocationPermission && (locationServicesEnabled || zoneCellOnly)
+                        val savedEnabled = editingZoneEnabled && hasLocationPermission && locationServicesEnabled
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
                             require(place.latitude.isFinite() && place.latitude in -90.0..90.0)
                             require(place.longitude.isFinite() && place.longitude in -180.0..180.0)
-                            require(place.radiusMeters.isFinite() && place.radiusMeters in 100f..100_000f)
+                            require(place.latitude.isFinite() && place.longitude.isFinite())
                             GeofenceZoneEntity(
                                 id = place.id,
                                 name = zoneName.trim(),
                                 latitude = place.latitude,
                                 longitude = place.longitude,
-                                radiusMeters = place.radiusMeters,
+                                radiusMeters = RealLocationGate.normalizeRadius(place.radiusMeters),
                                 packageNames = zonePackages.parsePackageList().encodePackageList(),
                                 homeMode = zoneHomeMode,
                                 presetId = null,
@@ -1920,8 +1900,8 @@ private fun StageTenContent(
                             try {
                                 app.database.geofenceZoneDao().saveGroup(groupId, newZones)
                                 preferences.edit()
-                                    .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
-                                    .putStringSet(CellZoneManager.prefKey(groupId), if (zoneCellOnly) CellZoneManager.currentCells(context) else emptySet())
+                                    .remove(CellZoneManager.enabledKey(groupId))
+                                    .remove(CellZoneManager.prefKey(groupId))
                                     .apply()
                                 runCatching {
                                     GeofenceAutomation.syncLocationLock(
@@ -2803,110 +2783,42 @@ private fun StreetAddressPicker(
             },
             style = MaterialTheme.typography.titleSmall,
         )
-        val sliderValue = remember(radiusMeters) {
+        val normalizedRadius = RealLocationGate.normalizeRadius(radiusMeters)
+        val sliderValue = remember(normalizedRadius) {
             mutableFloatStateOf(
-                ((ln(radiusMeters.coerceIn(100f, 50_000f)) - ln(100f)) / (ln(50_000f) - ln(100f))).toFloat(),
+                ((ln(normalizedRadius.coerceIn(500f, 50_000f)) - ln(500f)) /
+                    (ln(50_000f) - ln(500f))).toFloat(),
             )
         }
         Text(
-            when {
-                radiusMeters < 400f -> if (hebrew) "גודל אזור: בית" else "Zone size: home"
-                radiusMeters < 2_000f -> if (hebrew) "גודל אזור: שכונה" else "Zone size: neighborhood"
-                radiusMeters < 10_000f -> if (hebrew) "גודל אזור: עיר" else "Zone size: city"
-                else -> if (hebrew) "גודל אזור: אזור רחב" else "Zone size: wide area"
-            } + "  •  " + if (radiusMeters < 1000f) "${radiusMeters.toInt()} מ׳"
-            else "%.1f ק״מ".format(radiusMeters / 1000f),
+            if (hebrew) {
+                "אזור קבוע סביב המקום, לפחות חצי קילומטר. אפשר רק להגדיל מעל זה. " +
+                    "כניסה קשה, יציאה קלה."
+            } else {
+                "Fixed area around the place, at least half a kilometre. " +
+                    "It can only be enlarged above that. Hard entry, easy exit."
+            },
             style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            if (normalizedRadius < 1000f) "${normalizedRadius.toInt()} ${if (hebrew) "מ׳" else "m"}"
+            else "%.1f ${if (hebrew) "ק״מ" else "km"}".format(normalizedRadius / 1000f),
+            style = MaterialTheme.typography.titleSmall,
         )
         Slider(
             value = sliderValue.floatValue,
             onValueChange = { value ->
                 sliderValue.floatValue = value
-                onRadius(exp(ln(100f) + value * (ln(50_000f) - ln(100f))).toFloat())
+                onRadius(
+                    RealLocationGate.normalizeRadius(
+                        exp(ln(500f) + value * (ln(50_000f) - ln(500f))).toFloat(),
+                    ),
+                )
             },
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(if (hebrew) "בית" else "Home", style = MaterialTheme.typography.labelSmall)
-            Text(if (hebrew) "שכונה" else "Neighborhood", style = MaterialTheme.typography.labelSmall)
-            Text(if (hebrew) "עיר" else "City", style = MaterialTheme.typography.labelSmall)
-            Text(if (hebrew) "אזור רחב" else "Wide", style = MaterialTheme.typography.labelSmall)
-        }
-        // Exact radius entry: type e.g. 200 meters or 2 km instead of
-        // guessing with the slider. Presets cover the common cases.
-        var radiusInKm by remember { mutableStateOf(radiusMeters >= 1000f) }
-        var radiusText by remember {
-            mutableStateOf(
-                if (radiusMeters >= 1000f) "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
-                else radiusMeters.toInt().toString(),
-            )
-        }
-        LaunchedEffect(radiusMeters, radiusInKm) {
-            val parsed = radiusText.replace(',', '.').toFloatOrNull()
-                ?.let { if (radiusInKm) it * 1000f else it }
-            if (parsed == null || kotlin.math.abs(parsed - radiusMeters) > 1f) {
-                radiusText = if (radiusInKm) {
-                    "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
-                } else radiusMeters.toInt().toString()
-            }
-        }
-        val enteredRadiusMeters = radiusText.replace(',', '.').toFloatOrNull()
-            ?.let { if (radiusInKm) it * 1000f else it }
-        val radiusValid = enteredRadiusMeters != null && enteredRadiusMeters in 100f..50_000f
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = radiusText,
-                onValueChange = { value ->
-                    radiusText = value.filter { it.isDigit() || it == '.' || it == ',' }
-                    value.replace(',', '.').toFloatOrNull()
-                        ?.let { if (radiusInKm) it * 1000f else it }
-                        ?.takeIf { it in 100f..50_000f }
-                        ?.let(onRadius)
-                },
-                label = { Text(if (hebrew) "רדיוס מדויק" else "Exact radius") },
-                isError = radiusText.isNotBlank() && !radiusValid,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            FilterChip(
-                selected = !radiusInKm,
-                onClick = { radiusInKm = false },
-                label = { Text(if (hebrew) "מטרים" else "Meters") },
-            )
-            FilterChip(
-                selected = radiusInKm,
-                onClick = { radiusInKm = true },
-                label = { Text(if (hebrew) "ק״מ" else "Km") },
-            )
-        }
-        if (radiusText.isNotBlank() && !radiusValid) {
-            Text(
-                if (hebrew) "רדיוס תקין: 100 מטר עד 50 ק״מ. מתחת ל־100 מטר זיהוי המיקום לא אמין."
-                else "Valid radius: 100 meters to 50 km. Below 100 meters location detection is unreliable.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(100f, 200f, 500f, 1_000f, 2_000f, 5_000f).forEach { preset ->
-                FilterChip(
-                    selected = kotlin.math.abs(radiusMeters - preset) < 1f,
-                    onClick = {
-                        radiusInKm = preset >= 1000f
-                        onRadius(preset)
-                    },
-                    label = {
-                        Text(
-                            if (preset < 1000f) "${preset.toInt()} ${if (hebrew) "מ׳" else "m"}"
-                            else "${(preset / 1000f).toInt()} ${if (hebrew) "ק״מ" else "km"}",
-                        )
-                    },
-                )
-            }
+            Text(if (hebrew) "חצי קילומטר" else "Half a kilometre", style = MaterialTheme.typography.labelSmall)
+            Text(if (hebrew) "גדול יותר" else "Larger", style = MaterialTheme.typography.labelSmall)
         }
     }
 }

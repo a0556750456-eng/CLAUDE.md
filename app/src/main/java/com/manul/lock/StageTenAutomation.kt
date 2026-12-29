@@ -71,7 +71,7 @@ internal object StageTenAutomation {
         skipGeofenceRegistration: Boolean = false,
     ): Instant? {
         val now = Instant.now()
-        val zone = ZoneId.systemDefault()
+        val timeZone = ZoneId.systemDefault()
         val preferences = app.securePreferences
         if (!preferences.getBoolean(PREF_LEGACY_SHABBAT_CLEANED, false)) {
             check(
@@ -103,24 +103,98 @@ internal object StageTenAutomation {
                 }
                 .getOrNull()
         }.filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
-        val schedule = resolveWeeklySchedules(schedules, now, zone)
+        val schedule = resolveWeeklySchedules(schedules, now, timeZone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
-        val geofenceActiveIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
-        // Cellular-only zones: match serving/neighbour cells captured for
-        // the group. No Wi-Fi is consulted. Android may return no cell
-        // identity while device Location is off on some models; regular
-        // geofence zones above remain the fallback.
-        val currentCells = CellZoneManager.currentCells(app)
-        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
-            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
-                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
-                    .orEmpty().any { it in currentCells }
-        }.map { it.id }.toSet()
-        val activeZoneIds = geofenceActiveIds + cellActiveIds
-        // A zone inside its geofence only applies during its optional
-        // active-hours window; with the toggle off it applies always.
+        // Hard GPS entry, easy exit. Cellular data never enters and
+        // never revives a zone after exit proof; it only proves a
+        // drastic far exit after entry. Open-in-zone is a finite
+        // lease; closed-in-zone stays closed until exit proof.
+        runCatching { GeofenceTransitionReceiver.evaluateCellularExit(app) }
+        val rebootUnknown = GeofenceTransitionReceiver.consumeRebootUnknown(preferences)
+        val activeZoneIds = preferences.getStringSet(
+            GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+        ).orEmpty().toMutableSet()
+        val nowMs = now.toEpochMilli()
+        val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
+        val speakingGroupIds = mutableSetOf<String>()
+        var nextLocationBoundaryMs: Long? = null
+        fun noteBoundary(atMs: Long) {
+            if (atMs > nowMs) {
+                nextLocationBoundaryMs = minOf(nextLocationBoundaryMs ?: atMs, atMs)
+            }
+        }
+        for (group in zoneGroups) {
+            val first = group.first()
+            val groupId = first.effectiveGroupId
+            val openPolicy =
+                first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name
+            val provenInside = preferences.getBoolean(
+                GeofenceTransitionReceiver.provenInsideKey(groupId), false,
+            )
+            val exitProven = preferences.getBoolean(
+                GeofenceTransitionReceiver.exitProvenKey(groupId), false,
+            )
+            if (rebootUnknown) {
+                if (openPolicy || !provenInside || exitProven) {
+                    // First start / reboot indoors: waiting, never
+                    // opened by cellular data.
+                    activeZoneIds -= group.map { it.id }.toSet()
+                } else {
+                    // Closed-in-zone with entry proof before reboot
+                    // stays closed until exit proof.
+                    activeZoneIds += group.map { it.id }
+                }
+            }
+            val leaseUntil = preferences.getLong(
+                GeofenceTransitionReceiver.leaseUntilKey(groupId), 0L,
+            )
+            val suspectSince = listOf(
+                preferences.getLong(GeofenceTransitionReceiver.suspectSinceKey(groupId), 0L),
+            ).plus(group.map {
+                preferences.getLong(GeofenceTransitionReceiver.suspectSinceKey(it.id), 0L)
+            }).filter { it > 0L }.minOrNull() ?: 0L
+            val candidateSince = preferences.getString(
+                GeofenceTransitionReceiver.drasticCandidateKey(groupId), null,
+            )?.split('|')?.getOrNull(1)?.toLongOrNull() ?: 0L
+            if (candidateSince > 0L) noteBoundary(candidateSince + DrasticCellExit.STABLE_MS)
+            val groupActive = group.any { it.id in activeZoneIds }
+            if (groupActive && openPolicy) {
+                noteBoundary(leaseUntil)
+                if (suspectSince > 0L) {
+                    noteBoundary(suspectSince + GeofenceTransitionReceiver.SUSPECT_GRACE_MS)
+                }
+                val leaseExpired = leaseUntil <= nowMs
+                val suspectExpired = suspectSince > 0L &&
+                    nowMs - suspectSince >= GeofenceTransitionReceiver.SUSPECT_GRACE_MS
+                if (leaseExpired || suspectExpired) {
+                    activeZoneIds -= group.map { it.id }.toSet()
+                    preferences.edit()
+                        .putBoolean(GeofenceTransitionReceiver.provenInsideKey(groupId), false)
+                        .remove(GeofenceTransitionReceiver.leaseUntilKey(groupId))
+                        .remove(GeofenceTransitionReceiver.suspectSinceKey(groupId))
+                        .apply()
+                }
+            }
+            val stillActive = group.any { it.id in activeZoneIds }
+            val leaseValid = !openPolicy || leaseUntil > nowMs
+            if (stillActive && provenInside && !exitProven && leaseValid &&
+                first.isActiveAt(now.atZone(timeZone))
+            ) {
+                speakingGroupIds += groupId
+            }
+            // Clear legacy city state: it must never speak again.
+            preferences.edit()
+                .remove(GeofenceTransitionReceiver.cityActiveKey(groupId))
+                .remove(GeofenceTransitionReceiver.cityCellsKey(groupId))
+                .remove(CellZoneManager.enabledKey(groupId))
+                .remove(CellZoneManager.prefKey(groupId))
+                .apply()
+        }
+        preferences.edit()
+            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, activeZoneIds)
+            .apply()
         val activeZones = zones.filter {
-            it.id in activeZoneIds && it.isActiveAt(now.atZone(zone))
+            it.effectiveGroupId in speakingGroupIds
         }
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
@@ -166,7 +240,7 @@ internal object StageTenAutomation {
             presetById[preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)]?.homeMode
         } else null
         val quotaDecision = try {
-            evaluateQuotas(app, now, zone).also {
+            evaluateQuotas(app, now, timeZone).also {
                 if (preferences.contains(PREF_QUOTA_ERROR)) {
                     preferences.edit().remove(PREF_QUOTA_ERROR).apply()
                 }
@@ -208,40 +282,19 @@ internal object StageTenAutomation {
                 preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
         }
-        // Speak-only-when-true, same as weekly schedules: a zone
-        // speaks only inside a verified zone (real GPS, or matched
-        // cellular cells) in its active days/hours. Closed-in-zone
-        // blocks there; open-in-zone opens there and never blocks
-        // outside. Outside / unknown place: silent, governs
-        // nothing, and does not suppress the time side.
-        val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
-        val placeActiveGroupIds = zones.filter { it.id in activeZoneIds }
-            .mapTo(mutableSetOf()) { it.effectiveGroupId }
-        // Indoor city fallback, cellular only (never Wi-Fi/Bluetooth
-        // location): cells learned while GPS verified this zone, plus
-        // cells captured for cellular-only, identify its city area.
-        // A fresh GPS-outside verdict overrides the city at once.
-        val gpsOutsideIds = GeofenceTransitionReceiver.freshGpsOutsideIds(preferences)
+        // Speak-only-when-true: a zone speaks only after hard GPS
+        // entry, inside its lease and active days/hours. Outside,
+        // unknown, expired or exit-proven: silent and waiting.
         val zoneDecisions = zoneGroups.map { group ->
             val zone = group.first()
-            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
-            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            val learnedCells = preferences.getStringSet(
-                GeofenceTransitionReceiver.cityCellsKey(zone.effectiveGroupId), emptySet(),
-            ).orEmpty() + preferences.getStringSet(
-                CellZoneManager.prefKey(zone.effectiveGroupId), emptySet(),
-            ).orEmpty()
-            val cityMatch = currentCells.isNotEmpty() && learnedCells.any { it in currentCells }
+            val groupId = zone.effectiveGroupId
+            val exitProven = preferences.getBoolean(
+                GeofenceTransitionReceiver.exitProvenKey(groupId), false,
+            )
             val presence = when {
-                group.any { it.id in gpsOutsideIds } -> ZonePresence.GPS_OUTSIDE
-                zone.effectiveGroupId in placeActiveGroupIds -> ZonePresence.GPS_INSIDE
-                cityMatch -> ZonePresence.CITY_MATCH
+                groupId in speakingGroupIds -> ZonePresence.GPS_INSIDE
+                exitProven -> ZonePresence.GPS_OUTSIDE
                 else -> ZonePresence.UNKNOWN
-            }
-            if (presence == ZonePresence.CITY_MATCH) {
-                preferences.edit().putBoolean(
-                    GeofenceTransitionReceiver.cityActiveKey(zone.effectiveGroupId), true,
-                ).apply()
             }
             resolveZoneRule(
                 policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
@@ -249,8 +302,8 @@ internal object StageTenAutomation {
                 action = runCatching { ScheduledAppAction.valueOf(zone.appAction) }
                     .getOrDefault(ScheduledAppAction.DISABLE),
                 insideVerified = presence == ZonePresence.GPS_INSIDE,
-                inActiveHours = zone.isActiveAt(now.atZone(zone)),
-                placeKnown = placeKnown || presence == ZonePresence.CITY_MATCH,
+                inActiveHours = zone.isActiveAt(now.atZone(timeZone)),
+                placeKnown = !geofenceFailed || presence == ZonePresence.GPS_INSIDE,
                 packages = zone.packageNames.parsePackageList(),
                 presence = presence,
             )
@@ -335,7 +388,7 @@ internal object StageTenAutomation {
             preferences.edit().putString(PREF_AUTOMATION_ERROR, message).apply()
             // Do not change the Home mode on top of failed enforcement;
             // ask for a near retry instead of waiting for a boundary.
-            val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
+            val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, timeZone) }.minOrNull()
             return listOfNotNull(
                 schedule.nextBoundary,
                 quotaDecision.nextDeadline,
@@ -611,11 +664,14 @@ internal object StageTenAutomation {
                 }
             }
         }
-        val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, zone) }.minOrNull()
+        val zoneBoundary = zones.mapNotNull { it.nextActiveHoursBoundary(now, timeZone) }.minOrNull()
         // Retry a failed registration in the background without requiring
         // the user to reopen the location screen.
         val geofenceRetry = if (geofenceFailed) now.plusSeconds(5 * 60) else null
-        return listOfNotNull(schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry).minOrNull()
+        return listOfNotNull(
+                schedule.nextBoundary, quotaDecision.nextDeadline, zoneBoundary, geofenceRetry,
+                nextLocationBoundaryMs?.let { Instant.ofEpochMilli(it) },
+            ).minOrNull()
     }
 
     /**
@@ -639,25 +695,28 @@ internal object StageTenAutomation {
             timeLocationPriority(preferences) == TimeLocationPriority.LOCATION_STRONGER
         ) {
             val geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
-            val currentCells = runCatching { CellZoneManager.currentCells(app) }
-                .getOrDefault(emptySet())
             val allZones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
             val activeIds = preferences.getStringSet(
                 GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
-            ).orEmpty() + if (currentCells.isEmpty()) emptySet() else allZones.filter { zone ->
-                preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
-                    preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
-                        .orEmpty().any { it in currentCells }
-            }.map { it.id }.toSet()
+            ).orEmpty()
             // Speaking zones only: inside verified + active hours.
             // A silent zone must not suppress a speaking schedule.
             allZones.groupBy { it.effectiveGroupId }.values.map { it.first() }
                 .filter { zone ->
-                    val cellOnly = preferences.getBoolean(
-                        CellZoneManager.enabledKey(zone.effectiveGroupId), false,
-                    )
-                    val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
+                    val placeKnown = !geofenceFailed ||
+                        preferences.getBoolean(
+                            GeofenceTransitionReceiver.provenInsideKey(zone.effectiveGroupId),
+                            false,
+                        )
                     placeKnown &&
+                        preferences.getBoolean(
+                            GeofenceTransitionReceiver.provenInsideKey(zone.effectiveGroupId),
+                            false,
+                        ) &&
+                        !preferences.getBoolean(
+                            GeofenceTransitionReceiver.exitProvenKey(zone.effectiveGroupId),
+                            false,
+                        ) &&
                         zone.effectiveGroupId in allZones.filter { it.id in activeIds }
                             .map { it.effectiveGroupId }.toSet() &&
                         zone.isActiveAt(now.atZone(ZoneId.systemDefault()))

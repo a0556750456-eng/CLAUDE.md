@@ -600,8 +600,12 @@ internal fun SharedPreferences.Editor.commitChecked(message: String) {
 
 /** Every startActivity in this file goes through here: a missing/blocked
  *  Settings screen must surface as an error, never as a crash. */
-internal fun startActivityChecked(context: Context, intent: Intent): Boolean =
-    runCatching { context.startActivity(intent) }.isSuccess
+internal fun startActivityChecked(context: Context, intent: Intent): Boolean {
+    // Managed-app launch is a location check moment: one short GPS
+    // burst, so a window fix opens or closes immediately.
+    runCatching { GeofenceAutomation.onUseTrigger(context) }
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
 
 /**
  * Asks Android for the call-screening role. The RoleManager contract

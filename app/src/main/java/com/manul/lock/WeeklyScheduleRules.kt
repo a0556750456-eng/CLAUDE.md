@@ -189,40 +189,36 @@ internal data class ZoneRuleDecision(
 
 /**
  * One location rule under the speak-only-when-true model: it speaks
- * only inside a verified zone ([insideVerified] -- real satellite
- * GPS, or a matched cellular zone) during its active days/hours.
+ * only after a hard satellite-GPS entry ([insideVerified]) during
+ * its active days/hours. Cellular data never enters a zone.
  * Closed-in-zone then blocks, open-in-zone then opens; outside, or
  * with place unknown, it is silent: no block, no governing, no
  * suppression of the time side.
  */
 /** How presence in a zone is known right now. */
 internal enum class ZonePresence {
-    /** Fresh satellite GPS inside the marked zone. */
+    /** Hard GPS entry proved inside; lease may still be valid indoors. */
     GPS_INSIDE,
-    /** Fresh satellite GPS outside: speaks never, even same city. */
+    /** Easy GPS exit proved outside; cellular data cannot revive it. */
     GPS_OUTSIDE,
-    /** No GPS decision; cellular city matches the zone's city. */
-    CITY_MATCH,
-    /** Cellular city is a different city. */
-    CITY_OTHER,
-    /** No GPS decision and city unknown: silent, waiting. */
+    /** Drastic serving-cell change proved a far exit without GPS. */
+    DRASTIC_EXIT,
+    /** No proof either way: silent, waiting. Cellular never enters. */
     UNKNOWN,
 }
 
 /**
- * GPS decides first; city is only the indoor fallback when GPS
- * has not decided. City names compare trimmed, case-insensitive.
+ * GPS entry is the only way in. A drastic cellular change is only a
+ * way out after that entry; same-city or same-cell data never speaks.
  */
 internal fun decideZonePresence(
     gpsInside: Boolean?,
-    zoneCity: String?,
-    currentCity: String?,
+    drasticExit: Boolean = false,
 ): ZonePresence = when {
     gpsInside == true -> ZonePresence.GPS_INSIDE
     gpsInside == false -> ZonePresence.GPS_OUTSIDE
-    zoneCity.isNullOrBlank() || currentCity.isNullOrBlank() -> ZonePresence.UNKNOWN
-    zoneCity.trim().equals(currentCity.trim(), ignoreCase = true) -> ZonePresence.CITY_MATCH
-    else -> ZonePresence.CITY_OTHER
+    drasticExit -> ZonePresence.DRASTIC_EXIT
+    else -> ZonePresence.UNKNOWN
 }
 
 internal fun resolveZoneRule(
@@ -234,7 +230,7 @@ internal fun resolveZoneRule(
     packages: Set<String>,
     presence: ZonePresence = if (insideVerified) ZonePresence.GPS_INSIDE else ZonePresence.UNKNOWN,
 ): ZoneRuleDecision {
-    val speaking = presence == ZonePresence.GPS_INSIDE || presence == ZonePresence.CITY_MATCH
+    val speaking = presence == ZonePresence.GPS_INSIDE
     if (!speaking || !inActiveHours || !placeKnown) {
         return ZoneRuleDecision(emptySet(), emptySet(), emptySet(), emptySet())
     }
