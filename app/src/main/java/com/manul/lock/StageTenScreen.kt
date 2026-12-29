@@ -2702,8 +2702,8 @@ private fun StreetAddressPicker(
         searching = true
         val results = withContext(Dispatchers.IO) {
             val found = mutableListOf<PlaceSuggestion>()
-            val wantedScore: Int = addressTokens(query).sumOf {
-                if (it.all(Char::isDigit)) 3 else 2
+            val wantedScore = addressTokens(query).fold(0) { acc, token ->
+                acc + if (token.all(Char::isDigit)) 3 else 2
             }
             for (variant in addressQueryVariants(query)) {
                 found += runCatching { searchNominatim(variant, hebrew) }
