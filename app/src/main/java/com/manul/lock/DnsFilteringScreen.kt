@@ -102,7 +102,16 @@ internal fun DnsFilteringScreen(
     }
     var activeTab by rememberSaveable { mutableStateOf(0) }
     var masterEnabled by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) }
-    var fullTraffic by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) }
+    // DNS-only: full-traffic is retired; clear any stale preference.
+    var fullTraffic by remember {
+        if (preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
+            preferences.edit()
+                .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+                .putBoolean("dns_blocked_owns_full", false)
+                .commit()
+        }
+        mutableStateOf(false)
+    }
     var strictNetFree by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)) }
     var blockHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_BLOCK_HOTSPOT, false)) }
     var filterHotspot by remember { mutableStateOf(preferences.getBoolean(DnsFilterPolicy.PREF_FILTER_HOTSPOT, false)) }
@@ -660,7 +669,9 @@ internal fun DnsFilteringScreen(
      * releases the master only if it owned it and nothing else does.
      * Permission must already be granted when enabling.
      */
-    fun applyFullTraffic(enabled: Boolean): Boolean {
+    fun applyFullTraffic(requested: Boolean): Boolean {
+        // DNS-only: full-traffic can no longer be enabled.
+        val enabled = false
         val owners = masterOwners().toMutableSet()
         val editor = preferences.edit()
             .putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, enabled)
@@ -715,19 +726,14 @@ internal fun DnsFilteringScreen(
         val owners = masterOwners().toMutableSet()
         val editor = preferences.edit()
             .putString(DnsFilterPolicy.appModeKey(packageName), nextMode.name)
-        var turningFullOn = false
         if (nextMode == DnsAppMode.BLOCKED) {
-            if (!preferences.getBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)) {
-                editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, true)
-                turningFullOn = true
-            }
-            // "blocked" owns the master only if it turned the master
-            // on; owning the full-traffic engine is tracked separately,
-            // so unblocking never kills a manually-enabled master.
+            // DNS-only: a blocked app gets every DNS query blocked;
+            // no full-traffic engine is started for it.
+            editor.putBoolean(DnsFilterPolicy.PREF_FULL_TRAFFIC, false)
+            editor.putBoolean("dns_blocked_owns_full", false)
             if (!preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)) {
                 owners += "blocked"
             }
-            if (turningFullOn) editor.putBoolean("dns_blocked_owns_full", true)
             editor.putBoolean(DnsFilterPolicy.PREF_MASTER, true)
         } else {
             val otherBlocked = preferences.all.entries.any { (key, value) ->
@@ -754,8 +760,8 @@ internal fun DnsFilteringScreen(
         masterEnabled = preferences.getBoolean(DnsFilterPolicy.PREF_MASTER, false)
         if (nextMode == DnsAppMode.BLOCKED) {
             pendingEnableRollback = "blocked:$packageName"
-            status = if (hebrew) "הופעל מנוע מלא Strict כדי לחסום את האינטרנט של האפליקציה; אפליקציות חסומות תמיד במיקוד."
-            else "Strict full-traffic engine enabled to block this app's internet; blocked apps are always in focus."
+            status = if (hebrew) "האפליקציה חסומה ב-DNS בלבד: כל שאילתות ה-DNS שלה נחסמות, בלי להעביר את כל התנועה דרך ה-VPN."
+            else "App blocked at DNS only: all its DNS queries are blocked, without routing all traffic through the VPN."
         } else {
             status = ""
         }
@@ -1043,21 +1049,9 @@ internal fun DnsFilteringScreen(
             Text(if (hebrew) "VPN מקומי (Local VPN)" else "Local VPN", style = MaterialTheme.typography.headlineSmall)
             Text(
                 if (hebrew) {
-                    if (fullTraffic && strictNetFree) {
-                        "מנוע מלא Strict + Strict NetFree פעילים: כל האפליקציות עוברות דרך החסימה וכל חיבור נבדק לפי אפליקציה ודומיין. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
-                    } else if (fullTraffic) {
-                        "מנוע מלא Strict פעיל (opt-in): רק דפדפנים, אפליקציות סיכון מוכרות ואפליקציות שסימנתם כחסומות/עם כללי דומיין עוברות דרך החסימה המלאה; שאר האפליקציות עוקפות את המנהרה לגמרי, כולל DNS. רק במצב Strict נחסמים QUIC, DNS מוצפן (DoH) ופורט 853 לאפליקציות שבמיקוד. תוכן מוצפן עצמו אינו נפתח; החסימה לפי דומיין החיבור."
-                    } else {
-                        "ברירת מחדל — split-tunnel: רק שאילתות DNS מנותבות דרך ה-VPN המקומי ומסוננות; כל שאר התעבורה עוקפת את המנהרה ואינה נחסמת, כולל QUIC ו-DNS מוצפן. הפעילו מנוע מלא Strict כדי לבדוק כל חיבור של דפדפנים ואפליקציות סיכון."
-                    }
+                    "VPN מקומי חסכוני — רק DNS: רק שאילתות DNS עוברות דרך מנעול ומסוננות; כל שאר האינטרנט (אתרים, סרטונים, הורדות) עובר ישירות ולא דרך ה-VPN, ולכן הסוללה והמהירות כמעט לא נפגעות. הפעלת ה-VPN מכבה אוטומטית DNS פרטי עם מארח קבוע בטלפון (ומחזירה אותו בכיבוי), ונעילת הגדרות VPN לא חוסמת את ה-VPN של מנעול עצמה. סינון לפי דומיין בלבד: תוכן בתוך אפליקציה כמו AliExpress שמגיע מאותם דומיינים של האפליקציה אי אפשר להפריד מהאפליקציה עצמה בלי לשבור אותה."
                 } else {
-                    if (fullTraffic && strictNetFree) {
-                        "Strict full-traffic + Strict NetFree on: every app passes through filtering and every connection is checked by app and domain. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode. Encrypted content itself is not opened; blocking is by connection domain."
-                    } else if (fullTraffic) {
-                        "Strict full-traffic engine on (opt-in): only browsers, known risk apps and apps you marked blocked or gave domain rules pass through full filtering; all other apps bypass the tunnel entirely, DNS included. QUIC, encrypted DNS (DoH) and port 853 are blocked only in strict mode, for the focused apps. Encrypted content itself is not opened; blocking is by connection domain."
-                    } else {
-                        "Default split-tunnel: only DNS queries are routed through the local VPN and filtered; all other traffic bypasses the tunnel and is not blocked, including QUIC and encrypted DNS. Enable the strict full-traffic engine to check every connection of browsers and risk apps."
-                    }
+                    "Economical local VPN — DNS only: only DNS queries pass through Manul and are filtered; all other internet traffic goes direct, not through the VPN, so battery and speed are barely affected. Turning the VPN on automatically turns off a hostname Private DNS (restored when turned off), and locking VPN settings does not block Manul's own VPN. Filtering is by domain only: content inside an app such as AliExpress served from the app's own domains cannot be separated from the app itself without breaking it."
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1103,26 +1097,6 @@ internal fun DnsFilteringScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            DnsSwitchRow(
-                if (hebrew) "מנוע מלא Strict (opt-in) — דפדפנים ואפליקציות סיכון בלבד" else "Strict full-traffic engine (opt-in) — browsers and risk apps only",
-                fullTraffic,
-            ) { enabled ->
-                if (enabled && requestVpnPermission("full")) {
-                    // Nothing written until permission is granted, so a
-                    // denial leaves no half-on switch behind.
-                    return@DnsSwitchRow
-                }
-                if (applyFullTraffic(enabled)) {
-                    status = if (enabled) {
-                        if (hebrew) "מנוע מלא Strict הופעל לדפדפנים ואפליקציות סיכון. רק במצב זה נחסמים QUIC, DoH ופורט 853; שאר האפליקציות עוקפות את המנהרה."
-                        else "Strict full-traffic engine enabled for browsers and risk apps. QUIC, DoH and port 853 are blocked only in this mode; other apps bypass the tunnel."
-                    } else {
-                        if (hebrew) "מנוע מלא Strict כובה; חזרה ל-split-tunnel — סינון DNS בלבד לכל האפליקציות."
-                        else "Strict full-traffic engine off; back to split-tunnel DNS-only filtering for all apps."
-                    }
-                }
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text(if (hebrew) "תוכן" else "Content") })
                 FilterChip(selected = activeTab == 1, onClick = { activeTab = 1 }, label = { Text(if (hebrew) "אפליקציות" else "Apps") })
@@ -1909,7 +1883,7 @@ private fun DnsAppPolicyCard(
                 listOf(
                     DnsAppMode.BLOCKED to if (hebrew) "חסום — בלי אינטרנט" else "Blocked — no internet",
                     DnsAppMode.EXCLUDED to if (hebrew) "פתוח – ללא סינון VPN" else "Open – bypass VPN filtering",
-                    DnsAppMode.FILTERED to if (hebrew) "מסונן דרך VPN" else "Filtered through VPN",
+                    DnsAppMode.FILTERED to if (hebrew) "מסונן — רק דומיינים חסומים נחסמים, האינטרנט נשאר פתוח" else "Filtered — only blocked domains are blocked, internet stays open",
                 ).forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
@@ -1932,8 +1906,8 @@ private fun DnsAppPolicyCard(
                 }
                 if (mode == DnsAppMode.BLOCKED) {
                     Text(
-                        if (hebrew) "כל חיבורי האפליקציה נחסמים במנוע מלא Strict (אפליקציות חסומות תמיד במיקוד); האפליקציה עצמה ממשיכה לעבוד בלי אינטרנט." else
-                            "All of this app's connections are blocked by the strict full-traffic engine (blocked apps are always in focus); the app itself keeps working offline.",
+                        if (hebrew) "כל שאילתות ה-DNS של האפליקציה נחסמות (רק DNS, בלי להעביר את כל התנועה). חיבור ישיר לכתובת IP בלי DNS עלול לעקוף; האפליקציה עצמה ממשיכה לעבוד בלי אינטרנט רגיל." else
+                            "All of this app's DNS queries are blocked (DNS only, no full-traffic routing). A direct-IP connection without DNS may bypass; the app itself keeps working without normal internet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

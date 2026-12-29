@@ -215,6 +215,46 @@ class DnsFilterPolicyTest {
         assertEquals(setOf("valid.example.com"), parsed)
     }
 
+
+    @Test
+    fun aliExpressFilteredAppKeepsInternetAndBlockedAppBlocksDns() {
+        val ads = DnsFilterPolicy.categories.first { it.id == "ads_trackers" }
+        val values = mutableMapOf<String, Any>(
+            DnsFilterPolicy.PREF_MASTER to true,
+            ads.preferenceKey to true,
+            ads.listKey to setOf("aliexpress.com", "alicdn.com", "alibaba.com"),
+            DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd") to DnsAppMode.FILTERED.name,
+        )
+        val preferences = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getStringSet" -> values[args[0] as String] ?: args[1]
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+
+        // Filtered: essential AliExpress domains are not blocked by the
+        // ads/trackers list, so the app keeps its internet.
+        listOf("www.aliexpress.com", "ae01.alicdn.com", "gw.alibaba.com").forEach { domain ->
+            assertFalse(
+                domain,
+                DnsFilterPolicy.evaluate(
+                    preferences, listOf("com.alibaba.aliexpresshd"), domain, true,
+                ).blocked,
+            )
+        }
+        assertTrue(DnsFilterPolicy.isEssentialConnectivityDomain("ae01.alicdn.com"))
+        // Blocked mode blocks the app's DNS outright (DNS-only).
+        values[DnsFilterPolicy.appModeKey("com.alibaba.aliexpresshd")] = DnsAppMode.BLOCKED.name
+        assertTrue(
+            DnsFilterPolicy.evaluate(
+                preferences, listOf("com.alibaba.aliexpresshd"), "www.aliexpress.com", true,
+            ).blocked,
+        )
+    }
+
     private fun dnsQuery(domain: String): ByteArray {
         val question = java.io.ByteArrayOutputStream()
         domain.split('.').forEach { label ->
