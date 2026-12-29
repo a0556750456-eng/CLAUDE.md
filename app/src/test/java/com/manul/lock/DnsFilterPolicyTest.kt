@@ -305,10 +305,10 @@ class DnsFilterPolicyTest {
     }
 
     @Test
-    fun googleConnectionAlwaysAllowedEvenWhenBlacklisted() {
+    fun onlyGoogleAccountSignInAlwaysAllowed() {
         val values = mutableMapOf<String, Any>(
             DnsFilterPolicy.PREF_MASTER to true,
-            DnsFilterPolicy.PREF_BLACKLIST to setOf("googleapis.com", "gstatic.com"),
+            DnsFilterPolicy.PREF_BLACKLIST to setOf("google.com", "googleapis.com", "gstatic.com"),
         )
         val preferences = Proxy.newProxyInstance(
             SharedPreferences::class.java.classLoader,
@@ -319,11 +319,14 @@ class DnsFilterPolicyTest {
                 else -> error("Unexpected preferences call: ${method.name}")
             }
         } as SharedPreferences
-        listOf(
-            "oauth2.googleapis.com", "fcm.googleapis.com",
-            "accounts.google.com", "ssl.gstatic.com", "mtalk.google.com",
-        ).forEach { domain ->
+        listOf("oauth2.googleapis.com", "accounts.google.com").forEach { domain ->
             assertFalse(domain, DnsFilterPolicy.evaluate(
+                preferences, listOf("com.example.app"), domain, true,
+            ).blocked)
+        }
+        // Everything else is back under filtering.
+        listOf("fcm.googleapis.com", "ssl.gstatic.com", "www.google.com").forEach { domain ->
+            assertTrue(domain, DnsFilterPolicy.evaluate(
                 preferences, listOf("com.example.app"), domain, true,
             ).blocked)
         }
