@@ -30,7 +30,7 @@ public class ManulDeviceAdminReceiver extends DeviceAdminReceiver {
             Set<String> ids = new HashSet<>(dpm.getAffiliationIds(admin));
             ids.add(AFFILIATION_ID);
             PersistableBundle extras = null;
-            try { extras = getAdminExtras(intent); } catch (Exception ignored) {}
+            try { extras = intent.getParcelableExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE); } catch (Exception ignored) {}
             if (extras != null) {
                 String passed = extras.getString("affiliation_id");
                 if (passed != null && !passed.isEmpty()) ids.add(passed);
