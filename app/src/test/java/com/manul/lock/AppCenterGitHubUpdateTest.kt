@@ -38,6 +38,23 @@ class AppCenterGitHubUpdateTest {
     }
 
     @Test
+    fun experimentAssetNameIsAcceptedForInAppUpdate() {
+        assertEquals(
+            "manul-experiment.apk",
+            GitHubUpdateManager.selectManulApkAssetName(
+                listOf("manul-experiment.apk", "manul-home-experiment.apk"),
+            ),
+        )
+        assertEquals(
+            "app-release.apk",
+            GitHubUpdateManager.selectManulApkAssetName(
+                listOf("manul-experiment.apk", "app-release.apk"),
+            ),
+        )
+        assertNull(GitHubUpdateManager.selectManulApkAssetName(listOf("manul-home-experiment.apk")))
+    }
+
+    @Test
     fun testBuildsOrderByBuildNumberNotSemverPrefix() {
         // The 2259 loop: old 1.4.4-test.1259 outranked newer 1.3.9-test.1265.
         assertTrue(

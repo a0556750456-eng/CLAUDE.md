@@ -7048,13 +7048,25 @@ private fun ManulButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    selected: Boolean? = null,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.controllerActivation(onClick).focusRing().focusable(),
         shape = ManulShapes.small,
-        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected == false) {
+                MaterialTheme.colorScheme.surfaceVariant
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            contentColor = if (selected == false) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            },
+        ),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -7137,8 +7149,8 @@ private fun InfoSheet(
         Text(strings.languageTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.languageDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ManulButton("עברית", onClick = { onLanguage(true) }, modifier = Modifier.weight(1f), enabled = !hebrew)
-            ManulButton("English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), enabled = hebrew)
+            ManulButton(if (hebrew) "✓ עברית" else "עברית", onClick = { onLanguage(true) }, modifier = Modifier.weight(1f), selected = hebrew)
+            ManulButton(if (!hebrew) "✓ English" else "English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), selected = !hebrew)
         }
     }
 
@@ -7172,13 +7184,13 @@ private fun InfoSheet(
                 if (updateChannel == UpdateChannel.STABLE && hebrew) "✓ יציב (נבחר)" else strings.stableChannel,
                 onClick = { onUpdateChannel(UpdateChannel.STABLE) },
                 modifier = Modifier.weight(1f),
-                enabled = updateChannel != UpdateChannel.STABLE,
+                selected = updateChannel == UpdateChannel.STABLE,
             )
             ManulButton(
                 if (updateChannel == UpdateChannel.PREBUILD && hebrew) "✓ בדיקה מוקדמת (נבחר)" else strings.prebuildChannel,
                 onClick = { onUpdateChannel(UpdateChannel.PREBUILD) },
                 modifier = Modifier.weight(1f),
-                enabled = updateChannel != UpdateChannel.PREBUILD,
+                selected = updateChannel == UpdateChannel.PREBUILD,
             )
         }
     }

@@ -84,12 +84,14 @@ object GitHubUpdateManager {
             val tagName = release.getString("tag_name")
             val versionName = tagName.removePrefix("v").removePrefix("V")
             val assets = release.getJSONArray("assets")
-            val apkAsset = (0 until assets.length())
-                .map { assets.getJSONObject(it) }
-                .firstOrNull { it.optString("name") == "app-release.apk" }
-                ?: throw IllegalStateException("Release $tagName has no app-release.apk asset")
+            val assetList = (0 until assets.length()).map { assets.getJSONObject(it) }
+            // Experiment prereleases named the Manul APK manul-experiment.apk;
+            // accept it as a fallback so in-app update works on those too.
+            val apkAssetName = selectManulApkAssetName(assetList.map { it.optString("name") })
+                ?: throw IllegalStateException("Release $tagName has no Manul APK asset")
+            val apkAsset = assetList.first { it.optString("name") == apkAssetName }
             val apkUrl = apkAsset.optString("browser_download_url").takeIf(String::isNotBlank)
-                ?: throw IllegalStateException("Release $tagName has no app-release.apk download URL")
+                ?: throw IllegalStateException("Release $tagName has no Manul APK download URL")
             val assetUrl = URL(apkUrl)
             if (
                 assetUrl.protocol != "https" ||
@@ -260,6 +262,9 @@ object GitHubUpdateManager {
         }
         return compareVersions(left, right)
     }
+
+    internal fun selectManulApkAssetName(assetNames: List<String>): String? =
+        listOf("app-release.apk", "manul-experiment.apk").firstOrNull { it in assetNames }
 
     internal fun isNewerRelease(
         candidateVersion: String,
