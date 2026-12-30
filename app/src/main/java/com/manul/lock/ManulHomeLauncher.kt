@@ -1067,6 +1067,16 @@ internal object ManulHomeLauncher {
             } else if (bootPrefs(context).getBoolean(SEPARATE_HOME_DESIRED, false)) {
                 releaseOwnerLauncherLock(context, dpm)
                 applySeparateHomeAsOwner(context).second
+            } else if (currentHomePackage(context) != context.packageName &&
+                currentHomePackage(context) != SEPARATE_HOME_PACKAGE
+            ) {
+                // Launcher off and another Home is already default:
+                // do not control Home at all. Re-adding the remembered
+                // original here made Manul keep overriding a manual
+                // default-Home choice while supposedly off.
+                releaseOwnerLauncherLock(context, dpm)
+                restoreRecentsFeatures(context)
+                true
             } else {
                 releaseOwnerLauncherLock(context, dpm)
                 // Turning the regular launcher off must automatically

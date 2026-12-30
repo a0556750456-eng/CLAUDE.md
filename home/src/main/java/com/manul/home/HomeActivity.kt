@@ -42,6 +42,21 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private var rootBackCallback: androidx.activity.OnBackPressedCallback? = null
+
+    private fun isDefaultHome(): Boolean {
+        val resolved = packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+        )
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    override fun onResume() {
+        super.onResume()
+        rootBackCallback?.isEnabled = isDefaultHome()
+    }
+
     private val finishReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             // Regular launcher turned off in Manul: close this window
@@ -60,14 +75,15 @@ class HomeActivity : ComponentActivity() {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(finishReceiver, filter)
         }
-        // A real Home app never exits on Back to the previous launcher.
-        // Compose BackHandler closes drawer/folder/settings layers;
-        // this root callback swallows Back at the home root.
+        // Back is swallowed at the root only while this app really
+        // is the default Home. Opened manually from Apps while
+        // another launcher is default, it must behave like a normal
+        // window: Back exits, Recents/Settings stay the system's.
         onBackPressedDispatcher.addCallback(
             this,
-            object : androidx.activity.OnBackPressedCallback(true) {
+            object : androidx.activity.OnBackPressedCallback(isDefaultHome()) {
                 override fun handleOnBackPressed() = Unit
-            },
+            }.also { rootBackCallback = it },
         )
         val preferences = getSharedPreferences("manul_home", MODE_PRIVATE)
         val hebrew = true // Hebrew by default; Home settings can switch to English
