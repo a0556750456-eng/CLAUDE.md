@@ -258,16 +258,22 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         val ownerKnown = if (current != 0) {
             runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
         } else profileOwnerKnown(manager, context, handle, current)
+        val recordedManaged = handle != null &&
+            preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle)
         val kind = classify(
             exists = handle != null || current != 0,
             profileOwnerKnown = ownerKnown,
-            recordedManaged = handle != null &&
-                preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle),
+            recordedManaged = recordedManaged,
         )
         val target = handle ?: if (current != 0) android.os.Process.myUserHandle() else null
         // Profile-owner proof means Manul is installed there by
         // definition, even if LauncherApps cannot see it from here.
-        val manulReady = ownerKnown == true ||
+        // createAndManageUser installs the admin package in the new
+        // user by definition, and LauncherApps cannot reliably see a
+        // secondary (non-profile) user from the primary user. A
+        // recorded managed space therefore proves Manul is inside
+        // with the return button, even when cross-user lookup fails.
+        val manulReady = ownerKnown == true || recordedManaged ||
             (target != null && packageReadyIn(context, "com.manul.lock", target, ownerKnown))
         val homeReady = target != null && packageReadyIn(context, "com.manul.home", target, null)
         val message = when {
@@ -286,7 +292,7 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                     if (!manulReady) "מנעול" else null,
                     if (!homeReady) "מסך הבית" else null,
                 ).joinToString(", ")
-                "המרחב קיים ומנוהל. חסר שם: $missing."
+                "המרחב קיים ומנוהל, מנעול כבר בפנים ויש דרך חזרה. חסר שם: $missing; יותקן מבפנים במעבר."
             } else "Managed space exists. Missing apps inside."
             kind == Kind.LEGACY_UNMANAGED ->
                 if (hebrew) "מרחב שני ישן שמנעול לא מנהלת בו. כניסה חסומה כדי שלא תיתקע."
@@ -375,11 +381,11 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             after.ready -> if (hebrew) "מנעול ומסך הבית הותקנו במרחב השני. אפשר לעבור."
                 else "Manul and Manul Home are installed. You can switch."
             !started || !bound -> if (hebrew)
-                "ההתקנה במרחב השני נכשלה: המערכת לא חיברה את מנעול שבתוך המרחב. לא נכנסים בלי דרך חזרה."
-                else "Install failed: could not reach Manul inside the space."
+                "מבחוץ המערכת לא חיברה את מנעול שבתוך המרחב. אשר את הסיסמה ועבור פנימה; מנעול כבר מנהלת שם ויש כפתור חזרה, וההתקנה תיעשה מבפנים."
+                else "Could not reach Manul inside from outside. Confirm the password and enter; install runs from inside, with a return button."
             else -> if (hebrew)
-                "עדיין חסר במרחב השני: ${after.missingNames(true).joinToString(", ")}. לא נכנסים בלי דרך חזרה."
-                else "Still missing: ${after.missingNames(false).joinToString(", ")}."
+                "עדיין חסר במרחב השני: ${after.missingNames(true).joinToString(", ")}. אשר את הסיסמה ועבור פנימה להתקנה מבפנים; יש דרך חזרה."
+                else "Still missing: ${after.missingNames(false).joinToString(", ")}. Enter to install from inside."
         }
     }
 
@@ -456,14 +462,12 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                     "entering could leave you without an exit in Manul. Its data is untouched."
             }
         }
-        // Never enter without Manul + Home inside: install first, verify.
+        // Managed space: Manul is profile owner inside by definition,
+        // so the return button exists there. Entering is the repair
+        // path when the maker blocks background start / cross-user
+        // bind: affiliation + Home install run from inside on start.
         if (!current.ready) {
-            val installed = installApps(context, preferences, admin, hebrew)
-            val after = status(context, preferences, admin, hebrew)
-            if (!after.ready && !after.manulReady) return installed
-            // Manul is profile owner inside, so the return button
-            // exists there; entering repairs affiliation + Home from
-            // inside when background start is blocked by the maker.
+            runCatching { installApps(context, preferences, admin, hebrew) }
         }
         ensureAffiliation(manager, admin)
         lockUserSwitchUi(manager, admin)
@@ -479,6 +483,46 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         } catch (failure: Exception) {
             if (hebrew) "המעבר נחסם: ${failure.localizedMessage.orEmpty()}"
             else "Switch blocked: ${failure.localizedMessage.orEmpty()}"
+        }
+    }
+
+    /**
+     * Called from inside the managed space (process start and the
+     * in-space card): affiliate, then install Manul + Home into this
+     * user, where installExistingPackage is allowed. Verifies Home
+     * locally, where package lookup is reliable.
+     */
+    fun repairInside(context: Context, admin: ComponentName, hebrew: Boolean): String {
+        val manager = dpm(context)
+        if (!runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrDefault(false)) {
+            return if (hebrew) "מנעול אינה מנהלת במרחב הזה, אי אפשר להתקין מבפנים."
+            else "Manul is not the admin in this space."
+        }
+        ensureAffiliation(manager, admin)
+        val lockOk = runCatching { manager.installExistingPackage(admin, "com.manul.lock") }
+            .getOrDefault(false)
+        val homeOk = runCatching { manager.installExistingPackage(admin, "com.manul.home") }
+            .getOrDefault(false)
+        runCatching {
+            context.packageManager.setApplicationEnabledSetting(
+                "com.manul.home",
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                android.content.pm.PackageManager.DONT_KILL_APP,
+            )
+        }
+        val homeInstalled = runCatching {
+            context.packageManager.getApplicationInfo("com.manul.home", 0).enabled
+        }.getOrDefault(false)
+        return when {
+            homeInstalled -> if (hebrew)
+                "מנעול ומסך הבית מותקנים במרחב השני. חזרה בכפתור החזרה למרחב הראשון."
+            else "Manul and Home are installed in the second space."
+            homeOk || lockOk -> if (hebrew)
+                "ההתקנה מבפנים בוצעה, מסך הבית עוד לא נראה מופעל. נסה שוב או חזור בכפתור החזרה."
+            else "Install ran from inside; Home is not visible yet."
+            else -> if (hebrew)
+                "ההתקנה מבפנים נחסמה על ידי המערכת. כפתור החזרה למרחב הראשון עדיין כאן."
+            else "Install from inside was blocked. The return button is still here."
         }
     }
 
