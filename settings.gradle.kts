@@ -45,8 +45,8 @@ try {
 
 // Surface the exact build failure chain as annotations too: compiler
 // errors do not always pass through the log listener above.
-gradle.buildFinished {
-    var failure: Throwable? = result.failure
+gradle.buildFinished { buildResult ->
+    var failure: Throwable? = buildResult.failure
     var depth = 0
     while (failure != null && depth < 6) {
         failure.message?.lineSequence()?.take(25)?.forEach { line ->
