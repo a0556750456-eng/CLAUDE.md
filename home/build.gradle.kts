@@ -74,13 +74,10 @@ android {
     sourceSets {
         getByName("main") {
             // The full launcher UI/model is shared source with Manul's
-            // built-in fallback launcher; this app adds its own HOME
-            // activity and standalone catalog/launch implementations.
-            java.srcDirs(
-                "src/main/java",
-                "../app/src/main/java/com/manul/lock/PocoLauncherModel.kt",
-                "../app/src/main/java/com/manul/lock/PocoLauncherScreen.kt",
-            )
+            // built-in fallback launcher (synced below at build time);
+            // this app adds its own HOME activity and standalone
+            // catalog/launch implementations.
+            java.srcDirs("src/main/java", layout.buildDirectory.dir("generated/shared-launcher"))
         }
     }
 }
@@ -95,3 +92,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 }
+
+val syncSharedLauncher = tasks.register<Copy>("syncSharedLauncher") {
+    from(rootProject.file("app/src/main/java/com/manul/lock/PocoLauncherModel.kt"))
+    from(rootProject.file("app/src/main/java/com/manul/lock/PocoLauncherScreen.kt"))
+    into(layout.buildDirectory.dir("generated/shared-launcher/com/manul/lock"))
+}
+tasks.named("preBuild") { dependsOn(syncSharedLauncher) }
