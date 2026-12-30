@@ -52,6 +52,32 @@ object SecondSpace {
         val handle = secondary.firstOrNull { userIdOf(it) == savedId }
             ?: secondary.firstOrNull()
         val current = userIdOf(android.os.Process.myUserHandle())
+        val storageLine = runCatching {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val totalGb = stat.totalBytes / 1_000_000_000.0
+            val freeGb = stat.availableBytes / 1_000_000_000.0
+            val secondBytes = handle?.let { h ->
+                runCatching {
+                    val stats = context.getSystemService(
+                        android.app.usage.StorageStatsManager::class.java,
+                    )
+                    stats.queryStatsForUser(
+                        android.os.storage.StorageManager.UUID_DEFAULT, h,
+                    ).dataBytes
+                }.getOrNull()
+            }
+            if (hebrew) {
+                "אחסון המכשיר: %.0fGB, פנוי %.1fGB.".format(totalGb, freeGb) +
+                    (secondBytes?.let {
+                        " המרחב השני תופס %.1fGB מתוך זה.".format(it / 1_000_000_000.0)
+                    } ?: "") +
+                    " כמו בשיאומי האחסון משותף ולא מזויף: הקבצים במרחב השני נספרים " +
+                    "בתפוסה הכוללת, אבל בלי קיצור דרך ובלי שם שמגלה אותם; " +
+                    "בהגדרות המערכת הם עלולים להופיע כמשתמש אחר."
+            } else {
+                "Storage: %.0fGB total, %.1fGB free. Shared, never faked.".format(totalGb, freeGb)
+            }
+        }.getOrDefault("")
         val message = when {
             !owner -> if (hebrew) {
                 "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
@@ -66,7 +92,7 @@ object SecondSpace {
                     "חזרה באותה דרך רגילה, בלי שום סימן שזה מרחב שני."
             } else "Second space exists and is ready."
         }
-        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, message)
+        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, message + "\n" + storageLine)
     }
 
     fun create(
