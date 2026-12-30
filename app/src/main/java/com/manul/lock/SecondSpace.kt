@@ -44,6 +44,28 @@ object SecondSpace {
         UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType)
             .invoke(null, id) as UserHandle
 
+
+    private fun installInto(
+        manager: DevicePolicyManager,
+        admin: ComponentName,
+        pkg: String,
+        target: UserHandle,
+    ): Boolean = runCatching {
+        // installExistingPackage signatures differ across SDKs; try the
+        // per-user form first, then the plain form.
+        runCatching {
+            manager.javaClass.getMethod(
+                "installExistingPackage",
+                ComponentName::class.java, String::class.java, UserHandle::class.java,
+            ).invoke(manager, admin, pkg, target) as Boolean
+        }.getOrElse {
+            manager.javaClass.getMethod(
+                "installExistingPackage",
+                ComponentName::class.java, String::class.java,
+            ).invoke(manager, admin, pkg) as Boolean
+        }
+    }.getOrDefault(false)
+
     fun status(context: Context, preferences: SharedPreferences, admin: ComponentName, hebrew: Boolean): Status {
         val manager = dpm(context)
         val owner = manager.isDeviceOwnerApp(context.packageName)
@@ -136,8 +158,7 @@ object SecondSpace {
             // the space is manageable from inside too. Failure here does
             // not undo the user; it is reported exactly.
             val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
-                pkg to runCatching { manager.installExistingPackage(admin, pkg) }
-                    .getOrDefault(false)
+                pkg to installInto(manager, admin, pkg, handle)
             }
             runCatching { manager.startUserInBackground(admin, handle) }
             val ok = installed.filter { it.second }.map { it.first }
@@ -171,8 +192,7 @@ object SecondSpace {
         // Never enter a space without Manul + Manul Home inside it:
         // that is how a user gets trapped with no way back in Manul.
         val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
-            pkg to runCatching { manager.installExistingPackage(admin, pkg) }
-                .getOrDefault(false)
+            pkg to installInto(manager, admin, pkg, handleOf(current.userId))
         }
         if (installed.any { !it.second }) {
             return if (hebrew) {
@@ -207,7 +227,7 @@ object SecondSpace {
             // Official exit: profile owner of a secondary user can
             // logoutUser() back to primary when the Device Owner enabled
             // logout (we enable it before every entry).
-            val loggedOut = runCatching { manager.logoutUser(admin) }.getOrDefault(false)
+            val loggedOut = runCatching { manager.logoutUser(admin) }.getOrDefault(-1) == 0
             if (loggedOut) {
                 return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
                 else "Logging out of the second space back to the first."
