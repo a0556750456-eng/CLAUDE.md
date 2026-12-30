@@ -33,6 +33,40 @@ object SecondSpace {
     private const val AFFILIATION_ID = "manul-second-space-affiliation-v1"
     // Neutral on purpose: shown by the system, must not say "second space".
     private const val NEUTRAL_NAME = "משתמש"
+    private const val KEY_PASSWORD_HASH = "second_space_password_hash"
+    private const val KEY_PASSWORD_SALT = "second_space_password_salt"
+
+    // Separate second-space password, stored only as a salted hash.
+    // Stock keyguard verifies only the current user, so no app or
+    // Device Owner can route a lock-screen PIN to another user; that
+    // wiring exists only in maker ROMs such as Xiaomi. This password
+    // gates entry from Manul instead.
+    fun hasPassword(preferences: SharedPreferences): Boolean =
+        !preferences.getString(KEY_PASSWORD_HASH, null).isNullOrBlank()
+
+    fun setPassword(preferences: SharedPreferences, password: String) {
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        preferences.edit()
+            .putString(KEY_PASSWORD_SALT, android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
+            .putString(KEY_PASSWORD_HASH, hashPassword(password, salt))
+            .apply()
+    }
+
+    fun checkPassword(preferences: SharedPreferences, password: String): Boolean {
+        val stored = preferences.getString(KEY_PASSWORD_HASH, null) ?: return true
+        val salt = runCatching {
+            android.util.Base64.decode(preferences.getString(KEY_PASSWORD_SALT, ""), android.util.Base64.NO_WRAP)
+        }.getOrNull() ?: return false
+        return java.security.MessageDigest.isEqual(
+            stored.toByteArray(), hashPassword(password, salt).toByteArray(),
+        )
+    }
+
+    private fun hashPassword(password: String, salt: ByteArray): String {
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+        val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec)
+        return android.util.Base64.encodeToString(key.encoded, android.util.Base64.NO_WRAP)
+    }
 
     /** Whether Manul is provably the admin (profile owner) inside the space. */
     enum class Kind { NONE, MANAGED, LEGACY_UNMANAGED, UNKNOWN }

@@ -1436,6 +1436,7 @@ internal fun StageNineScreen(
                                 var secondSpaceTick by remember { mutableIntStateOf(0) }
                                 var secondSpaceMessage by remember { mutableStateOf("") }
                                 var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
+                                var secondSpacePassword by remember { mutableStateOf("") }
                                 var confirmRecreateSecondSpace by remember { mutableStateOf(false) }
                                 val secondSpace = remember(secondSpaceTick) {
                                     SecondSpace.status(context, preferences, adminComponent, hebrew)
@@ -1499,6 +1500,20 @@ internal fun StageNineScreen(
                                         Text(if (hebrew) "מחיקת המרחב השני בלבד" else "Delete second space only")
                                     }
                                 } else {
+                                    OutlinedTextField(
+                                        value = secondSpacePassword,
+                                        onValueChange = { secondSpacePassword = it },
+                                        label = {
+                                            Text(
+                                                if (SecondSpace.hasPassword(preferences)) {
+                                                    if (hebrew) "סיסמת המרחב השני" else "Second space password"
+                                                } else if (hebrew) "קביעת סיסמה למרחב השני" else "Set second space password",
+                                            )
+                                        },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                     if (!secondSpace.ready && !secondSpace.manulReady) {
                                         Button(
                                             onClick = {
@@ -1521,7 +1536,12 @@ internal fun StageNineScreen(
                                     } else {
                                         Button(
                                             onClick = {
-                                                secondSpaceScope.launch {
+                                                if (!SecondSpace.hasPassword(preferences) && secondSpacePassword.length >= 4) {
+                                                    SecondSpace.setPassword(preferences, secondSpacePassword)
+                                                }
+                                                if (!SecondSpace.checkPassword(preferences, secondSpacePassword)) {
+                                                    secondSpaceMessage = if (hebrew) "סיסמת המרחב השני שגויה" else "Wrong second space password"
+                                                } else secondSpaceScope.launch {
                                                 secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.switchTo(
                                                     context, preferences, adminComponent, hebrew,
                                                 ) }
