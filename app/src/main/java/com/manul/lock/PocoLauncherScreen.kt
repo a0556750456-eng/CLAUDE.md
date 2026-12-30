@@ -1820,7 +1820,7 @@ private fun PocoGridItem(
                     }
                 }
             }
-            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = {}) // menu only after long-press release without drag, in drag handler,
+            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = {}),
         contentAlignment = Alignment.Center,
     ) {
         when (item.kind) {
