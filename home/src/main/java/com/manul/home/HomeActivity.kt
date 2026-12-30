@@ -1,0 +1,97 @@
+package com.manul.home
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.manul.lock.PocoFullLauncher
+import com.manul.lock.PocoHomePressSignal
+import com.manul.lock.StageNineStrings
+import java.util.Locale
+
+/**
+ * Manul Home: separate Home app, same signing key as Manul.
+ * Works standalone; when Manul is installed its blocked state is
+ * merged through the signature-protected provider, leaving exact
+ * empty slots. Admin/settings exit opens Manul (its own password
+ * gate), never a duplicate lock here.
+ */
+class HomeActivity : ComponentActivity() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_HOME)
+        ) {
+            PocoHomePressSignal.count++
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val preferences = getSharedPreferences("manul_home", MODE_PRIVATE)
+        val hebrew = Locale.getDefault().language == "he"
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides
+                        if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                ) {
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF102A43), Color(0xFF243B53), Color(0xFF486581)),
+                            ),
+                        ),
+                    ) {
+                        PocoFullLauncher(
+                            preferences = preferences,
+                            hebrew = hebrew,
+                            androidTv = false,
+                            strings = StageNineStrings(hebrew),
+                            onShade = {
+                                runCatching {
+                                    val statusBar = getSystemService("statusbar")
+                                    statusBar.javaClass
+                                        .getMethod("expandNotificationsPanel")
+                                        .invoke(statusBar)
+                                }
+                            },
+                            onSettingsRequest = {
+                                val manul = packageManager
+                                    .getLaunchIntentForPackage("com.manul.lock")
+                                if (manul != null) {
+                                    startActivity(manul)
+                                } else {
+                                    startActivity(
+                                        Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                            onOpenUrl = { url ->
+                                runCatching {
+                                    startActivity(
+                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Link to the separate Manul Home app (same signing key).
+         Signature level: no other app can read or fake Home state. -->
+    <permission
+        android:name="com.manul.permission.HOME_STATE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.manul.permission.HOME_STATE" />
     <!-- Required so Manul appears in Usage Access settings for daily quotas. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
@@ -59,6 +66,13 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:resizeableActivity="true">
+        <provider
+            android:name=".ManulHomeStateProvider"
+            android:authorities="com.manul.lock.home_state"
+            android:exported="true"
+            android:readPermission="com.manul.permission.HOME_STATE"
+            android:writePermission="com.manul.permission.HOME_STATE" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize"

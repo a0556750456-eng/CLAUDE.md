@@ -16,7 +16,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Manul"
-include(":app")
+include(":app", ":home")
 
 // CI diagnostics: surface compiler/test error lines as GitHub Actions
 // annotations, because the job log is not readable through the

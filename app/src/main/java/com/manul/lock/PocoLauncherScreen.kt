@@ -2768,6 +2768,52 @@ private fun PocoLauncherSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (hebrew) "שחזר סידור" else "Restore layout") }
                 }
+                if (context.packageName == "com.manul.lock") {
+                    val homeInstalled = remember {
+                        runCatching {
+                            context.packageManager.getPackageInfo("com.manul.home", 0)
+                        }.isSuccess
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (homeInstalled) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            } else {
+                                // Separate Home app APK is published with
+                                // Manul releases; normal install needs
+                                // user approval unless Manul is Device
+                                // Owner and installs silently itself.
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(
+                                                "https://github.com/a0556750456-eng/CLAUDE.md/releases",
+                                            ),
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Home, null); Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (homeInstalled) {
+                                if (hebrew) "קביעת מסך הבית של מנעול כמסך בית"
+                                else "Set Manul Home as Home app"
+                            } else {
+                                if (hebrew) "התקנת מסך הבית של מנעול (אפליקציה נפרדת)"
+                                else "Install Manul Home (separate app)"
+                            },
+                        )
+                    }
+                }
                 OutlinedButton(onClick = onManulSettings, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
                     Text(if (hebrew) "הגדרות מנעול ויציאת מנהל" else "Manul settings and admin exit")
