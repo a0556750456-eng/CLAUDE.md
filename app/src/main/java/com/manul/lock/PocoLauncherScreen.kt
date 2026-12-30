@@ -1167,7 +1167,19 @@ internal fun PocoFullLauncher(
                     color = Color.Black.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.align(edgeAlign)
-                        .padding(horizontal = 8.dp).width(72.dp).heightIn(max = 520.dp).zIndex(40f),
+                        .padding(horizontal = 8.dp).width(72.dp).heightIn(max = 520.dp).zIndex(40f)
+                        .pointerInput(settings.sideMenuRight) {
+                            var total = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { total = 0f },
+                                onDragEnd = { total = 0f },
+                                onDragCancel = { total = 0f },
+                            ) { change, amount ->
+                                total += amount
+                                val outward = if (settings.sideMenuRight) total > 70f else total < -70f
+                                if (outward) { floatingOpen = false; change.consume() }
+                            }
+                        },
                 ) {
                     Column(
                         Modifier.padding(vertical = 10.dp).verticalScroll(rememberScrollState()),
@@ -1204,9 +1216,6 @@ internal fun PocoFullLauncher(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Filled.Add, if (hebrew) "הוספה" else "Add", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { floatingOpen = false }) {
-                            Icon(Icons.Filled.Close, null, tint = Color.White)
                         }
                     }
                 }
