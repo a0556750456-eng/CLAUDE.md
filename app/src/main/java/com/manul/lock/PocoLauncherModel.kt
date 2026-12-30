@@ -184,9 +184,19 @@ internal object PocoLauncherModel {
     fun swap(state: PocoLauncherState, firstId: String, secondId: String): PocoLauncherState? {
         val first = state.item(firstId) ?: return null
         val second = state.item(secondId) ?: return null
-        if (first.surface != second.surface || first.folderId != second.folderId) return null
-        val movedFirst = first.copy(page = second.page, row = second.row, column = second.column)
-        val movedSecond = second.copy(page = first.page, row = first.row, column = first.column)
+        if (first.surface == PocoSurface.FOLDER || second.surface == PocoSurface.FOLDER) {
+            if (first.folderId != second.folderId) return null
+        }
+        // Cross-surface swap (Home <-> dock) keeps each exact slot:
+        // the dock occupant takes the Home cell and vice versa.
+        val movedFirst = first.copy(
+            page = second.page, row = second.row, column = second.column,
+            surface = second.surface, folderId = second.folderId,
+        )
+        val movedSecond = second.copy(
+            page = first.page, row = first.row, column = first.column,
+            surface = first.surface, folderId = first.folderId,
+        )
         val without = state.copy(items = state.items.filterNot { it.id == firstId || it.id == secondId })
         if (!canPlace(without, movedFirst, ignoreId = null)) return null
         val withFirst = without.copy(items = without.items + movedFirst)

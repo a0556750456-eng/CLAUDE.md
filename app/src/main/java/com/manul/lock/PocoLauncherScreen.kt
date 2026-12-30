@@ -654,6 +654,12 @@ internal fun PocoFullLauncher(
         )
     }
     LaunchedEffect(Unit) {
+        // Local drawer hiding is cancelled: restore every app hidden
+        // that way to Home/drawer, exact slots untouched. Manul-managed
+        // hiding/blocking (app.hidden) is separate and unchanged.
+        if (preferences.contains(POCO_HIDDEN_KEY)) {
+            preferences.edit().remove(POCO_HIDDEN_KEY).apply(); revision++
+        }
         if (preferences.getString(POCO_STATE_KEY, null) == null) {
             preferences.edit().putString(POCO_STATE_KEY, PocoLauncherModel.encode(state)).apply()
         }
@@ -667,9 +673,12 @@ internal fun PocoFullLauncher(
             ).show()
             return
         }
-        val normalized = next.copy(items = next.items.map { item ->
+        val pruned = next.copy(items = next.items.filterNot { item ->
+            item.kind == PocoItemKind.FOLDER && next.folderItems(item.id).isEmpty()
+        })
+        val normalized = pruned.copy(items = pruned.items.map { item ->
             if (item.kind == PocoItemKind.FOLDER) {
-                item.copy(members = next.folderItems(item.id).mapNotNull { it.packageName })
+                item.copy(members = pruned.folderItems(item.id).mapNotNull { it.packageName })
             } else item
         })
         state = normalized
@@ -1016,6 +1025,7 @@ internal fun PocoFullLauncher(
                         onWidgetStackSwipe = { item, direction ->
                             persist(cycleWidgetStack(state, item, direction))
                         },
+                        onEmptyLongPress = { if (!settings.lockLayout) editOpen = true },
                     )
                 }
                 if (editOpen) {
@@ -1416,15 +1426,7 @@ internal fun PocoFullLauncher(
             onAddToStack = {
                 stackTargetId = item.id; menuItem = null; widgetsOpen = true
             },
-            onHideApp = {
-                item.packageName?.let { pkg ->
-                    val current = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
-                    val hidden = if (pkg in current) current - pkg else current + pkg
-                    preferences.edit().putStringSet(POCO_HIDDEN_KEY, hidden).apply()
-                    revision++
-                }
-                menuItem = null
-            },
+            onHideApp = { menuItem = null },
             onShortcut = { shortcut ->
                 persist(
                     PocoLauncherModel.addAtFirstFree(
@@ -1453,14 +1455,7 @@ internal fun PocoFullLauncher(
             onClose = { menuApp = null },
             onOpen = { menuApp = null; drawerOpen = false; openApp(appState.app.packageName) },
             onAddHome = { addAppToHome(appState.app); menuApp = null },
-            onHide = {
-                val current = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
-                val pkg = appState.app.packageName
-                val hidden = if (pkg in current) current - pkg else current + pkg
-                preferences.edit().putStringSet(POCO_HIDDEN_KEY, hidden).apply()
-                revision++
-                menuApp = null
-            },
+            onHide = { menuApp = null },
         )
     }
     if (settingsOpen) {
@@ -1699,11 +1694,18 @@ private fun PocoHomePage(
     onMoveToPage: (PocoLauncherItem, Int) -> Unit,
     onRemoveDragged: (PocoLauncherItem) -> Unit,
     onWidgetStackSwipe: (PocoLauncherItem, Int) -> Unit,
+    onEmptyLongPress: () -> Unit = {},
 ) {
     val placements = displayLayout.placements.values.filter { it.page == page }
     BoxWithConstraints(
         modifier.fillMaxSize()
-            .padding(horizontal = (12f * settings.spacingScale).dp, vertical = 6.dp),
+            .padding(horizontal = (12f * settings.spacingScale).dp, vertical = 6.dp)
+            .pointerInput(editing) {
+                // Long press on empty Home space opens the edit menu
+                // (wallpapers/widgets/arrange/settings/pages). Items
+                // consume their own long-press drag above this layer.
+                detectTapGestures(onLongPress = { if (!editing) onEmptyLongPress() })
+            },
     ) {
         val gridWidth = minOf(maxWidth, 880.dp)
         val gridHeight = maxHeight
@@ -1773,9 +1775,14 @@ private fun PocoHomePage(
                                 .coerceIn(0, displayLayout.columns - placement.spanX)
                             val rawRow = placement.row + (dy / cellHeight.value).roundToInt()
                             if (rawRow >= displayLayout.rows) {
-                                // Dropped on the dock strip below the grid:
-                                // exact dock column from the drop x.
-                                onMove(item, Int.MAX_VALUE / 2, targetColumn)
+                                // Dropped on the dock strip: map drop x
+                                // proportionally so the rightmost dock
+                                // slot is reachable even when dock and
+                                // grid column counts differ.
+                                val dockColumn = ((placement.column + dx / cellWidth.value) *
+                                    state.grid.dockColumns / displayLayout.columns)
+                                    .toInt().coerceIn(0, state.grid.dockColumns - 1)
+                                onMove(item, Int.MAX_VALUE / 2, dockColumn)
                             } else {
                                 onMove(item, rawRow.coerceIn(0, displayLayout.rows - placement.spanY), targetColumn)
                             }
@@ -2207,7 +2214,7 @@ private fun PocoDock(
                                             onDragStart = { dockDragX = 0f; dockDragY = 0f },
                                             onDragEnd = {
                                                 when {
-                                                    dockDragY < -160f -> onDragToHome(item)
+                                                    dockDragY < -90f -> onDragToHome(item)
                                                     kotlin.math.abs(dockDragX) > 90f ->
                                                         onDragDock(item, if (dockDragX > 0) 1 else -1)
                                                     else -> onLongPress(item, anchor)
@@ -2424,22 +2431,12 @@ private fun PocoDrawer(
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
-    var showHidden by remember { mutableStateOf(false) }
-    val hidden = remember(preferences, catalog) {
-        preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
-    }
     val drawerDark = when (settings.drawerBackground) {
         1 -> false
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    val base = catalog.filter { state ->
-        val isHidden = state.app.packageName in hidden
-        when {
-            showHidden -> isHidden
-            else -> !isHidden && !state.app.hidden && state.installed
-        }
-    }
+    val base = catalog.filter { state -> !state.app.hidden && state.installed }
     val filtered = base.filter { state ->
         query.isBlank() || state.app.label.contains(query, true) ||
             state.app.packageName.contains(query, true)
@@ -2450,7 +2447,6 @@ private fun PocoDrawer(
     val drawerGridState = rememberLazyGridState()
     val drawerScope = rememberCoroutineScope()
 
-    var hiddenSwipeCount by remember { mutableIntStateOf(0) }
     val pullOffset = remember { Animatable(0f) }
     val pullScope = rememberCoroutineScope()
     val pullConnection = remember(drawerGridState) {
@@ -2505,17 +2501,7 @@ private fun PocoDrawer(
                 onDragStart = { total = 0f },
                 onHorizontalDrag = { _, amount -> total += amount },
                 onDragEnd = {
-                    // Original: swipe right twice in the drawer for hidden apps.
-                    if (total > 140f) {
-                        hiddenSwipeCount++
-                        if (hiddenSwipeCount >= 2) {
-                            showHidden = !showHidden
-                            hiddenSwipeCount = 0
-                        }
-                    } else if (total < -140f) {
-                        hiddenSwipeCount = 0
-                        if (showHidden) showHidden = false else onClose()
-                    }
+                    if (total < -140f) onClose()
                 },
             )
         },
@@ -2539,24 +2525,7 @@ private fun PocoDrawer(
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !showHidden,
-                    onClick = { showHidden = false },
-                    label = { Text(if (hebrew) "הכול" else "All") },
-                )
-                // Hidden apps are reached by the double-swipe only; the
-                // chip appears once inside, so hiding is not advertised.
-                if (showHidden) FilterChip(
-                    selected = true,
-                    onClick = { showHidden = false },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.VisibilityOff, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (hebrew) "מוסתרות" else "Hidden")
-                        }
-                    },
-                )
+                FilterChip(selected = true, onClick = {}, label = { Text(if (hebrew) "הכול" else "All") })
             }
             Spacer(Modifier.height(10.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -2593,8 +2562,8 @@ private fun PocoDrawer(
                                         onDragStart = { drawerDragX = 0f; drawerDragY = 0f },
                                         onDragEnd = {
                                             when {
-                                                drawerDragY < -220f -> onDragAdd(state.app, false)
-                                                drawerDragY > 220f -> onDragAdd(state.app, true)
+                                                drawerDragY < -120f -> onDragAdd(state.app, false)
+                                                drawerDragY > 120f -> onDragAdd(state.app, true)
                                                 else -> onLongPress(state, anchor)
                                             }
                                             drawerDragX = 0f; drawerDragY = 0f
@@ -3106,7 +3075,6 @@ private fun PocoItemMenu(
                         )
                         onClose()
                     }
-                    PocoMenuRow(if (hebrew) "הסתר / הצג במגירה" else "Hide / show in drawer", Icons.Filled.VisibilityOff, onHideApp)
                     PocoMenuRow(if (hebrew) "הסר התקנה" else "Uninstall", Icons.Filled.Delete) {
                         context.startActivity(
                             Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
@@ -3187,7 +3155,7 @@ private fun PocoDrawerAppMenu(
                 }
                 PocoMenuRow(if (hebrew) "פתח" else "Open", Icons.Filled.Apps, onOpen)
                 PocoMenuRow(if (hebrew) "הוסף למסך הבית" else "Add to Home", Icons.Filled.Home, onAddHome)
-                PocoMenuRow(if (hebrew) "הסתר / הצג" else "Hide / show", Icons.Filled.VisibilityOff, onHide)
+                
                 PocoMenuRow(if (hebrew) "מידע על האפליקציה" else "App info", Icons.Filled.Info) {
                     context.startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -3410,7 +3378,7 @@ private fun PocoLauncherSettingsDialog(
                 }
                 Text(if (hebrew) "מחוות" else "Gestures", fontWeight = FontWeight.Bold)
                 Text(
-                    if (hebrew) "החלקה למעלה: מגירה · החלקה למטה: התראות · צביטה או לחיצה ארוכה על מקום ריק: עריכה · לחיצה כפולה: נעילה · גרירה ארוכה מהקצה: תפריט צף צד · החלקה ימינה פעמיים במגירה: מוסתרות"
+                    if (hebrew) "החלקה למעלה: מגירה · החלקה למטה: התראות · צביטה או לחיצה ארוכה על מקום ריק: עריכה · לחיצה כפולה: נעילה · גרירה ארוכה מהקצה: תפריט צף צד"
                     else "Swipe up: drawer · down: notifications · pinch or long-press empty area: edit · double tap: lock · long edge drag: side menu",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
