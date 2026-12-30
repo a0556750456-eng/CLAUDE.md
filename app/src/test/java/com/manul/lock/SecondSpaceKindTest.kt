@@ -49,6 +49,14 @@ class SecondSpaceKindTest {
     }
 
     @Test
+    fun staleRecordNeverOverridesProofManulIsNotAdmin() {
+        assertEquals(
+            SecondSpace.Kind.LEGACY_UNMANAGED,
+            SecondSpace.classify(exists = true, profileOwnerKnown = false, recordedManaged = true),
+        )
+    }
+
+    @Test
     fun entryOnlyForManaged() {
         assertTrue(SecondSpace.entryAllowed(SecondSpace.Kind.MANAGED))
         assertFalse(SecondSpace.entryAllowed(SecondSpace.Kind.LEGACY_UNMANAGED))

@@ -36,8 +36,11 @@ object SecondSpace {
     fun classify(exists: Boolean, profileOwnerKnown: Boolean?, recordedManaged: Boolean): Kind =
         when {
             !exists -> Kind.NONE
-            profileOwnerKnown == true || recordedManaged -> Kind.MANAGED
+            // A stale local record must never override proof that Manul
+            // is NOT the manager inside that space: that is exactly the
+            // trap Abraham fell into.
             profileOwnerKnown == false -> Kind.LEGACY_UNMANAGED
+            profileOwnerKnown == true || recordedManaged -> Kind.MANAGED
             else -> Kind.UNKNOWN
         }
 
@@ -107,7 +110,13 @@ object SecondSpace {
      * the space before logout.
      */
     private fun ensureAffiliation(manager: DevicePolicyManager, admin: ComponentName) {
-        runCatching { manager.setAffiliationIds(admin, setOf(AFFILIATION_ID)) }
+        runCatching {
+            // Merge, never replace: another managed profile's affiliation
+            // ids must survive.
+            val existing = runCatching { manager.getAffiliationIds(admin) }
+                .getOrDefault(emptySet())
+            manager.setAffiliationIds(admin, existing + AFFILIATION_ID)
+        }
     }
 
     /**
@@ -124,8 +133,10 @@ object SecondSpace {
     }
 
     private fun unlockUserSwitchUi(manager: DevicePolicyManager, admin: ComponentName) {
-        runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWITCH) }
-        runCatching { manager.setLogoutEnabled(admin, false) }
+runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWITCH) }
+        // Space deleted: restore the system logout button too, so every
+        // toggle is fully reversible.
+        runCatching { manager.setLogoutEnabled(admin, true) }
     }
 
     /**
@@ -168,12 +179,9 @@ object SecondSpace {
                 "installExistingPackage",
                 ComponentName::class.java, String::class.java, UserHandle::class.java,
             ).invoke(manager, admin, pkg, target) as Boolean
-        }.getOrElse {
-            manager.javaClass.getMethod(
-                "installExistingPackage",
-                ComponentName::class.java, String::class.java,
-            ).invoke(manager, admin, pkg) as Boolean
-        }
+        }.getOrDefault(false)
+        // No plain-form fallback: it can report success for the primary
+        // user and give false confidence that the space has Manul/Home.
     }.getOrDefault(false)
 
     fun status(context: Context, preferences: SharedPreferences, admin: ComponentName, hebrew: Boolean): Status {

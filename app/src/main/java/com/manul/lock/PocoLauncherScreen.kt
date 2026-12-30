@@ -34,6 +34,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -245,7 +246,7 @@ private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
     columns = p.getInt("poco_columns", 4).coerceIn(3, 6),
     rows = p.getInt("poco_rows", 6).coerceIn(4, 9),
     iconScale = p.getInt("poco_icon_scale", 100).coerceIn(75, 130) / 100f,
-    showLabels = p.getBoolean("poco_show_labels", true),
+    showLabels = p.getInt("poco_label_mode", 0) == 0 && p.getBoolean("poco_show_labels", true),
     showBadges = p.getBoolean("poco_show_badges", true),
     lockLayout = p.getBoolean("poco_lock_layout", false),
     fillGaps = p.getBoolean("poco_fill_gaps", false),
@@ -432,6 +433,7 @@ private fun PocoAppIcon(
     iconPack: String = "",
     cornerRadius: Int = 24,
     iconBackground: Int = 0,
+    iconStyle: Int = 0,
 ) {
     val context = LocalContext.current
     var bitmap by remember(app.packageName, iconPack) { mutableStateOf<Bitmap?>(null) }
@@ -454,17 +456,27 @@ private fun PocoAppIcon(
         }
     } else {
         val background = pocoFolderColors.getOrNull(iconBackground)
-        Image(
-            bitmap = bitmap!!.asImageBitmap(),
-            contentDescription = app.label,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.clip(RoundedCornerShape(cornerRadius.dp))
-                .then(
-                    if (iconBackground > 0 && background != null) {
-                        Modifier.background(background)
-                    } else Modifier,
-                ),
-        )
+        // Classic style / chosen icon background: a real plate behind a
+        // slightly inset icon (before, the opaque icon hid the plate).
+        // Boundless: icon fills the whole tile, no plate.
+        val plate = when {
+            iconBackground > 0 && background != null -> background
+            iconStyle == 1 -> Color.White.copy(alpha = 0.92f)
+            else -> null
+        }
+        Box(
+            modifier.clip(RoundedCornerShape(cornerRadius.dp))
+                .then(if (plate != null) Modifier.background(plate) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = app.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(if (plate != null) 0.82f else 1f)
+                    .clip(RoundedCornerShape(cornerRadius.dp)),
+            )
+        }
     }
 }
 
@@ -815,9 +827,11 @@ internal fun PocoFullLauncher(
                     onVerticalDrag = { change, amount ->
                         total += amount
                         if (settings.swipeUpDrawer && total < -110f && !drawerOpen && !editOpen) {
-                            when (settings.swipeUpAction) {
-                                1 -> globalSearchOpen = true
-                                2 -> if (settings.vaultEnabled) vaultOpen = true else drawerOpen = true
+                            when {
+                                settings.homeMode == 0 -> globalSearchOpen = true
+                                settings.swipeUpAction == 1 -> globalSearchOpen = true
+                                settings.swipeUpAction == 2 ->
+                                    if (settings.vaultEnabled) vaultOpen = true else drawerOpen = true
                                 else -> drawerOpen = true
                             }
                             total = 0f
@@ -871,7 +885,10 @@ internal fun PocoFullLauncher(
                         displayLayout = displayLayout,
                         page = page,
                         catalog = catalogByPackage,
-                        settings = settings,
+                        settings = if (settings.homeMode == 2) settings.copy(
+                            iconScale = (settings.iconScale * 1.2f).coerceAtMost(1.55f),
+                            textScale = settings.textScale * 1.15f,
+                        ) else settings,
                         hebrew = hebrew,
                         editing = editOpen,
                         onOpen = ::openItem,
@@ -1047,7 +1064,7 @@ internal fun PocoFullLauncher(
                         menuItem = item
                     }
                 },
-                onDrawer = { drawerOpen = true },
+                onDrawer = { if (settings.homeMode == 0) globalSearchOpen = true else drawerOpen = true },
             )
         }
 
@@ -1081,7 +1098,9 @@ internal fun PocoFullLauncher(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    state.dockItems().take(6).forEach { item ->
+                    state.dockItems().filter {
+                        it.packageName?.let { pkg -> catalogByPackage[pkg]?.blocked != true } ?: false
+                    }.take(6).forEach { item ->
                         val app = item.packageName?.let { catalogByPackage[it]?.app }
                         if (app != null) {
                             Box(Modifier.clickable {
@@ -1140,8 +1159,18 @@ internal fun PocoFullLauncher(
         }
         AnimatedVisibility(
             visible = drawerOpen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            enter = slideInVertically(
+                animationSpec = androidx.compose.animation.core.tween(
+                    (320 / settings.animationSpeed).toInt().coerceIn(120, 700),
+                ),
+                initialOffsetY = { it },
+            ) + fadeIn(),
+            exit = slideOutVertically(
+                animationSpec = androidx.compose.animation.core.tween(
+                    (280 / settings.animationSpeed).toInt().coerceIn(100, 600),
+                ),
+                targetOffsetY = { it },
+            ) + fadeOut(),
             modifier = Modifier.fillMaxSize().zIndex(20f),
         ) {
             PocoDrawer(
@@ -1267,8 +1296,10 @@ internal fun PocoFullLauncher(
             },
             onHideApp = {
                 item.packageName?.let { pkg ->
-                    val hidden = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty() + pkg
+                    val current = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
+                    val hidden = if (pkg in current) current - pkg else current + pkg
                     preferences.edit().putStringSet(POCO_HIDDEN_KEY, hidden).apply()
+                    revision++
                 }
                 menuItem = null
             },
@@ -1301,9 +1332,11 @@ internal fun PocoFullLauncher(
             onOpen = { menuApp = null; drawerOpen = false; openApp(appState.app.packageName) },
             onAddHome = { addAppToHome(appState.app); menuApp = null },
             onHide = {
-                val hidden = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty() +
-                    appState.app.packageName
+                val current = preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
+                val pkg = appState.app.packageName
+                val hidden = if (pkg in current) current - pkg else current + pkg
                 preferences.edit().putStringSet(POCO_HIDDEN_KEY, hidden).apply()
+                revision++
                 menuApp = null
             },
         )
@@ -1576,7 +1609,11 @@ private fun PocoHomePage(
             )
             val appState = item.packageName?.let { catalog[it] }
             val unavailable = when (item.kind) {
-                PocoItemKind.APP, PocoItemKind.SHORTCUT -> appState?.blocked == true
+                // Blocked OR no longer in the catalog (uninstalled /
+                // disabled / hidden by Manul): empty hole, exact place
+                // kept for its return. Catalog empty = still loading.
+                PocoItemKind.APP, PocoItemKind.SHORTCUT ->
+                    appState?.blocked == true || (catalog.isNotEmpty() && appState == null)
                 PocoItemKind.WIDGET -> item.widgetId == null || appState?.blocked == true
                 else -> false
             }
@@ -1760,7 +1797,7 @@ private fun PocoAppCell(
         modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius, settings.iconBackground)
+            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius, settings.iconBackground, settings.iconStyle)
             if (settings.showBadges && badgePackage != null) {
                 var count by remember(badgePackage) { mutableIntStateOf(0) }
                 LaunchedEffect(badgePackage) {
@@ -1808,7 +1845,7 @@ private fun PocoFolderIcon(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
         Box(
-            Modifier.size((58f * settings.iconScale).dp).clip(RoundedCornerShape(settings.cornerRadius.dp))
+            Modifier.size((54f * settings.iconScale * maxOf(item.spanX, item.spanY)).dp).clip(RoundedCornerShape(settings.cornerRadius.dp))
                 .background(
                     if (settings.folderGlass) Brush.linearGradient(
                         listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.14f)),
@@ -1827,7 +1864,7 @@ private fun PocoFolderIcon(
                 .padding(7.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item.members.take(4).chunked(2).forEach { rowApps ->
+                item.members.filter { catalog[it]?.blocked != true }.take(maxOf(4, item.spanX * item.spanY * 4)).chunked(maxOf(2, item.spanX * 2)).forEach { rowApps ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         rowApps.forEach { pkg ->
                             val app = catalog[pkg]?.app ?: LauncherApp(pkg, pkg, -1)
@@ -2228,8 +2265,13 @@ private fun PocoDrawer(
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var showHidden by remember { mutableStateOf(false) }
-    val hidden = remember(preferences) {
+    val hidden = remember(preferences, catalog) {
         preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
+    }
+    val drawerDark = when (settings.drawerBackground) {
+        1 -> false
+        2 -> true
+        else -> isSystemInDarkTheme()
     }
     val base = catalog.filter { state ->
         val isHidden = state.app.packageName in hidden
@@ -2284,7 +2326,7 @@ private fun PocoDrawer(
                 ?.primaryColor?.toArgb()?.let { Color(it) }
         }.getOrNull()
     }
-    val drawerBase = if (settings.drawerDark) Color(0xFF0B1020) else Color(0xFFF6F7FB)
+    val drawerBase = if (drawerDark) Color(0xFF0B1020) else Color(0xFFF6F7FB)
     Surface(
         color = (wallpaperAccent?.let { accent ->
             // POCO-like: neutral blurred drawer, wallpaper color only as
@@ -2342,9 +2384,11 @@ private fun PocoDrawer(
                     onClick = { showHidden = false },
                     label = { Text(if (hebrew) "הכול" else "All") },
                 )
-                FilterChip(
-                    selected = showHidden,
-                    onClick = { showHidden = !showHidden },
+                // Hidden apps are reached by the double-swipe only; the
+                // chip appears once inside, so hiding is not advertised.
+                if (showHidden) FilterChip(
+                    selected = true,
+                    onClick = { showHidden = false },
                     label = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.VisibilityOff, null, modifier = Modifier.size(16.dp))
@@ -2395,12 +2439,14 @@ private fun PocoDrawer(
                                     Modifier.size((52f * settings.iconScale).dp),
                                     settings.iconPack,
                                     settings.cornerRadius,
+                                    settings.iconBackground,
+                                    settings.iconStyle,
                                 )
                                 if (settings.showLabels && settings.labelMode == 0) {
                                 Spacer(Modifier.height(5.dp))
                                 Text(
                                     state.app.label,
-                                    color = if (settings.drawerDark) Color.White else Color.Black,
+                                    color = if (drawerDark) Color.White else Color.Black,
                                     fontSize = (12f * settings.textScale).sp, maxLines = 1,
                                     textAlign = TextAlign.Center,
                                     overflow = TextOverflow.Ellipsis,
@@ -2424,7 +2470,7 @@ private fun PocoDrawer(
                             Text(
                                 letter.toString(),
                                 fontSize = 10.sp,
-                                color = if (settings.drawerDark) Color.White.copy(alpha = 0.75f)
+                                color = if (drawerDark) Color.White.copy(alpha = 0.75f)
                                 else Color.Black.copy(alpha = 0.65f),
                                 modifier = Modifier.clickable {
                                     val index = filtered.indexOfFirst {
@@ -2446,7 +2492,7 @@ private fun PocoDrawer(
                     if (hebrew) "לא נמצאו אפליקציות" else "No apps found",
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
                     textAlign = TextAlign.Center,
-                    color = if (settings.drawerDark) Color.White else Color.Black,
+                    color = if (drawerDark) Color.White else Color.Black,
                 )
             }
         }
@@ -2482,7 +2528,34 @@ private fun PocoVault(
                 }
                 Button(onClick = onSearch, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Search, null); Spacer(Modifier.width(8.dp))
-                    Text(if (hebrew) "חיפוש גלובלי" else "Global search")
+                    Text(if (hebrew) "חיפוש בכל הטלפון" else "Search the whole phone")
+                }
+                val vaultContext = LocalContext.current
+                val tools = listOf(
+                    (if (hebrew) "הגדרות הטלפון" else "Phone settings") to
+                        Intent(Settings.ACTION_SETTINGS),
+                    (if (hebrew) "Wi-Fi" else "Wi-Fi") to
+                        Intent(Settings.ACTION_WIFI_SETTINGS),
+                    (if (hebrew) "Bluetooth" else "Bluetooth") to
+                        Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                    (if (hebrew) "סוללה" else "Battery") to
+                        Intent(Intent.ACTION_POWER_USAGE_SUMMARY),
+                    (if (hebrew) "לוח שנה" else "Calendar") to
+                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR),
+                    (if (hebrew) "מצלמה" else "Camera") to
+                        Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tools.forEach { (label, intent) ->
+                        OutlinedButton(onClick = {
+                            runCatching {
+                                vaultContext.startActivity(
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                            onClose()
+                        }) { Text(label) }
+                    }
                 }
                 Text(
                     if (hebrew) "Google Discover ושירותי Xiaomi דורשים שירות חיצוני ולא מופעלים כאן."
@@ -2503,10 +2576,43 @@ private fun PocoGlobalSearch(
     onWeb: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val results = catalog.filter {
-        query.isNotBlank() && (it.app.label.contains(query, true) ||
-            it.app.packageName.contains(query, true))
+    val results = catalog.filter { state ->
+        if (query.isBlank() || state.blocked || state.app.hidden) false
+        else {
+            val initials = state.app.label.split(' ', '-', '_')
+                .mapNotNull { it.firstOrNull() }.joinToString("")
+            state.app.label.contains(query, true) ||
+                state.app.packageName.contains(query, true) ||
+                initials.contains(query.replace(" ", ""), true)
+        }
     }.take(30)
+    val searchCtx = LocalContext.current
+    val contacts = remember(query) {
+        if (query.length < 2) emptyList()
+        else if (searchCtx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) emptyList()
+        else runCatching {
+            val uri = android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val found = mutableListOf<Pair<String, String>>()
+            searchCtx.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ),
+                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME +
+                    " LIKE ?",
+                arrayOf("%$query%"),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext() && found.size < 8) {
+                    found += (cursor.getString(0).orEmpty() to cursor.getString(1).orEmpty())
+                }
+            }
+            found
+        }.getOrDefault(emptyList())
+    }
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).swipeDownToClose(onClose)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2525,6 +2631,28 @@ private fun PocoGlobalSearch(
                     placeholder = { Text(if (hebrew) "אפליקציה או חיפוש ברשת" else "App or web search") },
                     shape = RoundedCornerShape(28.dp),
                 )
+                contacts.forEach { (name, number) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            runCatching {
+                                searchCtx.startActivity(
+                                    Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                            onClose()
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.Search, null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(name)
+                            Text(number, fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(results, key = { it.app.packageName }) { state ->
                         Row(
@@ -2799,7 +2927,7 @@ private fun PocoItemMenu(
                         )
                         onClose()
                     }
-                    PocoMenuRow(if (hebrew) "הסתר מהמגירה" else "Hide from drawer", Icons.Filled.VisibilityOff, onHideApp)
+                    PocoMenuRow(if (hebrew) "הסתר / הצג במגירה" else "Hide / show in drawer", Icons.Filled.VisibilityOff, onHideApp)
                     PocoMenuRow(if (hebrew) "הסר התקנה" else "Uninstall", Icons.Filled.Delete) {
                         context.startActivity(
                             Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
@@ -2880,7 +3008,7 @@ private fun PocoDrawerAppMenu(
                 }
                 PocoMenuRow(if (hebrew) "פתח" else "Open", Icons.Filled.Apps, onOpen)
                 PocoMenuRow(if (hebrew) "הוסף למסך הבית" else "Add to Home", Icons.Filled.Home, onAddHome)
-                PocoMenuRow(if (hebrew) "הסתר" else "Hide", Icons.Filled.VisibilityOff, onHide)
+                PocoMenuRow(if (hebrew) "הסתר / הצג" else "Hide / show", Icons.Filled.VisibilityOff, onHide)
                 PocoMenuRow(if (hebrew) "מידע על האפליקציה" else "App info", Icons.Filled.Info) {
                     context.startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -2930,16 +3058,46 @@ private fun PocoLauncherSettingsDialog(
     var showRestore by remember { mutableStateOf(false) }
     val iconPacks = remember { availableIconPacks(context) }
     var backupPassword by remember { mutableStateOf("") }
+    fun backupKey(salt: ByteArray): javax.crypto.spec.SecretKeySpec {
+        val spec = javax.crypto.spec.PBEKeySpec(
+            backupPassword.toCharArray(), salt, 120_000, 256,
+        )
+        val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(spec).encoded
+        return javax.crypto.spec.SecretKeySpec(key, "AES")
+    }
     fun protectBackup(text: String): String {
-        if (backupPassword.isBlank()) return text
-        val key = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(backupPassword.toByteArray())
-        val bytes = text.toByteArray()
-        val out = ByteArray(bytes.size) { i -> (bytes[i].toInt() xor key[i % key.size].toInt()).toByte() }
-        return "MANUL-BACKUP-1:" + android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+        // Real authenticated encryption; password is mandatory (checked
+        // by the caller). Old XOR backups are still readable below.
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE, backupKey(salt),
+            javax.crypto.spec.GCMParameterSpec(128, iv),
+        )
+        val out = cipher.doFinal(text.toByteArray())
+        fun b64(bytes: ByteArray) =
+            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return "MANUL-BACKUP-2:" + b64(salt) + ":" + b64(iv) + ":" + b64(out)
     }
     fun unprotectBackup(text: String?): String? {
-        if (text == null || !text.startsWith("MANUL-BACKUP-1:")) return text
+        if (text == null) return null
+        if (text.startsWith("MANUL-BACKUP-2:")) {
+            if (backupPassword.isBlank()) return null
+            return runCatching {
+                val parts = text.removePrefix("MANUL-BACKUP-2:").split(":")
+                fun unb64(value: String) =
+                    android.util.Base64.decode(value, android.util.Base64.NO_WRAP)
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    javax.crypto.Cipher.DECRYPT_MODE, backupKey(unb64(parts[0])),
+                    javax.crypto.spec.GCMParameterSpec(128, unb64(parts[1])),
+                )
+                String(cipher.doFinal(unb64(parts[2])))
+            }.getOrNull()
+        }
+        if (!text.startsWith("MANUL-BACKUP-1:")) return text
         if (backupPassword.isBlank()) return null
         return runCatching {
             val key = java.security.MessageDigest.getInstance("SHA-256")
@@ -2952,12 +3110,20 @@ private fun PocoLauncherSettingsDialog(
             })
         }.getOrNull()
     }
+    fun backupKeyAllowed(key: String): Boolean {
+        val lower = key.lowercase()
+        if (listOf("password", "token", "secret", "hash", "pin", "credential", "key")
+            .any { it in lower }
+        ) return false
+        return key.startsWith("poco_") || key.startsWith("stage9_") ||
+            key.startsWith("stage10_")
+    }
     fun fullBackupText(): String {
         // Whole Manul backup: layout + every Manul/Home setting that can
         // really be restored (time management, location, blocks, phone
         // settings stored by Manul). System settings Android does not
         // let an app restore are not faked.
-        val lines = preferences.all.entries.mapNotNull { (key, value) ->
+        val lines = preferences.all.entries.filter { backupKeyAllowed(it.key) }.mapNotNull { (key, value) ->
             when (value) {
                 is String -> "$key|S|${value.replace("\n", "\\n")}"
                 is Boolean -> "$key|B|$value"
@@ -2979,7 +3145,7 @@ private fun PocoLauncherSettingsDialog(
             val editor = preferences.edit()
             prefsPart.lines().forEach { line ->
                 val parts = line.split("|", limit = 3)
-                if (parts.size == 3) {
+                if (parts.size == 3 && backupKeyAllowed(parts[0])) {
                     val (key, type, value) = parts
                     when (type) {
                         "S" -> editor.putString(key, value.replace("\\n", "\n"))
@@ -3000,10 +3166,26 @@ private fun PocoLauncherSettingsDialog(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(protectBackup(fullBackupText()).toByteArray())
-                }
+            if (backupPassword.length < 4) {
+                Toast.makeText(
+                    context,
+                    if (hebrew) "גיבוי חייב סיסמה של 4 תווים לפחות"
+                    else "Backup needs a password of at least 4 characters",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                val ok = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        it.write(protectBackup(fullBackupText()).toByteArray())
+                    }
+                }.isSuccess
+                Toast.makeText(
+                    context,
+                    if (ok) {
+                        if (hebrew) "הגיבוי המוגן נשמר" else "Protected backup saved"
+                    } else if (hebrew) "שמירת הגיבוי נכשלה" else "Backup failed",
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -3014,7 +3196,22 @@ private fun PocoLauncherSettingsDialog(
             val text = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
             }.getOrNull()
-            restoreFullBackup(unprotectBackup(text))
+            val plain = unprotectBackup(text)
+            if (plain == null) {
+                Toast.makeText(
+                    context,
+                    if (hebrew) "הסיסמה שגויה או הקובץ פגום, שום דבר לא שוחזר"
+                    else "Wrong password or damaged file; nothing was restored",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                restoreFullBackup(plain)
+                Toast.makeText(
+                    context,
+                    if (hebrew) "הגיבוי שוחזר" else "Backup restored",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
     Dialog(onDismissRequest = onClose) {
