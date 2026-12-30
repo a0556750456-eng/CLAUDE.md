@@ -1756,7 +1756,10 @@ private fun PocoHomePage(
                 onEdgePage = { delta -> onMoveToPage(item, delta) },
                 onDrop = { dx, dy, pageDelta, remove ->
                     when {
-                        remove -> onRemoveDragged(item)
+                        // Remove only when the item centre actually
+                        // reaches the top remove zone, not on approach.
+                        placement.row * cellHeight.value + dy < -cellHeight.value * 0.6f ->
+                            onRemoveDragged(item)
                         pageDelta != 0 -> onMoveToPage(item, pageDelta)
                         else -> {
                             val targetColumn = (placement.column + (dx / cellWidth.value).roundToInt())
@@ -1859,7 +1862,7 @@ private fun PocoGridItem(
                         val dxDp = with(density) { dragX.toDp().value }
                         val dyDp = with(density) { dragY.toDp().value }
                         onDragHint(
-                            dyDp < -cellHeightDp * 1.15f,
+                            dyDp < -cellHeightDp * 2.2f,
                             when {
                                 dxDp > cellWidthDp * 1.2f -> 1
                                 dxDp < -cellWidthDp * 1.2f -> -1
