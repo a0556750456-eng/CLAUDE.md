@@ -55,10 +55,10 @@ class SideMenuOverlayService : Service() {
         windowManager = wm
         val density = resources.displayMetrics.density
         val view = TextView(this).apply {
-            text = if (right) "‹" else "›"
+            text = ""
             textSize = 20f
             setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0x59000000)
+            setBackgroundColor(0x00000000)
             gravity = Gravity.CENTER
         }
         var downX = 0f

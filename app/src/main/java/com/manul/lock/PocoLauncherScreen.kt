@@ -1101,7 +1101,7 @@ internal fun PocoFullLauncher(
             Box(
                 Modifier.align(edgeAlign).width(26.dp).fillMaxHeight(0.42f).zIndex(35f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
+                    .background(Color.Transparent)
                     .pointerInput(settings.sideMenuRight) {
                         var total = 0f
                         detectHorizontalDragGestures(
@@ -1116,7 +1116,7 @@ internal fun PocoFullLauncher(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (settings.sideMenuRight) "‹" else "›", color = Color.White, fontSize = 20.sp)
+                
             }
             if (floatingOpen) {
                 val chosen = sideApps.ifEmpty {
@@ -1820,7 +1820,7 @@ private fun PocoGridItem(
                     }
                 }
             }
-            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = { onLongPress(anchor) }),
+            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = {}) // menu only after long-press release without drag, in drag handler,
         contentAlignment = Alignment.Center,
     ) {
         when (item.kind) {
