@@ -3658,6 +3658,37 @@ private fun PocoWallpaperDialog(
                         )
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        // System / installed wallpaper picker (e.g. the
+                        // manufacturer's own wallpaper app when present).
+                        // We open it; we never copy Xiaomi's app or assets.
+                        val intents = listOf(
+                            Intent(Intent.ACTION_SET_WALLPAPER),
+                            Intent("android.intent.action.WALLPAPER_SETTINGS"),
+                            Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                        )
+                        val opened = intents.any { intent ->
+                            runCatching {
+                                context.startActivity(
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                                true
+                            }.getOrDefault(false)
+                        }
+                        if (!opened) {
+                            wallpaperMessage = if (hebrew) {
+                                "לא נמצא בוחר טפטים של המערכת במכשיר הזה; אפשר לבחור מהגלריה כאן."
+                            } else "No system wallpaper picker found; choose from the gallery here."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (hebrew) "בוחר הטפטים של המערכת / היצרן"
+                        else "System / manufacturer wallpaper picker",
+                    )
+                }
                 Button(onClick = { imageLauncher.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "בחירת טפט מהגלריה" else "Choose wallpaper from gallery")
                 }
