@@ -570,7 +570,7 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             // outranks hiding the second space.
             val openedSettings = runCatching {
                 context.startActivity(
-                    Intent(android.provider.Settings.ACTION_USER_SETTINGS)
+                    Intent("android.settings.USER_SETTINGS")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
                 true

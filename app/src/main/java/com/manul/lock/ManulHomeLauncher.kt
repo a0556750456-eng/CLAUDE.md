@@ -1018,6 +1018,40 @@ internal object ManulHomeLauncher {
         }
     }
 
+    /**
+     * Remove only the separate Manul Home app, from inside Manul:
+     * restore the original Home, release its uninstall block and
+     * persistent HOME, then the system uninstall confirmation.
+     * Manul itself and its protections are untouched.
+     */
+    fun uninstallSeparateHome(context: Context, preferences: SharedPreferences) {
+        val installed = runCatching {
+            context.packageManager.getPackageInfo(SEPARATE_HOME_PACKAGE, 0)
+        }.isSuccess
+        check(installed) { "מסך הבית של מנעול לא מותקן. / Manul Home is not installed." }
+        if (regularLauncherActive(context, preferences)) {
+            runCatching { setRegularLauncher(context, preferences, false) }
+        }
+        bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
+        preferences.edit().putBoolean(REGULAR_LAUNCHER_ACTIVE, false).commit()
+        if (isOwner(context)) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = manulAdminComponent(context)
+            runCatching { dpm.setUninstallBlocked(admin, SEPARATE_HOME_PACKAGE, false) }
+            runCatching { dpm.clearPackagePersistentPreferredActivities(admin, SEPARATE_HOME_PACKAGE) }
+            runCatching { dpm.setApplicationHidden(admin, SEPARATE_HOME_PACKAGE, false) }
+        }
+        runCatching {
+            context.sendBroadcast(
+                Intent("com.manul.home.action.FINISH_HOME").setPackage(SEPARATE_HOME_PACKAGE),
+            )
+        }
+        context.startActivity(
+            Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$SEPARATE_HOME_PACKAGE"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
     fun regularLauncherActive(context: Context, preferences: SharedPreferences): Boolean =
         preferences.getBoolean(REGULAR_LAUNCHER_ACTIVE, false) ||
             (separateHomeDesired(context) &&

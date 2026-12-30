@@ -1736,8 +1736,10 @@ private fun PocoHomePage(
                 // Blocked OR no longer in the catalog (uninstalled /
                 // disabled / hidden by Manul): empty hole, exact place
                 // kept for its return. Catalog empty = still loading.
-                PocoItemKind.APP, PocoItemKind.SHORTCUT ->
-                    appState?.blocked == true || (catalog.isNotEmpty() && appState == null)
+                // Only a truly blocked app leaves an empty hole. A
+                // catalog miss/refresh must never make a non-blocked
+                // app disappear from Home.
+                PocoItemKind.APP, PocoItemKind.SHORTCUT -> appState?.blocked == true
                 PocoItemKind.WIDGET -> item.widgetId == null || appState?.blocked == true
                 else -> false
             }

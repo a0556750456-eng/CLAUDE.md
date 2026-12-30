@@ -1421,6 +1421,21 @@ internal fun StageNineScreen(
                                         else "Download Manul Home launcher (optional)",
                                     )
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            ManulHomeLauncher.uninstallSeparateHome(context, preferences)
+                                        } catch (failure: Exception) {
+                                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (hebrew) "הסרת מסך הבית בלבד (אישור מערכת)"
+                                        else "Remove Manul Home only (system confirmation)",
+                                    )
+                                }
                             }
                         }
                         // Second space base-plus: clearly explained here
@@ -3810,12 +3825,9 @@ internal fun isInternalSystemService(
     )
     if (internalPrefixes.any { pkg.startsWith(it) }) return true
     val cleanLabel = label.trim()
-    if (cleanLabel.isBlank() || cleanLabel == packageName) return true
-    // Vendor acronym services (MTK..., STNFC, DTI) with no app category.
-    val acronym = cleanLabel.replace(" ", "").let {
-        it.length in 2..8 && it.all { c -> c.isUpperCase() || c.isDigit() }
-    }
-    if (acronym && category == android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED) return true
+    // Never hide a real launchable app for a short/uppercase label or
+    // a missing label: only known vendor service names are internal.
+    if (cleanLabel in setOf("MTK", "STNFC", "DTI", "NFC Service")) return true
     val internalWords = listOf(
         "factory", "engineer", "nvram", "cit test", "hardware test",
         "mmi test", "aging test", "debug logger", "log service",
