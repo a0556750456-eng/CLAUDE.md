@@ -45,7 +45,8 @@ try {
 
 // Surface the exact build failure chain as annotations too: compiler
 // errors do not always pass through the log listener above.
-gradle.buildFinished { buildResult ->
+gradle.buildFinished(object : org.gradle.api.Action<org.gradle.BuildResult> {
+    override fun execute(buildResult: org.gradle.BuildResult) {
     var failure: Throwable? = buildResult.failure
     var depth = 0
     while (failure != null && depth < 6) {
@@ -55,4 +56,5 @@ gradle.buildFinished { buildResult ->
         failure = failure.cause
         depth++
     }
-}
+    }
+})
