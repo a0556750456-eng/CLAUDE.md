@@ -2814,6 +2814,37 @@ private fun PocoLauncherSettingsDialog(
                         )
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        val result = runCatching {
+                            context.contentResolver.call(
+                                Uri.parse("content://com.manul.lock.home_state"),
+                                "apply_managed_home", null, null,
+                            )
+                        }.getOrNull()
+                        val owner = result?.getBoolean("device_owner") == true
+                        android.widget.Toast.makeText(
+                            context,
+                            when {
+                                owner && result?.getBoolean("home_preferred") == true ->
+                                    if (hebrew) "מסך הבית של מנעול נקבע כמסך בית קבוע"
+                                    else "Manul Home set as persistent Home"
+                                owner -> if (hebrew) "מנהל מערכת פעיל, אבל הקביעה נכשלה"
+                                    else "Device Owner active, but setting Home failed"
+                                else -> if (hebrew) "צריך שמנעול תהיה מנהל מערכת בשביל קביעה קבועה"
+                                    else "Manul must be Device Owner for persistent Home"
+                            },
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (hebrew) "קביעה קבועה כמסך בית (מנהל מערכת)"
+                        else "Set persistent Home (Device Owner)",
+                    )
+                }
                 OutlinedButton(onClick = onManulSettings, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
                     Text(if (hebrew) "הגדרות מנעול ויציאת מנהל" else "Manul settings and admin exit")
