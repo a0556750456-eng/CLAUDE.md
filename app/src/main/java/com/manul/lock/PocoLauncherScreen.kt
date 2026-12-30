@@ -931,7 +931,16 @@ internal fun PocoFullLauncher(
                             dragEdgeHint = edge
                         },
                         onMove = { item, row, column ->
-                            if (!settings.lockLayout) {
+                            if (!settings.lockLayout && row == Int.MAX_VALUE / 2) {
+                                val dockColumn = column.coerceIn(0, state.grid.dockColumns - 1)
+                                val occupant = state.dockItems().firstOrNull {
+                                    it.id != item.id && dockColumn in it.column until it.column + it.spanX
+                                }
+                                persist(
+                                    if (occupant != null) PocoLauncherModel.swap(state, item.id, occupant.id)
+                                    else PocoLauncherModel.move(state, item.id, 0, 0, dockColumn, PocoSurface.DOCK),
+                                )
+                            } else if (!settings.lockLayout) {
                                 val logicalPage = displayLayout.displayPageLogicalPages
                                     .getOrElse(page) { item.page }
                                 val logicalRow = row.coerceIn(0, state.grid.rows - item.spanY)
@@ -1084,6 +1093,22 @@ internal fun PocoFullLauncher(
                     }
                 },
                 onDrawer = { if (settings.homeMode == 0) globalSearchOpen = true else drawerOpen = true },
+                onDragToHome = { item ->
+                    val cell = PocoLauncherModel.firstFreeCell(state, PocoSurface.HOME)
+                    if (cell != null) persist(PocoLauncherModel.move(
+                        state, item.id, cell.first, cell.second, cell.third, PocoSurface.HOME,
+                    ))
+                },
+                onDragDock = { item, delta ->
+                    val target = (item.column + delta).coerceIn(0, state.grid.dockColumns - 1)
+                    val occupant = state.dockItems().firstOrNull {
+                        it.id != item.id && target in it.column until it.column + it.spanX
+                    }
+                    persist(
+                        if (occupant != null) PocoLauncherModel.swap(state, item.id, occupant.id)
+                        else PocoLauncherModel.move(state, item.id, 0, 0, target, PocoSurface.DOCK),
+                    )
+                },
             )
         }
 
@@ -1256,6 +1281,20 @@ internal fun PocoFullLauncher(
                     menuApp = appState
                 },
                 onSettings = { settingsOpen = true },
+                onDragAdd = { app, toDock ->
+                    drawerOpen = false
+                    if (toDock) {
+                        val cell = PocoLauncherModel.firstFreeCell(state, PocoSurface.DOCK)
+                        if (cell != null && state.items.none { it.packageName == app.packageName && it.surface != PocoSurface.FOLDER }) {
+                            persist(PocoLauncherModel.addAtFirstFree(state, PocoLauncherItem(
+                                id = "app:${app.packageName}", kind = PocoItemKind.APP,
+                                surface = PocoSurface.DOCK, column = cell.third,
+                                packageName = app.packageName, title = app.label,
+                                order = state.items.size,
+                            )))
+                        } else addAppToHome(app)
+                    } else addAppToHome(app)
+                },
             )
         }
         if (vaultOpen) {
@@ -1717,9 +1756,14 @@ private fun PocoHomePage(
                         else -> {
                             val targetColumn = (placement.column + (dx / cellWidth.value).roundToInt())
                                 .coerceIn(0, displayLayout.columns - placement.spanX)
-                            val targetRow = (placement.row + (dy / cellHeight.value).roundToInt())
-                                .coerceIn(0, displayLayout.rows - placement.spanY)
-                            onMove(item, targetRow, targetColumn)
+                            val rawRow = placement.row + (dy / cellHeight.value).roundToInt()
+                            if (rawRow >= displayLayout.rows) {
+                                // Dropped on the dock strip below the grid:
+                                // exact dock column from the drop x.
+                                onMove(item, Int.MAX_VALUE / 2, targetColumn)
+                            } else {
+                                onMove(item, rawRow.coerceIn(0, displayLayout.rows - placement.spanY), targetColumn)
+                            }
                         }
                     }
                 },
@@ -2092,6 +2136,8 @@ private fun PocoDock(
     onOpen: (PocoLauncherItem) -> Unit,
     onLongPress: (PocoLauncherItem, IntOffset) -> Unit,
     onDrawer: () -> Unit,
+    onDragToHome: (PocoLauncherItem) -> Unit = {},
+    onDragDock: (PocoLauncherItem, Int) -> Unit = { _, _ -> },
 ) {
     val dock = state.dockItems()
     val screenWidth = LocalConfiguration.current.screenWidthDp
@@ -2125,15 +2171,35 @@ private fun PocoDock(
                         val appState = item.packageName?.let { catalog[it] }
                         if (appState?.blocked != true) {
                             var anchor by remember(item.id) { mutableStateOf(IntOffset.Zero) }
+                            var dockDragX by remember(item.id) { mutableStateOf(0f) }
+                            var dockDragY by remember(item.id) { mutableStateOf(0f) }
                             Box(
                                 Modifier.fillMaxSize()
                                     .onGloballyPositioned { coordinates ->
                                         val pos = coordinates.positionInWindow()
                                         anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
                                     }
+                                    .offset { IntOffset(dockDragX.roundToInt(), dockDragY.roundToInt()) }
+                                    .pointerInput(item.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { dockDragX = 0f; dockDragY = 0f },
+                                            onDragEnd = {
+                                                when {
+                                                    dockDragY < -160f -> onDragToHome(item)
+                                                    kotlin.math.abs(dockDragX) > 90f ->
+                                                        onDragDock(item, if (dockDragX > 0) 1 else -1)
+                                                    else -> onLongPress(item, anchor)
+                                                }
+                                                dockDragX = 0f; dockDragY = 0f
+                                            },
+                                            onDragCancel = { dockDragX = 0f; dockDragY = 0f },
+                                        ) { change, amount ->
+                                            change.consume(); dockDragX += amount.x; dockDragY += amount.y
+                                        }
+                                    }
                                     .combinedClickable(
                                         onClick = { onOpen(item) },
-                                        onLongClick = { onLongPress(item, anchor) },
+                                        onLongClick = null,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2490,15 +2556,34 @@ private fun PocoDrawer(
                 ) {
                     items(filtered, key = { it.app.packageName }) { state ->
                         var anchor by remember(state.app.packageName) { mutableStateOf(IntOffset.Zero) }
+                        var drawerDragX by remember(state.app.packageName) { mutableStateOf(0f) }
+                        var drawerDragY by remember(state.app.packageName) { mutableStateOf(0f) }
                         Box(
                             Modifier.fillMaxWidth().height(96.dp).alpha(if (state.blocked) 0.38f else 1f)
                                 .onGloballyPositioned { coordinates ->
                                     val pos = coordinates.positionInWindow()
                                     anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
                                 }
+                                .offset { IntOffset(drawerDragX.roundToInt(), drawerDragY.roundToInt()) }
+                                .pointerInput(state.app.packageName) {
+                                    if (!state.blocked) detectDragGesturesAfterLongPress(
+                                        onDragStart = { drawerDragX = 0f; drawerDragY = 0f },
+                                        onDragEnd = {
+                                            when {
+                                                drawerDragY < -220f -> onDragAdd(state.app, false)
+                                                drawerDragY > 220f -> onDragAdd(state.app, true)
+                                                else -> onLongPress(state, anchor)
+                                            }
+                                            drawerDragX = 0f; drawerDragY = 0f
+                                        },
+                                        onDragCancel = { drawerDragX = 0f; drawerDragY = 0f },
+                                    ) { change, amount ->
+                                        change.consume(); drawerDragX += amount.x; drawerDragY += amount.y
+                                    }
+                                }
                                 .combinedClickable(
                                     onClick = { if (!state.blocked) onOpen(state.app) },
-                                    onLongClick = { onLongPress(state, anchor) },
+                                    onLongClick = null,
                                 ),
                         ) {
                             Column(
