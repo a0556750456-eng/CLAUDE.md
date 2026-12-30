@@ -1,6 +1,6 @@
 package com.manul.lock
 
-import android.app.admin.DeviceAdminService
+import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.os.Bundle
@@ -17,7 +17,7 @@ import android.os.Messenger
  * installExistingPackage(admin, package) installs into this user,
  * which is exactly what the first space cannot do for another user.
  */
-class ManulSecondSpaceAdminService : DeviceAdminService() {
+class ManulSecondSpaceAdminService : Service() {
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
         if (msg.what == MSG_INSTALL) {
             val manager = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
