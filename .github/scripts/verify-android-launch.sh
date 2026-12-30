@@ -28,6 +28,7 @@ if [[ -s release/manul-home-experiment.apk ]]; then
   adb shell pidof com.manul.home || failed=1
   if adb logcat -d | grep -q 'FATAL EXCEPTION'; then
     echo "Manul Home crashed during emulator launch." >&2
+    echo "::error::Manul Home FATAL EXCEPTION in logcat"
     adb logcat -d -s AndroidRuntime:E
     failed=1
   fi
@@ -36,6 +37,8 @@ if [[ -s release/manul-home-experiment.apk ]]; then
   for check in 1 2; do
     if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.home/com.manul.home.HomeActivity' >/dev/null; then
       echo "Manul HomeActivity is not resumed (check $check)." >&2
+      echo "::error::Home not resumed check $check: $(adb shell dumpsys activity activities | grep -E 'mResumedActivity:|topResumedActivity=' | head -2 | tr '\n' ' ')"
+      adb logcat -d -s AndroidRuntime:E | tail -40
       adb shell dumpsys activity activities
       failed=1
       break
@@ -54,6 +57,8 @@ if grep -q 'FATAL EXCEPTION' "$RUNNER_TEMP/android-runtime.log"; then
 fi
 if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.lock/\.MainActivity' >/dev/null; then
   echo "MainActivity is not resumed." >&2
+  echo "::error::MainActivity not resumed: $(adb shell dumpsys activity activities | grep -E 'mResumedActivity:|topResumedActivity=' | head -2 | tr '\n' ' ')"
+  adb logcat -d -s AndroidRuntime:E | tail -40
   adb shell dumpsys activity activities
   failed=1
 fi
