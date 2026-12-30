@@ -3934,9 +3934,33 @@ private fun PocoLauncherSettingsDialog(
                         else "Set persistent Home (Device Owner)",
                     )
                 }
-                OutlinedButton(onClick = onManulSettings, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
-                    Text(if (hebrew) "הגדרות מנעול ויציאת מנהל" else "Manul settings and admin exit")
+                val manulInstalled = runCatching {
+                    context.packageManager.getPackageInfo("com.manul.lock", 0)
+                }.isSuccess
+                if (manulInstalled) {
+                    OutlinedButton(onClick = onManulSettings, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
+                        Text(if (hebrew) "הגדרות מנעול ויציאת מנהל" else "Manul settings and admin exit")
+                    }
+                } else {
+                    // Standalone Home: no Manul settings shown; only an
+                    // option to install Manul from here.
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://github.com/a0556750456-eng/CLAUDE.md/releases/latest/download/app-release.apk"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
+                        Text(if (hebrew) "התקנת מנעול" else "Install Manul")
+                    }
                 }
                 Text(
                     if (hebrew) {
