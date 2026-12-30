@@ -63,7 +63,15 @@ internal class ManulHomeStateProvider : ContentProvider() {
                 admin, filter,
                 android.content.ComponentName("com.manul.home", "com.manul.home.HomeActivity"),
             )
-            result.putBoolean("home_preferred", true)
+            // Verify against the real resolved HOME activity; never
+            // report success just because the call did not throw.
+            val resolved = ctx.packageManager.resolveActivity(
+                android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_HOME),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+            )?.activityInfo?.packageName
+            result.putString("current_home_package", resolved)
+            result.putBoolean("home_preferred", resolved == "com.manul.home")
         }
         runCatching {
             dpm.setUninstallBlocked(admin, "com.manul.home", true)

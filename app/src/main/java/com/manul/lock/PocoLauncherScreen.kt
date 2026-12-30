@@ -221,12 +221,20 @@ private data class PocoSettings(
     val dockColumns: Int = 5,
     val animationSpeed: Float = 1f,
     val language: Int = 0, // 0 Hebrew (default), 1 English
-    val wallpaperPalette: Boolean = true,
+    val wallpaperPalette: Boolean = false,
     val pressLight: Boolean = true,
     val folderGlass: Boolean = true,
 )
 
-private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
+private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
+    // 1371 defaulted wallpaper colors on and painted the whole drawer
+    // with the wallpaper accent (red on the device). One-time reset to
+    // the neutral POCO-like drawer; the user can turn it back on.
+    if (!p.getBoolean("poco_wallpaper_palette_v2", false)) {
+        p.edit().putBoolean("poco_wallpaper_palette", false)
+            .putBoolean("poco_wallpaper_palette_v2", true).apply()
+    }
+    return PocoSettings(
     columns = p.getInt("poco_columns", 4).coerceIn(3, 6),
     rows = p.getInt("poco_rows", 6).coerceIn(4, 9),
     iconScale = p.getInt("poco_icon_scale", 100).coerceIn(75, 130) / 100f,
@@ -261,10 +269,11 @@ private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
     dockColumns = p.getInt("poco_dock_columns", 5).coerceIn(4, 6),
     animationSpeed = p.getInt("poco_animation_speed", 100).coerceIn(50, 200) / 100f,
     language = p.getInt("poco_language", 0).coerceIn(0, 1),
-    wallpaperPalette = p.getBoolean("poco_wallpaper_palette", true),
+    wallpaperPalette = p.getBoolean("poco_wallpaper_palette", false),
     pressLight = p.getBoolean("poco_press_light", true),
     folderGlass = p.getBoolean("poco_folder_glass", true),
-)
+    )
+}
 
 private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
     p.edit()
@@ -701,9 +710,17 @@ internal fun PocoFullLauncher(
         )
     }
 
-    BackHandler(enabled = drawerOpen || editOpen || settingsOpen || widgetsOpen ||
-        wallpapersOpen || vaultOpen || globalSearchOpen || openedFolderId != null) {
+    // In the separate Home app Back must never finish the activity and
+    // reveal the old launcher, exactly like POCO: it closes the top
+    // layer, and at the root it does nothing. Inside Manul itself the
+    // internal launcher keeps the overlay-only behavior.
+    val standaloneHome = context.packageName == "com.manul.home"
+    BackHandler(enabled = standaloneHome || drawerOpen || editOpen || settingsOpen ||
+        widgetsOpen || wallpapersOpen || vaultOpen || globalSearchOpen ||
+        openedFolderId != null || menuItem != null || menuApp != null) {
         when {
+            menuItem != null -> menuItem = null
+            menuApp != null -> menuApp = null
             openedFolderId != null -> openedFolderId = null
             globalSearchOpen -> globalSearchOpen = false
             vaultOpen -> vaultOpen = false
@@ -2161,11 +2178,18 @@ private fun PocoDrawer(
                 ?.primaryColor?.toArgb()?.let { Color(it) }
         }.getOrNull()
     }
+    val drawerBase = if (settings.drawerDark) Color(0xFF0B1020) else Color(0xFFF6F7FB)
     Surface(
-        color = (wallpaperAccent?.let {
-            if (settings.drawerDark) it.copy(alpha = 1f) else it.copy(alpha = 0.35f)
-        } ?: if (settings.drawerDark) Color(0xFF0B1020) else Color(0xFFF6F7FB))
-            .copy(alpha = settings.drawerTransparency),
+        color = (wallpaperAccent?.let { accent ->
+            // POCO-like: neutral blurred drawer, wallpaper color only as
+            // a faint tint, never a full red/green wash.
+            val mix = 0.14f
+            Color(
+                red = drawerBase.red + (accent.red - drawerBase.red) * mix,
+                green = drawerBase.green + (accent.green - drawerBase.green) * mix,
+                blue = drawerBase.blue + (accent.blue - drawerBase.blue) * mix,
+            )
+        } ?: drawerBase).copy(alpha = settings.drawerTransparency),
         modifier = Modifier.fillMaxSize().offset { IntOffset(0, pullOffset.value.roundToInt()) }
             .nestedScroll(pullConnection).pointerInput(Unit) {
             var total = 0f
@@ -2758,6 +2782,19 @@ private fun PocoLauncherSettingsDialog(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    var homeStatusTick by remember { mutableIntStateOf(0) }
+    val currentHomePackage = remember(homeStatusTick) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            context.packageManager.resolveActivity(
+                intent, PackageManager.MATCH_DEFAULT_ONLY,
+            )?.activityInfo?.packageName
+        }.getOrNull()
+    }
+    val isManulHomeDefault = currentHomePackage == "com.manul.home"
+    val homeRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { homeStatusTick++ }
     var restoreText by remember { mutableStateOf("") }
     var showRestore by remember { mutableStateOf(false) }
     val iconPacks = remember { availableIconPacks(context) }
@@ -3091,7 +3128,21 @@ private fun PocoLauncherSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (hebrew) "שחזר סידור" else "Restore layout") }
                 }
-                if (context.packageName == "com.manul.lock") {
+                run {
+                    Text(
+                        when {
+                            isManulHomeDefault ->
+                                if (hebrew) "מסך הבית הנוכחי: מסך הבית של מנעול"
+                                else "Current Home app: Manul Home"
+                            currentHomePackage != null ->
+                                if (hebrew) "מסך הבית הנוכחי אינו מסך הבית של מנעול"
+                                else "Current Home app is not Manul Home"
+                            else ->
+                                if (hebrew) "לא נמצא מסך בית קבוע במכשיר"
+                                else "No default Home app found"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
                     val homeInstalled = remember {
                         runCatching {
                             context.packageManager.getPackageInfo("com.manul.home", 0)
@@ -3099,7 +3150,36 @@ private fun PocoLauncherSettingsDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            if (homeInstalled) {
+                            if (homeInstalled && context.packageName == "com.manul.home" &&
+                                android.os.Build.VERSION.SDK_INT >= 29
+                            ) {
+                                // Real system role request for this app;
+                                // status above is re-read on return, so
+                                // success is never claimed falsely.
+                                val roleManager = context.getSystemService(
+                                    android.app.role.RoleManager::class.java,
+                                )
+                                val requested = roleManager != null &&
+                                    roleManager.isRoleAvailable(
+                                        android.app.role.RoleManager.ROLE_HOME,
+                                    ) && !roleManager.isRoleHeld(
+                                        android.app.role.RoleManager.ROLE_HOME,
+                                    ) && runCatching {
+                                        homeRoleLauncher.launch(
+                                            roleManager.createRequestRoleIntent(
+                                                android.app.role.RoleManager.ROLE_HOME,
+                                            ),
+                                        )
+                                    }.isSuccess
+                                if (!requested) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }
+                            } else if (homeInstalled) {
                                 runCatching {
                                     context.startActivity(
                                         Intent(android.provider.Settings.ACTION_HOME_SETTINGS)

@@ -40,6 +40,15 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A real Home app never exits on Back to the previous launcher.
+        // Compose BackHandler closes drawer/folder/settings layers;
+        // this root callback swallows Back at the home root.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = Unit
+            },
+        )
         val preferences = getSharedPreferences("manul_home", MODE_PRIVATE)
         val hebrew = true // Hebrew by default; Home settings can switch to English
         setContent {
