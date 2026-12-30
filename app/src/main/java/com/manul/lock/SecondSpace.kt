@@ -29,14 +29,29 @@ object SecondSpace {
     private fun dpm(context: Context) =
         context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
 
+    // UserHandle id/of and some user APIs are hidden in the compile SDK;
+    // reflection keeps this compiling and fails clearly at runtime if a
+    // manufacturer blocks it.
+    private fun userIdOf(handle: UserHandle): Int = runCatching {
+        handle.javaClass.getMethod("getIdentifier").invoke(handle) as Int
+    }.getOrElse {
+        val field = handle.javaClass.getDeclaredField("mHandle")
+        field.isAccessible = true
+        field.getInt(handle)
+    }
+
+    private fun handleOf(id: Int): UserHandle =
+        UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType)
+            .invoke(null, id) as UserHandle
+
     fun status(context: Context, preferences: SharedPreferences, admin: ComponentName, hebrew: Boolean): Status {
         val manager = dpm(context)
         val owner = manager.isDeviceOwnerApp(context.packageName)
         val savedId = preferences.getInt(KEY_USER_ID, -1)
         val secondary = runCatching { manager.getSecondaryUsers(admin) }.getOrDefault(emptyList())
-        val handle = secondary.firstOrNull { it.identifier == savedId }
+        val handle = secondary.firstOrNull { userIdOf(it) == savedId }
             ?: secondary.firstOrNull()
-        val current = android.os.Process.myUserHandle().identifier
+        val current = userIdOf(android.os.Process.myUserHandle())
         val message = when {
             !owner -> if (hebrew) {
                 "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
@@ -51,7 +66,7 @@ object SecondSpace {
                     "חזרה באותה דרך רגילה, בלי שום סימן שזה מרחב שני."
             } else "Second space exists and is ready."
         }
-        return Status(owner, handle != null, handle?.identifier ?: -1, current, message)
+        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, message)
     }
 
     fun create(
@@ -71,11 +86,15 @@ object SecondSpace {
             else "Second space already exists."
         }
         return try {
-            val handle: UserHandle = manager.createUser(admin, NEUTRAL_NAME)
+            val handle: UserHandle = runCatching {
+                manager.javaClass
+                    .getMethod("createUser", ComponentName::class.java, String::class.java)
+                    .invoke(manager, admin, NEUTRAL_NAME) as? UserHandle
+            }.getOrNull() ?: manager.createAndManageUser(admin, NEUTRAL_NAME, admin, null, 0)
                 ?: return if (hebrew) {
                     "היצרן חסם יצירת משתמש שני במכשיר הזה. לא נמחק ולא שונה שום דבר."
                 } else "The manufacturer blocked creating a second user."
-            preferences.edit().putInt(KEY_USER_ID, handle.identifier).apply()
+            preferences.edit().putInt(KEY_USER_ID, userIdOf(handle)).apply()
             // Bring Manul + Manul Home into the new user when possible, so
             // the space is manageable from inside too. Failure here does
             // not undo the user; it is reported exactly.
@@ -113,7 +132,7 @@ object SecondSpace {
             return if (hebrew) "אין עדיין מרחב שני לעבור אליו." else "No second space yet."
         }
         return try {
-            val ok = manager.switchUser(admin, UserHandle.of(current.userId))
+            val ok = manager.switchUser(admin, handleOf(current.userId))
             if (ok) {
                 if (hebrew) "עוברים למרחב השני. חזרה: אייקון המשתמש בתריס או במסך הנעילה, כמו מעבר משתמש רגיל."
                 else "Switching. Return via the system user icon."
@@ -159,7 +178,7 @@ object SecondSpace {
             return if (hebrew) "אין מרחב שני למחוק." else "No second space to delete."
         }
         return try {
-            val ok = manager.removeUser(admin, UserHandle.of(current.userId))
+            val ok = manager.removeUser(admin, handleOf(current.userId))
             if (ok) {
                 preferences.edit().remove(KEY_USER_ID).apply()
                 if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
