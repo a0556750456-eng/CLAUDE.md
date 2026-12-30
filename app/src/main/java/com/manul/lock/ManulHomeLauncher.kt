@@ -983,7 +983,7 @@ internal object ManulHomeLauncher {
                 // resolved HOME to the original; never report success
                 // while Manul Home is still default.
                 restoreRecentsFeatures(context)
-                val restored = applyOwnerHomeState(context, active = false)
+                val restored = applyOwnerHomeState(context, active = false, explicitRestore = true)
                 val restoredPackage = currentHomePackage(context)
                 check(restored && restoredPackage != null &&
                     restoredPackage != SEPARATE_HOME_PACKAGE &&
@@ -1027,7 +1027,7 @@ internal object ManulHomeLauncher {
      * Silent owner Home policy. Returns true only when Android verifies
      * the desired default: Manul when active, not Manul when inactive.
      */
-    fun applyOwnerHomeState(context: Context, active: Boolean): Boolean {
+    fun applyOwnerHomeState(context: Context, active: Boolean, explicitRestore: Boolean = false): Boolean {
         if (!isOwner(context)) return false
         ensureHomeComponentEnabled(context)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -1067,6 +1067,17 @@ internal object ManulHomeLauncher {
             } else if (bootPrefs(context).getBoolean(SEPARATE_HOME_DESIRED, false)) {
                 releaseOwnerLauncherLock(context, dpm)
                 applySeparateHomeAsOwner(context).second
+            } else if (!explicitRestore &&
+                currentHomePackage(context) == SEPARATE_HOME_PACKAGE &&
+                !bootPrefs(context).getBoolean(SEPARATE_HOME_DESIRED, false)
+            ) {
+                // User manually chose Manul Home in system default
+                // settings while the Manul toggle was off. Adopt that
+                // choice instead of throwing him back to the regular
+                // launcher on the next reconcile.
+                bootPrefs(context).edit().putBoolean(SEPARATE_HOME_DESIRED, true).commit()
+                restoreRecentsFeatures(context)
+                true
             } else if (currentHomePackage(context) != context.packageName &&
                 currentHomePackage(context) != SEPARATE_HOME_PACKAGE
             ) {
