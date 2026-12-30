@@ -791,6 +791,10 @@ internal object ManulHomeLauncher {
                 )
             }
         } else {
+            // Leaving kiosk/launcher must give Recents back:
+            // LOCK_TASK_FEATURE_NONE was set on entry and never
+            // restored, so Overview/Recents stayed disabled.
+            restoreRecentsFeatures(context)
             val desiredPackages = planManulLockTaskDisable(currentPackages, previouslyOwned)
             if (desiredPackages != currentPackages) {
                 dpm.setLockTaskPackages(admin, desiredPackages.toTypedArray())
@@ -887,6 +891,11 @@ internal object ManulHomeLauncher {
         if (!isOwner(context)) return null to false
         val competing = bootCachedMode(context)
         if (competing != null) return competing to false
+        // Capture the vendor/original Home before taking over, on
+        // every entry path (Manul toggle and Home settings button),
+        // so turning off can restore exactly it.
+        rememberNormalHome(context)
+        restoreRecentsFeatures(context)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = manulAdminComponent(context)
         val ok = runCatching {
@@ -970,14 +979,20 @@ internal object ManulHomeLauncher {
             bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
             if (isOwner(context)) {
                 // Restore previous normal Home (vendor) exactly and go
-                // straight there, automatically.
-                applyOwnerHomeState(context, active = false)
+                // straight there, automatically. Verify Android really
+                // resolved HOME to the original; never report success
+                // while Manul Home is still default.
+                restoreRecentsFeatures(context)
+                val restored = applyOwnerHomeState(context, active = false)
                 val restoredPackage = currentHomePackage(context)
-                if (restoredPackage != null && restoredPackage != SEPARATE_HOME_PACKAGE) {
-                    context.packageManager.getLaunchIntentForPackage(restoredPackage)
-                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        ?.let { runCatching { context.startActivity(it) } }
+                check(restored && restoredPackage != null &&
+                    restoredPackage != SEPARATE_HOME_PACKAGE &&
+                    restoredPackage != context.packageName) {
+                    "החזרה למסך הבית המקורי נכשלה. מסך הבית הנוכחי: " +
+                        (restoredPackage ?: "לא ידוע") +
+                        ". היצרן חוסם את ההחלפה האוטומטית."
                 }
+                runCatching { context.startActivity(stockHomeIntent(context)) }
             } else if (currentHomePackage(context) == SEPARATE_HOME_PACKAGE) {
                 context.startActivity(
                     Intent(Settings.ACTION_HOME_SETTINGS)
@@ -1050,22 +1065,30 @@ internal object ManulHomeLauncher {
                         manulAdminComponent(context), SEPARATE_HOME_PACKAGE,
                     )
                 }
-                val prefs = bootPrefs(context)
-                val original = prefs.getString(ORIGINAL_HOME_COMPONENT, null)
-                val component = original?.let { ComponentName.unflattenFromString(it) }
-                if (component != null && isUsableNormalHome(context, component)) {
+                // Target: remembered original, else best vendor Home.
+                // A stale saved component pointing at Manul/Manul Home
+                // (saved by older builds) is discarded by
+                // isUsableNormalHome and replaced by the fallback.
+                val component = normalHomeComponent(context)
+                if (component != null) {
+                    runCatching {
+                        dpm.clearPackagePersistentPreferredActivities(
+                            manulAdminComponent(context), component.packageName,
+                        )
+                    }
                     dpm.addPersistentPreferredActivity(
                         manulAdminComponent(context), homeFilter(), component,
                     )
-                    val restored = context.packageManager.resolveActivity(
-                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-                        PackageManager.MATCH_DEFAULT_ONLY,
-                    )?.activityInfo?.packageName == component.packageName
-                    if (restored) prefs.edit().remove(ORIGINAL_HOME_COMPONENT).commit()
-                } else if (original != null && component == null) {
-                    prefs.edit().remove(ORIGINAL_HOME_COMPONENT).commit()
+                    // Strict: success only if HOME now resolves to the
+                    // original package. The old check (!isDefaultHome)
+                    // only tested Manul's internal launcher and
+                    // reported success while Manul Home stayed default.
+                    currentHomePackage(context) == component.packageName
+                } else {
+                    val current = currentHomePackage(context)
+                    current != null && current != context.packageName &&
+                        current != SEPARATE_HOME_PACKAGE
                 }
-                !isDefaultHome(context)
             }
         }.onFailure {
             android.util.Log.e("ManulHome", "Owner Home policy failed (active=$active)", it)
@@ -1090,6 +1113,44 @@ internal object ManulHomeLauncher {
      * managed profile only. Without ownership none of this applies and
      * the regular ROLE_HOME request is used.
      */
+
+    /**
+     * Regular (non-kiosk) Home must keep system Recents working:
+     * restore every configurable SystemUI feature (Home, Overview/
+     * Recents, notifications, system info, global actions, keyguard)
+     * and drop Manul/Manul Home from the Lock Task allowlist when no
+     * internal kiosk/launcher mode is active. Manul Home itself stays
+     * out of Recents via excludeFromRecents in its manifest; that must
+     * not block the system Recents screen for other apps.
+     */
+    fun restoreRecentsFeatures(context: Context) {
+        if (!isOwner(context)) return
+        if (bootCachedMode(context) != null) return
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as DevicePolicyManager
+        val admin = manulAdminComponent(context)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dpm.setLockTaskFeatures(
+                    admin,
+                    DevicePolicyManager.LOCK_TASK_FEATURE_HOME or
+                        DevicePolicyManager.LOCK_TASK_FEATURE_OVERVIEW or
+                        DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS or
+                        DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
+                        DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS or
+                        DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD,
+                )
+            }
+            val packages = dpm.getLockTaskPackages(admin).toMutableSet()
+            if (packages.remove(SEPARATE_HOME_PACKAGE)) {
+                dpm.setLockTaskPackages(admin, packages.toTypedArray())
+            }
+        }.onFailure {
+            android.util.Log.e("ManulHome", "Could not restore Recents features", it)
+        }
+        if (context is Activity) stopLockTaskVerified(context)
+    }
+
     private fun enforceOwnerLauncherLock(context: Context, dpm: DevicePolicyManager) {
         val admin = manulAdminComponent(context)
         val prefs = bootPrefs(context)
@@ -1236,6 +1297,12 @@ internal object ManulHomeLauncher {
 
     private fun isUsableNormalHome(context: Context, component: ComponentName?): Boolean {
         if (component == null || component.packageName == context.packageName) return false
+        // The separate Manul Home is never the "original" Home to
+        // restore. Saving it as original (when it was already default
+        // at enable time, or set from its own settings button) made
+        // turning the regular launcher off re-add it as persistent
+        // Home, so it never switched back to the vendor launcher.
+        if (component.packageName == SEPARATE_HOME_PACKAGE) return false
         if (component.packageName == "com.android.settings") return false
         if (component.className.contains("FallbackHome", ignoreCase = true)) return false
         return runCatching {

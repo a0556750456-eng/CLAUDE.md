@@ -66,15 +66,13 @@ internal class ManulHomeStateProvider : ContentProvider() {
             dpm.setUninstallBlocked(admin, "com.manul.home", true)
             result.putBoolean("uninstall_blocked", true)
         }
-        runCatching {
-            // Lock Task may include the separate Home app; the shade
-            // itself stays SystemUI and is only disabled in managed
-            // lock-task through official features, never faked.
-            val existing = dpm.getLockTaskPackages(admin).toMutableSet()
-            existing += "com.manul.home"
-            dpm.setLockTaskPackages(admin, existing.toTypedArray())
-            result.putBoolean("lock_task_home", true)
-        }
+        // Regular Home is not kiosk: do not put Manul Home in Lock
+        // Task. With LOCK_TASK_FEATURE_NONE left from a kiosk mode,
+        // that killed the system Recents/Overview screen. Restore
+        // Recents features instead; Manul Home itself stays out of
+        // Recents via its manifest.
+        ManulHomeLauncher.restoreRecentsFeatures(ctx)
+        result.putBoolean("recents_restored", true)
         return result
     }
 
