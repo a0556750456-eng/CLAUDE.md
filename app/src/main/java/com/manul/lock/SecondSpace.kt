@@ -41,6 +41,18 @@ object SecondSpace {
     // Device Owner can route a lock-screen PIN to another user; that
     // wiring exists only in maker ROMs such as Xiaomi. This password
     // gates entry from Manul instead.
+    // Remove external signs where the platform truly allows it:
+    // neutral user name, no user-switcher in shade/lock screen where
+    // the maker honours the global setting. System Settings > Users
+    // and storage totals still reveal a second user to anyone who
+    // opens them; no app can hide those without being the ROM.
+    fun applyStealth(context: Context, admin: ComponentName) {
+        runCatching {
+            val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return
+            dpm.setGlobalSetting(admin, "user_switcher_enabled", "0")
+        }
+    }
+
     fun hasPassword(preferences: SharedPreferences): Boolean =
         !preferences.getString(KEY_PASSWORD_HASH, null).isNullOrBlank()
 
