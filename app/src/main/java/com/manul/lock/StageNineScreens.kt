@@ -3788,9 +3788,20 @@ internal fun launchApp(
                 .setComponent(ComponentName(info.packageName, info.name))
         }
     }.getOrNull()
-    val launchIntent = explicit
-        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
+    // Settings must open the main system Settings screen, like the
+    // shade gear does. Querying MAIN/LAUNCHER in com.android.settings
+    // and taking firstOrNull can land on a sub-screen alias (Safety &
+    // Emergency / emergency menu) instead of the app itself.
+    val settingsIntent = if (packageName == "com.android.settings") {
+        Intent(android.provider.Settings.ACTION_SETTINGS)
+            .setPackage("com.android.settings")
+    } else null
+    // Prefer Android's own launch intent (the real main activity);
+    // the explicit query is only a fallback for alias-only apps.
+    val launchIntent = settingsIntent
         ?: context.packageManager.getLaunchIntentForPackage(packageName)
+        ?: explicit
+        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
     if (launchIntent == null) { unavailable(); return }
     if (context is Activity) {
         // Approved app opened from the launcher/settings foreground joins

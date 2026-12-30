@@ -992,7 +992,23 @@ internal object ManulHomeLauncher {
                         (restoredPackage ?: "לא ידוע") +
                         ". היצרן חוסם את ההחלפה האוטומטית."
                 }
-                runCatching { context.startActivity(stockHomeIntent(context)) }
+                // Close the Manul Home window/task itself: the
+                // original may already be default underneath while
+                // our Home task stays on top covering it.
+                runCatching {
+                    context.sendBroadcast(
+                        Intent("com.manul.home.action.FINISH_HOME")
+                            .setPackage(SEPARATE_HOME_PACKAGE),
+                    )
+                }
+                runCatching {
+                    context.startActivity(
+                        stockHomeIntent(context).addFlags(
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                        ),
+                    )
+                }
             } else if (currentHomePackage(context) == SEPARATE_HOME_PACKAGE) {
                 context.startActivity(
                     Intent(Settings.ACTION_HOME_SETTINGS)

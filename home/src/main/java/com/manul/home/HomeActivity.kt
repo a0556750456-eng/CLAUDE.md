@@ -1,6 +1,10 @@
 package com.manul.home
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -38,8 +42,24 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private val finishReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            // Regular launcher turned off in Manul: close this window
+            // and remove the task so the restored original Home is
+            // not covered by Manul Home staying on top.
+            finishAndRemoveTask()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val filter = IntentFilter("com.manul.home.action.FINISH_HOME")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(finishReceiver, filter, RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(finishReceiver, filter)
+        }
         // A real Home app never exits on Back to the previous launcher.
         // Compose BackHandler closes drawer/folder/settings layers;
         // this root callback swallows Back at the home root.
@@ -102,5 +122,10 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(finishReceiver) }
+        super.onDestroy()
     }
 }
