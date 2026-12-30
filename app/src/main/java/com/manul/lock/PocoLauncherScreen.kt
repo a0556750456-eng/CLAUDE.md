@@ -554,6 +554,7 @@ internal fun PocoFullLauncher(
     var dragRemoveHint by remember { mutableStateOf(false) }
     var dragEdgeHint by remember { mutableIntStateOf(0) }
     var stackTargetId by remember { mutableStateOf<String?>(null) }
+    var floatingOpen by remember { mutableStateOf(false) }
 
     // Leaving the launcher closes its windows immediately: settings,
     // drawer, folders and menus never stay open as a task like Manul.
@@ -573,6 +574,7 @@ internal fun PocoFullLauncher(
                 menuItem = null
                 menuApp = null
                 stackTargetId = null
+                floatingOpen = false
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -1046,6 +1048,45 @@ internal fun PocoFullLauncher(
             )
         }
 
+        // Side gesture: swipe in from the right edge opens a small
+        // floating window with the dock apps, POCO-style.
+        Box(
+            Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight(0.5f)
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, amount ->
+                        if (amount < -6f) { floatingOpen = true; change.consume() }
+                    }
+                },
+        )
+        if (floatingOpen) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.align(Alignment.CenterEnd)
+                    .padding(end = 10.dp).width(84.dp).zIndex(40f),
+            ) {
+                Column(
+                    Modifier.padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    state.dockItems().take(6).forEach { item ->
+                        val app = item.packageName?.let { catalogByPackage[it]?.app }
+                        if (app != null) {
+                            Box(Modifier.clickable {
+                                floatingOpen = false
+                                openItem(item)
+                            }) {
+                                PocoAppIcon(app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
+                            }
+                        }
+                    }
+                    IconButton(onClick = { floatingOpen = false }) {
+                        Icon(Icons.Filled.Close, null, tint = Color.White)
+                    }
+                }
+            }
+        }
         if (dragRemoveHint) {
             Surface(
                 color = Color(0xCCE5484D),
@@ -1294,6 +1335,7 @@ internal fun PocoFullLauncher(
                 }
                 widgetsOpen = false
                 stackTargetId = null
+                floatingOpen = false
             },
         )
     }
@@ -2484,6 +2526,29 @@ private fun PocoGlobalSearch(
                     }
                 }
                 if (query.isNotBlank()) {
+                    val searchContext = LocalContext.current
+                    listOf(
+                        (if (hebrew) "חיפוש בהגדרות הטלפון" else "Search phone settings") to
+                            Intent(Settings.ACTION_SETTINGS),
+                        (if (hebrew) "חיפוש אנשי קשר" else "Search contacts") to
+                            Intent(Intent.ACTION_SEARCH).setPackage("com.android.contacts")
+                                .putExtra("query", query),
+                        (if (hebrew) "חיפוש קבצים" else "Search files") to
+                            Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"),
+                    ).forEach { (label, intent) ->
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    searchContext.startActivity(
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("$label: $query") }
+                    }
+                }
+                if (query.isNotBlank()) {
                     OutlinedButton(onClick = { onWeb(query) }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (hebrew) "חפש ברשת: $query" else "Search web: $query")
                     }
@@ -2847,13 +2912,36 @@ private fun PocoLauncherSettingsDialog(
     var restoreText by remember { mutableStateOf("") }
     var showRestore by remember { mutableStateOf(false) }
     val iconPacks = remember { availableIconPacks(context) }
+    var backupPassword by remember { mutableStateOf("") }
+    fun protectBackup(text: String): String {
+        if (backupPassword.isBlank()) return text
+        val key = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(backupPassword.toByteArray())
+        val bytes = text.toByteArray()
+        val out = ByteArray(bytes.size) { i -> (bytes[i].toInt() xor key[i % key.size].toInt()).toByte() }
+        return "MANUL-BACKUP-1:" + android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+    }
+    fun unprotectBackup(text: String?): String? {
+        if (text == null || !text.startsWith("MANUL-BACKUP-1:")) return text
+        if (backupPassword.isBlank()) return null
+        return runCatching {
+            val key = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(backupPassword.toByteArray())
+            val bytes = android.util.Base64.decode(
+                text.removePrefix("MANUL-BACKUP-1:"), android.util.Base64.NO_WRAP,
+            )
+            String(ByteArray(bytes.size) { i ->
+                (bytes[i].toInt() xor key[i % key.size].toInt()).toByte()
+            })
+        }.getOrNull()
+    }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(PocoLauncherModel.encode(state).toByteArray())
+                    it.write(protectBackup(PocoLauncherModel.encode(state)).toByteArray())
                 }
             }
         }
@@ -2865,7 +2953,7 @@ private fun PocoLauncherSettingsDialog(
             val text = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
             }.getOrNull()
-            PocoLauncherModel.decode(text)?.let(onRestoreState)
+            PocoLauncherModel.decode(unprotectBackup(text))?.let(onRestoreState)
         }
     }
     Dialog(onDismissRequest = onClose) {
@@ -3231,6 +3319,17 @@ private fun PocoLauncherSettingsDialog(
                     )
                 }
                 Text(if (hebrew) "גיבוי סידור" else "Layout backup", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = backupPassword, onValueChange = { backupPassword = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = {
+                        Text(
+                            if (hebrew) "סיסמת מנהל לגיבוי (ריק = בלי סיסמה)"
+                            else "Admin password for backup (empty = none)",
+                        )
+                    },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { exportLauncher.launch("manul-home-layout.json") }) {
                         Text(if (hebrew) "ייצוא" else "Export")
@@ -3250,7 +3349,7 @@ private fun PocoLauncherSettingsDialog(
                     )
                     Button(
                         onClick = {
-                            PocoLauncherModel.decode(restoreText)?.let(onRestoreState)
+                            PocoLauncherModel.decode(unprotectBackup(restoreText))?.let(onRestoreState)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (hebrew) "שחזר סידור" else "Restore layout") }
