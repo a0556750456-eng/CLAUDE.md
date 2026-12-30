@@ -3862,9 +3862,16 @@ internal fun launchApp(
     // shade gear does. Querying MAIN/LAUNCHER in com.android.settings
     // and taking firstOrNull can land on a sub-screen alias (Safety &
     // Emergency / emergency menu) instead of the app itself.
+    // No setPackage: on Xiaomi the package-scoped ACTION_SETTINGS can
+    // resolve to a sub-screen alias (Safety & Emergency). Unscoped, the
+    // system resolves it exactly like the shade gear to main Settings.
+    // CLEAR_TASK also drops a Settings task left on a sub-screen, which
+    // SINGLE_TOP reuse kept bringing back as the "emergency menu".
     val settingsIntent = if (packageName == "com.android.settings") {
         Intent(android.provider.Settings.ACTION_SETTINGS)
-            .setPackage("com.android.settings")
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK,
+            )
     } else null
     // Prefer Android's own launch intent (the real main activity);
     // the explicit query is only a fallback for alias-only apps.
@@ -3873,7 +3880,9 @@ internal fun launchApp(
         ?: explicit
         ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
     if (launchIntent == null) { unavailable(); return }
-    if (context is Activity) {
+    if (settingsIntent != null) {
+        // flags already set above; do not add SINGLE_TOP task reuse
+    } else if (context is Activity) {
         // Approved app opened from the launcher/settings foreground joins
         // that task where Android allows, so Back at its root returns to
         // Manul instead of escaping to the stock Home. Single-task apps

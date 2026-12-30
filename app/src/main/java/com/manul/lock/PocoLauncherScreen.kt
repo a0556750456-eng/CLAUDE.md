@@ -2604,7 +2604,7 @@ private fun PocoVault(
                 val vaultContext = LocalContext.current
                 val tools = listOf(
                     (if (hebrew) "הגדרות הטלפון" else "Phone settings") to
-                        Intent(Settings.ACTION_SETTINGS),
+                        Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK),
                     (if (hebrew) "Wi-Fi" else "Wi-Fi") to
                         Intent(Settings.ACTION_WIFI_SETTINGS),
                     (if (hebrew) "Bluetooth" else "Bluetooth") to
@@ -2745,7 +2745,7 @@ private fun PocoGlobalSearch(
                     val searchContext = LocalContext.current
                     listOf(
                         (if (hebrew) "חיפוש בהגדרות הטלפון" else "Search phone settings") to
-                            Intent(Settings.ACTION_SETTINGS),
+                            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK),
                         (if (hebrew) "חיפוש אנשי קשר" else "Search contacts") to
                             Intent(Intent.ACTION_SEARCH).setPackage("com.android.contacts")
                                 .putExtra("query", query),
