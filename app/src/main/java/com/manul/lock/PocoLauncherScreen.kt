@@ -96,6 +96,7 @@ import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -1180,8 +1181,12 @@ internal fun PocoFullLauncher(
                                 PocoAppIcon(appState.app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
                             }
                         }
-                        IconButton(onClick = { sidePickerOpen = true }) {
-                            Icon(Icons.Filled.Add, null, tint = Color.White)
+                        Button(
+                            onClick = { floatingOpen = false; sidePickerOpen = true },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        ) {
+                            Icon(Icons.Filled.Add, null)
+                            Text(if (hebrew) "הוספה" else "Add")
                         }
                         IconButton(onClick = { floatingOpen = false }) {
                             Icon(Icons.Filled.Close, null, tint = Color.White)
@@ -1212,7 +1217,9 @@ internal fun PocoFullLauncher(
                                 PocoAppIcon(appState.app, Modifier.size(36.dp), settings.iconPack, settings.cornerRadius)
                                 Spacer(Modifier.width(10.dp))
                                 Text(appState.app.label, Modifier.weight(1f))
-                                if (pkg in sideApps) Text("✓", fontWeight = FontWeight.Bold)
+                                Checkbox(checked = pkg in sideApps, onCheckedChange = {
+                                    saveSideApps(if (pkg in sideApps) sideApps - pkg else sideApps + pkg)
+                                })
                             }
                         }
                     }
