@@ -18,6 +18,9 @@
 
     <application
         android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:resizeableActivity="true">
         <activity
@@ -40,6 +43,9 @@
         <service
             android:name="com.manul.home.HomeNotificationListenerService"
             android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
             android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>

@@ -318,6 +318,20 @@ enum class UpdateChannel {
 }
 
 fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolean) {
+    // Manul's own uninstall/install blocks must not block updating
+    // Manul itself over the installed version (no uninstall, data kept).
+    // The new version re-applies protection from saved settings on launch;
+    // on failure the receiver restores the blocks.
+    runCatching {
+        val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        val admin = manulAdminComponent(context)
+        if (dpm.isDeviceOwnerApp(context.packageName)) {
+            dpm.setUninstallBlocked(admin, context.packageName, false)
+            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
+            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
+        }
+    }
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
     params.setAppPackageName(context.packageName)
     configureSilentSessionParams(context, params, silentWhenOwner = silentWhenDeviceOwner)

@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- House roof around the Manul lock: home + lock in one mark. -->
+    <path android:fillColor="#38BDF8"
+        android:pathData="M54,14 L92,44 L84,44 L84,88 L70,88 L70,58 L38,58 L38,88 L24,88 L24,44 L16,44 Z" />
+    <path android:fillColor="#F8FAFC"
+        android:pathData="M54,24 L78,43 L30,43 Z" />
+    <!-- Lock body -->
+    <path android:fillColor="#090D12"
+        android:pathData="M40,66 V62 C40,54.3 46.3,48 54,48 C61.7,48 68,54.3 68,62 V66 H72 V86 H36 V66 Z M46,62 V66 H62 V62 C62,57.6 58.4,54 54,54 C49.6,54 46,57.6 46,62 Z" />
+    <path android:fillColor="#38BDF8"
+        android:pathData="M54,70 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0 M52.6,72 H55.4 L56.4,80 H51.6 Z" />
+</vector>

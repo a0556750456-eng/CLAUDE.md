@@ -41,7 +41,7 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val preferences = getSharedPreferences("manul_home", MODE_PRIVATE)
-        val hebrew = Locale.getDefault().language == "he"
+        val hebrew = true // Hebrew by default; Home settings can switch to English
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 CompositionLocalProvider(

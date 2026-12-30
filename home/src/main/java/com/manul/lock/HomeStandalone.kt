@@ -139,6 +139,56 @@ internal fun manulBlockedPackages(context: Context): Set<String> {
     }.getOrDefault(emptySet())
 }
 
+/** Internal vendor/system services are not user apps: keep them out of
+ *  the drawer/search while keeping useful system apps (Settings,
+ *  Phone, Camera, Gallery, Clock, Files, Play, browser...). */
+internal fun isInternalSystemService(
+    packageName: String,
+    label: String,
+    system: Boolean,
+    category: Int,
+): Boolean {
+    if (!system) return false
+    val pkg = packageName.lowercase()
+    val useful = listOf(
+        "com.android.settings", "com.android.dialer", "com.google.android.dialer",
+        "com.android.contacts", "com.google.android.contacts", "com.android.camera",
+        "com.google.android.googlecamera", "com.android.gallery", "com.google.android.apps.photos",
+        "com.android.deskclock", "com.google.android.deskclock", "com.android.calendar",
+        "com.google.android.calendar", "com.android.calculator", "com.google.android.calculator",
+        "com.android.documentsui", "com.google.android.documentsui", "com.android.chrome",
+        "com.android.vending", "com.android.mms", "com.google.android.apps.messaging",
+        "com.miui.gallery", "com.android.camera2", "com.sec.android.app.camera",
+        "com.samsung.android.dialer", "com.samsung.android.contacts",
+        "com.android.soundrecorder", "com.android.fmradio", "com.android.browser",
+        "com.google.android.apps.maps", "com.google.android.youtube",
+        "com.android.stk", "com.android.simtoolkit",
+    )
+    if (useful.any { pkg == it || pkg.startsWith("$it.") }) return false
+    val internalPrefixes = listOf(
+        "com.mediatek.", "com.mtk.", "vendor.", "com.qualcomm.", "com.qti.",
+        "com.android.internal", "com.sec.factory", "com.samsung.android.service.",
+        "com.miui.analytics", "com.xiaomi.joyose", "com.android.cts",
+        "com.android.shell", "com.android.providers.", "com.android.server.",
+        "org.codeaurora.", "com.spreadtrum.", "com.unisoc.", "com.transsion.",
+    )
+    if (internalPrefixes.any { pkg.startsWith(it) }) return true
+    val cleanLabel = label.trim()
+    if (cleanLabel.isBlank() || cleanLabel == packageName) return true
+    // Vendor acronym services (MTK..., STNFC, DTI) with no app category.
+    val acronym = cleanLabel.replace(" ", "").let {
+        it.length in 2..8 && it.all { c -> c.isUpperCase() || c.isDigit() }
+    }
+    if (acronym && category == ApplicationInfo.CATEGORY_UNDEFINED) return true
+    val internalWords = listOf(
+        "factory", "engineer", "nvram", "cit test", "hardware test",
+        "mmi test", "aging test", "debug logger", "log service",
+    )
+    if (internalWords.any { cleanLabel.lowercase().contains(it) }) return true
+    return false
+}
+
+
 internal fun launcherApps(context: Context): List<LauncherApp> {
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -154,8 +204,16 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
     return resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
+        val label = info.loadLabel(context.packageManager).toString()
+        val appInfo = info.activityInfo.applicationInfo
+        if (isInternalSystemService(
+                packageName, label,
+                appInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                appInfo.category,
+            )
+        ) return@mapNotNull null
         LauncherApp(
-            info.loadLabel(context.packageManager).toString(),
+            label,
             packageName,
             info.activityInfo.applicationInfo.category,
             info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0,
