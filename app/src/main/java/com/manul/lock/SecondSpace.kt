@@ -131,6 +131,7 @@ object SecondSpace {
                     "היצרן חסם יצירת משתמש שני במכשיר הזה. לא נמחק ולא שונה שום דבר."
                 } else "The manufacturer blocked creating a second user."
             preferences.edit().putInt(KEY_USER_ID, userIdOf(handle)).apply()
+            runCatching { manager.setLogoutEnabled(admin, true) }
             // Bring Manul + Manul Home into the new user when possible, so
             // the space is manageable from inside too. Failure here does
             // not undo the user; it is reported exactly.
@@ -180,6 +181,7 @@ object SecondSpace {
                     "ולכן לא נכנסים לשם בלי דרך חזרה בתוך מנעול."
             } else "Entry blocked: Manul/Home are not installed in the second space."
         }
+        runCatching { manager.setLogoutEnabled(admin, true) }
         runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
             val ok = manager.switchUser(admin, handleOf(current.userId))
@@ -202,6 +204,14 @@ object SecondSpace {
     ): String {
         val manager = dpm(context)
         if (!manager.isDeviceOwnerApp(context.packageName)) {
+            // Official exit: profile owner of a secondary user can
+            // logoutUser() back to primary when the Device Owner enabled
+            // logout (we enable it before every entry).
+            val loggedOut = runCatching { manager.logoutUser(admin) }.getOrDefault(false)
+            if (loggedOut) {
+                return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
+                else "Logging out of the second space back to the first."
+            }
             // Inside the second space Manul is profile owner, not Device
             // Owner, so it cannot switch users itself. Open the system
             // user switcher directly instead of leaving the user stuck.
