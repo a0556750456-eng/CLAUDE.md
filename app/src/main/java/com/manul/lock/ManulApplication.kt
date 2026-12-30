@@ -192,6 +192,21 @@ class ManulApplication : Application() {
             Process.killProcess(Process.myPid())
             kotlin.system.exitProcess(10)
         }
+        // Managed second space: as profile owner here, affiliate with
+        // the device owner and install Manul Home from inside. Without
+        // affiliation, cross-user bind/install are blocked by Android.
+        // Runs before the unlock check so a background-started space
+        // can affiliate as soon as its process starts.
+        runCatching {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isProfileOwnerApp(packageName) && !dpm.isDeviceOwnerApp(packageName)) {
+                val admin = manulAdminComponent(this)
+                val ids = runCatching { dpm.getAffiliationIds(admin) }.getOrDefault(emptySet())
+                dpm.setAffiliationIds(admin, ids + "manul-second-space-affiliation-v1")
+                runCatching { dpm.installExistingPackage(admin, "com.manul.lock") }
+                runCatching { dpm.installExistingPackage(admin, "com.manul.home") }
+            }
+        }
         if (!(getSystemService(Context.USER_SERVICE) as UserManager).isUserUnlocked) return
 
         // Bluetooth pairing approval inside the launcher: Lock Task

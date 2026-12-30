@@ -273,31 +273,47 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         }
         ensureAffiliation(manager, admin)
         val target = handleOf(current.userId)
-        runCatching { manager.startUserInBackground(admin, target) }
-        val latch = CountDownLatch(1)
+        // The space must start in background and affiliate itself
+        // (profile owner onEnabled / process start) before Android
+        // allows bindDeviceAdminServiceAsUser. Retry while it starts
+        // instead of failing on the first immediate attempt.
+        var started = false
         var bound = false
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                bound = true
-                runCatching {
-                    val reply = Messenger(Handler(Looper.getMainLooper()) { latch.countDown(); true })
-                    val msg = Message.obtain(null, ManulSecondSpaceAdminService.MSG_INSTALL)
-                    msg.replyTo = reply
-                    Messenger(service).send(msg)
-                }.onFailure { latch.countDown() }
+        var attempt = 0
+        while (attempt < 15 && !bound) {
+            attempt++
+            runCatching { manager.startUserInBackground(admin, target) }
+            val bindTargets = runCatching { manager.getBindDeviceAdminTargetUsers(admin) }
+                .getOrDefault(emptyList())
+            if (bindTargets.none { userIdOf(it) == current.userId }) {
+                Thread.sleep(2000)
+                continue
             }
-            override fun onServiceDisconnected(name: ComponentName?) { latch.countDown() }
-            override fun onBindingDied(name: ComponentName?) { latch.countDown() }
-            override fun onNullBinding(name: ComponentName?) { latch.countDown() }
+            val latch = CountDownLatch(1)
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    bound = true
+                    runCatching {
+                        val reply = Messenger(Handler(Looper.getMainLooper()) { latch.countDown(); true })
+                        val msg = Message.obtain(null, ManulSecondSpaceAdminService.MSG_INSTALL)
+                        msg.replyTo = reply
+                        Messenger(service).send(msg)
+                    }.onFailure { latch.countDown() }
+                }
+                override fun onServiceDisconnected(name: ComponentName?) { latch.countDown() }
+                override fun onBindingDied(name: ComponentName?) { latch.countDown() }
+                override fun onNullBinding(name: ComponentName?) { latch.countDown() }
+            }
+            val intent = Intent(context, ManulSecondSpaceAdminService::class.java)
+            started = runCatching {
+                manager.bindDeviceAdminServiceAsUser(
+                    admin, intent, connection, Context.BIND_AUTO_CREATE, target,
+                )
+            }.getOrDefault(false)
+            if (started) latch.await(20, TimeUnit.SECONDS)
+            runCatching { context.unbindService(connection) }
+            if (!bound) Thread.sleep(2000)
         }
-        val intent = Intent(context, ManulSecondSpaceAdminService::class.java)
-        val started = runCatching {
-            manager.bindDeviceAdminServiceAsUser(
-                admin, intent, connection, Context.BIND_AUTO_CREATE, target,
-            )
-        }.getOrDefault(false)
-        if (started) latch.await(20, TimeUnit.SECONDS)
-        runCatching { context.unbindService(connection) }
         // Verify for real, with a short settle loop.
         var after = status(context, preferences, admin, hebrew)
         var tries = 0
