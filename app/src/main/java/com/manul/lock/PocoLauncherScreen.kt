@@ -1167,10 +1167,10 @@ internal fun PocoFullLauncher(
                     color = Color.Black.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.align(edgeAlign)
-                        .padding(horizontal = 10.dp).width(88.dp).zIndex(40f),
+                        .padding(horizontal = 8.dp).width(72.dp).heightIn(max = 520.dp).zIndex(40f),
                 ) {
                     Column(
-                        Modifier.padding(vertical = 12.dp),
+                        Modifier.padding(vertical = 10.dp).verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1188,15 +1188,22 @@ internal fun PocoFullLauncher(
                                     },
                                 ),
                             ) {
-                                PocoAppIcon(appState.app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
+                                PocoAppIcon(appState.app, Modifier.size(40.dp), settings.iconPack, settings.cornerRadius)
                             }
                         }
-                        Button(
-                            onClick = { floatingOpen = false; sidePickerOpen = true },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        // Small plus at the end: always visible and
+                        // reachable on small screens, never a giant
+                        // button taking space when apps are present.
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f))
+                                .combinedClickable(
+                                    onClick = { floatingOpen = false; sidePickerOpen = true },
+                                    onLongClick = { floatingOpen = false; sidePickerOpen = true },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Filled.Add, null)
-                            Text(if (hebrew) "הוספה" else "Add")
+                            Icon(Icons.Filled.Add, if (hebrew) "הוספה" else "Add", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = { floatingOpen = false }) {
                             Icon(Icons.Filled.Close, null, tint = Color.White)

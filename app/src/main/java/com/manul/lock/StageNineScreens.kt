@@ -3935,11 +3935,29 @@ internal fun launchApp(
     // system resolves it exactly like the shade gear to main Settings.
     // CLEAR_TASK also drops a Settings task left on a sub-screen, which
     // SINGLE_TOP reuse kept bringing back as the "emergency menu".
-    val settingsIntent = if (packageName == "com.android.settings") {
-        Intent(android.provider.Settings.ACTION_SETTINGS)
-            .addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK,
-            )
+    val settingsIntent = if (packageName == "com.android.settings" ||
+        packageName.endsWith(".settings")
+    ) {
+        // Real main Settings component, never the first MAIN/LAUNCHER
+        // alias (Safety & Emergency on some makers). Verify the
+        // component exists and is enabled before using it.
+        val candidates = listOf(
+            ComponentName(packageName, "$packageName.Settings"),
+            ComponentName(packageName, "$packageName.MainSettings"),
+            ComponentName("com.android.settings", "com.android.settings.Settings"),
+        )
+        val mainComponent = candidates.firstOrNull { candidate ->
+            runCatching {
+                context.packageManager.getActivityInfo(candidate, 0).enabled
+            }.getOrDefault(false)
+        }
+        if (mainComponent != null) {
+            Intent(Intent.ACTION_MAIN).setComponent(mainComponent)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        } else {
+            Intent(android.provider.Settings.ACTION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
     } else null
     // Prefer Android's own launch intent (the real main activity);
     // the explicit query is only a fallback for alias-only apps.
