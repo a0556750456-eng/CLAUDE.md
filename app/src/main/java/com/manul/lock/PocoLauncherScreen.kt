@@ -39,7 +39,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -203,6 +205,8 @@ private data class PocoSettings(
     val swipeUpAction: Int = 0, // 0 drawer, 1 search, 2 vault
     val drawerTransparency: Float = 0.95f,
     val iconBackground: Int = 0,
+    val dockColumns: Int = 5,
+    val animationSpeed: Float = 1f,
 )
 
 private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
@@ -237,6 +241,8 @@ private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
     swipeUpAction = p.getInt("poco_swipe_up_action", 0).coerceIn(0, 2),
     drawerTransparency = p.getInt("poco_drawer_transparency", 95).coerceIn(40, 100) / 100f,
     iconBackground = p.getInt("poco_icon_background", 0).coerceIn(0, 5),
+    dockColumns = p.getInt("poco_dock_columns", 5).coerceIn(4, 6),
+    animationSpeed = p.getInt("poco_animation_speed", 100).coerceIn(50, 200) / 100f,
 )
 
 private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
@@ -270,6 +276,8 @@ private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
         .putInt("poco_swipe_up_action", s.swipeUpAction)
         .putInt("poco_drawer_transparency", (s.drawerTransparency * 100).roundToInt())
         .putInt("poco_icon_background", s.iconBackground)
+        .putInt("poco_dock_columns", s.dockColumns)
+        .putInt("poco_animation_speed", (s.animationSpeed * 100).roundToInt())
         .apply()
 }
 
@@ -549,14 +557,15 @@ internal fun PocoFullLauncher(
         preferences.edit().putString(POCO_STATE_KEY, PocoLauncherModel.encode(normalized)).apply()
     }
     fun updateSettings(next: PocoSettings) {
-        val gridChanged = next.columns != settings.columns || next.rows != settings.rows
+        val gridChanged = next.columns != settings.columns || next.rows != settings.rows ||
+            next.dockColumns != settings.dockColumns
         settings = next
         savePocoSettings(preferences, next)
         if (gridChanged) {
             persist(
                 PocoLauncherModel.changeGrid(
                     state,
-                    PocoGridSpec(next.columns, next.rows, state.grid.dockColumns),
+                    PocoGridSpec(next.columns, next.rows, next.dockColumns),
                 ),
             )
         }
@@ -858,6 +867,26 @@ internal fun PocoFullLauncher(
                         },
                         onDefaultPage = { page -> persist(state.copy(defaultPage = page)) },
                         onSelectPage = { page -> scope.launch { pagerState.animateScrollToPage(displayPageForLogical(page)) } },
+                        onMovePage = { page, delta ->
+                            val target = page + delta
+                            if (target in 0 until state.pageCount && !settings.lockLayout) {
+                                persist(state.copy(
+                                    items = state.items.map { item ->
+                                        when {
+                                            item.surface != PocoSurface.HOME -> item
+                                            item.page == page -> item.copy(page = target)
+                                            item.page == target -> item.copy(page = page)
+                                            else -> item
+                                        }
+                                    },
+                                    defaultPage = when (state.defaultPage) {
+                                        page -> target
+                                        target -> page
+                                        else -> state.defaultPage
+                                    },
+                                ))
+                            }
+                        },
                         onArrange = {
                             persist(PocoLauncherModel.arrangeIcons(state))
                             scope.launch {
@@ -1757,6 +1786,7 @@ private fun PocoEditOverlay(
     onDefaultPage: (Int) -> Unit,
     onSelectPage: (Int) -> Unit,
     onArrange: () -> Unit,
+    onMovePage: (Int, Int) -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).padding(14.dp),
@@ -1800,6 +1830,14 @@ private fun PocoEditOverlay(
                             color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp,
                         )
                         Spacer(Modifier.weight(1f))
+                        Row {
+                            IconButton(onClick = { onMovePage(page, -1) }, modifier = Modifier.size(30.dp)) {
+                                Text("‹", color = Color.White, fontSize = 20.sp)
+                            }
+                            IconButton(onClick = { onMovePage(page, 1) }, modifier = Modifier.size(30.dp)) {
+                                Text("›", color = Color.White, fontSize = 20.sp)
+                            }
+                        }
                         Row {
                             IconButton(onClick = { onDefaultPage(page) }, modifier = Modifier.size(34.dp)) {
                                 Icon(Icons.Filled.Home, null, tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1909,13 +1947,33 @@ private fun PocoDrawer(
     val drawerGridState = rememberLazyGridState()
     val drawerScope = rememberCoroutineScope()
 
+    var hiddenSwipeCount by remember { mutableIntStateOf(0) }
     Surface(
         color = if (settings.drawerDark) {
             Color(0xFF0B1020).copy(alpha = settings.drawerTransparency)
         } else {
             Color(0xFFF6F7FB).copy(alpha = settings.drawerTransparency)
         },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            var total = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { total = 0f },
+                onHorizontalDrag = { _, amount -> total += amount },
+                onDragEnd = {
+                    // Original: swipe right twice in the drawer for hidden apps.
+                    if (total > 140f) {
+                        hiddenSwipeCount++
+                        if (hiddenSwipeCount >= 2) {
+                            showHidden = !showHidden
+                            hiddenSwipeCount = 0
+                        }
+                    } else if (total < -140f) {
+                        hiddenSwipeCount = 0
+                        if (showHidden) showHidden = false else onClose()
+                    }
+                },
+            )
+        },
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2621,6 +2679,25 @@ private fun PocoLauncherSettingsDialog(
                 )
                 PocoSettingSwitch(if (hebrew) "אנימציות" else "Animations",
                     settings.animations) { onSettings(settings.copy(animations = it)) }
+                Text(
+                    if (hebrew) "מהירות אנימציה: ${(settings.animationSpeed * 100).roundToInt()}%"
+                    else "Animation speed: ${(settings.animationSpeed * 100).roundToInt()}%",
+                )
+                Slider(
+                    value = settings.animationSpeed,
+                    onValueChange = { onSettings(settings.copy(animationSpeed = it)) },
+                    valueRange = 0.5f..2f,
+                )
+                Text(if (hebrew) "מקומות בדוק" else "Dock slots", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(4, 5, 6).forEach { columns ->
+                        FilterChip(
+                            selected = settings.dockColumns == columns,
+                            onClick = { onSettings(settings.copy(dockColumns = columns)) },
+                            label = { Text(columns.toString()) },
+                        )
+                    }
+                }
                 Text(if (hebrew) "עמודות במגירה" else "Drawer columns", fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0, 3, 4, 5, 6).forEach { columns ->

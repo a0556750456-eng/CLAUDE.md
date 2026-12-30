@@ -47,6 +47,23 @@ try {
 // errors do not always pass through the log listener above.
 gradle.buildFinished(object : org.gradle.api.Action<org.gradle.BuildResult> {
     override fun execute(buildResult: org.gradle.BuildResult) {
+    // Name failing unit tests exactly; the HTML report is unreachable.
+    try {
+        val resultsDir = java.io.File("app/build/test-results/testDebugUnitTest")
+        resultsDir.listFiles { f -> f.name.endsWith(".xml") }?.forEach { file ->
+            val text = file.readText()
+            Regex("""<testcase name="([^"]+)" classname="([^"]+)"[^>]*>(.*?)</testcase>""", RegexOption.DOT_MATCHES_ALL)
+                .findAll(text).forEach { match ->
+                    if (match.groupValues[3].contains("<failure") || match.groupValues[3].contains("<error")) {
+                        println("::error::FAILING TEST ${match.groupValues[2]}.${match.groupValues[1]}")
+                        Regex("""message="([^"]{0,300})"""").find(match.groupValues[3])?.let {
+                            println("::error::${it.groupValues[1]}")
+                        }
+                    }
+                }
+        }
+    } catch (ignored: Exception) {
+    }
     var failure: Throwable? = buildResult.failure
     var depth = 0
     while (failure != null && depth < 6) {
