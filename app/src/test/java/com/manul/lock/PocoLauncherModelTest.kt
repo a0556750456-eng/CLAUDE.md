@@ -50,10 +50,12 @@ class PocoLauncherModelTest {
         state = PocoLauncherModel.swap(state, "app:a", "app:b")!!
         assertEquals(1, state.item("app:a")!!.column)
         assertEquals(0, state.item("app:b")!!.column)
-        assertNull(PocoLauncherModel.resize(state, "app:a", 2, 1))
-        state = PocoLauncherModel.move(state, "app:b", 0, 1, 0)!!
+        // a is at column 1 after the swap: 4 wide exceeds the grid,
+        // 2 wide fits exactly beside b at column 0.
+        assertNull(PocoLauncherModel.resize(state, "app:a", 4, 1))
         state = PocoLauncherModel.resize(state, "app:a", 2, 1)!!
         assertEquals(2, state.item("app:a")!!.spanX)
+        assertEquals(0, state.item("app:b")!!.column)
     }
 
     @Test fun drawerOnlyAppIsNotSeededToHome() {
