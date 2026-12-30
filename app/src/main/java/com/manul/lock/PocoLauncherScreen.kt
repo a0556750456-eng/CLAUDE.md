@@ -67,6 +67,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -156,6 +157,19 @@ private const val POCO_HIDDEN_KEY = "poco_launcher_hidden_apps"
 private const val POCO_CATEGORIES_KEY = "poco_launcher_custom_categories"
 private const val POCO_RECENT_KEY = "poco_launcher_recent_apps"
 private const val POCO_WIDGET_HOST_ID = 0x504f434f
+
+/**
+ * Bumped by ManulHomeActivity on every HOME intent. The full launcher
+ * observes it and resets to the default page with drawer, folder,
+ * search and edit closed, like the stock launcher. Recents and the
+ * gesture input consumer stay with the system recents component:
+ * Android only allows the app named in config_recentsComponentName
+ * (or a privileged INPUT_CONSUMER holder) to own them, so Manul does
+ * not fake a Recents screen.
+ */
+internal object PocoHomePressSignal {
+    var count by mutableIntStateOf(0)
+}
 
 private data class PocoSettings(
     val columns: Int = 4,
@@ -328,6 +342,11 @@ private fun dominantColorBucket(bitmap: Bitmap?): Int {
     }
 }
 
+private val pocoFolderColors = listOf(
+    Color(0x4DFFFFFF), Color(0xCC3E63DD), Color(0xCC30A46C),
+    Color(0xCCE5484D), Color(0xCCF76B15), Color(0xCC8E4EC6),
+)
+
 private val pocoColorBuckets = listOf(
     Color(0xFFE5484D), Color(0xFFF76B15), Color(0xFFFFC53D), Color(0xFF46A758),
     Color(0xFF0091FF), Color(0xFF8E4EC6), Color(0xFF697177), Color(0xFFF5F5F5),
@@ -350,7 +369,7 @@ private fun PocoAppIcon(
     }
     if (bitmap == null) {
         Box(
-            modifier.clip(RoundedCornerShape(cornerRadius))
+            modifier.clip(RoundedCornerShape(cornerRadius.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFF3E63DD), Color(0xFF8E4EC6)))),
             contentAlignment = Alignment.Center,
         ) {
@@ -364,7 +383,7 @@ private fun PocoAppIcon(
             bitmap = bitmap!!.asImageBitmap(),
             contentDescription = app.label,
             contentScale = ContentScale.Crop,
-            modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
+            modifier = modifier.clip(RoundedCornerShape(cornerRadius.dp)),
         )
     }
 }
@@ -558,6 +577,22 @@ internal fun PocoFullLauncher(
             pagerState.scrollToPage(maxOf(0, displayLayout.pageCount - 1))
         }
     }
+    val homePresses = PocoHomePressSignal.count
+    LaunchedEffect(homePresses) {
+        if (homePresses > 0) {
+            drawerOpen = false
+            editOpen = false
+            settingsOpen = false
+            widgetsOpen = false
+            wallpapersOpen = false
+            vaultOpen = false
+            globalSearchOpen = false
+            openedFolderId = null
+            menuItem = null
+            menuApp = null
+            pagerState.animateScrollToPage(displayPageForLogical(state.defaultPage))
+        }
+    }
 
     fun recordRecent(pkg: String) {
         val recent = preferences.getString(POCO_RECENT_KEY, "").orEmpty()
@@ -732,6 +767,48 @@ internal fun PocoFullLauncher(
                                 )
                             }
                         },
+                        onMoveToPage = { item, delta ->
+                            if (!settings.lockLayout) {
+                                val targetPage = (item.page + delta).coerceAtLeast(0)
+                                val direct = PocoLauncherModel.move(
+                                    state, item.id, targetPage, item.row, item.column,
+                                )
+                                if (direct != null) {
+                                    persist(direct.copy(
+                                        pageCount = maxOf(direct.pageCount, targetPage + 1),
+                                    ))
+                                } else {
+                                    val cell = PocoLauncherModel.firstFreeCell(
+                                        state, PocoSurface.HOME, item.spanX, item.spanY,
+                                        preferredPage = targetPage,
+                                    )
+                                    if (cell != null && cell.first == targetPage) {
+                                        persist(PocoLauncherModel.move(
+                                            state, item.id, cell.first, cell.second, cell.third,
+                                        ))
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            if (hebrew) "אין מקום בעמוד הבא" else "No space on that page",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        displayPageForLogical(targetPage),
+                                    )
+                                }
+                            }
+                        },
+                        onRemoveDragged = { item ->
+                            if (!settings.lockLayout) {
+                                if (item.kind == PocoItemKind.WIDGET) {
+                                    deleteWidgetIds(context, item)
+                                }
+                                persist(PocoLauncherModel.remove(state, item.id))
+                            }
+                        },
                         onWidgetStackSwipe = { item, direction ->
                             persist(cycleWidgetStack(state, item, direction))
                         },
@@ -825,6 +902,11 @@ internal fun PocoFullLauncher(
                 onClose = { openedFolderId = null },
                 onOpen = { item -> openedFolderId = null; openItem(item) },
                 onRename = { name -> persist(PocoLauncherModel.rename(state, folderId, name)) },
+                onColor = { index ->
+                    persist(state.copy(items = state.items.map {
+                        if (it.id == folderId) it.copy(widgetOptions = index.toString()) else it
+                    }))
+                },
                 onRemoveMember = { item -> persist(PocoLauncherModel.remove(state, item.id)) },
                 onAddApps = { packages ->
                     var next = state
@@ -1175,6 +1257,8 @@ private fun PocoHomePage(
     onOpen: (PocoLauncherItem) -> Unit,
     onLongPress: (PocoLauncherItem) -> Unit,
     onMove: (PocoLauncherItem, Int, Int) -> Unit,
+    onMoveToPage: (PocoLauncherItem, Int) -> Unit,
+    onRemoveDragged: (PocoLauncherItem) -> Unit,
     onWidgetStackSwipe: (PocoLauncherItem, Int) -> Unit,
 ) {
     val placements = displayLayout.placements.values.filter { it.page == page }
@@ -1232,12 +1316,18 @@ private fun PocoHomePage(
                 cellHeightDp = cellHeight.value,
                 onOpen = { if (!unavailable) onOpen(item) },
                 onLongPress = { onLongPress(item) },
-                onDrop = { dx, dy ->
-                    val targetColumn = (placement.column + (dx / cellWidth.value).roundToInt())
-                        .coerceIn(0, displayLayout.columns - placement.spanX)
-                    val targetRow = (placement.row + (dy / cellHeight.value).roundToInt())
-                        .coerceIn(0, displayLayout.rows - placement.spanY)
-                    onMove(item, targetRow, targetColumn)
+                onDrop = { dx, dy, pageDelta, remove ->
+                    when {
+                        remove -> onRemoveDragged(item)
+                        pageDelta != 0 -> onMoveToPage(item, pageDelta)
+                        else -> {
+                            val targetColumn = (placement.column + (dx / cellWidth.value).roundToInt())
+                                .coerceIn(0, displayLayout.columns - placement.spanX)
+                            val targetRow = (placement.row + (dy / cellHeight.value).roundToInt())
+                                .coerceIn(0, displayLayout.rows - placement.spanY)
+                            onMove(item, targetRow, targetColumn)
+                        }
+                    }
                 },
                 onWidgetStackSwipe = { onWidgetStackSwipe(item, it) },
             )
@@ -1258,7 +1348,7 @@ private fun PocoGridItem(
     cellHeightDp: Float,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
-    onDrop: (Float, Float) -> Unit,
+    onDrop: (Float, Float, Int, Boolean) -> Unit,
     onWidgetStackSwipe: (Int) -> Unit,
 ) {
     var dragX by remember(item.id) { mutableStateOf(0f) }
@@ -1277,7 +1367,12 @@ private fun PocoGridItem(
                             val dx = with(density) { dragX.toDp().value }
                             val dy = with(density) { dragY.toDp().value }
                             if (abs(dx) > cellWidthDp * 0.35f || abs(dy) > cellHeightDp * 0.35f) {
-                                onDrop(dx, dy)
+                                val pageDelta = when {
+                                    dx > cellWidthDp * 2.2f -> 1
+                                    dx < -cellWidthDp * 2.2f -> -1
+                                    else -> 0
+                                }
+                                onDrop(dx, dy, pageDelta, dy < -cellHeightDp * 2.5f)
                             } else onLongPress()
                             dragX = 0f; dragY = 0f
                         },
@@ -1331,7 +1426,7 @@ private fun PocoAppCell(
         modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius)), settings.iconPack, settings.cornerRadius)
+            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius)
             if (settings.showBadges && badgePackage != null) {
                 val count = remember(badgePackage) {
                     ManulMediaNotificationListener.activeSnapshot()
@@ -1375,9 +1470,13 @@ private fun PocoFolderIcon(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
         Box(
-            Modifier.size((58f * settings.iconScale).dp).clip(RoundedCornerShape(settings.cornerRadius))
-                .background(Color.White.copy(alpha = 0.30f))
-                .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(settings.cornerRadius))
+            Modifier.size((58f * settings.iconScale).dp).clip(RoundedCornerShape(settings.cornerRadius.dp))
+                .background(
+                    pocoFolderColors.getOrElse(item.widgetOptions.toIntOrNull() ?: 0) {
+                        Color.White.copy(alpha = 0.30f)
+                    },
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(settings.cornerRadius.dp))
                 .padding(7.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1411,7 +1510,7 @@ private fun PocoWebIcon(item: PocoLauncherItem, settings: PocoSettings) {
     val host = runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("")
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
         Box(
-            Modifier.size((54f * settings.iconScale).dp).clip(RoundedCornerShape(settings.cornerRadius))
+            Modifier.size((54f * settings.iconScale).dp).clip(RoundedCornerShape(settings.cornerRadius.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFF12A594), Color(0xFF0091FF)))),
             contentAlignment = Alignment.Center,
         ) {
@@ -1482,6 +1581,7 @@ private fun PocoWidgetView(
                                     putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, item.spanY * 72)
                                     putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, item.spanY * 72)
                                 }
+                                @Suppress("DEPRECATION")
                                 updateAppWidgetSize(options, item.spanX * 72, item.spanY * 72,
                                     item.spanX * 72, item.spanY * 72)
                             }
@@ -1711,7 +1811,6 @@ private fun PocoDrawer(
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
     var sortMode by remember { mutableIntStateOf(0) } // name, color, recent
-    var hiddenUnlocked by remember { mutableStateOf(false) }
     var showHidden by remember { mutableStateOf(false) }
     val hidden = remember(preferences) {
         preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
@@ -1758,6 +1857,8 @@ private fun PocoDrawer(
             .take(4)
     } else emptyList()
     val letters = filtered.mapNotNull { it.app.label.firstOrNull()?.uppercaseChar() }.distinct().sorted()
+    val drawerGridState = rememberLazyGridState()
+    val drawerScope = rememberCoroutineScope()
 
     Surface(
         color = if (settings.drawerDark) Color(0xF20B1020) else Color(0xF5F6F7FB),
@@ -1810,18 +1911,7 @@ private fun PocoDrawer(
                 }
                 FilterChip(
                     selected = showHidden,
-                    onClick = {
-                        if (hiddenUnlocked) showHidden = !showHidden
-                        else {
-                            Toast.makeText(
-                                context,
-                                if (hebrew) "לחץ שוב כדי לפתוח אפליקציות מוסתרות"
-                                else "Tap again to open hidden apps",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            hiddenUnlocked = true
-                        }
-                    },
+                    onClick = { showHidden = !showHidden },
                     label = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.VisibilityOff, null, modifier = Modifier.size(16.dp))
@@ -1865,6 +1955,7 @@ private fun PocoDrawer(
                             }
                         },
                     ),
+                    state = drawerGridState,
                     modifier = Modifier.fillMaxSize().padding(end = if (settings.alphabetIndex) 24.dp else 0.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1918,7 +2009,14 @@ private fun PocoDrawer(
                                 color = if (settings.drawerDark) Color.White.copy(alpha = 0.75f)
                                 else Color.Black.copy(alpha = 0.65f),
                                 modifier = Modifier.clickable {
-                                    query = letter.toString()
+                                    val index = filtered.indexOfFirst {
+                                        it.app.label.firstOrNull()?.uppercaseChar() == letter
+                                    }
+                                    if (index >= 0) {
+                                        drawerScope.launch {
+                                            drawerGridState.animateScrollToItem(index)
+                                        }
+                                    }
                                 }.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
@@ -2067,6 +2165,7 @@ private fun PocoFolderDialog(
     onClose: () -> Unit,
     onOpen: (PocoLauncherItem) -> Unit,
     onRename: (String) -> Unit,
+    onColor: (Int) -> Unit,
     onRemoveMember: (PocoLauncherItem) -> Unit,
     onAddApps: (List<String>) -> Unit,
     availableApps: List<LauncherApp>,
@@ -2123,6 +2222,18 @@ private fun PocoFolderDialog(
                         if (hebrew) "לחיצה ארוכה מוציאה מהתיקייה" else "Long press removes from folder",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pocoFolderColors.forEachIndexed { index, color ->
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(color)
+                                .border(
+                                    if ((folder.widgetOptions.toIntOrNull() ?: 0) == index) 3.dp else 1.dp,
+                                    Color.White.copy(alpha = 0.7f), CircleShape,
+                                )
+                                .clickable { onColor(index) },
+                        )
+                    }
                 }
                 Button(onClick = { adding = !adding }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp))
@@ -2218,10 +2329,15 @@ private fun PocoItemMenu(
                 } else if (item.kind != PocoItemKind.WIDGET) {
                     PocoMenuRow(if (hebrew) "העבר לדוק" else "Move to dock", Icons.Filled.Apps, onMoveToDock)
                 }
-                if (item.kind == PocoItemKind.WIDGET) {
-                    Text(if (hebrew) "גודל ווידג׳ט" else "Widget size", fontWeight = FontWeight.Bold)
+                if (item.kind == PocoItemKind.WIDGET || item.kind == PocoItemKind.FOLDER) {
+                    Text(
+                        if (item.kind == PocoItemKind.FOLDER) {
+                            if (hebrew) "גודל תיקייה" else "Folder size"
+                        } else if (hebrew) "גודל ווידג׳ט" else "Widget size",
+                        fontWeight = FontWeight.Bold,
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2 to 1, 2 to 2, 3 to 2, 4 to 2, 4 to 3, 4 to 4).forEach { (x, y) ->
+                        listOf(1 to 1, 2 to 1, 2 to 2, 3 to 2, 4 to 2, 4 to 3, 4 to 4).forEach { (x, y) ->
                             FilterChip(
                                 selected = item.spanX == x && item.spanY == y,
                                 onClick = { onResize(x, y) },
@@ -2229,10 +2345,12 @@ private fun PocoItemMenu(
                             )
                         }
                     }
-                    PocoMenuRow(
-                        if (hebrew) "הוסף ווידג׳ט לערימה" else "Add widget to stack",
-                        Icons.Filled.Widgets, onAddToStack,
-                    )
+                    if (item.kind == PocoItemKind.WIDGET) {
+                        PocoMenuRow(
+                            if (hebrew) "הוסף ווידג׳ט לערימה" else "Add widget to stack",
+                            Icons.Filled.Widgets, onAddToStack,
+                        )
+                    }
                 }
                 item.packageName?.let { pkg ->
                     PocoMenuRow(if (hebrew) "מידע על האפליקציה" else "App info", Icons.Filled.Info) {
@@ -2768,7 +2886,7 @@ private fun PocoWallpaperDialog(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            preferences.edit().putString("stage9_wallpaper_uri", uri.toString()).apply()
+            preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
             onClose()
         }
     }
@@ -2797,8 +2915,8 @@ private fun PocoWallpaperDialog(
                                 .background(Brush.verticalGradient(colors))
                                 .clickable {
                                     preferences.edit()
-                                        .putString("stage9_wallpaper_uri", "")
-                                        .putInt("poco_wallpaper_gradient", index)
+                                        .remove("stage9_custom_wallpaper_uri")
+                                        .putInt("stage9_wallpaper", index * 2)
                                         .apply()
                                     onClose()
                                 },
@@ -2810,7 +2928,7 @@ private fun PocoWallpaperDialog(
                 }
                 OutlinedButton(
                     onClick = {
-                        preferences.edit().putString("stage9_wallpaper_uri", "").apply()
+                        preferences.edit().remove("stage9_custom_wallpaper_uri").apply()
                         onClose()
                     },
                     modifier = Modifier.fillMaxWidth(),

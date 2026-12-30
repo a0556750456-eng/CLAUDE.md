@@ -36,6 +36,7 @@ import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
+import com.manul.lock.PocoHomePressSignal
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
@@ -101,6 +102,14 @@ class ManulHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         stripGatePinExtras(intent)
         setIntent(intent)
+        // HOME pressed while Manul is already Home: the stock launcher
+        // closes drawer/folder/search/edit and returns to the default
+        // page. Signal the full launcher to do the same.
+        if (intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_HOME)
+        ) {
+            PocoHomePressSignal.count++
+        }
         applyImmersiveIfActive()
         refreshModeIfChanged()
     }

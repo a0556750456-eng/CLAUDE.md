@@ -42,3 +42,17 @@ try {
 } catch (ignored: Exception) {
     // Diagnostics must never break the build itself.
 }
+
+// Surface the exact build failure chain as annotations too: compiler
+// errors do not always pass through the log listener above.
+gradle.buildFinished {
+    var failure: Throwable? = result.failure
+    var depth = 0
+    while (failure != null && depth < 6) {
+        failure.message?.lineSequence()?.take(25)?.forEach { line ->
+            if (line.isNotBlank()) println("::error::${line.take(500)}")
+        }
+        failure = failure.cause
+        depth++
+    }
+}
