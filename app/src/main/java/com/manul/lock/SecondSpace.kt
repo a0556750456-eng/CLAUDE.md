@@ -428,7 +428,9 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
                 .apply()
             ensureAffiliation(manager, admin)
-            lockUserSwitchUi(manager, admin)
+            // Do not lock user-switch UI before exit is verified inside;
+            // DISALLOW_USER_SWITCH can block logoutUser() return.
+            unlockUserSwitchUi(manager, admin)
             runCatching { manager.startUserInBackground(admin, handle) }
             val installed = installApps(context, preferences, admin, hebrew)
             if (hebrew) "נוצר מרחב שני. $installed" else "Second space created. $installed"
@@ -470,7 +472,8 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             runCatching { installApps(context, preferences, admin, hebrew) }
         }
         ensureAffiliation(manager, admin)
-        lockUserSwitchUi(manager, admin)
+        // Keep return path open until exit verified from inside.
+        unlockUserSwitchUi(manager, admin)
         runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
             val ok = manager.switchUser(admin, handleOf(current.userId))
@@ -533,36 +536,66 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
     ): String {
         val manager = dpm(context)
         if (!manager.isDeviceOwnerApp(context.packageName)) {
-            // Official direct exit: profile owner of an affiliated
-            // secondary user can logoutUser() straight back to primary.
-            // In a legacy space Manul is not the admin, so logout cannot
-            // work there; entry to such a space is blocked in primary.
-            val loggedOut = if (runCatching {
-                    manager.isProfileOwnerApp(context.packageName)
-                }.getOrDefault(false)
-            ) {
+            val profileOwner = runCatching {
+                manager.isProfileOwnerApp(context.packageName)
+            }.getOrDefault(false)
+            var resultCode = -1
+            var failure: String? = null
+            var affiliated: Boolean? = null
+            if (profileOwner) {
+                // Clear anything that can block the return path first:
+                // a user-switch restriction set from the first space and
+                // a disabled logout both block logoutUser() on makers.
+                runCatching {
+                    manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWITCH)
+                }
+                runCatching { manager.setLogoutEnabled(admin, true) }
                 ensureAffiliation(manager, admin)
-                runCatching { manager.logoutUser(admin) }.getOrDefault(-1) == 0
-            } else {
-                false
+                affiliated = runCatching { manager.isAffiliatedUser() }.getOrNull()
+                repeat(3) { attempt ->
+                    val outcome = runCatching { manager.logoutUser(admin) }
+                    resultCode = outcome.getOrDefault(-1)
+                    failure = outcome.exceptionOrNull()?.let {
+                        it.javaClass.simpleName + ": " + it.localizedMessage.orEmpty()
+                    }
+                    if (resultCode == UserManager.USER_OPERATION_SUCCESS) {
+                        return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
+                        else "Logging out of the second space back to the first."
+                    }
+                    if (attempt < 2) Thread.sleep(700)
+                }
             }
-            if (loggedOut) {
-                return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
-                else "Logging out of the second space back to the first."
+            // Safe fallback, always available: open the system user
+            // settings so a manual switch back is possible. Exit safety
+            // outranks hiding the second space.
+            val openedSettings = runCatching {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_USER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+            val detail = when {
+                !profileOwner -> if (hebrew) "מנעול אינה מנהלת במרחב הזה" else "Manul is not admin here"
+                affiliated == false -> if (hebrew) "המרחב לא מחובר למרחב הראשון" else "space is not affiliated"
+                failure != null -> failure.orEmpty()
+                else -> "logoutUser=$resultCode"
             }
-            // No system user menu as a normal path: exit is the direct
-            // logoutUser() above or nothing. If it failed, say so
-            // plainly; the power button remains the system emergency.
             return if (hebrew) {
-                "היציאה הישירה מהמרחב השני נכשלה הפעם. נסה שוב את כפתור החזרה; " +
-                    "בחירום, כיבוי והדלקה של הטלפון מחזירים למרחב הראשון."
+                "היציאה הישירה נכשלה ($detail). " +
+                    if (openedSettings) {
+                        "פתחתי את הגדרות המשתמשים של הטלפון: בחר שם את המשתמש הראשון כדי לחזור. " +
+                            "כפתור החזרה כאן נשאר תמיד, ובחירום כיבוי והדלקה מחזירים למרחב הראשון."
+                    } else {
+                        "נסה שוב את כפתור החזרה; בחירום, כיבוי והדלקה מחזירים למרחב הראשון."
+                    }
             } else {
-                "Direct exit failed this time. Try the return button again; " +
-                    "in an emergency, restarting the phone returns to the first space."
+                "Direct exit failed ($detail). " +
+                    if (openedSettings) "Opened system user settings: pick the first user to return."
+                    else "Try the return button again; in an emergency, restart."
             }
         }
         return try {
-            // null target = primary user.
             val ok = manager.switchUser(admin, null)
             if (ok) {
                 if (hebrew) "חוזרים למשתמש הראשי." else "Returning to the primary user."
@@ -570,8 +603,8 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 "החזרה הישירה נחסמה כאן. בחירום, כיבוי והדלקה מחזירים למרחב הראשון."
             } else "Direct return blocked. In an emergency, restart the phone."
         } catch (failure: Exception) {
-            if (hebrew) "החזרה הישירה נכשלה. בחירום, כיבוי והדלקה מחזירים למרחב הראשון."
-            else "Direct return failed. In an emergency, restart the phone."
+            if (hebrew) "החזרה הישירה נכשלה: ${failure.localizedMessage.orEmpty()}"
+            else "Direct return failed: ${failure.localizedMessage.orEmpty()}"
         }
     }
 
