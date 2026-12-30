@@ -1056,8 +1056,16 @@ internal fun PocoFullLauncher(
         Box(
             Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight(0.5f)
                 .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, amount ->
-                        if (amount < -6f) { floatingOpen = true; change.consume() }
+                    // Long drag only, not a short swipe: accumulate a
+                    // real distance from the edge before opening.
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onDragEnd = { total = 0f },
+                        onDragCancel = { total = 0f },
+                    ) { change, amount ->
+                        total += amount
+                        if (total < -140f) { floatingOpen = true; change.consume() }
                     }
                 },
         )
@@ -1083,6 +1091,12 @@ internal fun PocoFullLauncher(
                                 PocoAppIcon(app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
                             }
                         }
+                    }
+                    IconButton(onClick = {
+                        floatingOpen = false
+                        drawerOpen = true
+                    }) {
+                        Icon(Icons.Filled.Add, null, tint = Color.White)
                     }
                     IconButton(onClick = { floatingOpen = false }) {
                         Icon(Icons.Filled.Close, null, tint = Color.White)
