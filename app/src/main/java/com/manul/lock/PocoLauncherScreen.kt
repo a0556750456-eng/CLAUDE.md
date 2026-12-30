@@ -225,6 +225,11 @@ private data class PocoSettings(
     val pressLight: Boolean = true,
     val folderGlass: Boolean = true,
     val hideOwnIcon: Boolean = false,
+    val homeMode: Int = 1, // POCO 8: 0 classic, 1 with drawer, 2 lite
+    val addNewAppsToHome: Boolean = true,
+    val labelMode: Int = 0, // 0 show, 1 hide everywhere, 2 widgets only
+    val drawerBackground: Int = 0, // 0 auto, 1 light, 2 dark
+    val iconStyle: Int = 0, // 0 system, 1 classic, 2 boundless
 )
 
 private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
@@ -274,6 +279,11 @@ private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
     pressLight = p.getBoolean("poco_press_light", true),
     folderGlass = p.getBoolean("poco_folder_glass", true),
         hideOwnIcon = p.getBoolean("poco_hide_own_icon", false),
+        homeMode = p.getInt("poco_home_mode", 1).coerceIn(0, 2),
+        addNewAppsToHome = p.getBoolean("poco_add_new_apps", true),
+        labelMode = p.getInt("poco_label_mode", 0).coerceIn(0, 2),
+        drawerBackground = p.getInt("poco_drawer_background", 0).coerceIn(0, 2),
+        iconStyle = p.getInt("poco_icon_style", 0).coerceIn(0, 2),
     )
 }
 
@@ -315,6 +325,11 @@ private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
         .putBoolean("poco_press_light", s.pressLight)
         .putBoolean("poco_folder_glass", s.folderGlass)
         .putBoolean("poco_hide_own_icon", s.hideOwnIcon)
+        .putInt("poco_home_mode", s.homeMode)
+        .putBoolean("poco_add_new_apps", s.addNewAppsToHome)
+        .putInt("poco_label_mode", s.labelMode)
+        .putInt("poco_drawer_background", s.drawerBackground)
+        .putInt("poco_icon_style", s.iconStyle)
         .apply()
 }
 
@@ -663,7 +678,7 @@ internal fun PocoFullLauncher(
     LaunchedEffect(catalog, state) {
         withContext(Dispatchers.IO) {
             val packages = (state.items.mapNotNull { it.packageName } +
-                catalog.take(80).map { it.app.packageName }).distinct()
+                catalog.map { it.app.packageName }).distinct()
             packages.forEach { pkg -> LauncherIconCache.load(context, pkg) }
         }
     }
@@ -815,9 +830,9 @@ internal fun PocoFullLauncher(
             Modifier.fillMaxHeight().widthIn(max = 980.dp).align(Alignment.Center)
                 .then(
                     when {
-                        drawerOpen -> Modifier.alpha(0f)
-                        vaultOpen || globalSearchOpen || openedFolderId != null ||
-                            menuItem != null || menuApp != null -> Modifier.blur(18.dp)
+                        drawerOpen || settingsOpen || widgetsOpen || wallpapersOpen ||
+                            vaultOpen || globalSearchOpen || openedFolderId != null ||
+                            menuItem != null || menuApp != null -> Modifier.blur(24.dp)
                         else -> Modifier
                     },
                 ),
@@ -3056,6 +3071,70 @@ private fun PocoLauncherSettingsDialog(
                     },
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(if (hebrew) "מצב מסך בית" else "Home screen mode", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to if (hebrew) "קלאסי" else "Classic",
+                        1 to if (hebrew) "עם מגירה" else "With drawer",
+                        2 to if (hebrew) "קל" else "Lite",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.homeMode == mode,
+                            onClick = { onSettings(settings.copy(homeMode = mode)) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                PocoSettingSwitch(
+                    if (hebrew) "הוספת אפליקציות חדשות למסך הבית" else "Add new apps to Home",
+                    settings.addNewAppsToHome,
+                ) { onSettings(settings.copy(addNewAppsToHome = it)) }
+                Text(if (hebrew) "הסתרת טקסט" else "Hide text", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to if (hebrew) "מוצג" else "Shown",
+                        1 to if (hebrew) "מוסתר" else "Hidden",
+                        2 to if (hebrew) "רק וידג׳טים" else "Widgets only",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.labelMode == mode,
+                            onClick = {
+                                onSettings(settings.copy(labelMode = mode, showLabels = mode == 0))
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(if (hebrew) "רקע מגירה" else "Drawer background", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to if (hebrew) "אוטומטי" else "Auto",
+                        1 to if (hebrew) "בהיר" else "Light",
+                        2 to if (hebrew) "כהה" else "Dark",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.drawerBackground == mode,
+                            onClick = {
+                                onSettings(settings.copy(drawerBackground = mode, drawerDark = mode == 2))
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(if (hebrew) "סגנון אייקון" else "Icon style", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to if (hebrew) "מערכת" else "System",
+                        1 to if (hebrew) "קלאסי" else "Classic",
+                        2 to "Boundless",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.iconStyle == mode,
+                            onClick = { onSettings(settings.copy(iconStyle = mode)) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
                 PocoSettingSwitch(if (hebrew) "צבע מהטפט" else "Wallpaper colors",
                     settings.wallpaperPalette) { onSettings(settings.copy(wallpaperPalette = it)) }
                 PocoSettingSwitch(if (hebrew) "אור בלחיצה" else "Press light",
