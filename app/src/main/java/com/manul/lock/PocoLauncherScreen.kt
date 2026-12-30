@@ -2420,6 +2420,7 @@ private fun PocoDrawer(
     onOpen: (LauncherApp) -> Unit,
     onLongPress: (PocoAppState, IntOffset) -> Unit,
     onSettings: () -> Unit,
+    onDragAdd: (LauncherApp, Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
