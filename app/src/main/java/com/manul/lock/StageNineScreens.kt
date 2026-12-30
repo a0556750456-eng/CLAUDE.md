@@ -1455,6 +1455,17 @@ internal fun StageNineScreen(
                                 if (secondSpace.currentUserId != 0) {
                                     Button(
                                         onClick = {
+                                            secondSpaceMessage = SecondSpace.repairInside(
+                                                context, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "התקנת מנעול ומסך בית כאן מבפנים" else "Install Manul and Home here from inside")
+                                    }
+                                    Button(
+                                        onClick = {
                                             secondSpaceMessage = SecondSpace.switchBack(
                                                 context, adminComponent, hebrew,
                                             )
@@ -1514,49 +1525,69 @@ internal fun StageNineScreen(
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                    if (!secondSpace.ready && !secondSpace.manulReady) {
-                                        Button(
-                                            onClick = {
-                                                secondSpaceMessage = if (hebrew) "מתקין במרחב השני…"
-                                                    else "Installing…"
-                                                secondSpaceScope.launch {
-                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.installApps(
-                                                    context, preferences, adminComponent, hebrew,
-                                                ) }
-                                                secondSpaceTick++
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                if (hebrew) "התקנת מנעול ומסך בית במרחב השני"
-                                                else "Install Manul and Home in second space",
-                                            )
-                                        }
-                                    } else {
-                                        Button(
-                                            onClick = {
-                                                if (!SecondSpace.hasPassword(preferences) && secondSpacePassword.length >= 4) {
+                                    // Clear password flow: a separate
+                                    // save/confirm button with success
+                                    // or error, then entry. Entry is
+                                    // never hidden behind install state:
+                                    // Manul is already the manager
+                                    // inside, with a return button, and
+                                    // Home installs from inside.
+                                    OutlinedButton(
+                                        onClick = {
+                                            secondSpaceMessage = when {
+                                                secondSpacePassword.length < 4 ->
+                                                    if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                !SecondSpace.hasPassword(preferences) -> {
                                                     SecondSpace.setPassword(preferences, secondSpacePassword)
+                                                    if (hebrew) "הסיסמה נשמרה. עכשיו לחץ מעבר למרחב השני." else "Password saved. Now tap switch."
                                                 }
-                                                if (!SecondSpace.checkPassword(preferences, secondSpacePassword)) {
-                                                    secondSpaceMessage = if (hebrew) "סיסמת המרחב השני שגויה" else "Wrong second space password"
-                                                } else secondSpaceScope.launch {
-                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.switchTo(
-                                                    context, preferences, adminComponent, hebrew,
-                                                ) }
-                                                secondSpaceTick++
+                                                SecondSpace.checkPassword(preferences, secondSpacePassword) ->
+                                                    if (hebrew) "הסיסמה נכונה. עכשיו לחץ מעבר למרחב השני." else "Password correct. Now tap switch."
+                                                else ->
+                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                            }
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (SecondSpace.hasPassword(preferences)) {
+                                                if (hebrew) "אישור סיסמה" else "Confirm password"
+                                            } else if (hebrew) "שמירת סיסמה" else "Save password",
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            secondSpaceMessage = when {
+                                                secondSpacePassword.length < 4 ->
+                                                    if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                !SecondSpace.hasPassword(preferences) -> {
+                                                    SecondSpace.setPassword(preferences, secondSpacePassword)
+                                                    if (hebrew) "הסיסמה נשמרה, עוברים למרחב השני להתקנה מבפנים…" else "Password saved, switching…"
                                                 }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                if (secondSpace.ready) {
-                                                    if (hebrew) "מעבר למרחב השני" else "Switch to second space"
-                                                } else if (hebrew) "מעבר למרחב השני להתקנה מבפנים"
-                                                else "Enter second space to install from inside",
-                                            )
-                                        }
+                                                !SecondSpace.checkPassword(preferences, secondSpacePassword) ->
+                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                                else -> if (hebrew) "הסיסמה נכונה, עוברים למרחב השני…" else "Password correct, switching…"
+                                            }
+                                            if (secondSpacePassword.length >= 4 &&
+                                                SecondSpace.checkPassword(preferences, secondSpacePassword)
+                                            ) {
+                                                secondSpaceScope.launch {
+                                                    secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.switchTo(
+                                                        context, preferences, adminComponent, hebrew,
+                                                    ) }
+                                                    secondSpaceTick++
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (secondSpace.ready) {
+                                                if (hebrew) "מעבר למרחב השני" else "Switch to second space"
+                                            } else if (hebrew) "מעבר למרחב השני להתקנה מבפנים"
+                                            else "Enter second space to install from inside",
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = { confirmDeleteSecondSpace = true },
