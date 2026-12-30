@@ -2935,13 +2935,57 @@ private fun PocoLauncherSettingsDialog(
             })
         }.getOrNull()
     }
+    fun fullBackupText(): String {
+        // Whole Manul backup: layout + every Manul/Home setting that can
+        // really be restored (time management, location, blocks, phone
+        // settings stored by Manul). System settings Android does not
+        // let an app restore are not faked.
+        val lines = preferences.all.entries.mapNotNull { (key, value) ->
+            when (value) {
+                is String -> "$key|S|${value.replace("\n", "\\n")}"
+                is Boolean -> "$key|B|$value"
+                is Int -> "$key|I|$value"
+                is Long -> "$key|L|$value"
+                is Float -> "$key|F|$value"
+                is Set<*> -> "$key|T|${value.joinToString(",")}"
+                else -> null
+            }
+        }
+        return PocoLauncherModel.encode(state) + "\n---MANUL-PREFS---\n" + lines.joinToString("\n")
+    }
+    fun restoreFullBackup(text: String?) {
+        if (text == null) return
+        val layoutPart = text.substringBefore("\n---MANUL-PREFS---")
+        PocoLauncherModel.decode(layoutPart)?.let(onRestoreState)
+        val prefsPart = text.substringAfter("---MANUL-PREFS---\n", "")
+        if (prefsPart.isNotBlank()) {
+            val editor = preferences.edit()
+            prefsPart.lines().forEach { line ->
+                val parts = line.split("|", limit = 3)
+                if (parts.size == 3) {
+                    val (key, type, value) = parts
+                    when (type) {
+                        "S" -> editor.putString(key, value.replace("\\n", "\n"))
+                        "B" -> editor.putBoolean(key, value.toBoolean())
+                        "I" -> value.toIntOrNull()?.let { editor.putInt(key, it) }
+                        "L" -> value.toLongOrNull()?.let { editor.putLong(key, it) }
+                        "F" -> value.toFloatOrNull()?.let { editor.putFloat(key, it) }
+                        "T" -> editor.putStringSet(
+                            key, value.split(",").filter { it.isNotBlank() }.toSet(),
+                        )
+                    }
+                }
+            }
+            editor.apply()
+        }
+    }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(protectBackup(PocoLauncherModel.encode(state)).toByteArray())
+                    it.write(protectBackup(fullBackupText()).toByteArray())
                 }
             }
         }
@@ -2953,7 +2997,7 @@ private fun PocoLauncherSettingsDialog(
             val text = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
             }.getOrNull()
-            PocoLauncherModel.decode(unprotectBackup(text))?.let(onRestoreState)
+            restoreFullBackup(unprotectBackup(text))
         }
     }
     Dialog(onDismissRequest = onClose) {
@@ -3318,7 +3362,7 @@ private fun PocoLauncherSettingsDialog(
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(if (hebrew) "גיבוי סידור" else "Layout backup", fontWeight = FontWeight.Bold)
+                Text(if (hebrew) "גיבוי מלא של מנעול ומסך הבית" else "Full Manul and Home backup", fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = backupPassword, onValueChange = { backupPassword = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -3349,7 +3393,7 @@ private fun PocoLauncherSettingsDialog(
                     )
                     Button(
                         onClick = {
-                            PocoLauncherModel.decode(unprotectBackup(restoreText))?.let(onRestoreState)
+                            restoreFullBackup(unprotectBackup(restoreText))
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (hebrew) "שחזר סידור" else "Restore layout") }
