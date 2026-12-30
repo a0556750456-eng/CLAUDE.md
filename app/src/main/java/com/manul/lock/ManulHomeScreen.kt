@@ -297,10 +297,15 @@ internal fun ManulHomeScreen(
                 suppressRelaunch = floatingExpanded,
                 websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
             )
-            mode == "multi_home" -> MultiHome(
-                preferences, hebrew, androidTv, strings, { radioPanel = it }, { floatingExpandRequest++ },
+            mode == "multi_home" -> PocoFullLauncher(
+                preferences = preferences,
+                hebrew = hebrew,
+                androidTv = androidTv,
+                strings = strings,
+                onShade = { floatingExpandRequest++ },
                 onSettingsRequest = { settingsRequest++ },
-            ) { openUrl = it }
+                onOpenUrl = { openUrl = it },
+            )
             else -> ConsoleHome(
                 preferences,
                 hebrew,
