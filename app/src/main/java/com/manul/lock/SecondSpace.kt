@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.UserHandle
 
 /**
@@ -15,14 +16,38 @@ import android.os.UserHandle
  */
 object SecondSpace {
     private const val KEY_USER_ID = "second_space_user_id"
+    // Recorded only when createAndManageUser itself succeeded, so a space
+    // created before managed spaces existed can never look managed.
+    private const val KEY_MANAGED_USER_ID = "second_space_managed_user_id"
+    private const val AFFILIATION_ID = "manul-second-space-affiliation-v1"
     // Neutral on purpose: shown by the system, must not say "second space".
     private const val NEUTRAL_NAME = "משתמש"
+
+    /** Whether Manul is provably the admin (profile owner) inside the space. */
+    enum class Kind { NONE, MANAGED, LEGACY_UNMANAGED, UNKNOWN }
+
+    /**
+     * Pure classification, unit-tested. Entry is allowed only for MANAGED:
+     * a legacy space created before managed spaces (Manul was a plain app
+     * inside, no exit) and a space whose admin state cannot be verified
+     * are both fail-closed, so nobody gets trapped inside again.
+     */
+    fun classify(exists: Boolean, profileOwnerKnown: Boolean?, recordedManaged: Boolean): Kind =
+        when {
+            !exists -> Kind.NONE
+            profileOwnerKnown == true || recordedManaged -> Kind.MANAGED
+            profileOwnerKnown == false -> Kind.LEGACY_UNMANAGED
+            else -> Kind.UNKNOWN
+        }
+
+    fun entryAllowed(kind: Kind): Boolean = kind == Kind.MANAGED
 
     data class Status(
         val deviceOwner: Boolean,
         val exists: Boolean,
         val userId: Int,
         val currentUserId: Int,
+        val kind: Kind,
         val message: String,
     )
 
@@ -44,6 +69,45 @@ object SecondSpace {
         UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType)
             .invoke(null, id) as UserHandle
 
+
+    /**
+     * True/false when Android tells us whether Manul is the profile owner
+     * of [handle]; null when it will not say (hidden API blocked), which
+     * the caller must treat as unverified, never as managed.
+     */
+    private fun profileOwnerKnown(
+        manager: DevicePolicyManager,
+        context: Context,
+        handle: UserHandle?,
+        currentUserId: Int,
+    ): Boolean? {
+        if (handle == null) return null
+        if (userIdOf(handle) == currentUserId) {
+            return runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
+        }
+        val byHandle = runCatching {
+            manager.javaClass.getMethod("getProfileOwnerAsUser", UserHandle::class.java)
+                .invoke(manager, handle) as? ComponentName
+        }
+        if (byHandle.isSuccess) return byHandle.getOrNull()?.packageName == context.packageName
+        val byId = runCatching {
+            manager.javaClass.getMethod(
+                "getProfileOwnerAsUser", Int::class.javaPrimitiveType,
+            ).invoke(manager, userIdOf(handle)) as? ComponentName
+        }
+        if (byId.isSuccess) return byId.getOrNull()?.packageName == context.packageName
+        return null
+    }
+
+    /**
+     * logoutUser() only works for a profile owner of a secondary user
+     * affiliated with the device owner, so both sides set the same
+     * affiliation id: the device owner before entry, and Manul inside
+     * the space before logout.
+     */
+    private fun ensureAffiliation(manager: DevicePolicyManager, admin: ComponentName) {
+        runCatching { manager.setAffiliationIds(admin, setOf(AFFILIATION_ID)) }
+    }
 
     private fun installInto(
         manager: DevicePolicyManager,
@@ -74,6 +138,18 @@ object SecondSpace {
         val handle = secondary.firstOrNull { userIdOf(it) == savedId }
             ?: secondary.firstOrNull()
         val current = userIdOf(android.os.Process.myUserHandle())
+        val kind = classify(
+            exists = handle != null || current != 0,
+            // Inside the space, getSecondaryUsers may not answer; whether
+            // Manul is the admin here is directly checkable instead.
+            profileOwnerKnown = if (current != 0) {
+                runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
+            } else {
+                profileOwnerKnown(manager, context, handle, current)
+            },
+            recordedManaged = handle != null &&
+                preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle),
+        )
         val storageLine = runCatching {
             val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
             val totalGb = stat.totalBytes / 1_000_000_000.0
@@ -101,11 +177,20 @@ object SecondSpace {
             }
         }.getOrDefault("")
         val message = when {
-            current != 0 -> if (hebrew) {
-                "אתה עכשיו במרחב השני. חזרה בטוחה: הכפתור כאן למטה פותח את " +
-                    "מעבר המשתמשים של המערכת, או אייקון המשתמש בתריס/במסך הנעילה. " +
-                    "כיבוי והדלקה גם מחזירים למרחב הראשון."
-            } else "You are in the second space. Use the return button below."
+            current != 0 -> if (kind == Kind.MANAGED) {
+                if (hebrew) {
+                    "אתה עכשיו במרחב השני, ומנעול היא המנהלת גם כאן. חזרה בטוחה: " +
+                        "הכפתור כאן למטה, או אייקון המשתמש בתריס/במסך הנעילה. " +
+                        "כיבוי והדלקה גם מחזירים למרחב הראשון."
+                } else "You are in the second space and Manul manages it. Use the return button below."
+            } else if (hebrew) {
+                "אתה עכשיו במרחב שני ישן שבו מנעול אינה המנהלת, ולכן אין כאן יציאה " +
+                    "מתוך מנעול. חזרה: אייקון המשתמש בתריס או במסך הנעילה ובחירת " +
+                    "המשתמש הראשון, או כיבוי והדלקה של הטלפון."
+            } else {
+                "Old second space where Manul is not the admin. Return via the system " +
+                    "user icon or by restarting the phone."
+            }
             !owner -> if (hebrew) {
                 "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
                     "אחרי הפעלת מנהל מערכת אפשר ליצור כאן."
@@ -114,12 +199,34 @@ object SecondSpace {
                 "עדיין אין מרחב שני. יצירה תוסיף משתמש שני אמיתי ונפרד לגמרי: " +
                     "אפליקציות, חשבונות וקבצים נפרדים. בחוץ הוא ייראה כמשתמש רגיל."
             } else "No second space yet."
+            kind == Kind.MANAGED -> if (hebrew) {
+                "המרחב השני קיים ומנוהל: מנעול היא המנהלת גם בתוכו, ויש כפתור חזרה. " +
+                    "מעבר אליו מחליף משתמש במערכת, בלי שום סימן שזה מרחב שני."
+            } else "Second space exists and is managed by Manul, with a return button."
+            kind == Kind.LEGACY_UNMANAGED -> if (hebrew) {
+                "נמצא מרחב שני ישן שנוצר לפני שמנעול הייתה המנהלת בתוכו. אי אפשר " +
+                    "להפוך אותו למנוהל במקום אחרי שכבר נכנסו אליו, ולכן הכניסה אליו " +
+                    "דרך מנעול חסומה כדי שלא תיתקע שוב בלי יציאה. לא נגענו בנתונים " +
+                    "שם. אפשר להשאיר אותו ככה בלי להיכנס דרך מנעול, או למחוק אותו " +
+                    "וליצור מחדש מרחב מנוהל — רק באישור מפורש שלך, וכל האפליקציות, " +
+                    "החשבונות והקבצים שבמרחב הישן יימחקו."
+            } else {
+                "An old second space exists where Manul is not the admin. It cannot be " +
+                    "converted in place, entry through Manul is blocked, and its data is " +
+                    "untouched. Delete-and-recreate is offered only with explicit " +
+                    "confirmation and deletes everything in the old space."
+            }
             else -> if (hebrew) {
-                "המרחב השני קיים ומוכן. מעבר אליו מחליף משתמש במערכת; " +
-                    "חזרה באותה דרך רגילה, בלי שום סימן שזה מרחב שני."
-            } else "Second space exists and is ready."
+                "נמצא מרחב שני, אבל אי אפשר לאמת שמנעול היא המנהלת בתוכו, ולכן " +
+                    "הכניסה אליו דרך מנעול חסומה כדי שלא תיתקע בלי יציאה. לא נגענו " +
+                    "בנתונים שם. אפשר להשאיר אותו ככה, או למחוק וליצור מחדש מרחב " +
+                    "מנוהל — רק באישור מפורש שלך, וכל מה שבמרחב הישן יימחק."
+            } else {
+                "A second space exists but Manul's admin state inside it cannot be " +
+                    "verified, so entry through Manul is blocked and its data is untouched."
+            }
         }
-        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, message + "\n" + storageLine)
+        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, kind, message + "\n" + storageLine)
     }
 
     fun create(
@@ -139,20 +246,26 @@ object SecondSpace {
             else "Second space already exists."
         }
         return try {
-            // Managed user: Manul automatically becomes the profile
-            // owner (admin) inside the second space too, so Manul there
-            // is not a plain app with no powers.
+            // Managed user only: Manul automatically becomes the profile
+            // owner (admin) inside the second space too. There is no
+            // unmanaged fallback: a plain second user is exactly the
+            // trap with no admin and no exit, so if the manufacturer
+            // blocks a managed user, nothing is created at all.
+            val extras = Bundle().apply { putString("affiliation_id", AFFILIATION_ID) }
             val handle: UserHandle = runCatching {
-                manager.createAndManageUser(admin, NEUTRAL_NAME, admin, null, 0)
-            }.getOrNull() ?: runCatching {
-                manager.javaClass
-                    .getMethod("createUser", ComponentName::class.java, String::class.java)
-                    .invoke(manager, admin, NEUTRAL_NAME) as? UserHandle
+                manager.createAndManageUser(admin, NEUTRAL_NAME, admin, extras, 0)
             }.getOrNull()
                 ?: return if (hebrew) {
-                    "היצרן חסם יצירת משתמש שני במכשיר הזה. לא נמחק ולא שונה שום דבר."
-                } else "The manufacturer blocked creating a second user."
-            preferences.edit().putInt(KEY_USER_ID, userIdOf(handle)).apply()
+                    "היצרן חסם יצירת מרחב שני מנוהל במכשיר הזה, ולכן לא נוצר שום " +
+                        "מרחב. לא נמחק ולא שונה שום דבר."
+                } else {
+                    "The manufacturer blocked a managed second space, so none was created."
+                }
+            preferences.edit()
+                .putInt(KEY_USER_ID, userIdOf(handle))
+                .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
+                .apply()
+            ensureAffiliation(manager, admin)
             runCatching { manager.setLogoutEnabled(admin, true) }
             // Bring Manul + Manul Home into the new user when possible, so
             // the space is manageable from inside too. Failure here does
@@ -189,6 +302,17 @@ object SecondSpace {
         if (!current.exists) {
             return if (hebrew) "אין עדיין מרחב שני לעבור אליו." else "No second space yet."
         }
+        if (!entryAllowed(current.kind)) {
+            return if (hebrew) {
+                "הכניסה חסומה: זה מרחב שני ישן או לא מאומת שבו מנעול אינה המנהלת, " +
+                    "וכניסה עלולה להשאיר אותך בלי יציאה מתוך מנעול. הנתונים שם לא " +
+                    "נגענו בהם; אפשר להשאיר אותו ככה או למחוק וליצור מחדש מנוהל " +
+                    "באישור מפורש."
+            } else {
+                "Entry blocked: Manul is not the verified admin of this space, so " +
+                    "entering could leave you without an exit in Manul. Its data is untouched."
+            }
+        }
         // Never enter a space without Manul + Manul Home inside it:
         // that is how a user gets trapped with no way back in Manul.
         val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
@@ -201,6 +325,7 @@ object SecondSpace {
                     "ולכן לא נכנסים לשם בלי דרך חזרה בתוך מנעול."
             } else "Entry blocked: Manul/Home are not installed in the second space."
         }
+        ensureAffiliation(manager, admin)
         runCatching { manager.setLogoutEnabled(admin, true) }
         runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
@@ -224,10 +349,20 @@ object SecondSpace {
     ): String {
         val manager = dpm(context)
         if (!manager.isDeviceOwnerApp(context.packageName)) {
-            // Official exit: profile owner of a secondary user can
-            // logoutUser() back to primary when the Device Owner enabled
-            // logout (we enable it before every entry).
-            val loggedOut = runCatching { manager.logoutUser(admin) }.getOrDefault(-1) == 0
+            // Official exit: profile owner of an affiliated secondary
+            // user can logoutUser() back to primary when the Device
+            // Owner enabled logout (we enable it before every entry).
+            // In a legacy space Manul is not the admin, so logout cannot
+            // work there and we go straight to the system switcher.
+            val loggedOut = if (runCatching {
+                    manager.isProfileOwnerApp(context.packageName)
+                }.getOrDefault(false)
+            ) {
+                ensureAffiliation(manager, admin)
+                runCatching { manager.logoutUser(admin) }.getOrDefault(-1) == 0
+            } else {
+                false
+            }
             if (loggedOut) {
                 return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
                 else "Logging out of the second space back to the first."
@@ -285,7 +420,7 @@ object SecondSpace {
         return try {
             val ok = manager.removeUser(admin, handleOf(current.userId))
             if (ok) {
-                preferences.edit().remove(KEY_USER_ID).apply()
+                preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID).apply()
                 if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
                 else "Second space deleted with all its data."
             } else if (hebrew) {
@@ -295,5 +430,27 @@ object SecondSpace {
             if (hebrew) "המחיקה נחסמה: ${failure.localizedMessage.orEmpty()}; שום דבר לא נמחק."
             else "Deletion blocked; nothing was deleted."
         }
+    }
+
+    /**
+     * Only called after an explicit in-app confirmation that names the
+     * data loss. Deletes the old (legacy or unverified) space and only
+     * then creates a fresh managed one. If deletion is blocked, nothing
+     * is created and the old space stays exactly as it was.
+     */
+    fun deleteAndRecreateManaged(
+        context: Context,
+        preferences: SharedPreferences,
+        admin: ComponentName,
+        hebrew: Boolean,
+    ): String {
+        val deleted = delete(context, preferences, admin, hebrew)
+        if (status(context, preferences, admin, hebrew).exists) {
+            return if (hebrew) {
+                "$deleted המרחב הישן עדיין קיים, ולכן לא נוצר מרחב חדש."
+            } else "$deleted The old space still exists, so no new space was created."
+        }
+        val created = create(context, preferences, admin, hebrew)
+        return if (hebrew) "$deleted $created" else "$deleted $created"
     }
 }

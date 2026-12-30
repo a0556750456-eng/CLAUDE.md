@@ -1435,6 +1435,7 @@ internal fun StageNineScreen(
                                 var secondSpaceTick by remember { mutableIntStateOf(0) }
                                 var secondSpaceMessage by remember { mutableStateOf("") }
                                 var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
+                                var confirmRecreateSecondSpace by remember { mutableStateOf(false) }
                                 val secondSpace = remember(secondSpaceTick) {
                                     SecondSpace.status(context, preferences, adminComponent, hebrew)
                                 }
@@ -1486,6 +1487,27 @@ internal fun StageNineScreen(
                                     ) {
                                         Text(if (hebrew) "יצירת מרחב שני" else "Create second space")
                                     }
+                                } else if (secondSpace.kind != SecondSpace.Kind.MANAGED) {
+                                    // Legacy or unverified space: no entry
+                                    // button at all, so nobody can walk
+                                    // back into the trap. Data is left
+                                    // untouched unless the user explicitly
+                                    // confirms delete-and-recreate below.
+                                    Button(
+                                        onClick = { confirmRecreateSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (hebrew) "מחיקת הישן ויצירת מרחב מנוהל"
+                                            else "Delete old and create managed space",
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "מחיקת המרחב השני בלבד" else "Delete second space only")
+                                    }
                                 } else {
                                     Button(
                                         onClick = {
@@ -1515,6 +1537,48 @@ internal fun StageNineScreen(
                                     ) {
                                         Text(if (hebrew) "מחיקת המרחב השני" else "Delete second space")
                                     }
+                                }
+                                if (confirmRecreateSecondSpace) {
+                                    AlertDialog(
+                                        onDismissRequest = { confirmRecreateSecondSpace = false },
+                                        title = {
+                                            Text(
+                                                if (hebrew) "למחוק את המרחב הישן וליצור מנוהל?"
+                                                else "Delete the old space and create a managed one?",
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                if (hebrew) {
+                                                    "כל האפליקציות, החשבונות והקבצים שבמרחב השני הישן " +
+                                                        "יימחקו לצמיתות, ואי אפשר לבטל. המשתמש הראשי לא " +
+                                                        "ייפגע. רק אם בטוח שאין שם שום דבר שצריך, לאשר. " +
+                                                        "במקומו ייווצר מרחב שני חדש שבו מנעול היא המנהלת " +
+                                                        "ויש כפתור חזרה."
+                                                } else {
+                                                    "Everything in the old second space will be permanently " +
+                                                        "deleted. The primary user is not affected. A new " +
+                                                        "managed space with a return button will be created."
+                                                },
+                                            )
+                                        },
+                                        confirmButton = {
+                                            Button(onClick = {
+                                                confirmRecreateSecondSpace = false
+                                                secondSpaceMessage = SecondSpace.deleteAndRecreateManaged(
+                                                    context, preferences, adminComponent, hebrew,
+                                                )
+                                                secondSpaceTick++
+                                            }) {
+                                                Text(if (hebrew) "מחיקה ויצירה מחדש" else "Delete and recreate")
+                                            }
+                                        },
+                                        dismissButton = {
+                                            OutlinedButton(onClick = { confirmRecreateSecondSpace = false }) {
+                                                Text(if (hebrew) "ביטול" else "Cancel")
+                                            }
+                                        },
+                                    )
                                 }
                                 if (confirmDeleteSecondSpace) {
                                     AlertDialog(
