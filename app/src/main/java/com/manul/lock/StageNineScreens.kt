@@ -1499,7 +1499,7 @@ internal fun StageNineScreen(
                                         Text(if (hebrew) "מחיקת המרחב השני בלבד" else "Delete second space only")
                                     }
                                 } else {
-                                    if (!secondSpace.ready) {
+                                    if (!secondSpace.ready && !secondSpace.manulReady) {
                                         Button(
                                             onClick = {
                                                 secondSpaceMessage = if (hebrew) "מתקין במרחב השני…"
@@ -1530,7 +1530,12 @@ internal fun StageNineScreen(
                                             },
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Text(if (hebrew) "מעבר למרחב השני" else "Switch to second space")
+                                            Text(
+                                                if (secondSpace.ready) {
+                                                    if (hebrew) "מעבר למרחב השני" else "Switch to second space"
+                                                } else if (hebrew) "מעבר למרחב השני להתקנה מבפנים"
+                                                else "Enter second space to install from inside",
+                                            )
                                         }
                                     }
                                     OutlinedButton(

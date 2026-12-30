@@ -1820,7 +1820,7 @@ private fun PocoGridItem(
                     }
                 }
             }
-            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = {}),
+            .combinedClickable(interactionSource = pressInteraction, indication = null, onClick = onOpen, onLongClick = null),
         contentAlignment = Alignment.Center,
     ) {
         when (item.kind) {

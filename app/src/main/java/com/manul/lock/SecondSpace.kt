@@ -219,7 +219,10 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle),
         )
         val target = handle ?: if (current != 0) android.os.Process.myUserHandle() else null
-        val manulReady = target != null && packageReadyIn(context, "com.manul.lock", target, ownerKnown)
+        // Profile-owner proof means Manul is installed there by
+        // definition, even if LauncherApps cannot see it from here.
+        val manulReady = ownerKnown == true ||
+            (target != null && packageReadyIn(context, "com.manul.lock", target, ownerKnown))
         val homeReady = target != null && packageReadyIn(context, "com.manul.home", target, null)
         val message = when {
             current != 0 -> if (kind == Kind.MANAGED) {
@@ -410,7 +413,11 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         // Never enter without Manul + Home inside: install first, verify.
         if (!current.ready) {
             val installed = installApps(context, preferences, admin, hebrew)
-            if (!status(context, preferences, admin, hebrew).ready) return installed
+            val after = status(context, preferences, admin, hebrew)
+            if (!after.ready && !after.manulReady) return installed
+            // Manul is profile owner inside, so the return button
+            // exists there; entering repairs affiliation + Home from
+            // inside when background start is blocked by the maker.
         }
         ensureAffiliation(manager, admin)
         lockUserSwitchUi(manager, admin)
