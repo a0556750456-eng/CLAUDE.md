@@ -1432,7 +1432,19 @@ internal fun StageNineScreen(
                                 if (secondSpaceMessage.isNotBlank()) {
                                     Text(secondSpaceMessage, style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (!secondSpace.exists) {
+                                if (secondSpace.currentUserId != 0) {
+                                    Button(
+                                        onClick = {
+                                            secondSpaceMessage = SecondSpace.switchBack(
+                                                context, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "חזרה למרחב הראשון" else "Back to first space")
+                                    }
+                                } else if (!secondSpace.exists) {
                                     Button(
                                         onClick = {
                                             secondSpaceMessage = SecondSpace.create(

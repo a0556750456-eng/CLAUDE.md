@@ -79,6 +79,11 @@ object SecondSpace {
             }
         }.getOrDefault("")
         val message = when {
+            current != 0 -> if (hebrew) {
+                "אתה עכשיו במרחב השני. חזרה בטוחה: הכפתור כאן למטה פותח את " +
+                    "מעבר המשתמשים של המערכת, או אייקון המשתמש בתריס/במסך הנעילה. " +
+                    "כיבוי והדלקה גם מחזירים למרחב הראשון."
+            } else "You are in the second space. Use the return button below."
             !owner -> if (hebrew) {
                 "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
                     "אחרי הפעלת מנהל מערכת אפשר ליצור כאן."
@@ -112,11 +117,16 @@ object SecondSpace {
             else "Second space already exists."
         }
         return try {
-            val handle: UserHandle = runCatching {
+            // Managed user: Manul automatically becomes the profile
+            // owner (admin) inside the second space too, so Manul there
+            // is not a plain app with no powers.
+            val handle: UserHandle? = runCatching {
+                manager.createAndManageUser(admin, NEUTRAL_NAME, admin, null, 0)
+            }.getOrNull() ?: runCatching {
                 manager.javaClass
                     .getMethod("createUser", ComponentName::class.java, String::class.java)
                     .invoke(manager, admin, NEUTRAL_NAME) as? UserHandle
-            }.getOrNull() ?: manager.createAndManageUser(admin, NEUTRAL_NAME, admin, null, 0)
+            }.getOrNull()
                 ?: return if (hebrew) {
                     "היצרן חסם יצירת משתמש שני במכשיר הזה. לא נמחק ולא שונה שום דבר."
                 } else "The manufacturer blocked creating a second user."
@@ -157,6 +167,20 @@ object SecondSpace {
         if (!current.exists) {
             return if (hebrew) "אין עדיין מרחב שני לעבור אליו." else "No second space yet."
         }
+        // Never enter a space without Manul + Manul Home inside it:
+        // that is how a user gets trapped with no way back in Manul.
+        val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
+            pkg to runCatching { manager.installExistingPackage(admin, pkg) }
+                .getOrDefault(false)
+        }
+        if (installed.any { !it.second }) {
+            return if (hebrew) {
+                "הכניסה נחסמה לבטיחות: מנעול ומסך הבית לא הותקנו במרחב השני " +
+                    "(${installed.filter { !it.second }.joinToString { it.first }}), " +
+                    "ולכן לא נכנסים לשם בלי דרך חזרה בתוך מנעול."
+            } else "Entry blocked: Manul/Home are not installed in the second space."
+        }
+        runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
             val ok = manager.switchUser(admin, handleOf(current.userId))
             if (ok) {
@@ -177,6 +201,31 @@ object SecondSpace {
         hebrew: Boolean,
     ): String {
         val manager = dpm(context)
+        if (!manager.isDeviceOwnerApp(context.packageName)) {
+            // Inside the second space Manul is profile owner, not Device
+            // Owner, so it cannot switch users itself. Open the system
+            // user switcher directly instead of leaving the user stuck.
+            val opened = listOf(
+                android.content.Intent("android.settings.USER_SETTINGS"),
+                android.content.Intent(android.provider.Settings.ACTION_SETTINGS),
+            ).any { intent ->
+                runCatching {
+                    context.startActivity(
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    true
+                }.getOrDefault(false)
+            }
+            return if (hebrew) {
+                if (opened) {
+                    "נפתח מעבר המשתמשים של המערכת: בחר את המשתמש הראשון כדי לחזור. " +
+                        "גם אייקון המשתמש בתריס או במסך הנעילה מחזיר, וכיבוי והדלקה תמיד מחזירים לראשון."
+                } else {
+                    "חזרה: אייקון המשתמש בתריס או במסך הנעילה, ובחירת המשתמש הראשון. " +
+                        "כיבוי והדלקה תמיד מחזירים למרחב הראשון."
+                }
+            } else "Choose the primary user in the system user switcher."
+        }
         return try {
             // null target = primary user.
             val ok = manager.switchUser(admin, null)
