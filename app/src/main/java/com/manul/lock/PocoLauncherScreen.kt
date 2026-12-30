@@ -2495,16 +2495,7 @@ private fun PocoDrawer(
             )
         } ?: drawerBase).copy(alpha = settings.drawerTransparency),
         modifier = Modifier.fillMaxSize().offset { IntOffset(0, pullOffset.value.roundToInt()) }
-            .nestedScroll(pullConnection).pointerInput(Unit) {
-            var total = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { total = 0f },
-                onHorizontalDrag = { _, amount -> total += amount },
-                onDragEnd = {
-                    if (total < -140f) onClose()
-                },
-            )
-        },
+            .nestedScroll(pullConnection),
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,
@@ -2542,6 +2533,7 @@ private fun PocoDrawer(
                         },
                     ),
                     state = drawerGridState,
+                    userScrollEnabled = true,
                     modifier = Modifier.fillMaxSize().padding(end = if (settings.alphabetIndex) 24.dp else 0.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
