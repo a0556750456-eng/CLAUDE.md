@@ -46,6 +46,7 @@ internal object ManulHomeLauncher {
     const val SINGLE_KIOSK_ACTIVE = "stage9_single_kiosk_active"
     const val MULTI_KIOSK_ACTIVE = "stage9_multi_kiosk_active"
     const val CONSOLE_ENABLED = "stage9_console_enabled"
+    const val REGULAR_LAUNCHER_ACTIVE = "stage9_regular_launcher_active"
     const val SINGLE_KIOSK_TARGET = "stage9_single_kiosk_target"
     const val SINGLE_KIOSK_WEBSITE = "stage9_single_kiosk_website"
     const val SCHEDULED_HOME_MODE = "stage10_scheduled_home_mode"
@@ -922,6 +923,67 @@ internal object ManulHomeLauncher {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.MATCH_DEFAULT_ONLY,
         )?.activityInfo?.packageName
+
+    /**
+     * "Regular launcher" mode inside Manul: feels like part of Manul,
+     * but the Home screen itself is the separate com.manul.home app,
+     * with no full internal launcher division inside Manul. Enabling
+     * turns any internal kiosk/console mode off first (safe admin
+     * exit stays), then Manul as Device Owner sets the separate Home
+     * persistent; without ownership the system Home selection opens.
+     * Disabling restores the previous normal Home app.
+     */
+    @Synchronized
+    fun setRegularLauncher(context: Context, preferences: SharedPreferences, enabled: Boolean) {
+        if (enabled) {
+            val installed = runCatching {
+                context.packageManager.getPackageInfo(SEPARATE_HOME_PACKAGE, 0)
+            }.isSuccess
+            check(installed) {
+                "מסך הבית של מנעול (אפליקציה נפרדת) לא מותקן. התקן אותו קודם. / " +
+                    "Manul Home (separate app) is not installed. Install it first."
+            }
+            rememberNormalHome(context)
+            if (isActive(preferences)) exitAll(context, preferences)
+            check(preferences.edit().putBoolean(REGULAR_LAUNCHER_ACTIVE, true).commit()) {
+                "Could not save regular launcher mode."
+            }
+            if (isOwner(context)) {
+                val (_, ok) = applySeparateHomeAsOwner(context)
+                check(ok) {
+                    "קביעת מסך הבית הנפרד נכשלה. מסך הבית הנוכחי: " +
+                        (currentHomePackage(context) ?: "לא ידוע")
+                }
+                context.packageManager.getLaunchIntentForPackage(SEPARATE_HOME_PACKAGE)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ?.let { context.startActivity(it) }
+            } else {
+                context.startActivity(
+                    Intent(Settings.ACTION_HOME_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        } else {
+            check(preferences.edit().putBoolean(REGULAR_LAUNCHER_ACTIVE, false).commit()) {
+                "Could not save regular launcher mode."
+            }
+            bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
+            if (isOwner(context)) {
+                // Restore previous normal Home (vendor) exactly.
+                applyOwnerHomeState(context, active = false)
+            } else if (currentHomePackage(context) == SEPARATE_HOME_PACKAGE) {
+                context.startActivity(
+                    Intent(Settings.ACTION_HOME_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
+    fun regularLauncherActive(context: Context, preferences: SharedPreferences): Boolean =
+        preferences.getBoolean(REGULAR_LAUNCHER_ACTIVE, false) ||
+            (separateHomeDesired(context) &&
+                currentHomePackage(context) == SEPARATE_HOME_PACKAGE)
 
     /**
      * Silent owner Home policy. Returns true only when Android verifies

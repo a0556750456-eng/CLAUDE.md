@@ -1332,6 +1332,44 @@ internal fun StageNineScreen(
                                 }
                             }
                         }
+                        // Regular launcher: part of Manul, but the Home
+                        // screen is the separate Manul Home app. No full
+                        // internal launcher division inside Manul.
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = ManulShapes.extraLarge,
+                            colors = manulCardColors(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            if (hebrew) "לאונצ׳ר רגיל" else "Regular launcher",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            if (hebrew) "מסך הבית של מנעול כמסך בית רגיל, בלי קיוסק ובלי חלוקה מלאה בתוך מנעול"
+                                            else "Manul Home as a regular Home screen, no kiosk",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = ManulHomeLauncher.regularLauncherActive(context, preferences),
+                                        colors = manulSwitchColors(),
+                                        onCheckedChange = { checked ->
+                                            try {
+                                                ManulHomeLauncher.setRegularLauncher(context, preferences, checked)
+                                            } catch (failure: SecurityException) {
+                                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                            } catch (failure: IllegalStateException) {
+                                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         // Exactly one switch can be on: the resolved mode.
                         // A scheduled mode therefore shows as the active
                         // launcher instead of hiding behind the manual
