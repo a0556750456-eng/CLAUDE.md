@@ -142,7 +142,7 @@ object SecondSpace {
             // Managed user: Manul automatically becomes the profile
             // owner (admin) inside the second space too, so Manul there
             // is not a plain app with no powers.
-            val handle: UserHandle? = runCatching {
+            val handle: UserHandle = runCatching {
                 manager.createAndManageUser(admin, NEUTRAL_NAME, admin, null, 0)
             }.getOrNull() ?: runCatching {
                 manager.javaClass
