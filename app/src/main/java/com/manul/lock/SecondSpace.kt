@@ -4,7 +4,8 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Bundle
+import android.os.PersistableBundle
+import android.os.UserManager
 import android.os.UserHandle
 
 /**
@@ -109,6 +110,51 @@ object SecondSpace {
         runCatching { manager.setAffiliationIds(admin, setOf(AFFILIATION_ID)) }
     }
 
+    /**
+     * Official way to disable Android's built-in multi-user UI: no
+     * lock-screen logout button and DISALLOW_USER_SWITCH for the UI.
+     * The device owner can still switchUser() and the affiliated
+     * profile owner can still logoutUser(), so the only normal way
+     * in or out is Manul's own button. Power-button restart remains
+     * the system emergency exit and cannot be removed.
+     */
+    private fun lockUserSwitchUi(manager: DevicePolicyManager, admin: ComponentName) {
+        runCatching { manager.setLogoutEnabled(admin, false) }
+        runCatching { manager.addUserRestriction(admin, UserManager.DISALLOW_USER_SWITCH) }
+    }
+
+    private fun unlockUserSwitchUi(manager: DevicePolicyManager, admin: ComponentName) {
+        runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWITCH) }
+        runCatching { manager.setLogoutEnabled(admin, false) }
+    }
+
+    /**
+     * Abraham's own "block multiple users" toggle (DISALLOW_ADD_USER)
+     * must not block Manul creating its managed space, and must be
+     * restored exactly afterwards. It never blocks logout/return:
+     * those are direct programmatic switches, not adding a user.
+     */
+    private fun <T> withAddUserTemporarilyAllowed(
+        manager: DevicePolicyManager,
+        admin: ComponentName,
+        block: () -> T,
+    ): T {
+        val wasBlocked = runCatching {
+            manager.getUserRestrictions(admin)
+                .getBoolean(UserManager.DISALLOW_ADD_USER, false)
+        }.getOrDefault(false)
+        if (wasBlocked) {
+            runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER) }
+        }
+        try {
+            return block()
+        } finally {
+            if (wasBlocked) {
+                runCatching { manager.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER) }
+            }
+        }
+    }
+
     private fun installInto(
         manager: DevicePolicyManager,
         admin: ComponentName,
@@ -179,17 +225,16 @@ object SecondSpace {
         val message = when {
             current != 0 -> if (kind == Kind.MANAGED) {
                 if (hebrew) {
-                    "אתה עכשיו במרחב השני, ומנעול היא המנהלת גם כאן. חזרה בטוחה: " +
-                        "הכפתור כאן למטה, או אייקון המשתמש בתריס/במסך הנעילה. " +
-                        "כיבוי והדלקה גם מחזירים למרחב הראשון."
+                    "אתה עכשיו במרחב השני, ומנעול היא המנהלת גם כאן. יציאה רגילה " +
+                        "רק מהכפתור כאן למטה, ישירות למרחב הראשון. כיבוי והדלקה " +
+                        "הם יציאת חירום של המערכת בלבד."
                 } else "You are in the second space and Manul manages it. Use the return button below."
             } else if (hebrew) {
                 "אתה עכשיו במרחב שני ישן שבו מנעול אינה המנהלת, ולכן אין כאן יציאה " +
-                    "מתוך מנעול. חזרה: אייקון המשתמש בתריס או במסך הנעילה ובחירת " +
-                    "המשתמש הראשון, או כיבוי והדלקה של הטלפון."
+                    "מתוך מנעול. יציאת החירום היחידה היא כיבוי והדלקה של הטלפון."
             } else {
-                "Old second space where Manul is not the admin. Return via the system " +
-                    "user icon or by restarting the phone."
+                "Old second space where Manul is not the admin. The only emergency " +
+                    "exit is restarting the phone."
             }
             !owner -> if (hebrew) {
                 "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
@@ -251,10 +296,12 @@ object SecondSpace {
             // unmanaged fallback: a plain second user is exactly the
             // trap with no admin and no exit, so if the manufacturer
             // blocks a managed user, nothing is created at all.
-            val extras = Bundle().apply { putString("affiliation_id", AFFILIATION_ID) }
-            val handle: UserHandle = runCatching {
-                manager.createAndManageUser(admin, NEUTRAL_NAME, admin, extras, 0)
-            }.getOrNull()
+            val extras = PersistableBundle().apply { putString("affiliation_id", AFFILIATION_ID) }
+            val handle: UserHandle = withAddUserTemporarilyAllowed(manager, admin) {
+                runCatching {
+                    manager.createAndManageUser(admin, NEUTRAL_NAME, admin, extras, 0)
+                }.getOrNull()
+            }
                 ?: return if (hebrew) {
                     "היצרן חסם יצירת מרחב שני מנוהל במכשיר הזה, ולכן לא נוצר שום " +
                         "מרחב. לא נמחק ולא שונה שום דבר."
@@ -266,7 +313,7 @@ object SecondSpace {
                 .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
                 .apply()
             ensureAffiliation(manager, admin)
-            runCatching { manager.setLogoutEnabled(admin, true) }
+            lockUserSwitchUi(manager, admin)
             // Bring Manul + Manul Home into the new user when possible, so
             // the space is manageable from inside too. Failure here does
             // not undo the user; it is reported exactly.
@@ -326,16 +373,16 @@ object SecondSpace {
             } else "Entry blocked: Manul/Home are not installed in the second space."
         }
         ensureAffiliation(manager, admin)
-        runCatching { manager.setLogoutEnabled(admin, true) }
+        lockUserSwitchUi(manager, admin)
         runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
             val ok = manager.switchUser(admin, handleOf(current.userId))
             if (ok) {
-                if (hebrew) "עוברים למרחב השני. חזרה: אייקון המשתמש בתריס או במסך הנעילה, כמו מעבר משתמש רגיל."
-                else "Switching. Return via the system user icon."
+                if (hebrew) "עוברים למרחב השני. חזרה רק מכפתור החזרה במנעול שם, ישירות לכאן."
+                else "Switching. Return only via Manul's return button inside."
             } else if (hebrew) {
-                "המערכת חסמה את המעבר. אפשר לעבור דרך אייקון המשתמש בתריס."
-            } else "Switch blocked; use the system user icon."
+                "המערכת חסמה את המעבר, ונשארת במרחב הראשון. שום דבר לא שונה."
+            } else "Switch blocked; you stayed in the first space."
         } catch (failure: Exception) {
             if (hebrew) "המעבר נחסם: ${failure.localizedMessage.orEmpty()}"
             else "Switch blocked: ${failure.localizedMessage.orEmpty()}"
@@ -349,11 +396,10 @@ object SecondSpace {
     ): String {
         val manager = dpm(context)
         if (!manager.isDeviceOwnerApp(context.packageName)) {
-            // Official exit: profile owner of an affiliated secondary
-            // user can logoutUser() back to primary when the Device
-            // Owner enabled logout (we enable it before every entry).
+            // Official direct exit: profile owner of an affiliated
+            // secondary user can logoutUser() straight back to primary.
             // In a legacy space Manul is not the admin, so logout cannot
-            // work there and we go straight to the system switcher.
+            // work there; entry to such a space is blocked in primary.
             val loggedOut = if (runCatching {
                     manager.isProfileOwnerApp(context.packageName)
                 }.getOrDefault(false)
@@ -367,29 +413,16 @@ object SecondSpace {
                 return if (hebrew) "יוצאים מהמרחב השני וחוזרים למרחב הראשון."
                 else "Logging out of the second space back to the first."
             }
-            // Inside the second space Manul is profile owner, not Device
-            // Owner, so it cannot switch users itself. Open the system
-            // user switcher directly instead of leaving the user stuck.
-            val opened = listOf(
-                android.content.Intent("android.settings.USER_SETTINGS"),
-                android.content.Intent(android.provider.Settings.ACTION_SETTINGS),
-            ).any { intent ->
-                runCatching {
-                    context.startActivity(
-                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                    true
-                }.getOrDefault(false)
-            }
+            // No system user menu as a normal path: exit is the direct
+            // logoutUser() above or nothing. If it failed, say so
+            // plainly; the power button remains the system emergency.
             return if (hebrew) {
-                if (opened) {
-                    "נפתח מעבר המשתמשים של המערכת: בחר את המשתמש הראשון כדי לחזור. " +
-                        "גם אייקון המשתמש בתריס או במסך הנעילה מחזיר, וכיבוי והדלקה תמיד מחזירים לראשון."
-                } else {
-                    "חזרה: אייקון המשתמש בתריס או במסך הנעילה, ובחירת המשתמש הראשון. " +
-                        "כיבוי והדלקה תמיד מחזירים למרחב הראשון."
-                }
-            } else "Choose the primary user in the system user switcher."
+                "היציאה הישירה מהמרחב השני נכשלה הפעם. נסה שוב את כפתור החזרה; " +
+                    "בחירום, כיבוי והדלקה של הטלפון מחזירים למרחב הראשון."
+            } else {
+                "Direct exit failed this time. Try the return button again; " +
+                    "in an emergency, restarting the phone returns to the first space."
+            }
         }
         return try {
             // null target = primary user.
@@ -397,11 +430,11 @@ object SecondSpace {
             if (ok) {
                 if (hebrew) "חוזרים למשתמש הראשי." else "Returning to the primary user."
             } else if (hebrew) {
-                "החזרה נחסמה כאן. חוזרים דרך אייקון המשתמש בתריס או במסך הנעילה."
-            } else "Use the system user icon to return."
+                "החזרה הישירה נחסמה כאן. בחירום, כיבוי והדלקה מחזירים למרחב הראשון."
+            } else "Direct return blocked. In an emergency, restart the phone."
         } catch (failure: Exception) {
-            if (hebrew) "חוזרים דרך אייקון המשתמש בתריס או במסך הנעילה."
-            else "Use the system user icon to return."
+            if (hebrew) "החזרה הישירה נכשלה. בחירום, כיבוי והדלקה מחזירים למרחב הראשון."
+            else "Direct return failed. In an emergency, restart the phone."
         }
     }
 
@@ -421,6 +454,7 @@ object SecondSpace {
             val ok = manager.removeUser(admin, handleOf(current.userId))
             if (ok) {
                 preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID).apply()
+                unlockUserSwitchUi(manager, admin)
                 if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
                 else "Second space deleted with all its data."
             } else if (hebrew) {
