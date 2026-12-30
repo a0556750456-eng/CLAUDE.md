@@ -3253,8 +3253,13 @@ private fun PocoLauncherSettingsDialog(
                                 owner && result?.getBoolean("home_preferred") == true ->
                                     if (hebrew) "מסך הבית של מנעול נקבע כמסך בית קבוע"
                                     else "Manul Home set as persistent Home"
-                                owner -> if (hebrew) "מנהל מערכת פעיל, אבל הקביעה נכשלה"
-                                    else "Device Owner active, but setting Home failed"
+                                owner && result?.getString("competing_mode") != null ->
+                                    if (hebrew) "מצב קיוסק/לאונצ׳ר פנימי של מנעול פעיל ומתחרה במסך הבית הנפרד. כבה אותו במנעול ונסה שוב."
+                                    else "Manul internal kiosk/launcher mode is active and competing. Turn it off in Manul and retry."
+                                owner -> if (hebrew) "מנהל מערכת פעיל, אבל הקביעה נכשלה. מסך הבית הנוכחי: " +
+                                    (result?.getString("current_home_package") ?: "לא ידוע")
+                                    else "Device Owner active, but setting Home failed. Current Home: " +
+                                    (result?.getString("current_home_package") ?: "unknown")
                                 else -> if (hebrew) "צריך שמנעול תהיה מנהל מערכת בשביל קביעה קבועה"
                                     else "Manul must be Device Owner for persistent Home"
                             },

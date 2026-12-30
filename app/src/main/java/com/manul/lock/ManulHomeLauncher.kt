@@ -78,6 +78,8 @@ internal object ManulHomeLauncher {
     private const val HOME_PROMPT_NOTIFICATION_ID = 0x484F4D45
     private const val HOME_PROMPT_CHANNEL_ID = "manul_home_selection"
     private const val ORIGINAL_HOME_COMPONENT = "original_home_component"
+    private const val SEPARATE_HOME_DESIRED = "separate_home_desired"
+    const val SEPARATE_HOME_PACKAGE = "com.manul.home"
     private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
 
     @Synchronized
@@ -866,6 +868,61 @@ internal object ManulHomeLauncher {
         applyHomeState(context, bootCachedMode(context) != null)
     }
 
+    /** True when the separate Manul Home app was explicitly set persistent. */
+    fun separateHomeDesired(context: Context): Boolean =
+        bootPrefs(context).getBoolean(SEPARATE_HOME_DESIRED, false)
+
+    /**
+     * Manul (Device Owner) sets the separate com.manul.home as persistent
+     * HOME. The separate app itself is not Device Owner and cannot do
+     * this. Competing persistent preferences are cleared first: vendor
+     * launcher AND Manul's own internal launcher/kiosk HOME, which
+     * otherwise keep winning and made the setting report failure.
+     * Returns (competing internal mode or null, verified success).
+     * An active internal kiosk/launcher mode is never overridden here:
+     * it must be turned off in Manul first, so admin exit stays safe.
+     */
+    fun applySeparateHomeAsOwner(context: Context): Pair<String?, Boolean> {
+        if (!isOwner(context)) return null to false
+        val competing = bootCachedMode(context)
+        if (competing != null) return competing to false
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = manulAdminComponent(context)
+        val ok = runCatching {
+            context.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_ALL,
+            ).map { it.activityInfo.packageName }.distinct()
+                .filter { it != SEPARATE_HOME_PACKAGE }
+                .forEach { pkg ->
+                    runCatching { dpm.clearPackagePersistentPreferredActivities(admin, pkg) }
+                }
+            runCatching {
+                dpm.clearPackagePersistentPreferredActivities(admin, SEPARATE_HOME_PACKAGE)
+            }
+            dpm.addPersistentPreferredActivity(
+                admin, homeFilter(),
+                ComponentName(SEPARATE_HOME_PACKAGE, "com.manul.home.HomeActivity"),
+            )
+            val resolved = context.packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY,
+            )?.activityInfo?.packageName
+            resolved == SEPARATE_HOME_PACKAGE
+        }.onFailure {
+            android.util.Log.e("ManulHome", "Separate Home policy failed", it)
+        }.getOrDefault(false)
+        if (ok) bootPrefs(context).edit().putBoolean(SEPARATE_HOME_DESIRED, true).commit()
+        return null to ok
+    }
+
+    /** Real current HOME package, for honest status messages. */
+    fun currentHomePackage(context: Context): String? =
+        context.packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName
+
     /**
      * Silent owner Home policy. Returns true only when Android verifies
      * the desired default: Manul when active, not Manul when inactive.
@@ -877,6 +934,9 @@ internal object ManulHomeLauncher {
         val home = ComponentName(context, ManulHomeActivity::class.java)
         return runCatching {
             if (active) {
+                // An explicitly active internal launcher/kiosk wins over
+                // the separate Home app; never fight it silently.
+                bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
                 rememberNormalHome(context)
                 val admin = manulAdminComponent(context)
                 // Clear competing persistent HOME preferences first so
@@ -904,6 +964,9 @@ internal object ManulHomeLauncher {
                 )
                 resolved?.activityInfo?.packageName == context.packageName &&
                     resolved.activityInfo.name == home.className
+            } else if (bootPrefs(context).getBoolean(SEPARATE_HOME_DESIRED, false)) {
+                releaseOwnerLauncherLock(context, dpm)
+                applySeparateHomeAsOwner(context).second
             } else {
                 releaseOwnerLauncherLock(context, dpm)
                 dpm.clearPackagePersistentPreferredActivities(

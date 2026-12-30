@@ -54,25 +54,14 @@ internal class ManulHomeStateProvider : ContentProvider() {
         val isOwner = dpm?.isDeviceOwnerApp(ctx.packageName) == true
         result.putBoolean("device_owner", isOwner)
         if (!isOwner || dpm == null) return result
-        runCatching {
-            val filter = android.content.IntentFilter(android.content.Intent.ACTION_MAIN).apply {
-                addCategory(android.content.Intent.CATEGORY_HOME)
-                addCategory(android.content.Intent.CATEGORY_DEFAULT)
-            }
-            dpm.addPersistentPreferredActivity(
-                admin, filter,
-                android.content.ComponentName("com.manul.home", "com.manul.home.HomeActivity"),
-            )
-            // Verify against the real resolved HOME activity; never
-            // report success just because the call did not throw.
-            val resolved = ctx.packageManager.resolveActivity(
-                android.content.Intent(android.content.Intent.ACTION_MAIN)
-                    .addCategory(android.content.Intent.CATEGORY_HOME),
-                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
-            )?.activityInfo?.packageName
-            result.putString("current_home_package", resolved)
-            result.putBoolean("home_preferred", resolved == "com.manul.home")
-        }
+        // Manul is Device Owner, the separate Home app is not: Manul
+        // clears competing vendor/internal-launcher preferences and
+        // sets com.manul.home, unless an internal kiosk/launcher mode
+        // is active and must be turned off first.
+        val (competing, preferred) = ManulHomeLauncher.applySeparateHomeAsOwner(ctx)
+        result.putString("competing_mode", competing)
+        result.putString("current_home_package", ManulHomeLauncher.currentHomePackage(ctx))
+        result.putBoolean("home_preferred", preferred)
         runCatching {
             dpm.setUninstallBlocked(admin, "com.manul.home", true)
             result.putBoolean("uninstall_blocked", true)
