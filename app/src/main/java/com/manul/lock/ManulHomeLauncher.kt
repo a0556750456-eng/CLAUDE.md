@@ -1075,6 +1075,10 @@ internal object ManulHomeLauncher {
                 // original here made Manul keep overriding a manual
                 // default-Home choice while supposedly off.
                 releaseOwnerLauncherLock(context, dpm)
+                // Manual default change wins: drop the stale
+                // "separate Home desired" flag so nothing re-asserts
+                // Manul Home as main behind the user's back.
+                bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
                 restoreRecentsFeatures(context)
                 true
             } else {
