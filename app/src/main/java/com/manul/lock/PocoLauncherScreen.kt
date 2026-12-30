@@ -232,6 +232,8 @@ private data class PocoSettings(
     val labelMode: Int = 0, // 0 show, 1 hide everywhere, 2 widgets only
     val drawerBackground: Int = 0, // 0 auto, 1 light, 2 dark
     val iconStyle: Int = 0, // 0 system, 1 classic, 2 boundless
+    val sideMenu: Boolean = true,
+    val sideMenuRight: Boolean = true,
 )
 
 private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
@@ -286,6 +288,8 @@ private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
         labelMode = p.getInt("poco_label_mode", 0).coerceIn(0, 2),
         drawerBackground = p.getInt("poco_drawer_background", 0).coerceIn(0, 2),
         iconStyle = p.getInt("poco_icon_style", 0).coerceIn(0, 2),
+        sideMenu = p.getBoolean("poco_side_menu", true),
+        sideMenuRight = p.getBoolean("poco_side_menu_right", true),
     )
 }
 
@@ -332,6 +336,8 @@ private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
         .putInt("poco_label_mode", s.labelMode)
         .putInt("poco_drawer_background", s.drawerBackground)
         .putInt("poco_icon_style", s.iconStyle)
+        .putBoolean("poco_side_menu", s.sideMenu)
+        .putBoolean("poco_side_menu_right", s.sideMenuRight)
         .apply()
 }
 
@@ -567,6 +573,17 @@ internal fun PocoFullLauncher(
     var dragEdgeHint by remember { mutableIntStateOf(0) }
     var stackTargetId by remember { mutableStateOf<String?>(null) }
     var floatingOpen by remember { mutableStateOf(false) }
+    var sidePickerOpen by remember { mutableStateOf(false) }
+    var sideApps by remember {
+        mutableStateOf(
+            preferences.getString("poco_side_apps", "").orEmpty()
+                .split(",").filter { it.isNotBlank() },
+        )
+    }
+    fun saveSideApps(next: List<String>) {
+        sideApps = next.distinct().take(12)
+        preferences.edit().putString("poco_side_apps", sideApps.joinToString(",")).apply()
+    }
 
     // Leaving the launcher closes its windows immediately: settings,
     // drawer, folders and menus never stay open as a task like Manul.
@@ -778,8 +795,10 @@ internal fun PocoFullLauncher(
     val standaloneHome = context.packageName == "com.manul.home"
     BackHandler(enabled = standaloneHome || drawerOpen || editOpen || settingsOpen ||
         widgetsOpen || wallpapersOpen || vaultOpen || globalSearchOpen ||
-        openedFolderId != null || menuItem != null || menuApp != null) {
+        openedFolderId != null || menuItem != null || menuApp != null || floatingOpen || sidePickerOpen) {
         when {
+            sidePickerOpen -> sidePickerOpen = false
+            floatingOpen -> floatingOpen = false
             menuItem != null -> menuItem = null
             menuApp != null -> menuApp = null
             openedFolderId != null -> openedFolderId = null
@@ -1068,60 +1087,112 @@ internal fun PocoFullLauncher(
             )
         }
 
-        // Side gesture: swipe in from the right edge opens a small
-        // floating window with the dock apps, POCO-style.
-        Box(
-            Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight(0.5f)
-                .pointerInput(Unit) {
-                    // Long drag only, not a short swipe: accumulate a
-                    // real distance from the edge before opening.
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = { total = 0f },
-                        onDragCancel = { total = 0f },
-                    ) { change, amount ->
-                        total += amount
-                        if (total < -140f) { floatingOpen = true; change.consume() }
-                    }
-                },
-        )
-        if (floatingOpen) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.align(Alignment.CenterEnd)
-                    .padding(end = 10.dp).width(84.dp).zIndex(40f),
+        // Floating side menu, Xiaomi-style: long drag inward from a
+        // physical edge (not RTL-relative: in Hebrew CenterEnd is the
+        // left edge and the old code waited for the wrong direction,
+        // so it could never open). A visible handle marks the edge.
+        if (settings.sideMenu && !drawerOpen && !settingsOpen) {
+            val edgeAlign = when {
+                settings.sideMenuRight && hebrew -> Alignment.CenterStart
+                settings.sideMenuRight -> Alignment.CenterEnd
+                hebrew -> Alignment.CenterEnd
+                else -> Alignment.CenterStart
+            }
+            Box(
+                Modifier.align(edgeAlign).width(26.dp).fillMaxHeight(0.42f).zIndex(35f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .pointerInput(settings.sideMenuRight) {
+                        var total = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = { total = 0f },
+                            onDragCancel = { total = 0f },
+                        ) { change, amount ->
+                            total += amount
+                            val inward = if (settings.sideMenuRight) total < -110f else total > 110f
+                            if (inward) { floatingOpen = true; change.consume() }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    Modifier.padding(vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Text(if (settings.sideMenuRight) "‹" else "›", color = Color.White, fontSize = 20.sp)
+            }
+            if (floatingOpen) {
+                val chosen = sideApps.ifEmpty {
+                    state.dockItems().mapNotNull { it.packageName }
+                }
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.align(edgeAlign)
+                        .padding(horizontal = 10.dp).width(88.dp).zIndex(40f),
                 ) {
-                    state.dockItems().filter {
-                        it.packageName?.let { pkg -> catalogByPackage[pkg]?.blocked != true } ?: false
-                    }.take(6).forEach { item ->
-                        val app = item.packageName?.let { catalogByPackage[it]?.app }
-                        if (app != null) {
-                            Box(Modifier.clickable {
-                                floatingOpen = false
-                                openItem(item)
-                            }) {
-                                PocoAppIcon(app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
+                    Column(
+                        Modifier.padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        chosen.mapNotNull { pkg ->
+                            catalogByPackage[pkg]?.takeIf { !it.blocked }
+                        }.take(8).forEach { appState ->
+                            Box(
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        floatingOpen = false
+                                        openApp(appState.app.packageName)
+                                    },
+                                    onLongClick = {
+                                        saveSideApps(sideApps - appState.app.packageName)
+                                    },
+                                ),
+                            ) {
+                                PocoAppIcon(appState.app, Modifier.size(48.dp), settings.iconPack, settings.cornerRadius)
                             }
                         }
-                    }
-                    IconButton(onClick = {
-                        floatingOpen = false
-                        drawerOpen = true
-                    }) {
-                        Icon(Icons.Filled.Add, null, tint = Color.White)
-                    }
-                    IconButton(onClick = { floatingOpen = false }) {
-                        Icon(Icons.Filled.Close, null, tint = Color.White)
+                        IconButton(onClick = { sidePickerOpen = true }) {
+                            Icon(Icons.Filled.Add, null, tint = Color.White)
+                        }
+                        IconButton(onClick = { floatingOpen = false }) {
+                            Icon(Icons.Filled.Close, null, tint = Color.White)
+                        }
                     }
                 }
             }
+        }
+        if (sidePickerOpen) {
+            AlertDialog(
+                onDismissRequest = { sidePickerOpen = false },
+                title = { Text(if (hebrew) "אפליקציות בתפריט הצד" else "Side menu apps") },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 420.dp)
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        visibleCatalog.filter { !it.blocked }.forEach { appState ->
+                            val pkg = appState.app.packageName
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    saveSideApps(
+                                        if (pkg in sideApps) sideApps - pkg else sideApps + pkg,
+                                    )
+                                }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PocoAppIcon(appState.app, Modifier.size(36.dp), settings.iconPack, settings.cornerRadius)
+                                Spacer(Modifier.width(10.dp))
+                                Text(appState.app.label, Modifier.weight(1f))
+                                if (pkg in sideApps) Text("✓", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { sidePickerOpen = false }) {
+                        Text(if (hebrew) "סיום" else "Done")
+                    }
+                },
+            )
         }
         if (dragRemoveHint) {
             Surface(
@@ -3229,6 +3300,12 @@ private fun PocoLauncherSettingsDialog(
                     )
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Close, null) }
                 }
+                Text(if (hebrew) "מחוות" else "Gestures", fontWeight = FontWeight.Bold)
+                Text(
+                    if (hebrew) "החלקה למעלה: מגירה · החלקה למטה: התראות · צביטה או לחיצה ארוכה על מקום ריק: עריכה · לחיצה כפולה: נעילה · גרירה ארוכה מהקצה: תפריט צף צד · החלקה ימינה פעמיים במגירה: מוסתרות"
+                    else "Swipe up: drawer · down: notifications · pinch or long-press empty area: edit · double tap: lock · long edge drag: side menu",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(if (hebrew) "שפה" else "Language", fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = settings.language == 0,
@@ -3526,6 +3603,40 @@ private fun PocoLauncherSettingsDialog(
                     settings.pinchEdit) { onSettings(settings.copy(pinchEdit = it)) }
                 PocoSettingSwitch(if (hebrew) "לחיצה כפולה לנעילה" else "Double tap to lock",
                     settings.doubleTapLock) { onSettings(settings.copy(doubleTapLock = it)) }
+                PocoSettingSwitch(
+                    if (hebrew) "תפריט צף צד בגרירה ארוכה" else "Floating side menu (long drag)",
+                    settings.sideMenu,
+                ) { onSettings(settings.copy(sideMenu = it)) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(true to if (hebrew) "צד ימין" else "Right edge",
+                        false to if (hebrew) "צד שמאל" else "Left edge").forEach { (right, label) ->
+                        FilterChip(
+                            selected = settings.sideMenuRight == right,
+                            onClick = { onSettings(settings.copy(sideMenuRight = right)) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(
+                    if (hebrew) "גרירה ארוכה מהקצה פנימה פותחת את התפריט. בתפריט: פלוס להוספת אפליקציות, לחיצה ארוכה על אייקון מסירה אותו. בתוך אפליקציות אחרות זה עובד רק עם אישור ״הצגה מעל אפליקציות אחרות״ למסך הבית."
+                    else "Long-drag inward from the edge. Plus adds apps; long-press removes. In other apps it needs the overlay permission for Manul Home.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:com.manul.home"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) {
+                    Text(
+                        if (hebrew) "אישור תפריט צד בתוך אפליקציות"
+                        else "Allow side menu inside apps",
+                    )
+                }
                 Text(if (hebrew) "מעבר בין עמודים" else "Page transition", fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(

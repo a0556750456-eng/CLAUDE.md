@@ -55,6 +55,10 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         rootBackCallback?.isEnabled = isDefaultHome()
+        // Side menu over other apps only with the user's overlay grant.
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            runCatching { startService(Intent(this, SideMenuOverlayService::class.java)) }
+        }
     }
 
     private val finishReceiver = object : BroadcastReceiver() {

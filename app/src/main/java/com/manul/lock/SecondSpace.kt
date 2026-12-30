@@ -7,6 +7,16 @@ import android.content.SharedPreferences
 import android.os.PersistableBundle
 import android.os.UserManager
 import android.os.UserHandle
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.LauncherApps
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Second space base-plus: a real second Android user created by Manul as
@@ -53,7 +63,15 @@ object SecondSpace {
         val currentUserId: Int,
         val kind: Kind,
         val message: String,
-    )
+        val manulReady: Boolean = false,
+        val homeReady: Boolean = false,
+    ) {
+        val ready: Boolean get() = kind == Kind.MANAGED && manulReady && homeReady
+        fun missingNames(hebrew: Boolean): List<String> = buildList {
+            if (!manulReady) add(if (hebrew) "מנעול" else "Manul")
+            if (!homeReady) add(if (hebrew) "מסך הבית" else "Manul Home")
+        }
+    }
 
     private fun dpm(context: Context) =
         context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -166,120 +184,138 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         }
     }
 
-    private fun installInto(
-        manager: DevicePolicyManager,
-        admin: ComponentName,
-        pkg: String,
-        target: UserHandle,
-    ): Boolean = runCatching {
-        // installExistingPackage signatures differ across SDKs; try the
-        // per-user form first, then the plain form.
-        runCatching {
-            manager.javaClass.getMethod(
-                "installExistingPackage",
-                ComponentName::class.java, String::class.java, UserHandle::class.java,
-            ).invoke(manager, admin, pkg, target) as Boolean
-        }.getOrDefault(false)
-        // No plain-form fallback: it can report success for the primary
-        // user and give false confidence that the space has Manul/Home.
-    }.getOrDefault(false)
+    private fun packageReadyIn(
+        context: Context, pkg: String, target: UserHandle, profileOwner: Boolean?,
+    ): Boolean {
+        if (pkg == context.packageName && profileOwner == true) {
+            // Profile owner proof means Manul itself is installed there.
+            val info = runCatching {
+                context.getSystemService(LauncherApps::class.java)
+                    .getApplicationInfo(pkg, 0, target)
+            }.getOrNull()
+            return info?.enabled != false
+        }
+        val info = runCatching {
+            context.getSystemService(LauncherApps::class.java)
+                .getApplicationInfo(pkg, 0, target)
+        }.getOrNull() ?: return false
+        return info.enabled
+    }
 
     fun status(context: Context, preferences: SharedPreferences, admin: ComponentName, hebrew: Boolean): Status {
         val manager = dpm(context)
         val owner = manager.isDeviceOwnerApp(context.packageName)
         val savedId = preferences.getInt(KEY_USER_ID, -1)
         val secondary = runCatching { manager.getSecondaryUsers(admin) }.getOrDefault(emptyList())
-        val handle = secondary.firstOrNull { userIdOf(it) == savedId }
-            ?: secondary.firstOrNull()
+        val handle = secondary.firstOrNull { userIdOf(it) == savedId } ?: secondary.firstOrNull()
         val current = userIdOf(android.os.Process.myUserHandle())
+        val ownerKnown = if (current != 0) {
+            runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
+        } else profileOwnerKnown(manager, context, handle, current)
         val kind = classify(
             exists = handle != null || current != 0,
-            // Inside the space, getSecondaryUsers may not answer; whether
-            // Manul is the admin here is directly checkable instead.
-            profileOwnerKnown = if (current != 0) {
-                runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
-            } else {
-                profileOwnerKnown(manager, context, handle, current)
-            },
+            profileOwnerKnown = ownerKnown,
             recordedManaged = handle != null &&
                 preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle),
         )
-        val storageLine = runCatching {
-            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
-            val totalGb = stat.totalBytes / 1_000_000_000.0
-            val freeGb = stat.availableBytes / 1_000_000_000.0
-            val secondBytes = handle?.let { h ->
-                runCatching {
-                    val stats = context.getSystemService(
-                        android.app.usage.StorageStatsManager::class.java,
-                    )
-                    stats.queryStatsForUser(
-                        android.os.storage.StorageManager.UUID_DEFAULT, h,
-                    ).dataBytes
-                }.getOrNull()
-            }
-            if (hebrew) {
-                "אחסון המכשיר: %.0fGB, פנוי %.1fGB.".format(totalGb, freeGb) +
-                    (secondBytes?.let {
-                        " המרחב השני תופס %.1fGB מתוך זה.".format(it / 1_000_000_000.0)
-                    } ?: "") +
-                    " כמו בשיאומי האחסון משותף ולא מזויף: הקבצים במרחב השני נספרים " +
-                    "בתפוסה הכוללת, אבל בלי קיצור דרך ובלי שם שמגלה אותם; " +
-                    "בהגדרות המערכת הם עלולים להופיע כמשתמש אחר."
-            } else {
-                "Storage: %.0fGB total, %.1fGB free. Shared, never faked.".format(totalGb, freeGb)
-            }
-        }.getOrDefault("")
+        val target = handle ?: if (current != 0) android.os.Process.myUserHandle() else null
+        val manulReady = target != null && packageReadyIn(context, "com.manul.lock", target, ownerKnown)
+        val homeReady = target != null && packageReadyIn(context, "com.manul.home", target, null)
         val message = when {
             current != 0 -> if (kind == Kind.MANAGED) {
-                if (hebrew) {
-                    "אתה עכשיו במרחב השני, ומנעול היא המנהלת גם כאן. יציאה רגילה " +
-                        "רק מהכפתור כאן למטה, ישירות למרחב הראשון. כיבוי והדלקה " +
-                        "הם יציאת חירום של המערכת בלבד."
-                } else "You are in the second space and Manul manages it. Use the return button below."
-            } else if (hebrew) {
-                "אתה עכשיו במרחב שני ישן שבו מנעול אינה המנהלת, ולכן אין כאן יציאה " +
-                    "מתוך מנעול. יציאת החירום היחידה היא כיבוי והדלקה של הטלפון."
-            } else {
-                "Old second space where Manul is not the admin. The only emergency " +
-                    "exit is restarting the phone."
-            }
-            !owner -> if (hebrew) {
-                "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
-                    "אחרי הפעלת מנהל מערכת אפשר ליצור כאן."
-            } else "Manul is not Device Owner, so a real second space cannot be created."
-            handle == null -> if (hebrew) {
-                "עדיין אין מרחב שני. יצירה תוסיף משתמש שני אמיתי ונפרד לגמרי: " +
-                    "אפליקציות, חשבונות וקבצים נפרדים. בחוץ הוא ייראה כמשתמש רגיל."
-            } else "No second space yet."
+                if (hebrew) "אתה במרחב השני. מנעול מנהלת גם כאן." else "You are in the second space."
+            } else if (hebrew) "מרחב שני ישן, מנעול אינה מנהלת כאן. חירום: כיבוי והדלקה."
+            else "Old second space. Emergency: restart."
+            !owner -> if (hebrew) "מנעול אינה מנהל מערכת, אי אפשר ליצור מרחב שני."
+                else "Manul is not Device Owner."
+            handle == null -> if (hebrew) "עדיין אין מרחב שני." else "No second space yet."
+            kind == Kind.MANAGED && manulReady && homeReady ->
+                if (hebrew) "מוכן: מנעול ומסך הבית מותקנים במרחב השני, ויש דרך חזרה."
+                else "Ready: Manul and Home are installed, with a way back."
             kind == Kind.MANAGED -> if (hebrew) {
-                "המרחב השני קיים ומנוהל: מנעול היא המנהלת גם בתוכו, ויש כפתור חזרה. " +
-                    "מעבר אליו מחליף משתמש במערכת, בלי שום סימן שזה מרחב שני."
-            } else "Second space exists and is managed by Manul, with a return button."
-            kind == Kind.LEGACY_UNMANAGED -> if (hebrew) {
-                "נמצא מרחב שני ישן שנוצר לפני שמנעול הייתה המנהלת בתוכו. אי אפשר " +
-                    "להפוך אותו למנוהל במקום אחרי שכבר נכנסו אליו, ולכן הכניסה אליו " +
-                    "דרך מנעול חסומה כדי שלא תיתקע שוב בלי יציאה. לא נגענו בנתונים " +
-                    "שם. אפשר להשאיר אותו ככה בלי להיכנס דרך מנעול, או למחוק אותו " +
-                    "וליצור מחדש מרחב מנוהל — רק באישור מפורש שלך, וכל האפליקציות, " +
-                    "החשבונות והקבצים שבמרחב הישן יימחקו."
-            } else {
-                "An old second space exists where Manul is not the admin. It cannot be " +
-                    "converted in place, entry through Manul is blocked, and its data is " +
-                    "untouched. Delete-and-recreate is offered only with explicit " +
-                    "confirmation and deletes everything in the old space."
-            }
-            else -> if (hebrew) {
-                "נמצא מרחב שני, אבל אי אפשר לאמת שמנעול היא המנהלת בתוכו, ולכן " +
-                    "הכניסה אליו דרך מנעול חסומה כדי שלא תיתקע בלי יציאה. לא נגענו " +
-                    "בנתונים שם. אפשר להשאיר אותו ככה, או למחוק וליצור מחדש מרחב " +
-                    "מנוהל — רק באישור מפורש שלך, וכל מה שבמרחב הישן יימחק."
-            } else {
-                "A second space exists but Manul's admin state inside it cannot be " +
-                    "verified, so entry through Manul is blocked and its data is untouched."
-            }
+                val missing = listOfNotNull(
+                    if (!manulReady) "מנעול" else null,
+                    if (!homeReady) "מסך הבית" else null,
+                ).joinToString(", ")
+                "המרחב קיים ומנוהל. חסר שם: $missing."
+            } else "Managed space exists. Missing apps inside."
+            kind == Kind.LEGACY_UNMANAGED ->
+                if (hebrew) "מרחב שני ישן שמנעול לא מנהלת בו. כניסה חסומה כדי שלא תיתקע."
+                else "Old unmanaged space. Entry blocked."
+            else -> if (hebrew) "אי אפשר לאמת את המרחב השני. כניסה חסומה."
+                else "Cannot verify second space. Entry blocked."
         }
-        return Status(owner, handle != null, handle?.let { userIdOf(it) } ?: -1, current, kind, message + "\n" + storageLine)
+        return Status(owner, handle != null || current != 0,
+            handle?.let { userIdOf(it) } ?: current, current, kind, message, manulReady, homeReady)
+    }
+
+    /**
+     * Official route: installExistingPackage(admin, pkg) only installs
+     * into the CALLING user/profile, so the Device Owner in the first
+     * space cannot call it for the second. Instead bind, as user, to
+     * Manul's device-admin service running inside the managed second
+     * space (affiliated profile owner); that service calls the public
+     * two-argument API from inside, then we verify from here.
+     */
+    fun installApps(
+        context: Context, preferences: SharedPreferences,
+        admin: ComponentName, hebrew: Boolean,
+    ): String {
+        val manager = dpm(context)
+        val current = status(context, preferences, admin, hebrew)
+        if (!current.exists || current.kind != Kind.MANAGED) {
+            return if (hebrew) "אין מרחב שני מנוהל להתקין בו."
+            else "No managed second space to install into."
+        }
+        if (current.ready) {
+            return if (hebrew) "מנעול ומסך הבית כבר מותקנים במרחב השני."
+            else "Manul and Manul Home are already installed there."
+        }
+        ensureAffiliation(manager, admin)
+        val target = handleOf(current.userId)
+        runCatching { manager.startUserInBackground(admin, target) }
+        val latch = CountDownLatch(1)
+        var bound = false
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                bound = true
+                runCatching {
+                    val reply = Messenger(Handler(Looper.getMainLooper()) { latch.countDown(); true })
+                    val msg = Message.obtain(null, ManulSecondSpaceAdminService.MSG_INSTALL)
+                    msg.replyTo = reply
+                    Messenger(service).send(msg)
+                }.onFailure { latch.countDown() }
+            }
+            override fun onServiceDisconnected(name: ComponentName?) { latch.countDown() }
+            override fun onBindingDied(name: ComponentName?) { latch.countDown() }
+            override fun onNullBinding(name: ComponentName?) { latch.countDown() }
+        }
+        val intent = Intent(context, ManulSecondSpaceAdminService::class.java)
+        val started = runCatching {
+            manager.bindDeviceAdminServiceAsUser(
+                admin, intent, connection, Context.BIND_AUTO_CREATE, target,
+            )
+        }.getOrDefault(false)
+        if (started) latch.await(20, TimeUnit.SECONDS)
+        runCatching { context.unbindService(connection) }
+        // Verify for real, with a short settle loop.
+        var after = status(context, preferences, admin, hebrew)
+        var tries = 0
+        while (!after.ready && tries < 6) {
+            Thread.sleep(500)
+            after = status(context, preferences, admin, hebrew)
+            tries++
+        }
+        return when {
+            after.ready -> if (hebrew) "מנעול ומסך הבית הותקנו במרחב השני. אפשר לעבור."
+                else "Manul and Manul Home are installed. You can switch."
+            !started || !bound -> if (hebrew)
+                "ההתקנה במרחב השני נכשלה: המערכת לא חיברה את מנעול שבתוך המרחב. לא נכנסים בלי דרך חזרה."
+                else "Install failed: could not reach Manul inside the space."
+            else -> if (hebrew)
+                "עדיין חסר במרחב השני: ${after.missingNames(true).joinToString(", ")}. לא נכנסים בלי דרך חזרה."
+                else "Still missing: ${after.missingNames(false).joinToString(", ")}."
+        }
     }
 
     fun create(
@@ -322,22 +358,9 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 .apply()
             ensureAffiliation(manager, admin)
             lockUserSwitchUi(manager, admin)
-            // Bring Manul + Manul Home into the new user when possible, so
-            // the space is manageable from inside too. Failure here does
-            // not undo the user; it is reported exactly.
-            val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
-                pkg to installInto(manager, admin, pkg, handle)
-            }
             runCatching { manager.startUserInBackground(admin, handle) }
-            val ok = installed.filter { it.second }.map { it.first }
-            if (hebrew) {
-                "נוצר מרחב שני אמיתי. " +
-                    if (ok.isEmpty()) {
-                        "מנעול ומסך הבית לא הותקנו שם אוטומטית; אפשר להתקין אותם שם ידנית."
-                    } else {
-                        "הותקנו שם: ${ok.joinToString()}. בהגדרה הראשונית שם בוחרים סיסמה כרגיל."
-                    }
-            } else "Second space created. Installed there: ${ok.joinToString()}."
+            val installed = installApps(context, preferences, admin, hebrew)
+            if (hebrew) "נוצר מרחב שני. $installed" else "Second space created. $installed"
         } catch (failure: Exception) {
             if (hebrew) {
                 "היצרן או המערכת חסמו יצירת מרחב שני: ${failure.localizedMessage.orEmpty()}. " +
@@ -368,17 +391,10 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                     "entering could leave you without an exit in Manul. Its data is untouched."
             }
         }
-        // Never enter a space without Manul + Manul Home inside it:
-        // that is how a user gets trapped with no way back in Manul.
-        val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
-            pkg to installInto(manager, admin, pkg, handleOf(current.userId))
-        }
-        if (installed.any { !it.second }) {
-            return if (hebrew) {
-                "הכניסה נחסמה לבטיחות: מנעול ומסך הבית לא הותקנו במרחב השני " +
-                    "(${installed.filter { !it.second }.joinToString { it.first }}), " +
-                    "ולכן לא נכנסים לשם בלי דרך חזרה בתוך מנעול."
-            } else "Entry blocked: Manul/Home are not installed in the second space."
+        // Never enter without Manul + Home inside: install first, verify.
+        if (!current.ready) {
+            val installed = installApps(context, preferences, admin, hebrew)
+            if (!status(context, preferences, admin, hebrew).ready) return installed
         }
         ensureAffiliation(manager, admin)
         lockUserSwitchUi(manager, admin)

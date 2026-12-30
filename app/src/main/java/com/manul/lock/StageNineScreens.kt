@@ -1432,6 +1432,7 @@ internal fun StageNineScreen(
                             colors = manulCardColors(),
                         ) {
                             Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                val secondSpaceScope = rememberCoroutineScope()
                                 var secondSpaceTick by remember { mutableIntStateOf(0) }
                                 var secondSpaceMessage by remember { mutableStateOf("") }
                                 var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
@@ -1442,20 +1443,6 @@ internal fun StageNineScreen(
                                 Text(
                                     if (hebrew) "מרחב שני" else "Second space",
                                     style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    if (hebrew) {
-                                        "משתמש שני אמיתי ונפרד לגמרי: אפליקציות, חשבונות וקבצים משלו. " +
-                                            "כאן במנעול רואים בדיוק מה זה ומה המצב; בחוץ הוא נראה כמשתמש רגיל, " +
-                                            "בלי שם או הודעה שמגלים שזה מרחב שני. מנעול היא המנהלת " +
-                                            "גם בתוכו מהיצירה, ויציאה רגילה רק מכפתור החזרה במנעול, " +
-                                            "ישירות למרחב הראשון; כיבוי והדלקה הם חירום של המערכת."
-                                    } else {
-                                        "A real, fully separate second user. Explained clearly here; " +
-                                            "outside it looks like an ordinary user."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
                                     secondSpace.message,
@@ -1479,10 +1466,12 @@ internal fun StageNineScreen(
                                 } else if (!secondSpace.exists) {
                                     Button(
                                         onClick = {
-                                            secondSpaceMessage = SecondSpace.create(
+                                            secondSpaceScope.launch {
+                                            secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.create(
                                                 context, preferences, adminComponent, hebrew,
-                                            )
+                                            ) }
                                             secondSpaceTick++
+                                            }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
@@ -1510,27 +1499,39 @@ internal fun StageNineScreen(
                                         Text(if (hebrew) "מחיקת המרחב השני בלבד" else "Delete second space only")
                                     }
                                 } else {
-                                    Button(
-                                        onClick = {
-                                            secondSpaceMessage = SecondSpace.switchTo(
-                                                context, preferences, adminComponent, hebrew,
+                                    if (!secondSpace.ready) {
+                                        Button(
+                                            onClick = {
+                                                secondSpaceMessage = if (hebrew) "מתקין במרחב השני…"
+                                                    else "Installing…"
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.installApps(
+                                                    context, preferences, adminComponent, hebrew,
+                                                ) }
+                                                secondSpaceTick++
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                if (hebrew) "התקנת מנעול ומסך בית במרחב השני"
+                                                else "Install Manul and Home in second space",
                                             )
-                                            secondSpaceTick++
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(if (hebrew) "מעבר למרחב השני" else "Switch to second space")
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            secondSpaceMessage = SecondSpace.switchBack(
-                                                context, adminComponent, hebrew,
-                                            )
-                                            secondSpaceTick++
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(if (hebrew) "חזרה למשתמש הראשי" else "Back to primary user")
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.switchTo(
+                                                    context, preferences, adminComponent, hebrew,
+                                                ) }
+                                                secondSpaceTick++
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(if (hebrew) "מעבר למרחב השני" else "Switch to second space")
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = { confirmDeleteSecondSpace = true },
@@ -1566,10 +1567,12 @@ internal fun StageNineScreen(
                                         confirmButton = {
                                             Button(onClick = {
                                                 confirmRecreateSecondSpace = false
-                                                secondSpaceMessage = SecondSpace.deleteAndRecreateManaged(
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.deleteAndRecreateManaged(
                                                     context, preferences, adminComponent, hebrew,
-                                                )
+                                                ) }
                                                 secondSpaceTick++
+                                                }
                                             }) {
                                                 Text(if (hebrew) "מחיקה ויצירה מחדש" else "Delete and recreate")
                                             }
@@ -1600,10 +1603,12 @@ internal fun StageNineScreen(
                                         confirmButton = {
                                             Button(onClick = {
                                                 confirmDeleteSecondSpace = false
-                                                secondSpaceMessage = SecondSpace.delete(
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.delete(
                                                     context, preferences, adminComponent, hebrew,
-                                                )
+                                                ) }
                                                 secondSpaceTick++
+                                                }
                                             }) {
                                                 Text(if (hebrew) "מחיקה" else "Delete")
                                             }

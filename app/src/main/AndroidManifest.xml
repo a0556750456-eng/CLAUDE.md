@@ -176,6 +176,15 @@
             </intent-filter>
         </receiver>
 
+        <service
+            android:name=".ManulSecondSpaceAdminService"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_SERVICE" />
+            </intent-filter>
+        </service>
+
         <!-- Bluetooth pairing approval inside the launcher. Lock Task
              hides Android's pairing notification, so this high-priority
              receiver lets Manul answer the request with its own card
