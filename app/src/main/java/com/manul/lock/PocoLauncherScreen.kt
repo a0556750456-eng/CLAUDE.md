@@ -883,6 +883,9 @@ internal fun PocoFullLauncher(
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             } else {
+                                // POCO: long press on Home enters edit /
+                                // reorder mode and shows the item menu.
+                                editOpen = true
                                 menuAnchor = anchor
                                 menuItem = item
                             }
