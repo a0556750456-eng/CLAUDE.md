@@ -1406,7 +1406,7 @@ internal fun StageNineScreen(
                                 var secondSpaceMessage by remember { mutableStateOf("") }
                                 var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
                                 val secondSpace = remember(secondSpaceTick) {
-                                    SecondSpace.status(context, preferences, hebrew)
+                                    SecondSpace.status(context, preferences, adminComponent, hebrew)
                                 }
                                 Text(
                                     if (hebrew) "מרחב שני" else "Second space",

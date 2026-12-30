@@ -29,11 +29,11 @@ object SecondSpace {
     private fun dpm(context: Context) =
         context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
 
-    fun status(context: Context, preferences: SharedPreferences, hebrew: Boolean): Status {
+    fun status(context: Context, preferences: SharedPreferences, admin: ComponentName, hebrew: Boolean): Status {
         val manager = dpm(context)
         val owner = manager.isDeviceOwnerApp(context.packageName)
         val savedId = preferences.getInt(KEY_USER_ID, -1)
-        val secondary = runCatching { manager.secondaryUsers }.getOrDefault(emptyList())
+        val secondary = runCatching { manager.getSecondaryUsers(admin) }.getOrDefault(emptyList())
         val handle = secondary.firstOrNull { it.identifier == savedId }
             ?: secondary.firstOrNull()
         val current = android.os.Process.myUserHandle().identifier
@@ -65,7 +65,7 @@ object SecondSpace {
             return if (hebrew) "אי אפשר: מנעול אינה מנהל מערכת במכשיר הזה."
             else "Cannot: Manul is not Device Owner."
         }
-        val existing = status(context, preferences, hebrew)
+        val existing = status(context, preferences, admin, hebrew)
         if (existing.exists) {
             return if (hebrew) "המרחב השני כבר קיים, לא נוצר עוד אחד."
             else "Second space already exists."
@@ -108,7 +108,7 @@ object SecondSpace {
         hebrew: Boolean,
     ): String {
         val manager = dpm(context)
-        val current = status(context, preferences, hebrew)
+        val current = status(context, preferences, admin, hebrew)
         if (!current.exists) {
             return if (hebrew) "אין עדיין מרחב שני לעבור אליו." else "No second space yet."
         }
@@ -154,7 +154,7 @@ object SecondSpace {
         hebrew: Boolean,
     ): String {
         val manager = dpm(context)
-        val current = status(context, preferences, hebrew)
+        val current = status(context, preferences, admin, hebrew)
         if (!current.exists) {
             return if (hebrew) "אין מרחב שני למחוק." else "No second space to delete."
         }
