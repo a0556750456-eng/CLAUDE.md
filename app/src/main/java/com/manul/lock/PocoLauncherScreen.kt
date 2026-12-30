@@ -199,6 +199,10 @@ private data class PocoSettings(
     val animations: Boolean = true,
     val drawerColumns: Int = 0,
     val folderColumns: Int = 4,
+    val searchBar: Boolean = true,
+    val swipeUpAction: Int = 0, // 0 drawer, 1 search, 2 vault
+    val drawerTransparency: Float = 0.95f,
+    val iconBackground: Int = 0,
 )
 
 private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
@@ -229,6 +233,10 @@ private fun loadPocoSettings(p: SharedPreferences) = PocoSettings(
     animations = p.getBoolean("poco_animations", true),
     drawerColumns = p.getInt("poco_drawer_columns", 0).coerceIn(0, 6),
     folderColumns = p.getInt("poco_folder_columns", 4).coerceIn(3, 5),
+    searchBar = p.getBoolean("poco_search_bar", true),
+    swipeUpAction = p.getInt("poco_swipe_up_action", 0).coerceIn(0, 2),
+    drawerTransparency = p.getInt("poco_drawer_transparency", 95).coerceIn(40, 100) / 100f,
+    iconBackground = p.getInt("poco_icon_background", 0).coerceIn(0, 5),
 )
 
 private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
@@ -258,6 +266,10 @@ private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
         .putBoolean("poco_animations", s.animations)
         .putInt("poco_drawer_columns", s.drawerColumns)
         .putInt("poco_folder_columns", s.folderColumns)
+        .putBoolean("poco_search_bar", s.searchBar)
+        .putInt("poco_swipe_up_action", s.swipeUpAction)
+        .putInt("poco_drawer_transparency", (s.drawerTransparency * 100).roundToInt())
+        .putInt("poco_icon_background", s.iconBackground)
         .apply()
 }
 
@@ -358,6 +370,7 @@ private fun PocoAppIcon(
     modifier: Modifier = Modifier,
     iconPack: String = "",
     cornerRadius: Int = 24,
+    iconBackground: Int = 0,
 ) {
     val context = LocalContext.current
     var bitmap by remember(app.packageName, iconPack) { mutableStateOf<Bitmap?>(null) }
@@ -379,11 +392,17 @@ private fun PocoAppIcon(
             )
         }
     } else {
+        val background = pocoFolderColors.getOrNull(iconBackground)
         Image(
             bitmap = bitmap!!.asImageBitmap(),
             contentDescription = app.label,
             contentScale = ContentScale.Crop,
-            modifier = modifier.clip(RoundedCornerShape(cornerRadius.dp)),
+            modifier = modifier.clip(RoundedCornerShape(cornerRadius.dp))
+                .then(
+                    if (iconBackground > 0 && background != null) {
+                        Modifier.background(background)
+                    } else Modifier,
+                ),
         )
     }
 }
@@ -692,7 +711,12 @@ internal fun PocoFullLauncher(
                     onVerticalDrag = { change, amount ->
                         total += amount
                         if (settings.swipeUpDrawer && total < -110f && !drawerOpen && !editOpen) {
-                            drawerOpen = true; total = 0f
+                            when (settings.swipeUpAction) {
+                                1 -> globalSearchOpen = true
+                                2 -> if (settings.vaultEnabled) vaultOpen = true else drawerOpen = true
+                                else -> drawerOpen = true
+                            }
+                            total = 0f
                         } else if (settings.swipeDownShade && total > 110f && !drawerOpen) {
                             onShade(); total = 0f
                         }
@@ -834,10 +858,33 @@ internal fun PocoFullLauncher(
                         },
                         onDefaultPage = { page -> persist(state.copy(defaultPage = page)) },
                         onSelectPage = { page -> scope.launch { pagerState.animateScrollToPage(displayPageForLogical(page)) } },
+                        onArrange = {
+                            persist(PocoLauncherModel.arrangeIcons(state))
+                            scope.launch {
+                                pagerState.animateScrollToPage(displayPageForLogical(state.defaultPage))
+                            }
+                        },
                     )
                 }
             }
             PocoPageIndicator(displayLayout.pageCount, pagerState.currentPage, displayPageForLogical(state.defaultPage))
+            if (settings.searchBar) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color.White.copy(alpha = 0.92f))
+                        .clickable { globalSearchOpen = true }
+                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Search, null, tint = Color(0xFF5F6368))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        if (hebrew) "חיפוש" else "Search",
+                        color = Color(0xFF5F6368), fontSize = 15.sp,
+                    )
+                }
+            }
             PocoDock(
                 state = state,
                 catalog = catalogByPackage,
@@ -1426,7 +1473,7 @@ private fun PocoAppCell(
         modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius)
+            PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius, settings.iconBackground)
             if (settings.showBadges && badgePackage != null) {
                 val count = remember(badgePackage) {
                     ManulMediaNotificationListener.activeSnapshot()
@@ -1709,6 +1756,7 @@ private fun PocoEditOverlay(
     onDeletePage: (Int) -> Unit,
     onDefaultPage: (Int) -> Unit,
     onSelectPage: (Int) -> Unit,
+    onArrange: () -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).padding(14.dp),
@@ -1721,6 +1769,7 @@ private fun PocoEditOverlay(
         ) {
             PocoEditAction(Icons.Filled.Wallpaper, if (hebrew) "רקעים" else "Wallpapers", onWallpapers)
             PocoEditAction(Icons.Filled.Widgets, if (hebrew) "ווידג׳טים" else "Widgets", onWidgets)
+            PocoEditAction(Icons.Filled.Apps, if (hebrew) "סדר אייקונים" else "Arrange", onArrange)
             PocoEditAction(Icons.Filled.Settings, if (hebrew) "הגדרות" else "Settings", onSettings)
             PocoEditAction(Icons.Filled.Close, if (hebrew) "סיום" else "Done", onClose)
         }
@@ -1861,7 +1910,11 @@ private fun PocoDrawer(
     val drawerScope = rememberCoroutineScope()
 
     Surface(
-        color = if (settings.drawerDark) Color(0xF20B1020) else Color(0xF5F6F7FB),
+        color = if (settings.drawerDark) {
+            Color(0xFF0B1020).copy(alpha = settings.drawerTransparency)
+        } else {
+            Color(0xFFF6F7FB).copy(alpha = settings.drawerTransparency)
+        },
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -2621,9 +2674,49 @@ private fun PocoLauncherSettingsDialog(
                 PocoSettingSwitch("App Vault", settings.vaultEnabled) {
                     onSettings(settings.copy(vaultEnabled = it))
                 }
+                PocoSettingSwitch(
+                    if (hebrew) "שורת חיפוש במסך הבית" else "Home screen search bar",
+                    settings.searchBar,
+                ) { onSettings(settings.copy(searchBar = it)) }
+                Text(
+                    if (hebrew) "שקיפות רקע מגירה: ${(settings.drawerTransparency * 100).roundToInt()}%"
+                    else "Drawer background transparency: ${(settings.drawerTransparency * 100).roundToInt()}%",
+                )
+                Slider(
+                    value = settings.drawerTransparency,
+                    onValueChange = { onSettings(settings.copy(drawerTransparency = it)) },
+                    valueRange = 0.4f..1f,
+                )
+                Text(if (hebrew) "צבע רקע לאייקונים" else "Icon background color", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pocoFolderColors.forEachIndexed { index, color ->
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(color)
+                                .border(
+                                    if (settings.iconBackground == index) 3.dp else 1.dp,
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                    CircleShape,
+                                )
+                                .clickable { onSettings(settings.copy(iconBackground = index)) },
+                        )
+                    }
+                }
                 Text(if (hebrew) "מחוות" else "Gestures", fontWeight = FontWeight.Bold)
-                PocoSettingSwitch(if (hebrew) "החלקה למעלה למגירה" else "Swipe up for drawer",
+                PocoSettingSwitch(if (hebrew) "החלקה למעלה" else "Swipe up",
                     settings.swipeUpDrawer) { onSettings(settings.copy(swipeUpDrawer = it)) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        if (hebrew) "מגירה" else "Drawer",
+                        if (hebrew) "חיפוש" else "Search",
+                        "App Vault",
+                    ).forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = settings.swipeUpAction == index,
+                            onClick = { onSettings(settings.copy(swipeUpAction = index)) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
                 PocoSettingSwitch(if (hebrew) "החלקה למטה להתראות" else "Swipe down for notifications",
                     settings.swipeDownShade) { onSettings(settings.copy(swipeDownShade = it)) }
                 PocoSettingSwitch(if (hebrew) "צביטה לעריכת מסך הבית" else "Pinch to edit Home",

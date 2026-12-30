@@ -171,4 +171,19 @@ class PocoLauncherModelTest {
             })
         }
     }
+
+    @Test fun arrangeIconsCompactsInReadingOrderKeepingWidget() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 2)
+        state = PocoLauncherModel.add(state, app("a", 1, 3, 2))!!
+        state = PocoLauncherModel.add(state, app("b", 0, 4, 0))!!
+        state = PocoLauncherModel.add(state, PocoLauncherItem(
+            id = "widget:7", kind = PocoItemKind.WIDGET, page = 1, row = 0,
+            column = 0, spanX = 4, spanY = 2, widgetId = 7,
+        ))!!
+        val arranged = PocoLauncherModel.arrangeIcons(state)
+        assertEquals(Triple(0, 0, 0), arranged.item("app:b")!!.let { Triple(it.page, it.row, it.column) })
+        assertEquals(7, arranged.item("widget:7")!!.widgetId)
+        assertEquals(4, arranged.item("widget:7")!!.spanX)
+        assertEquals(1, arranged.pageCount)
+    }
 }

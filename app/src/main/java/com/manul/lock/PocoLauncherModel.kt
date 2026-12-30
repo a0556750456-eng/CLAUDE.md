@@ -219,6 +219,24 @@ internal object PocoLauncherModel {
         return state.copy(items = items)
     }
 
+    /**
+     * Explicit "arrange icons" / shake-to-fill: compact Home items in
+     * stable reading order, first-fit, keeping spans and widget ids.
+     * This runs only when the user asks; blocking never compacts.
+     */
+    fun arrangeIcons(state: PocoLauncherState): PocoLauncherState {
+        val home = state.items.filter { it.surface == PocoSurface.HOME }
+            .sortedWith(compareBy({ it.page }, { it.row }, { it.column }, { it.order }))
+        var next = state.copy(
+            items = state.items.filterNot { it.surface == PocoSurface.HOME },
+            pageCount = 1,
+        )
+        for (item in home) {
+            next = addAtFirstFree(next, item.copy(page = 0, row = 0, column = 0)) ?: next
+        }
+        return next.copy(defaultPage = state.defaultPage.coerceIn(0, next.pageCount - 1))
+    }
+
     fun rename(state: PocoLauncherState, id: String, title: String): PocoLauncherState =
         state.copy(items = state.items.map { if (it.id == id) it.copy(title = title.trim()) else it })
 
