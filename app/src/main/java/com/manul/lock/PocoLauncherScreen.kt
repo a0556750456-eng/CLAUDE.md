@@ -1081,14 +1081,6 @@ internal fun PocoFullLauncher(
                 preferences.edit().putStringSet(POCO_HIDDEN_KEY, hidden).apply()
                 menuApp = null
             },
-            onCategory = { category ->
-                val map = loadCustomCategories(preferences).toMutableMap()
-                if (category.isBlank()) map.remove(appState.app.packageName)
-                else map[appState.app.packageName] = category
-                saveCustomCategories(preferences, map)
-                revision++
-                menuApp = null
-            },
         )
     }
     if (settingsOpen) {
@@ -1895,15 +1887,9 @@ private fun PocoDrawer(
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf<String?>(null) }
-    var sortMode by remember { mutableIntStateOf(0) } // name, color, recent
     var showHidden by remember { mutableStateOf(false) }
     val hidden = remember(preferences) {
         preferences.getStringSet(POCO_HIDDEN_KEY, emptySet()).orEmpty()
-    }
-    val customCategories = remember(preferences) { loadCustomCategories(preferences) }
-    val recent = remember(preferences) {
-        preferences.getString(POCO_RECENT_KEY, "").orEmpty().split("|").filter { it.isNotBlank() }
     }
     val base = catalog.filter { state ->
         val isHidden = state.app.packageName in hidden
@@ -1912,36 +1898,10 @@ private fun PocoDrawer(
             else -> !isHidden && !state.app.hidden && state.installed
         }
     }
-    fun appCategory(state: PocoAppState): String {
-        customCategories[state.app.packageName]?.takeIf { it.isNotBlank() }?.let { return it }
-        val info = runCatching {
-            context.packageManager.getApplicationInfo(state.app.packageName, 0)
-        }.getOrNull()
-        return categoryName(info?.category ?: -1, hebrew)
-    }
-    val categories = remember(base, customCategories) {
-        base.map(::appCategory).distinct().sorted()
-    }
-    var filtered = base.filter { state ->
-        (category == null || appCategory(state) == category) &&
-            (query.isBlank() || state.app.label.contains(query, true) ||
-                state.app.packageName.contains(query, true))
-    }
-    filtered = when (sortMode) {
-        1 -> filtered.sortedWith(
-            compareBy<PocoAppState> {
-                dominantColorBucket(LauncherIconCache.load(context, it.app.packageName))
-            }.thenBy { it.app.label.lowercase() },
-        )
-        2 -> filtered.sortedBy { state ->
-            recent.indexOf(state.app.packageName).let { if (it < 0) Int.MAX_VALUE else it }
-        }
-        else -> filtered.sortedBy { it.app.label.lowercase() }
-    }
-    val suggested = if (settings.suggestedApps && query.isBlank() && category == null && !showHidden) {
-        recent.mapNotNull { pkg -> base.firstOrNull { it.app.packageName == pkg && !it.blocked } }
-            .take(4)
-    } else emptyList()
+    val filtered = base.filter { state ->
+        query.isBlank() || state.app.label.contains(query, true) ||
+            state.app.packageName.contains(query, true)
+    }.sortedBy { it.app.label.lowercase() }
     val letters = filtered.mapNotNull { it.app.label.firstOrNull()?.uppercaseChar() }.distinct().sorted()
     val drawerGridState = rememberLazyGridState()
     val drawerScope = rememberCoroutineScope()
@@ -1991,34 +1951,12 @@ private fun PocoDrawer(
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, null) }
             }
             Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = sortMode == 0 && category == null && !showHidden,
-                    onClick = { sortMode = 0; category = null; showHidden = false },
+                    selected = !showHidden,
+                    onClick = { showHidden = false },
                     label = { Text(if (hebrew) "הכול" else "All") },
                 )
-                FilterChip(
-                    selected = sortMode == 2,
-                    onClick = { sortMode = 2; category = null },
-                    label = { Text(if (hebrew) "אחרונות" else "Recent") },
-                )
-                FilterChip(
-                    selected = sortMode == 1,
-                    onClick = { sortMode = 1 },
-                    label = { Text(if (hebrew) "לפי צבע" else "By color") },
-                )
-                if (settings.drawerCategories) {
-                    categories.forEach { name ->
-                        FilterChip(
-                            selected = category == name,
-                            onClick = { category = if (category == name) null else name },
-                            label = { Text(name) },
-                        )
-                    }
-                }
                 FilterChip(
                     selected = showHidden,
                     onClick = { showHidden = !showHidden },
@@ -2030,26 +1968,6 @@ private fun PocoDrawer(
                         }
                     },
                 )
-            }
-            if (suggested.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (hebrew) "מוצעות" else "Suggested",
-                    fontWeight = FontWeight.Bold,
-                    color = if (settings.drawerDark) Color.White else Color.Black,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    suggested.forEach { state ->
-                        Box(
-                            Modifier.size(82.dp).combinedClickable(
-                                onClick = { onOpen(state.app) },
-                                onLongClick = { onLongPress(state) },
-                            ),
-                        ) {
-                            PocoAppCell(state.app, settings, badgePackage = state.app.packageName)
-                        }
-                    }
-                }
             }
             Spacer(Modifier.height(10.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -2093,15 +2011,6 @@ private fun PocoDrawer(
                                     textAlign = TextAlign.Center,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (sortMode == 1) {
-                                    val bucket = dominantColorBucket(
-                                        LauncherIconCache.load(context, state.app.packageName),
-                                    )
-                                    Box(
-                                        Modifier.padding(top = 3.dp).size(8.dp).clip(CircleShape)
-                                            .background(pocoColorBuckets.getOrElse(bucket) { Color.Gray }),
-                                    )
-                                }
                             }
                         }
                     }
@@ -2514,10 +2423,8 @@ private fun PocoDrawerAppMenu(
     onOpen: () -> Unit,
     onAddHome: () -> Unit,
     onHide: () -> Unit,
-    onCategory: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var category by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp)) {
             Column(
@@ -2551,15 +2458,6 @@ private fun PocoDrawerAppMenu(
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                     onClose()
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = category, onValueChange = { category = it },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(if (hebrew) "קטגוריה מותאמת" else "Custom category") },
-                )
-                Button(onClick = { onCategory(category.trim()) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (hebrew) "שמור קטגוריה" else "Save category")
                 }
             }
         }
@@ -2739,14 +2637,10 @@ private fun PocoLauncherSettingsDialog(
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(if (hebrew) "מגירת אפליקציות" else "App drawer", fontWeight = FontWeight.Bold)
-                PocoSettingSwitch(if (hebrew) "קטגוריות במגירה" else "Drawer categories",
-                    settings.drawerCategories) { onSettings(settings.copy(drawerCategories = it)) }
                 PocoSettingSwitch(if (hebrew) "רקע כהה למגירה" else "Dark drawer",
                     settings.drawerDark) { onSettings(settings.copy(drawerDark = it)) }
                 PocoSettingSwitch(if (hebrew) "אינדקס אותיות" else "Alphabet index",
                     settings.alphabetIndex) { onSettings(settings.copy(alphabetIndex = it)) }
-                PocoSettingSwitch(if (hebrew) "אפליקציות מוצעות" else "Suggested apps",
-                    settings.suggestedApps) { onSettings(settings.copy(suggestedApps = it)) }
                 PocoSettingSwitch("App Vault", settings.vaultEnabled) {
                     onSettings(settings.copy(vaultEnabled = it))
                 }
