@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -34,22 +35,48 @@ object BootLaunch {
     const val NOTIFICATION_ID = 0xB007
     const val EXTRA_BOOT_FAST = "com.manul.lock.extra.BOOT_FAST"
 
+    internal enum class BootTarget { INTERNAL_HOME, SEPARATE_HOME, HOME_SETTINGS, NONE }
+
+    /**
+     * Boot must never hijack a Home screen Manul does not own. With no
+     * internal launcher mode, Manul stays in the background and only its
+     * services restart; the separate Manul Home app (or the user's own
+     * launcher) remains in front. This also fixes the emulator race where
+     * BOOT_COMPLETED / USER_UNLOCKED arrived after Manul Home was already
+     * opened and Manul jumped over it into MainActivity.
+     */
+    internal fun bootTarget(mode: String?, defaultHomePackage: String?): BootTarget = when {
+        mode != null -> BootTarget.INTERNAL_HOME
+        defaultHomePackage == "com.manul.home" -> BootTarget.SEPARATE_HOME
+        defaultHomePackage == "com.manul.lock" -> BootTarget.HOME_SETTINGS
+        else -> BootTarget.NONE
+    }
+
+    private fun defaultHomePackage(context: Context): String? = runCatching {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        context.packageManager.resolveActivity(home, 0)?.activityInfo?.packageName
+    }.getOrNull()
+
     fun launchOnBoot(context: Context) {
         runCatching {
             val mode = ManulHomeLauncher.bootCachedMode(context)
             if (ManulHomeLauncher.isOwner(context)) {
                 ManulHomeLauncher.applyOwnerHomeState(context, active = mode != null)
             }
-            val intent = when {
-                mode != null -> Intent(context, ManulHomeActivity::class.java)
+            val target = bootTarget(mode, defaultHomePackage(context))
+            if (target == BootTarget.NONE) return
+            val intent = when (target) {
+                BootTarget.INTERNAL_HOME -> Intent(context, ManulHomeActivity::class.java)
                     .putExtra(ManulHomeActivity.EXTRA_BOOT_FAST, true)
-                ManulHomeLauncher.isDefaultHome(context) -> {
+                BootTarget.SEPARATE_HOME -> Intent().setComponent(
+                    ComponentName("com.manul.home", "com.manul.home.HomeActivity"),
+                ).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                BootTarget.HOME_SETTINGS -> {
                     // Leftover default, no mode, no ownership: do not
                     // silently keep the regular Home taken over.
                     Intent(Settings.ACTION_HOME_SETTINGS)
                 }
-                else -> Intent(context, MainActivity::class.java)
-                    .putExtra(EXTRA_BOOT_FAST, true)
+                BootTarget.NONE -> return
             }.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -58,7 +85,7 @@ object BootLaunch {
             val directStartAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                 Settings.canDrawOverlays(context) ||
                 ManulHomeLauncher.isOwner(context) ||
-                (mode != null && ManulHomeLauncher.isDefaultHome(context))
+                ((mode != null && ManulHomeLauncher.isDefaultHome(context)) || target == BootTarget.SEPARATE_HOME)
             if (!directStartAllowed) {
                 postFullScreenFallback(context, intent)
             }

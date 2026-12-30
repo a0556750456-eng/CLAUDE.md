@@ -73,8 +73,20 @@ internal fun manulAdminComponent(context: Context): ComponentName =
     ComponentName("com.manul.lock", "com.manul.lock.ManulDeviceAdminReceiver")
 
 internal object ManulMediaNotificationListener {
+    @Volatile
+    private var instance: android.service.notification.NotificationListenerService? = null
+
+    fun register(service: android.service.notification.NotificationListenerService) {
+        instance = service
+    }
+
+    fun unregister(service: android.service.notification.NotificationListenerService) {
+        if (instance === service) instance = null
+    }
+
     fun activeSnapshot(): List<android.service.notification.StatusBarNotification> =
-        emptyList()
+        runCatching { instance?.activeNotifications?.toList().orEmpty() }
+            .getOrDefault(emptyList())
 }
 
 internal object LauncherIconCache {

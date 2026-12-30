@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# Wait until Android finished booting before installing/launching.
+# Otherwise BOOT_COMPLETED / USER_UNLOCKED can arrive after Manul Home
+# was already opened and race the resumed-activity assertion.
+for attempt in {1..90}; do
+  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
+    break
+  fi
+  sleep 2
+done
+adb shell input keyevent 82 || true
 adb install -r -g release/app-release.apk || exit 1
 if [[ -s release/manul-home-experiment.apk ]]; then
   adb install -r -g release/manul-home-experiment.apk || exit 1
@@ -21,11 +31,17 @@ if [[ -s release/manul-home-experiment.apk ]]; then
     adb logcat -d -s AndroidRuntime:E
     failed=1
   fi
-  if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.home/com.manul.home.HomeActivity' >/dev/null; then
-    echo "Manul HomeActivity is not resumed." >&2
-    adb shell dumpsys activity activities
-    failed=1
-  fi
+  # Home must stay in front on its own: Manul must not jump over the
+  # separate Home app without a user tap (boot/unlock race included).
+  for check in 1 2; do
+    if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.home/com.manul.home.HomeActivity' >/dev/null; then
+      echo "Manul HomeActivity is not resumed (check $check)." >&2
+      adb shell dumpsys activity activities
+      failed=1
+      break
+    fi
+    sleep 5
+  done
   if (( failed )); then exit "$failed"; fi
   adb logcat -c || true
 fi
