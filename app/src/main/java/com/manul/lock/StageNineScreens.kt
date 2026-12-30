@@ -1393,6 +1393,123 @@ internal fun StageNineScreen(
                                 }
                             }
                         }
+                        // Second space base-plus: clearly explained here
+                        // inside Manul; outside, a neutral system user
+                        // with an ordinary, unrevealing exit.
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = ManulShapes.extraLarge,
+                            colors = manulCardColors(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                var secondSpaceTick by remember { mutableIntStateOf(0) }
+                                var secondSpaceMessage by remember { mutableStateOf("") }
+                                var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
+                                val secondSpace = remember(secondSpaceTick) {
+                                    SecondSpace.status(context, preferences, hebrew)
+                                }
+                                Text(
+                                    if (hebrew) "מרחב שני" else "Second space",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    if (hebrew) {
+                                        "משתמש שני אמיתי ונפרד לגמרי: אפליקציות, חשבונות וקבצים משלו. " +
+                                            "כאן במנעול רואים בדיוק מה זה ומה המצב; בחוץ הוא נראה כמשתמש רגיל, " +
+                                            "בלי שם או הודעה שמגלים שזה מרחב שני. יציאה וחזרה מסודרות דרך " +
+                                            "אייקון המשתמש בתריס או במסך הנעילה, כמו מעבר משתמש רגיל."
+                                    } else {
+                                        "A real, fully separate second user. Explained clearly here; " +
+                                            "outside it looks like an ordinary user."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    secondSpace.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (secondSpaceMessage.isNotBlank()) {
+                                    Text(secondSpaceMessage, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (!secondSpace.exists) {
+                                    Button(
+                                        onClick = {
+                                            secondSpaceMessage = SecondSpace.create(
+                                                context, preferences, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "יצירת מרחב שני" else "Create second space")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            secondSpaceMessage = SecondSpace.switchTo(
+                                                context, preferences, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "מעבר למרחב השני" else "Switch to second space")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            secondSpaceMessage = SecondSpace.switchBack(
+                                                context, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "חזרה למשתמש הראשי" else "Back to primary user")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "מחיקת המרחב השני" else "Delete second space")
+                                    }
+                                }
+                                if (confirmDeleteSecondSpace) {
+                                    AlertDialog(
+                                        onDismissRequest = { confirmDeleteSecondSpace = false },
+                                        title = {
+                                            Text(if (hebrew) "למחוק את המרחב השני?" else "Delete second space?")
+                                        },
+                                        text = {
+                                            Text(
+                                                if (hebrew) {
+                                                    "כל האפליקציות, החשבונות והקבצים שבמרחב השני יימחקו. " +
+                                                        "המשתמש הראשי לא ייפגע. אי אפשר לבטל אחרי המחיקה."
+                                                } else {
+                                                    "Everything in the second space will be deleted."
+                                                },
+                                            )
+                                        },
+                                        confirmButton = {
+                                            Button(onClick = {
+                                                confirmDeleteSecondSpace = false
+                                                secondSpaceMessage = SecondSpace.delete(
+                                                    context, preferences, adminComponent, hebrew,
+                                                )
+                                                secondSpaceTick++
+                                            }) {
+                                                Text(if (hebrew) "מחיקה" else "Delete")
+                                            }
+                                        },
+                                        dismissButton = {
+                                            OutlinedButton(onClick = { confirmDeleteSecondSpace = false }) {
+                                                Text(if (hebrew) "ביטול" else "Cancel")
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         // Exactly one switch can be on: the resolved mode.
                         // A scheduled mode therefore shows as the active
                         // launcher instead of hiding behind the manual

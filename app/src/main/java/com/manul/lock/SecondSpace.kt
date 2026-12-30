@@ -1,0 +1,175 @@
+package com.manul.lock
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserHandle
+
+/**
+ * Second space base-plus: a real second Android user created by Manul as
+ * Device Owner. Inside Manul it is clearly labelled and explained; outside
+ * Manul nothing reveals it: the user gets a neutral name, no notifications
+ * are posted, and leaving is the ordinary system user switch (shade /
+ * lock screen user icon), which looks like any normal user switch.
+ */
+object SecondSpace {
+    private const val KEY_USER_ID = "second_space_user_id"
+    // Neutral on purpose: shown by the system, must not say "second space".
+    private const val NEUTRAL_NAME = "משתמש"
+
+    data class Status(
+        val deviceOwner: Boolean,
+        val exists: Boolean,
+        val userId: Int,
+        val currentUserId: Int,
+        val message: String,
+    )
+
+    private fun dpm(context: Context) =
+        context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+
+    fun status(context: Context, preferences: SharedPreferences, hebrew: Boolean): Status {
+        val manager = dpm(context)
+        val owner = manager.isDeviceOwnerApp(context.packageName)
+        val savedId = preferences.getInt(KEY_USER_ID, -1)
+        val secondary = runCatching { manager.secondaryUsers }.getOrDefault(emptyList())
+        val handle = secondary.firstOrNull { it.identifier == savedId }
+            ?: secondary.firstOrNull()
+        val current = android.os.Process.myUserHandle().identifier
+        val message = when {
+            !owner -> if (hebrew) {
+                "מנעול אינה מנהל מערכת, ולכן אי אפשר ליצור מרחב שני אמיתי. " +
+                    "אחרי הפעלת מנהל מערכת אפשר ליצור כאן."
+            } else "Manul is not Device Owner, so a real second space cannot be created."
+            handle == null -> if (hebrew) {
+                "עדיין אין מרחב שני. יצירה תוסיף משתמש שני אמיתי ונפרד לגמרי: " +
+                    "אפליקציות, חשבונות וקבצים נפרדים. בחוץ הוא ייראה כמשתמש רגיל."
+            } else "No second space yet."
+            else -> if (hebrew) {
+                "המרחב השני קיים ומוכן. מעבר אליו מחליף משתמש במערכת; " +
+                    "חזרה באותה דרך רגילה, בלי שום סימן שזה מרחב שני."
+            } else "Second space exists and is ready."
+        }
+        return Status(owner, handle != null, handle?.identifier ?: -1, current, message)
+    }
+
+    fun create(
+        context: Context,
+        preferences: SharedPreferences,
+        admin: ComponentName,
+        hebrew: Boolean,
+    ): String {
+        val manager = dpm(context)
+        if (!manager.isDeviceOwnerApp(context.packageName)) {
+            return if (hebrew) "אי אפשר: מנעול אינה מנהל מערכת במכשיר הזה."
+            else "Cannot: Manul is not Device Owner."
+        }
+        val existing = status(context, preferences, hebrew)
+        if (existing.exists) {
+            return if (hebrew) "המרחב השני כבר קיים, לא נוצר עוד אחד."
+            else "Second space already exists."
+        }
+        return try {
+            val handle: UserHandle = manager.createUser(admin, NEUTRAL_NAME)
+                ?: return if (hebrew) {
+                    "היצרן חסם יצירת משתמש שני במכשיר הזה. לא נמחק ולא שונה שום דבר."
+                } else "The manufacturer blocked creating a second user."
+            preferences.edit().putInt(KEY_USER_ID, handle.identifier).apply()
+            // Bring Manul + Manul Home into the new user when possible, so
+            // the space is manageable from inside too. Failure here does
+            // not undo the user; it is reported exactly.
+            val installed = listOf("com.manul.lock", "com.manul.home").map { pkg ->
+                pkg to runCatching { manager.installExistingPackage(admin, pkg) }
+                    .getOrDefault(false)
+            }
+            runCatching { manager.startUserInBackground(admin, handle) }
+            val ok = installed.filter { it.second }.map { it.first }
+            if (hebrew) {
+                "נוצר מרחב שני אמיתי. " +
+                    if (ok.isEmpty()) {
+                        "מנעול ומסך הבית לא הותקנו שם אוטומטית; אפשר להתקין אותם שם ידנית."
+                    } else {
+                        "הותקנו שם: ${ok.joinToString()}. בהגדרה הראשונית שם בוחרים סיסמה כרגיל."
+                    }
+            } else "Second space created. Installed there: ${ok.joinToString()}."
+        } catch (failure: Exception) {
+            if (hebrew) {
+                "היצרן או המערכת חסמו יצירת מרחב שני: ${failure.localizedMessage.orEmpty()}. " +
+                    "לא נמחק ולא שונה שום דבר."
+            } else "Blocked: ${failure.localizedMessage.orEmpty()}"
+        }
+    }
+
+    fun switchTo(
+        context: Context,
+        preferences: SharedPreferences,
+        admin: ComponentName,
+        hebrew: Boolean,
+    ): String {
+        val manager = dpm(context)
+        val current = status(context, preferences, hebrew)
+        if (!current.exists) {
+            return if (hebrew) "אין עדיין מרחב שני לעבור אליו." else "No second space yet."
+        }
+        return try {
+            val ok = manager.switchUser(admin, UserHandle.of(current.userId))
+            if (ok) {
+                if (hebrew) "עוברים למרחב השני. חזרה: אייקון המשתמש בתריס או במסך הנעילה, כמו מעבר משתמש רגיל."
+                else "Switching. Return via the system user icon."
+            } else if (hebrew) {
+                "המערכת חסמה את המעבר. אפשר לעבור דרך אייקון המשתמש בתריס."
+            } else "Switch blocked; use the system user icon."
+        } catch (failure: Exception) {
+            if (hebrew) "המעבר נחסם: ${failure.localizedMessage.orEmpty()}"
+            else "Switch blocked: ${failure.localizedMessage.orEmpty()}"
+        }
+    }
+
+    fun switchBack(
+        context: Context,
+        admin: ComponentName,
+        hebrew: Boolean,
+    ): String {
+        val manager = dpm(context)
+        return try {
+            // null target = primary user.
+            val ok = manager.switchUser(admin, null)
+            if (ok) {
+                if (hebrew) "חוזרים למשתמש הראשי." else "Returning to the primary user."
+            } else if (hebrew) {
+                "החזרה נחסמה כאן. חוזרים דרך אייקון המשתמש בתריס או במסך הנעילה."
+            } else "Use the system user icon to return."
+        } catch (failure: Exception) {
+            if (hebrew) "חוזרים דרך אייקון המשתמש בתריס או במסך הנעילה."
+            else "Use the system user icon to return."
+        }
+    }
+
+    /** Only called after an explicit in-app confirmation. */
+    fun delete(
+        context: Context,
+        preferences: SharedPreferences,
+        admin: ComponentName,
+        hebrew: Boolean,
+    ): String {
+        val manager = dpm(context)
+        val current = status(context, preferences, hebrew)
+        if (!current.exists) {
+            return if (hebrew) "אין מרחב שני למחוק." else "No second space to delete."
+        }
+        return try {
+            val ok = manager.removeUser(admin, UserHandle.of(current.userId))
+            if (ok) {
+                preferences.edit().remove(KEY_USER_ID).apply()
+                if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
+                else "Second space deleted with all its data."
+            } else if (hebrew) {
+                "המחיקה נחסמה על ידי המערכת; שום דבר לא נמחק."
+            } else "Deletion blocked; nothing was deleted."
+        } catch (failure: Exception) {
+            if (hebrew) "המחיקה נחסמה: ${failure.localizedMessage.orEmpty()}; שום דבר לא נמחק."
+            else "Deletion blocked; nothing was deleted."
+        }
+    }
+}
