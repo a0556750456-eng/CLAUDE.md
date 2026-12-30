@@ -969,8 +969,15 @@ internal object ManulHomeLauncher {
             }
             bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
             if (isOwner(context)) {
-                // Restore previous normal Home (vendor) exactly.
+                // Restore previous normal Home (vendor) exactly and go
+                // straight there, automatically.
                 applyOwnerHomeState(context, active = false)
+                val restoredPackage = currentHomePackage(context)
+                if (restoredPackage != null && restoredPackage != SEPARATE_HOME_PACKAGE) {
+                    context.packageManager.getLaunchIntentForPackage(restoredPackage)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ?.let { runCatching { context.startActivity(it) } }
+                }
             } else if (currentHomePackage(context) == SEPARATE_HOME_PACKAGE) {
                 context.startActivity(
                     Intent(Settings.ACTION_HOME_SETTINGS)
@@ -1031,9 +1038,18 @@ internal object ManulHomeLauncher {
                 applySeparateHomeAsOwner(context).second
             } else {
                 releaseOwnerLauncherLock(context, dpm)
+                // Turning the regular launcher off must automatically
+                // restore the original default Home: clear BOTH Manul
+                // and the separate Manul Home persistent preferences,
+                // otherwise the separate app stays default forever.
                 dpm.clearPackagePersistentPreferredActivities(
                     manulAdminComponent(context), context.packageName,
                 )
+                runCatching {
+                    dpm.clearPackagePersistentPreferredActivities(
+                        manulAdminComponent(context), SEPARATE_HOME_PACKAGE,
+                    )
+                }
                 val prefs = bootPrefs(context)
                 val original = prefs.getString(ORIGINAL_HOME_COMPONENT, null)
                 val component = original?.let { ComponentName.unflattenFromString(it) }
