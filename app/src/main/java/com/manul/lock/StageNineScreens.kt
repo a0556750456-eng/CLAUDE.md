@@ -1368,6 +1368,29 @@ internal fun StageNineScreen(
                                         },
                                     )
                                 }
+                                // Optional only: downloading/installing the
+                                // separate launcher is the user's choice,
+                                // never automatic and never required.
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    android.net.Uri.parse(
+                                                        "https://github.com/a0556750456-eng/CLAUDE.md/releases",
+                                                    ),
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (hebrew) "הורדת לאונצ׳ר מסך הבית (אופציה)"
+                                        else "Download Manul Home launcher (optional)",
+                                    )
+                                }
                             }
                         }
                         // Exactly one switch can be on: the resolved mode.

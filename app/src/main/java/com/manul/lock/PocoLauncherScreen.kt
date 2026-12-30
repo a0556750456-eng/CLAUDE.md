@@ -539,6 +539,30 @@ internal fun PocoFullLauncher(
     var dragEdgeHint by remember { mutableIntStateOf(0) }
     var stackTargetId by remember { mutableStateOf<String?>(null) }
 
+    // Leaving the launcher closes its windows immediately: settings,
+    // drawer, folders and menus never stay open as a task like Manul.
+    // The Home activity itself stays ready in the background as Home.
+    DisposableEffect(context) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                drawerOpen = false
+                editOpen = false
+                settingsOpen = false
+                widgetsOpen = false
+                wallpapersOpen = false
+                vaultOpen = false
+                globalSearchOpen = false
+                openedFolderId = null
+                menuItem = null
+                menuApp = null
+                stackTargetId = null
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key.startsWith("poco_") || key.startsWith("stage9_") ||

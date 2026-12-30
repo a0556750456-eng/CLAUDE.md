@@ -28,6 +28,8 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:clearTaskOnLaunch="true"
+            android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
             android:stateNotNeeded="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density">
             <intent-filter>
