@@ -224,6 +224,7 @@ private data class PocoSettings(
     val wallpaperPalette: Boolean = false,
     val pressLight: Boolean = true,
     val folderGlass: Boolean = true,
+    val hideOwnIcon: Boolean = false,
 )
 
 private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
@@ -272,6 +273,7 @@ private fun loadPocoSettings(p: SharedPreferences): PocoSettings {
     wallpaperPalette = p.getBoolean("poco_wallpaper_palette", false),
     pressLight = p.getBoolean("poco_press_light", true),
     folderGlass = p.getBoolean("poco_folder_glass", true),
+        hideOwnIcon = p.getBoolean("poco_hide_own_icon", false),
     )
 }
 
@@ -312,6 +314,7 @@ private fun savePocoSettings(p: SharedPreferences, s: PocoSettings) {
         .putBoolean("poco_wallpaper_palette", s.wallpaperPalette)
         .putBoolean("poco_press_light", s.pressLight)
         .putBoolean("poco_folder_glass", s.folderGlass)
+        .putBoolean("poco_hide_own_icon", s.hideOwnIcon)
         .apply()
 }
 
@@ -558,14 +561,18 @@ internal fun PocoFullLauncher(
     val catalog by produceState(initialValue = emptyList<PocoAppState>(), context, revision) {
         value = withContext(Dispatchers.IO) { loadPocoCatalog(context) }
     }
-    val catalogByPackage = remember(catalog, scheduledApps) {
+    val catalogByPackage = remember(catalog, scheduledApps, settings.hideOwnIcon) {
         catalog.associateBy { it.app.packageName }.mapValues { (pkg, appState) ->
-            if (scheduledApps == null || pkg in scheduledApps) appState
+            val ownHidden = settings.hideOwnIcon && pkg == "com.manul.home"
+            if ((scheduledApps == null || pkg in scheduledApps) && !ownHidden) appState
             else appState.copy(app = appState.app.copy(hidden = true))
         }
     }
-    val visibleCatalog = remember(catalog, scheduledApps) {
-        if (scheduledApps == null) catalog else catalog.filter { it.app.packageName in scheduledApps }
+    val visibleCatalog = remember(catalog, scheduledApps, settings.hideOwnIcon) {
+        catalog.filter { appState ->
+            (scheduledApps == null || appState.app.packageName in scheduledApps) &&
+                !(settings.hideOwnIcon && appState.app.packageName == "com.manul.home")
+        }
     }
 
     var state by remember {
@@ -3011,6 +3018,20 @@ private fun PocoLauncherSettingsDialog(
                         )
                     }
                 }
+                PocoSettingSwitch(
+                    if (hebrew) "הסתרת אייקון מסך הבית שלנו" else "Hide Manul Home icon",
+                    settings.hideOwnIcon,
+                ) { onSettings(settings.copy(hideOwnIcon = it)) }
+                Text(
+                    if (hebrew) {
+                        "האייקון של מסך הבית של מנעול ייעלם מהבית ומהמגירה. " +
+                            "לחזרה: לחיצה ארוכה על מקום ריק במסך הבית, הגדרות, וכיבוי המתג."
+                    } else {
+                        "The Manul Home icon disappears from Home and the drawer. " +
+                            "To restore: long-press an empty Home area, Settings, turn this off."
+                    },
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 PocoSettingSwitch(if (hebrew) "צבע מהטפט" else "Wallpaper colors",
                     settings.wallpaperPalette) { onSettings(settings.copy(wallpaperPalette = it)) }
                 PocoSettingSwitch(if (hebrew) "אור בלחיצה" else "Press light",
