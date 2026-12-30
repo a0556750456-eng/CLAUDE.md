@@ -1371,17 +1371,47 @@ internal fun StageNineScreen(
                                 // Optional only: downloading/installing the
                                 // separate launcher is the user's choice,
                                 // never automatic and never required.
+                                var homeUpdateMessage by remember { mutableStateOf("") }
+                                var homeUpdateChecked by remember { mutableStateOf("") }
+                                LaunchedEffect(Unit) {
+                                    // Automatic update check for Manul
+                                    // Home, only if it is installed.
+                                    val installed = HomeUpdater.installedHomeVersion(context)
+                                    if (installed != null) {
+                                        val latest = kotlinx.coroutines.withContext(
+                                            kotlinx.coroutines.Dispatchers.IO,
+                                        ) { HomeUpdater.latest() }
+                                        homeUpdateChecked = when {
+                                            latest == null -> if (hebrew) {
+                                                "מסך הבית מותקן ($installed); לא נמצא עדכון."
+                                            } else "Manul Home $installed; no update found."
+                                            latest.tag.contains(installed.substringAfterLast('.')) ->
+                                                if (hebrew) "מסך הבית מעודכן ($installed)."
+                                                else "Manul Home is up to date ($installed)."
+                                            else -> if (hebrew) {
+                                                "יש עדכון למסך הבית: ${latest.tag} (מותקן $installed)."
+                                            } else "Manul Home update: ${latest.tag}."
+                                        }
+                                    }
+                                }
+                                if (homeUpdateChecked.isNotBlank()) {
+                                    Text(homeUpdateChecked, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (homeUpdateMessage.isNotBlank()) {
+                                    Text(homeUpdateMessage, style = MaterialTheme.typography.bodySmall)
+                                }
+                                val homeScope = rememberCoroutineScope()
                                 OutlinedButton(
                                     onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    android.net.Uri.parse(
-                                                        "https://github.com/a0556750456-eng/CLAUDE.md/releases",
-                                                    ),
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
+                                        // Download + install inside the
+                                        // phone; never opens GitHub.
+                                        homeUpdateMessage = if (hebrew) {
+                                            "מוריד את מסך הבית בתוך הטלפון…"
+                                        } else "Downloading Manul Home…"
+                                        homeScope.launch {
+                                            homeUpdateMessage = kotlinx.coroutines.withContext(
+                                                kotlinx.coroutines.Dispatchers.IO,
+                                            ) { HomeUpdater.downloadAndInstall(context, hebrew) }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
