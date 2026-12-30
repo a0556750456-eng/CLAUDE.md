@@ -35,7 +35,7 @@ if [[ -s release/manul-home-experiment.apk ]]; then
   # Home must stay in front on its own: Manul must not jump over the
   # separate Home app without a user tap (boot/unlock race included).
   for check in 1 2; do
-    if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com.manul.home/com.manul.home.HomeActivity' >/dev/null; then
+    if ! adb shell dumpsys activity activities | grep -E '(mResumedActivity:|topResumedActivity=).*com\.manul\.home/(\.HomeActivity|com\.manul\.home\.HomeActivity)' >/dev/null; then
       echo "Manul HomeActivity is not resumed (check $check)." >&2
       echo "::error::Home not resumed check $check: $(adb shell dumpsys activity activities | grep -E 'mResumedActivity:|topResumedActivity=' | head -2 | tr '\n' ' ')"
       adb logcat -d -s AndroidRuntime:E | tail -40
