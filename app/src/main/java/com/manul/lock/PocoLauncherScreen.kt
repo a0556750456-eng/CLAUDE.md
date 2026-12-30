@@ -862,6 +862,10 @@ internal fun PocoFullLauncher(
                 )
             },
     ) {
+        // Physical LTR for pager/grid/dock: in RTL Compose mirrors
+        // offsets and pager direction, so finger and content moved
+        // opposite. Hebrew labels still render RTL as text.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(
             Modifier.fillMaxHeight().widthIn(max = 980.dp).align(Alignment.Center)
                 .then(
@@ -1110,6 +1114,7 @@ internal fun PocoFullLauncher(
                     )
                 },
             )
+        }
         }
 
         // Floating side menu, Xiaomi-style: long drag inward from a
@@ -1905,11 +1910,17 @@ private fun PocoAppCell(
     badgePackage: String? = null,
     labelOverride: String? = null,
 ) {
-    val iconSize = (54f * settings.iconScale).dp
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val labelReserve = if (settings.showLabels) 30.dp else 4.dp
+    val iconSize = minOf(
+        (54f * settings.iconScale).dp,
+        (maxHeight - labelReserve).coerceAtLeast(28.dp),
+        (maxWidth - 8.dp).coerceAtLeast(28.dp),
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 2.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             PocoAppIcon(app, Modifier.size(iconSize).shadow(5.dp, RoundedCornerShape(settings.cornerRadius.dp)), settings.iconPack, settings.cornerRadius, settings.iconBackground, settings.iconStyle)
@@ -1939,15 +1950,16 @@ private fun PocoAppCell(
                 (labelOverride ?: app.label).ifBlank { " " },
                 color = Color.White,
                 fontSize = (12f * settings.textScale).sp,
-                lineHeight = (14f * settings.textScale).sp,
+                lineHeight = (16f * settings.textScale).sp,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.18f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
             )
         }
+    }
     }
 }
 
@@ -2559,7 +2571,7 @@ private fun PocoDrawer(
                         var drawerDragX by remember(state.app.packageName) { mutableStateOf(0f) }
                         var drawerDragY by remember(state.app.packageName) { mutableStateOf(0f) }
                         Box(
-                            Modifier.fillMaxWidth().height(96.dp).alpha(if (state.blocked) 0.38f else 1f)
+                            Modifier.fillMaxWidth().height(108.dp).alpha(if (state.blocked) 0.38f else 1f)
                                 .onGloballyPositioned { coordinates ->
                                     val pos = coordinates.positionInWindow()
                                     anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
