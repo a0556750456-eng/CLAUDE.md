@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1014,18 +1015,18 @@ internal fun PocoFullLauncher(
             PocoPageIndicator(displayLayout.pageCount, pagerState.currentPage, displayPageForLogical(state.defaultPage))
             if (settings.searchBar) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(28.dp))
+                    Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(22.dp))
                         .background(Color.White.copy(alpha = 0.92f))
                         .clickable { globalSearchOpen = true }
-                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.Search, null, tint = Color(0xFF5F6368))
+                    Icon(Icons.Filled.Search, null, tint = Color(0xFF5F6368), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(12.dp))
                     Text(
                         if (hebrew) "חיפוש" else "Search",
-                        color = Color(0xFF5F6368), fontSize = 15.sp,
+                        color = Color(0xFF5F6368), fontSize = 13.sp,
                     )
                 }
             }
@@ -2336,6 +2337,7 @@ private fun PocoDrawer(
                                     settings.iconPack,
                                     settings.cornerRadius,
                                 )
+                                if (settings.showLabels && settings.labelMode == 0) {
                                 Spacer(Modifier.height(5.dp))
                                 Text(
                                     state.app.label,
@@ -2345,6 +2347,7 @@ private fun PocoDrawer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                 )
+                                }
                             }
                         }
                     }
@@ -3549,6 +3552,29 @@ private fun PocoWallpaperDialog(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    var target by remember { mutableIntStateOf(0) } // 0 home, 1 lock, 2 both
+    var wallpaperMessage by remember { mutableStateOf("") }
+    fun applySystemWallpaper(bitmap: android.graphics.Bitmap): Boolean = runCatching {
+        val wm = android.app.WallpaperManager.getInstance(context)
+        val flags = when (target) {
+            1 -> android.app.WallpaperManager.FLAG_LOCK
+            2 -> android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK
+            else -> android.app.WallpaperManager.FLAG_SYSTEM
+        }
+        // Center-crop to the screen aspect, like the original crop step.
+        val metrics = context.resources.displayMetrics
+        val targetRatio = metrics.widthPixels.toFloat() / metrics.heightPixels.coerceAtLeast(1)
+        val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
+        val cropped = if (ratio > targetRatio) {
+            val w = (bitmap.height * targetRatio).toInt().coerceIn(1, bitmap.width)
+            android.graphics.Bitmap.createBitmap(bitmap, (bitmap.width - w) / 2, 0, w, bitmap.height)
+        } else {
+            val h = (bitmap.width / targetRatio).toInt().coerceIn(1, bitmap.height)
+            android.graphics.Bitmap.createBitmap(bitmap, 0, (bitmap.height - h) / 2, bitmap.width, h)
+        }
+        wm.setBitmap(cropped, null, true, flags)
+        true
+    }.getOrDefault(false)
     val imageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -3559,7 +3585,18 @@ private fun PocoWallpaperDialog(
                 )
             }
             preferences.edit().putString("stage9_custom_wallpaper_uri", uri.toString()).apply()
-            onClose()
+            val bitmap = runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+            val applied = bitmap?.let { applySystemWallpaper(it) } ?: false
+            wallpaperMessage = if (applied) {
+                if (hebrew) "הטפט נשמר והוחל." else "Wallpaper saved and applied."
+            } else if (hebrew) {
+                "הטפט נשמר למסך הבית שלנו; המערכת חסמה החלפה במסך הנעילה."
+            } else "Saved for Manul Home; system blocked lock-screen apply."
+            if (applied) onClose()
         }
     }
     Dialog(onDismissRequest = onClose) {
@@ -3567,12 +3604,26 @@ private fun PocoWallpaperDialog(
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (hebrew) "רקעים" else "Wallpapers",
+                        if (hebrew) "טפט" else "Wallpaper",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Close, null) }
                 }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to if (hebrew) "מסך בית" else "Home",
+                        1 to if (hebrew) "מסך נעילה" else "Lock",
+                        2 to if (hebrew) "שניהם" else "Both",
+                    ).forEach { (value, label) ->
+                        FilterChip(
+                            selected = target == value,
+                            onClick = { target = value },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (wallpaperMessage.isNotBlank()) Text(wallpaperMessage)
                 val gradients = listOf(
                     listOf(Color(0xFF102A43), Color(0xFF243B53), Color(0xFF486581)),
                     listOf(Color(0xFF1B4332), Color(0xFF2D6A4F), Color(0xFF40916C)),
@@ -3590,13 +3641,25 @@ private fun PocoWallpaperDialog(
                                         .remove("stage9_custom_wallpaper_uri")
                                         .putInt("stage9_wallpaper", index * 2)
                                         .apply()
+                                    val bmp = android.graphics.Bitmap.createBitmap(
+                                        720, 1280, android.graphics.Bitmap.Config.ARGB_8888,
+                                    )
+                                    val canvas = android.graphics.Canvas(bmp)
+                                    val paint = android.graphics.Paint()
+                                    paint.shader = android.graphics.LinearGradient(
+                                        0f, 0f, 0f, 1280f,
+                                        colors.map { it.toArgb() }.toIntArray(), null,
+                                        android.graphics.Shader.TileMode.CLAMP,
+                                    )
+                                    canvas.drawRect(0f, 0f, 720f, 1280f, paint)
+                                    applySystemWallpaper(bmp)
                                     onClose()
                                 },
                         )
                     }
                 }
                 Button(onClick = { imageLauncher.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (hebrew) "בחר תמונה מהמכשיר" else "Choose image from device")
+                    Text(if (hebrew) "בחירת טפט מהגלריה" else "Choose wallpaper from gallery")
                 }
                 OutlinedButton(
                     onClick = {
