@@ -97,13 +97,7 @@ class HomeActivity : ComponentActivity() {
                     LocalLayoutDirection provides
                         if (hebrew) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF102A43), Color(0xFF243B53), Color(0xFF486581)),
-                            ),
-                        ),
-                    ) {
+                    Box(Modifier.fillMaxSize()) {
                         PocoFullLauncher(
                             preferences = preferences,
                             hebrew = hebrew,

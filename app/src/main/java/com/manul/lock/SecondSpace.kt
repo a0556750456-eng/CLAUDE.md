@@ -207,7 +207,7 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         val owner = manager.isDeviceOwnerApp(context.packageName)
         val savedId = preferences.getInt(KEY_USER_ID, -1)
         val secondary = runCatching { manager.getSecondaryUsers(admin) }.getOrDefault(emptyList())
-        val handle = secondary.firstOrNull { userIdOf(it) == savedId } ?: secondary.firstOrNull()
+        val handle = secondary.firstOrNull { userIdOf(it) == savedId } // never adopt another user
         val current = userIdOf(android.os.Process.myUserHandle())
         val ownerKnown = if (current != 0) {
             runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
