@@ -10,10 +10,27 @@ import android.telephony.CellInfoWcdma
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 
-/** Cellular-only zone detection: serving/neighbour cell identities, never Wi-Fi. */
+/**
+ * Cellular evidence for location zones: serving/neighbour cell
+ * identities, never Wi-Fi. Cellular data never proves entry -- a
+ * matching cell must not turn a zone on (entry is real GPS only, and
+ * any legacy cellular entry is cancelled by simply not counting it).
+ * Its only use is a drastic exit: every captured cell is gone.
+ */
 internal object CellZoneManager {
     fun prefKey(groupId: String) = "cell_zone_cells_$groupId"
     fun enabledKey(groupId: String) = "cell_zone_enabled_$groupId"
+
+    /**
+     * Drastic exit only: cells were captured at the place, cells are
+     * readable now, and not one captured cell is still visible. Any
+     * overlap, an empty capture, or no readable cells (UNKNOWN: no
+     * signal, permission, airplane mode) proves nothing and must not
+     * change the proven inside/outside state.
+     */
+    fun isDrasticExit(capturedCells: Set<String>, currentCells: Set<String>): Boolean =
+        capturedCells.isNotEmpty() && currentCells.isNotEmpty() &&
+            capturedCells.none { it in currentCells }
 
     fun currentCells(context: Context): Set<String> {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return emptySet()

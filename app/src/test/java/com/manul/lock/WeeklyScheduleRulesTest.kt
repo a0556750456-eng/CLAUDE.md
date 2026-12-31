@@ -49,6 +49,8 @@ class WeeklyScheduleRulesTest {
             zone,
         )
         assertEquals(emptySet<String>(), before.blockedPackages)
+        // Waiting governs nothing, even on a selected day.
+        assertEquals(emptySet<String>(), before.governedPackages)
         assertEquals(Instant.parse("2024-01-01T14:00:00Z"), before.nextBoundary)
 
         val atStart = resolveWeeklySchedules(
@@ -57,6 +59,7 @@ class WeeklyScheduleRulesTest {
             zone,
         )
         assertEquals(setOf("selected.app"), atStart.blockedPackages)
+        assertEquals(setOf("selected.app"), atStart.governedPackages)
         assertEquals(Instant.parse("2024-01-01T16:00:00Z"), atStart.nextBoundary)
 
         val atEnd = resolveWeeklySchedules(
@@ -106,7 +109,7 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun disabledRulesDoNothingAndAllowOnlyBlocksOutsideAllRanges() {
+    fun disabledRulesDoNothingAndOpenPermitIsSilentOutsideAllRanges() {
         val rule = WeeklyScheduleRule(
             id = 1,
             enabled = true,
@@ -115,8 +118,16 @@ class WeeklyScheduleRulesTest {
             packages = setOf("app"),
             appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
         )
+        // Between the windows on a selected day the permit is silent:
+        // no block, no open, no governing -- waiting only.
         val now = Instant.parse("2024-01-01T11:00:00Z")
-        assertEquals(setOf("app"), resolveWeeklySchedules(listOf(rule), now, zone).blockedPackages)
+        val outside = resolveWeeklySchedules(listOf(rule), now, zone)
+        assertEquals(emptySet<String>(), outside.blockedPackages)
+        assertEquals(emptySet<String>(), outside.openPackages)
+        assertEquals(emptySet<String>(), outside.governedPackages)
+        assertEquals(Instant.parse("2024-01-01T12:00:00Z"), outside.nextBoundary)
+        assertEquals(false, rule.isBlockingNow(activeWindow = false, daySelected = true))
+        assertEquals(false, rule.isBlockingNow(activeWindow = true, daySelected = true))
         val disabled = resolveWeeklySchedules(listOf(rule.copy(enabled = false)), now, zone)
         assertEquals(emptySet<String>(), disabled.blockedPackages)
         assertNull(disabled.nextBoundary)
@@ -294,8 +305,8 @@ class WeeklyScheduleRulesTest {
 
     @Test
     fun locationStrongerReleasesScheduleBlockForSharedPackageOnly() {
-        // Schedule hides both apps; the zone governs only "shared.app"
-        // and currently leaves it open. Location stronger: shared.app
+        // Schedule hides both apps; a met zone permit governs only
+        // "shared.app". Location stronger: shared.app
         // opens, schedule-only app stays hidden.
         val decision = resolveTimeLocationPriority(
             priority = TimeLocationPriority.LOCATION_STRONGER,
@@ -313,8 +324,8 @@ class WeeklyScheduleRulesTest {
 
     @Test
     fun timeStrongerReleasesZoneBlockForSharedPackageOnly() {
-        // Zone disables both apps; the schedule governs only
-        // "shared.app" and currently leaves it open. Time stronger:
+        // Zone disables both apps; a met schedule permit governs only
+        // "shared.app". Time stronger:
         // shared.app opens, zone-only app stays disabled.
         val decision = resolveTimeLocationPriority(
             priority = TimeLocationPriority.TIME_STRONGER,
@@ -348,138 +359,127 @@ class WeeklyScheduleRulesTest {
     }
 
     @Test
-    fun openWindowDoesNotOverrideStrongerLocation() {
-        // Clock window is open now, but location is stronger and an
-        // in-force zone governs the shared app: the zone alone decides
-        // open or closed, so the clock override must not reopen it.
-        // An app no zone governs still opens immediately in its window.
+    fun openPermitDoesNotOverrideStrongerBlockingSide() {
+        // Clock permit met, location stronger and a met blocking zone
+        // governs the shared app: the zone alone decides, the clock
+        // permit must not reopen it. An app no met zone governs still
+        // opens immediately in its window.
         assertEquals(
             setOf("time.only"),
-            effectiveOpenWindowPackages(
+            resolveOpenPermitPackages(
                 priority = TimeLocationPriority.LOCATION_STRONGER,
-                openPackages = setOf("shared.app", "time.only"),
+                scheduleOpenPackages = setOf("shared.app", "time.only"),
+                zoneOpenPackages = emptySet(),
+                scheduleGovernedPackages = setOf("shared.app", "time.only"),
                 zoneGovernedPackages = setOf("shared.app"),
             ),
         )
-        // Time stronger: the open clock window opens now, zone or not.
+        // Zone permit met and location stronger: it opens even while
+        // a met schedule governs the same app.
         assertEquals(
             setOf("shared.app"),
-            effectiveOpenWindowPackages(
-                priority = TimeLocationPriority.TIME_STRONGER,
-                openPackages = setOf("shared.app"),
+            resolveOpenPermitPackages(
+                priority = TimeLocationPriority.LOCATION_STRONGER,
+                scheduleOpenPackages = emptySet(),
+                zoneOpenPackages = setOf("shared.app"),
+                scheduleGovernedPackages = setOf("shared.app"),
                 zoneGovernedPackages = setOf("shared.app"),
+            ),
+        )
+        // Time stronger and a met schedule governs the app: the zone
+        // permit does not override the clock; the clock permit does.
+        assertEquals(
+            emptySet<String>(),
+            resolveOpenPermitPackages(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                scheduleOpenPackages = emptySet(),
+                zoneOpenPackages = setOf("shared.app"),
+                scheduleGovernedPackages = setOf("shared.app"),
+                zoneGovernedPackages = setOf("shared.app"),
+            ),
+        )
+        assertEquals(
+            setOf("shared.app"),
+            resolveOpenPermitPackages(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                scheduleOpenPackages = setOf("shared.app"),
+                zoneOpenPackages = emptySet(),
+                scheduleGovernedPackages = setOf("shared.app"),
+                zoneGovernedPackages = setOf("shared.app"),
+            ),
+        )
+        // Other side waiting (governs nothing): either permit opens.
+        assertEquals(
+            setOf("app"),
+            resolveOpenPermitPackages(
+                priority = TimeLocationPriority.TIME_STRONGER,
+                scheduleOpenPackages = emptySet(),
+                zoneOpenPackages = setOf("app"),
+                scheduleGovernedPackages = emptySet(),
+                zoneGovernedPackages = setOf("app"),
             ),
         )
     }
 
     @Test
-    fun openOnlyDuringHoursInsideWindowIsActiveNowNotWaiting() {
-        // "Open only during these hours" and the clock is inside the
-        // window right now: open now, badge active, not waiting.
-        assertEquals(
-            true,
-            isScheduleDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("app"),
-                scheduleWindowActive = true,
-                scheduleBlockingNow = false,
-                zoneGovernedPackages = emptySet(),
-                zoneActivePackages = emptySet(),
+    fun zonePermitIsSilentOutsideAndGovernsOnlyWhenConditionMet() {
+        val outside = resolveZoneGroups(
+            listOf(
+                ZoneGroupInput(
+                    setOf("permit.app"),
+                    ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                    conditionMet = false,
+                ),
+                ZoneGroupInput(
+                    setOf("block.app"),
+                    ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                    conditionMet = false,
+                ),
             ),
         )
-        // "Closed during these hours" outside the window still waits.
-        assertEquals(
-            false,
-            isScheduleDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("app"),
-                scheduleWindowActive = false,
-                scheduleBlockingNow = false,
-                zoneGovernedPackages = emptySet(),
-                zoneActivePackages = emptySet(),
+        assertEquals(emptySet<String>(), outside.governedPackages)
+        assertEquals(emptySet<String>(), outside.blockingPackages)
+        assertEquals(emptySet<String>(), outside.openPackages)
+
+        val inside = resolveZoneGroups(
+            listOf(
+                ZoneGroupInput(
+                    setOf("permit.app"),
+                    ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
+                    conditionMet = true,
+                ),
+                ZoneGroupInput(
+                    setOf("block.app"),
+                    ScheduledAppPolicy.BLOCK_DURING_RANGE,
+                    conditionMet = true,
+                ),
             ),
         )
+        assertEquals(setOf("permit.app", "block.app"), inside.governedPackages)
+        assertEquals(setOf("block.app"), inside.blockingPackages)
+        assertEquals(setOf("permit.app"), inside.openPackages)
     }
 
     @Test
-    fun strongerLocationDecisionIsWhatScheduleBadgeShows() {
-        // Location stronger, zone governs the app and is acting for it
-        // now (closing it, or opening it in an open-only stay): active
-        // even though the clock window itself is not.
-        assertEquals(
-            true,
-            isScheduleDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("shared.app"),
-                scheduleWindowActive = false,
-                scheduleBlockingNow = true,
-                zoneGovernedPackages = setOf("shared.app"),
-                zoneActivePackages = setOf("shared.app"),
-            ),
-        )
-        // Zone governs it but is not acting (open normally, outside a
-        // closed-in-zone area): the clock must not show it disabled.
-        assertEquals(
-            false,
-            isScheduleDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("shared.app"),
-                scheduleWindowActive = false,
-                scheduleBlockingNow = true,
-                zoneGovernedPackages = setOf("shared.app"),
-                zoneActivePackages = emptySet(),
-            ),
-        )
-        // Mixed list: the schedule-only app still acts by the clock.
-        assertEquals(
-            true,
-            isScheduleDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("shared.app", "time.only"),
-                scheduleWindowActive = false,
-                scheduleBlockingNow = true,
-                zoneGovernedPackages = setOf("shared.app"),
-                zoneActivePackages = emptySet(),
-            ),
-        )
+    fun zoneRadiusFloorIs500AndOnlyEnlargedAboveIt() {
+        assertEquals(500f, ZoneRadiusPolicy.normalize(100f))
+        assertEquals(500f, ZoneRadiusPolicy.normalize(499f))
+        assertEquals(500f, ZoneRadiusPolicy.normalize(500f))
+        assertEquals(750f, ZoneRadiusPolicy.normalize(750f))
+        assertEquals(500f, ZoneRadiusPolicy.normalize(Float.NaN))
+        assertEquals(100_000f, ZoneRadiusPolicy.normalize(1_000_000f))
     }
 
     @Test
-    fun strongerTimeDecisionIsWhatZoneBadgeShows() {
-        // Time stronger and the clock is acting for the shared app
-        // (blocking, or open now in its window): zone badge active.
-        assertEquals(
-            true,
-            isZoneDecisionActiveNow(
-                priority = TimeLocationPriority.TIME_STRONGER,
-                packages = setOf("shared.app"),
-                zoneActivePackages = emptySet(),
-                scheduleGovernedPackages = setOf("shared.app"),
-                scheduleActivePackages = setOf("shared.app"),
-            ),
-        )
-        // Clock governs it but is waiting: zone must not show disabled.
-        assertEquals(
-            false,
-            isZoneDecisionActiveNow(
-                priority = TimeLocationPriority.TIME_STRONGER,
-                packages = setOf("shared.app"),
-                zoneActivePackages = setOf("shared.app"),
-                scheduleGovernedPackages = setOf("shared.app"),
-                scheduleActivePackages = emptySet(),
-            ),
-        )
-        // Location stronger: the zone's own acting state decides.
-        assertEquals(
-            true,
-            isZoneDecisionActiveNow(
-                priority = TimeLocationPriority.LOCATION_STRONGER,
-                packages = setOf("shared.app"),
-                zoneActivePackages = setOf("shared.app"),
-                scheduleGovernedPackages = setOf("shared.app"),
-                scheduleActivePackages = emptySet(),
-            ),
-        )
+    fun statusFollowsOwnConditionOnly() {
+        // Inside its window a schedule is acting (blocking or open
+        // now); outside it is waiting, whatever location does.
+        assertEquals(true, isScheduleDecisionActiveNow(scheduleWindowActive = true))
+        assertEquals(false, isScheduleDecisionActiveNow(scheduleWindowActive = false))
+        // Inside its zone a zone is acting; outside waiting, whatever
+        // the clock does.
+        assertEquals(true, isZoneDecisionActiveNow(zoneConditionMet = true))
+        assertEquals(false, isZoneDecisionActiveNow(zoneConditionMet = false))
     }
 
     @Test
@@ -554,12 +554,17 @@ class WeeklyScheduleRulesTest {
         assertEquals(emptySet<String>(), tuesday.blockedPackages)
         assertEquals(emptySet<String>(), tuesday.governedPackages)
         assertEquals(false, rule.isBlockingNow(activeWindow = false, daySelected = false))
-        // Monday outside the window still closes, Monday inside opens.
+        // Monday outside the window is silent too -- permit only,
+        // waiting, governing nothing; midnight is not a boundary.
         val mondayOutside = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T11:00:00Z"), zone)
-        assertEquals(setOf("app"), mondayOutside.blockedPackages)
-        assertEquals(Instant.parse("2024-01-02T00:00:00Z"), mondayOutside.nextBoundary)
+        assertEquals(emptySet<String>(), mondayOutside.blockedPackages)
+        assertEquals(emptySet<String>(), mondayOutside.openPackages)
+        assertEquals(emptySet<String>(), mondayOutside.governedPackages)
+        assertEquals(Instant.parse("2024-01-08T09:00:00Z"), mondayOutside.nextBoundary)
+        // Monday inside opens and governs.
         val mondayInside = resolveWeeklySchedules(listOf(rule), Instant.parse("2024-01-01T09:30:00Z"), zone)
         assertEquals(emptySet<String>(), mondayInside.blockedPackages)
         assertEquals(setOf("app"), mondayInside.openPackages)
+        assertEquals(setOf("app"), mondayInside.governedPackages)
     }
 }

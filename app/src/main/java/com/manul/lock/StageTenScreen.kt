@@ -158,82 +158,16 @@ private fun StageTenContent(
             ).activeScheduleIds
         }.getOrDefault(emptySet())
     }
-    val scheduleRulesUi = remember(schedules) {
-        schedules.mapNotNull { runCatching { it.toWeeklyScheduleRule() }.getOrNull() }
-            .filter { it.enabled }
-    }
-    val scheduleGovernedPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi, scheduleNow) {
-        val today = scheduleNow.atZone(ZoneId.systemDefault()).dayOfWeek
-        scheduleRulesUi
-            .filter { today in it.days || it.id in activeScheduleIdsUi }
-            .flatMapTo(mutableSetOf()) { it.packages }
-    }
-    val scheduleBlockingPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi, scheduleNow) {
-        val today = scheduleNow.atZone(ZoneId.systemDefault()).dayOfWeek
-        scheduleRulesUi.filter {
-            it.isBlockingNow(it.id in activeScheduleIdsUi, today in it.days)
-        }.flatMapTo(mutableSetOf()) { it.packages }
-    }
-    // "Open only during these hours" inside its window: open now.
-    val scheduleOpenPackagesUi = remember(scheduleRulesUi, activeScheduleIdsUi) {
-        scheduleRulesUi.filter {
-            it.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE &&
-                it.id in activeScheduleIdsUi
-        }.flatMapTo(mutableSetOf()) { it.packages }
-    }
-    val scheduleActivePackagesUi = scheduleBlockingPackagesUi + scheduleOpenPackagesUi
-    // Actual in-force zone state, mirroring automation: enabled, in
-    // days/hours, place really known. Merely existing must not make a
-    // schedule inside its hours read "waiting".
-    val zoneStateUi = remember(zones, scheduleNow) {
-        val geofenceFailed = preferences.contains(StageTenAutomation.PREF_GEOFENCE_ERROR)
-        val geofenceActiveIds = preferences.getStringSet(
+    // Proven inside-state for zone badges: GPS-proven entries only,
+    // kept through UNKNOWN. Cellular matching never enters a zone,
+    // and a registration error does not erase the state, so neither
+    // is consulted here. Each badge follows its own rule's condition
+    // only: inside its hours/zone acting, outside waiting.
+    val activeZoneIdsUi = remember(zones, scheduleNow) {
+        preferences.getStringSet(
             GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
         ).orEmpty()
-        val enabledGroups = zones.filter { it.enabled }
-            .groupBy { it.effectiveGroupId }.values
-        val anyCellOnly = enabledGroups.any { group ->
-            preferences.getBoolean(CellZoneManager.enabledKey(group.first().effectiveGroupId), false)
-        }
-        val currentCells = if (anyCellOnly) {
-            runCatching { CellZoneManager.currentCells(context) }.getOrDefault(emptySet())
-        } else emptySet()
-        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
-            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
-                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
-                    .orEmpty().any { it in currentCells }
-        }.map { it.id }.toSet()
-        val placeActiveIds = geofenceActiveIds + cellActiveIds
-        val governed = mutableSetOf<String>()
-        val blocking = mutableSetOf<String>()
-        val openNow = mutableSetOf<String>()
-        enabledGroups.forEach { group ->
-            val first = group.first()
-            val cellOnly = preferences.getBoolean(
-                CellZoneManager.enabledKey(first.effectiveGroupId), false,
-            )
-            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            if (!placeKnown || !first.isActiveAt(scheduleNow.atZone(ZoneId.systemDefault()))) {
-                return@forEach
-            }
-            val packages = first.packageNames.parsePackageList()
-            governed += packages
-            val inside = group.any { it.id in placeActiveIds }
-            val blocks = when (first.appPolicy) {
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name -> !inside
-                else -> inside
-            }
-            if (blocks) blocking += packages
-            // "Open only in this zone" while inside: open now.
-            if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name && inside) {
-                openNow += packages
-            }
-        }
-        Triple(governed, blocking, openNow)
     }
-    val zoneGovernedPackagesUi = zoneStateUi.first
-    val zoneBlockingPackagesUi = zoneStateUi.second
-    val zoneActivePackagesUi = zoneStateUi.second + zoneStateUi.third
     val apps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
         value = withContext(Dispatchers.IO) {
             @Suppress("DEPRECATION")
@@ -679,7 +613,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { appPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours") },
+                        label = { Text(if (hebrew) "פתוחות בשעות האלה" else "Open during these hours") },
                     )
                     FilterChip(
                         selected = appPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -956,21 +890,12 @@ private fun StageTenContent(
         Text(if (hebrew) "לוחות שמורים" else "Saved schedules", style = MaterialTheme.typography.titleMedium)
         schedules.forEach { stored ->
             val storedRule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
-            // Per app, not all-or-nothing: with location stronger an
-            // app an in-force zone governs is decided by the zone now
-            // (open or closed), never shown disabled by the clock;
-            // "open only during these hours" inside its window is
-            // open now, not waiting.
+            // The badge follows this schedule's own condition only:
+            // inside its window acting (blocking, or open now for a
+            // permit), outside waiting -- never active because of
+            // location or because a selected day started.
             val blockingNow = storedRule != null && isScheduleDecisionActiveNow(
-                priority = timeLocationPriority,
-                packages = storedRule.packages,
-                scheduleWindowActive = stored.schedule.id in activeScheduleIdsUi,
-                scheduleBlockingNow = storedRule.isBlockingNow(
-                    stored.schedule.id in activeScheduleIdsUi,
-                    scheduleNow.atZone(ZoneId.systemDefault()).dayOfWeek in storedRule.days,
-                ),
-                zoneGovernedPackages = zoneGovernedPackagesUi,
-                zoneActivePackages = zoneActivePackagesUi,
+                stored.schedule.id in activeScheduleIdsUi,
             )
             Card(
                 Modifier.fillMaxWidth(),
@@ -1004,7 +929,7 @@ private fun StageTenContent(
                                 val actionText = if (
                                     rule.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE
                                 ) {
-                                    if (hebrew) "פתוחות בשעות האלה" else "Open only during these hours"
+                                    if (hebrew) "פתוחות בשעות האלה" else "Open during these hours"
                                 } else if (rule.appAction == ScheduledAppAction.HIDE) {
                                     if (hebrew) "סגורות בשעות האלה · הסתרה" else "Closed during these hours · Hide"
                                 } else {
@@ -1460,6 +1385,7 @@ private fun StageTenContent(
             zoneAppPolicy = ScheduledAppPolicy.BLOCK_DURING_RANGE
             zoneAppAction = ScheduledAppAction.DISABLE
             zoneActiveHoursEnabled = false
+            zoneCellOnly = false
             zoneDays = DayOfWeek.values().toSet()
             zoneRanges = listOf("22:00" to "07:00")
             status = ""
@@ -1474,18 +1400,18 @@ private fun StageTenContent(
             // on only when every place in the group is enabled.
             val groupEnabled = group.all { it.enabled }
             val groupPartial = !groupEnabled && group.any { it.enabled }
-            val zonePackagesUi = first.packageNames.parsePackageList()
-            // Mirror of the schedule card: the stronger side alone
-            // decides, per app; "open only in this zone" inside the
-            // zone is open now, not waiting. A zone is in force for
-            // its apps exactly when they are in the governed set.
+            // Mirror of the schedule card: the badge follows this
+            // zone's own condition only -- proven inside and inside
+            // its days/hours acting (blocking, or open now for a
+            // permit), otherwise waiting, never active by the clock.
             val zoneBlockingNow = (groupEnabled || groupPartial) &&
                 isZoneDecisionActiveNow(
-                    priority = timeLocationPriority,
-                    packages = zonePackagesUi,
-                    zoneActivePackages = zoneActivePackagesUi,
-                    scheduleGovernedPackages = scheduleGovernedPackagesUi,
-                    scheduleActivePackages = scheduleActivePackagesUi,
+                    group.any {
+                        it.isConditionMetAt(
+                            activeZoneIdsUi,
+                            scheduleNow.atZone(ZoneId.systemDefault()),
+                        )
+                    },
                 )
             Card(
                 Modifier.fillMaxWidth(),
@@ -1608,8 +1534,13 @@ private fun StageTenContent(
                             editingZoneEnabled = group.any { it.enabled }
                             zoneName = first.name
                             zonePlaces = group.map {
-                                ZonePlaceDraft(it.id, it.latitude, it.longitude, it.radiusMeters, locationChosen = true)
+                                // Legacy smaller radius is shown raised
+                                // to the 500 m floor, only enlarged.
+                                ZonePlaceDraft(it.id, it.latitude, it.longitude, it.effectiveRadiusMeters, locationChosen = true)
                             }
+                            zoneCellOnly = preferences.getBoolean(
+                                CellZoneManager.enabledKey(first.effectiveGroupId), false,
+                            )
                             zonePackages = first.packageNames
                             zoneHomeMode = first.homeMode
                             zoneAppPolicy = runCatching { ScheduledAppPolicy.valueOf(first.appPolicy) }.getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
@@ -1715,7 +1646,7 @@ private fun StageTenContent(
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE,
                         onClick = { zoneAppPolicy = ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE },
-                        label = { Text(if (hebrew) "פתוחות באזור הזה" else "Open only in this zone") },
+                        label = { Text(if (hebrew) "פתוחות באזור הזה" else "Open in this zone") },
                     )
                     FilterChip(
                         selected = zoneAppPolicy == ScheduledAppPolicy.BLOCK_DURING_RANGE,
@@ -1759,8 +1690,8 @@ private fun StageTenContent(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (hebrew) "סלולר בלבד, בלי Wi-Fi" else "Cellular only, no Wi-Fi")
-                        Text(if (hebrew) "לפי תאי הסלולר כאן, בלי Wi-Fi." else "By the cellular cells here, no Wi-Fi.", style = MaterialTheme.typography.bodySmall)
+                        Text(if (hebrew) "סלולר רק ליציאה" else "Cellular for exit only")
+                        Text(if (hebrew) "התאים כאן נשמרים רק כדי לזהות יציאה רחוקה. כניסה רק ב־GPS אמיתי." else "Cells here are saved only to detect a far exit. Entry is by real GPS only.", style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = zoneCellOnly, colors = manulSwitchColors(), onCheckedChange = { zoneCellOnly = it })
                 }
@@ -1866,18 +1797,19 @@ private fun StageTenContent(
                         } else {
                             hasLocationServices()
                         }
-                        val savedEnabled = editingZoneEnabled && hasLocationPermission && (locationServicesEnabled || zoneCellOnly)
+                        // Cellular never substitutes for GPS entry.
+                        val savedEnabled = editingZoneEnabled && hasLocationPermission && locationServicesEnabled
                         val firstRange = parsedRanges.firstOrNull() ?: (22 * 60 to 7 * 60)
                         val newZones = zonePlaces.map { place ->
                             require(place.latitude.isFinite() && place.latitude in -90.0..90.0)
                             require(place.longitude.isFinite() && place.longitude in -180.0..180.0)
-                            require(place.radiusMeters.isFinite() && place.radiusMeters in 100f..100_000f)
                             GeofenceZoneEntity(
                                 id = place.id,
                                 name = zoneName.trim(),
                                 latitude = place.latitude,
                                 longitude = place.longitude,
-                                radiusMeters = place.radiusMeters,
+                                // Floor 500 m, only enlarged above it.
+                                radiusMeters = ZoneRadiusPolicy.normalize(place.radiusMeters),
                                 packageNames = zonePackages.parsePackageList().encodePackageList(),
                                 homeMode = zoneHomeMode,
                                 presetId = null,
@@ -1920,7 +1852,7 @@ private fun StageTenContent(
                                         previous == null ||
                                             previous.latitude != updated.latitude ||
                                             previous.longitude != updated.longitude ||
-                                            previous.radiusMeters != updated.radiusMeters
+                                            previous.effectiveRadiusMeters != updated.effectiveRadiusMeters
                                     }
                                 }
                                 val activeIdsToClear = if (savedEnabled) {
@@ -1990,45 +1922,35 @@ private fun StageTenContent(
             // management item on its own row, clearly running now or
             // waiting for its time/place.
             val summaryActiveScheduleIds = activeScheduleIdsUi
-            val summaryZoneGoverned = zoneGovernedPackagesUi
-            val summaryScheduleGoverned = scheduleGovernedPackagesUi
             val summaryRows = buildList {
                 schedules.filter { it.schedule.enabled }.forEach { stored ->
                     val rule = runCatching { stored.toWeeklyScheduleRule() }.getOrNull()
                     val policyText = if (rule?.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE) {
-                        if (hebrew) "פתוחות רק בזמן הזה" else "Open only during this time"
+                        if (hebrew) "פתוחות בזמן הזה" else "Open during this time"
                     } else if (hebrew) "סגורות בזמן הזה" else "Closed during this time"
                     add(Triple(
                         stored.schedule.name.ifBlank { if (hebrew) "לוח ${stored.schedule.id}" else "Schedule ${stored.schedule.id}" },
                         (if (hebrew) "לוח זמנים · " else "Schedule · ") + policyText,
                         rule != null && isScheduleDecisionActiveNow(
-                            priority = timeLocationPriority,
-                            packages = rule.packages,
-                            scheduleWindowActive = stored.schedule.id in summaryActiveScheduleIds,
-                            scheduleBlockingNow = rule.isBlockingNow(
-                                stored.schedule.id in summaryActiveScheduleIds,
-                                scheduleNow.atZone(ZoneId.systemDefault()).dayOfWeek in rule.days,
-                            ),
-                            zoneGovernedPackages = summaryZoneGoverned,
-                            zoneActivePackages = zoneActivePackagesUi,
+                            stored.schedule.id in summaryActiveScheduleIds,
                         ),
                     ))
                 }
                 zones.filter { it.enabled }.groupBy { it.effectiveGroupId }.values.forEach { group ->
                     val first = group.first()
                     val policyText = if (first.appPolicy == ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE.name) {
-                        if (hebrew) "פתוחות באזור הזה" else "Open only in this zone"
+                        if (hebrew) "פתוחות באזור הזה" else "Open in this zone"
                     } else if (hebrew) "סגורות באזור הזה" else "Closed in this zone"
-                    val zonePackages = first.packageNames.parsePackageList()
                     add(Triple(
                         first.name,
                         (if (hebrew) "מיקום · " else "Location · ") + policyText,
                         isZoneDecisionActiveNow(
-                            priority = timeLocationPriority,
-                            packages = zonePackages,
-                            zoneActivePackages = zoneActivePackagesUi,
-                            scheduleGovernedPackages = summaryScheduleGoverned,
-                            scheduleActivePackages = scheduleActivePackagesUi,
+                            group.any {
+                                it.isConditionMetAt(
+                                    activeZoneIdsUi,
+                                    scheduleNow.atZone(ZoneId.systemDefault()),
+                                )
+                            },
                         ),
                     ))
                 }
@@ -2779,26 +2701,28 @@ private fun StreetAddressPicker(
             },
             style = MaterialTheme.typography.titleSmall,
         )
-        val sliderValue = remember(radiusMeters) {
+        // Radius floor is 500 m; the slider only enlarges above it.
+        val effectiveRadius = ZoneRadiusPolicy.normalize(radiusMeters)
+        val sliderValue = remember(effectiveRadius) {
             mutableFloatStateOf(
-                ((ln(radiusMeters.coerceIn(100f, 50_000f)) - ln(100f)) / (ln(50_000f) - ln(100f))).toFloat(),
+                ((ln(effectiveRadius.coerceIn(500f, 50_000f)) - ln(500f)) / (ln(50_000f) - ln(500f))).toFloat(),
             )
         }
         Text(
             when {
-                radiusMeters < 400f -> if (hebrew) "גודל אזור: בית" else "Zone size: home"
-                radiusMeters < 2_000f -> if (hebrew) "גודל אזור: שכונה" else "Zone size: neighborhood"
-                radiusMeters < 10_000f -> if (hebrew) "גודל אזור: עיר" else "Zone size: city"
+                effectiveRadius < 1_000f -> if (hebrew) "גודל אזור: בית" else "Zone size: home"
+                effectiveRadius < 5_000f -> if (hebrew) "גודל אזור: שכונה" else "Zone size: neighborhood"
+                effectiveRadius < 20_000f -> if (hebrew) "גודל אזור: עיר" else "Zone size: city"
                 else -> if (hebrew) "גודל אזור: אזור רחב" else "Zone size: wide area"
-            } + "  •  " + if (radiusMeters < 1000f) "${radiusMeters.toInt()} מ׳"
-            else "%.1f ק״מ".format(radiusMeters / 1000f),
+            } + "  •  " + if (effectiveRadius < 1000f) "${effectiveRadius.toInt()} מ׳"
+            else "%.1f ק״מ".format(effectiveRadius / 1000f),
             style = MaterialTheme.typography.bodySmall,
         )
         Slider(
             value = sliderValue.floatValue,
             onValueChange = { value ->
                 sliderValue.floatValue = value
-                onRadius(exp(ln(100f) + value * (ln(50_000f) - ln(100f))).toFloat())
+                onRadius(exp(ln(500f) + value * (ln(50_000f) - ln(500f))).toFloat())
             },
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -2807,27 +2731,27 @@ private fun StreetAddressPicker(
             Text(if (hebrew) "עיר" else "City", style = MaterialTheme.typography.labelSmall)
             Text(if (hebrew) "אזור רחב" else "Wide", style = MaterialTheme.typography.labelSmall)
         }
-        // Exact radius entry: type e.g. 200 meters or 2 km instead of
+        // Exact radius entry: type e.g. 500 meters or 2 km instead of
         // guessing with the slider. Presets cover the common cases.
-        var radiusInKm by remember { mutableStateOf(radiusMeters >= 1000f) }
+        var radiusInKm by remember { mutableStateOf(effectiveRadius >= 1000f) }
         var radiusText by remember {
             mutableStateOf(
-                if (radiusMeters >= 1000f) "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
-                else radiusMeters.toInt().toString(),
+                if (effectiveRadius >= 1000f) "%.2f".format(effectiveRadius / 1000f).trimEnd('0').trimEnd('.')
+                else effectiveRadius.toInt().toString(),
             )
         }
-        LaunchedEffect(radiusMeters, radiusInKm) {
+        LaunchedEffect(effectiveRadius, radiusInKm) {
             val parsed = radiusText.replace(',', '.').toFloatOrNull()
                 ?.let { if (radiusInKm) it * 1000f else it }
-            if (parsed == null || kotlin.math.abs(parsed - radiusMeters) > 1f) {
+            if (parsed == null || kotlin.math.abs(parsed - effectiveRadius) > 1f) {
                 radiusText = if (radiusInKm) {
-                    "%.2f".format(radiusMeters / 1000f).trimEnd('0').trimEnd('.')
-                } else radiusMeters.toInt().toString()
+                    "%.2f".format(effectiveRadius / 1000f).trimEnd('0').trimEnd('.')
+                } else effectiveRadius.toInt().toString()
             }
         }
         val enteredRadiusMeters = radiusText.replace(',', '.').toFloatOrNull()
             ?.let { if (radiusInKm) it * 1000f else it }
-        val radiusValid = enteredRadiusMeters != null && enteredRadiusMeters in 100f..50_000f
+        val radiusValid = enteredRadiusMeters != null && enteredRadiusMeters in 500f..50_000f
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2839,7 +2763,7 @@ private fun StreetAddressPicker(
                     radiusText = value.filter { it.isDigit() || it == '.' || it == ',' }
                     value.replace(',', '.').toFloatOrNull()
                         ?.let { if (radiusInKm) it * 1000f else it }
-                        ?.takeIf { it in 100f..50_000f }
+                        ?.takeIf { it in 500f..50_000f }
                         ?.let(onRadius)
                 },
                 label = { Text(if (hebrew) "רדיוס מדויק" else "Exact radius") },
@@ -2861,16 +2785,16 @@ private fun StreetAddressPicker(
         }
         if (radiusText.isNotBlank() && !radiusValid) {
             Text(
-                if (hebrew) "רדיוס תקין: 100 מטר עד 50 ק״מ. מתחת ל־100 מטר זיהוי המיקום לא אמין."
-                else "Valid radius: 100 meters to 50 km. Below 100 meters location detection is unreliable.",
+                if (hebrew) "רדיוס תקין: 500 מטר עד 50 ק״מ. אפשר רק להגדיל מעל חצי קילומטר."
+                else "Valid radius: 500 meters to 50 km. It can only be enlarged above half a kilometre.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(100f, 200f, 500f, 1_000f, 2_000f, 5_000f).forEach { preset ->
+            listOf(500f, 1_000f, 2_000f, 5_000f, 10_000f).forEach { preset ->
                 FilterChip(
-                    selected = kotlin.math.abs(radiusMeters - preset) < 1f,
+                    selected = kotlin.math.abs(effectiveRadius - preset) < 1f,
                     onClick = {
                         radiusInKm = preset >= 1000f
                         onRadius(preset)
