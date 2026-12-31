@@ -142,6 +142,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1588,17 +1590,46 @@ internal fun PocoFullLauncher(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.align(edgeAlign)
                         .padding(horizontal = 8.dp).width(72.dp).heightIn(max = 520.dp).zIndex(40f)
-                        .pointerInput(settings.sideMenuRight, hebrew) {
-                            var total = 0f
-                            val threshold = with(sideDensity) { 44.dp.toPx() }
-                            detectHorizontalDragGestures(
-                                onDragStart = { total = 0f },
-                                onDragEnd = { total = 0f },
-                                onDragCancel = { total = 0f },
-                            ) { change, amount ->
-                                total += amount
-                                val outward = if (settings.sideMenuRight) total > threshold else total < -threshold
-                                if (outward) { floatingOpen = false; change.consume() }
+                        // Drag back out to its edge closes it. This
+                        // runs in the Initial pass, before the icons'
+                        // click/long-press and the column scroll can
+                        // swallow the horizontal drag (the old
+                        // detectHorizontalDragGestures here never
+                        // fired, so only Back closed the panel).
+                        .pointerInput(settings.sideMenuRight) {
+                            val threshold = with(sideDensity) { 36.dp.toPx() }
+                            awaitPointerEventScope {
+                                var downX = 0f
+                                var downY = 0f
+                                var tracking = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    when (event.type) {
+                                        PointerEventType.Press -> {
+                                            downX = change.position.x
+                                            downY = change.position.y
+                                            tracking = true
+                                        }
+                                        PointerEventType.Move -> if (tracking) {
+                                            val dx = change.position.x - downX
+                                            val dy = change.position.y - downY
+                                            val outward = if (settings.sideMenuRight) {
+                                                dx > threshold
+                                            } else {
+                                                dx < -threshold
+                                            }
+                                            if (outward && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                                tracking = false
+                                                floatingOpen = false
+                                                change.consume()
+                                            }
+                                        }
+                                        PointerEventType.Release,
+                                        PointerEventType.Exit -> tracking = false
+                                        else -> Unit
+                                    }
+                                }
                             }
                         },
                 ) {
@@ -4606,25 +4637,10 @@ private fun PocoLauncherSettingsDialog(
                     }
                 }
                 Text(
-                    if (hebrew) "גרירה ארוכה מהקצה פנימה פותחת את התפריט. בתפריט: פלוס להוספת אפליקציות, לחיצה ארוכה על אייקון מסירה אותו. בתוך אפליקציות אחרות זה עובד רק עם אישור ״הצגה מעל אפליקציות אחרות״ למסך הבית."
-                    else "Long-drag inward from the edge. Plus adds apps; long-press removes. In other apps it needs the overlay permission for Manul Home.",
+                    if (hebrew) "גרירה ארוכה מהקצה פנימה פותחת את התפריט, וגרירה הצידה חזרה סוגרת אותו. בתפריט: פלוס להוספת אפליקציות, לחיצה ארוכה על אייקון מסירה אותו, ולחיצה על קיצור פותחת את האפליקציה וסוגרת את התפריט."
+                    else "Long-drag inward from the edge opens it; drag back out closes it. Plus adds apps; long-press removes; tapping a shortcut opens the app and closes the menu.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:com.manul.home"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                }) {
-                    Text(
-                        if (hebrew) "אישור תפריט צד בתוך אפליקציות"
-                        else "Allow side menu inside apps",
-                    )
-                }
                 Text(if (hebrew) "מעבר בין עמודים" else "Page transition", fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
