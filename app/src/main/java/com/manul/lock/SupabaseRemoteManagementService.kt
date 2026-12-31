@@ -68,8 +68,24 @@ internal fun collectInstalledAppsSnapshot(
     }
 }
 
+/** Dedupe for sync-failure logging across sync passes of one service
+ * instance: the same failure is reported once until a pass succeeds. */
+internal class RemoteSyncErrorGate {
+    @Volatile private var lastError: String = ""
+    /** True the first time [message] is seen since the last success. */
+    fun shouldReport(message: String): Boolean {
+        if (message == lastError) return false
+        lastError = message
+        return true
+    }
+    fun clear() { lastError = "" }
+}
+
 /** Keeps the managed device registered and processes signed-in Supabase commands while in background. */
 class SupabaseRemoteManagementService : Service() {
+    // Field, not a syncOnce local: a local reset every pass, so the
+    // same failure was re-logged on every wake-up.
+    private val syncErrorGate = RemoteSyncErrorGate()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The first start command belongs to creation, whose initial sync in
@@ -135,7 +151,6 @@ class SupabaseRemoteManagementService : Service() {
         val repository = SupabaseRemoteRepository(preferences)
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = manulAdminComponent(this)
-        var lastError = ""
         run {
             runCatching { restoreExpiredSupabaseMaintenance(this, preferences) }
                 .onFailure { Log.e("SupabaseRemoteManagementService", "Could not restore expired Supabase maintenance state", it) }
@@ -683,18 +698,26 @@ class SupabaseRemoteManagementService : Service() {
                     // so it cannot loop.
                     RemotePushWakeup.requestSync()
                 }
-                lastError = ""
                 }
+                // Both roles: a successful pass re-arms failure logging.
+                syncErrorGate.clear()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Exception) {
                 val message = error.localizedMessage ?: error.javaClass.simpleName
-                if (message != lastError) {
+                if (syncErrorGate.shouldReport(message)) {
                     Log.w("ManulSupabaseRemote", "Remote sync failed", error)
                     app.recordLog(
                         "WARN",
                         "SUPABASE remote sync failed (${error.javaClass.simpleName}): ${message.take(140)}",
                     )
-                    lastError = message
                 }
+                // Failure must reach the caller: returning true kept the
+                // foreground service idling for two minutes after a dead
+                // sync and hid the failure from the start loop. Stopping
+                // is safe: FCM / opening the app starts a fresh sync.
+                stopSelf()
+                return false
             }
         }
         return true

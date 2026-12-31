@@ -37,3 +37,34 @@ internal fun isCustomRegistrationName(name: String, phoneNames: Set<String>): Bo
 
 internal fun validSavedRegistrationName(saved: String?, phoneNames: Set<String>): String =
     saved?.trim()?.takeIf { isCustomRegistrationName(it, phoneNames) }.orEmpty()
+
+/** Root Admin pre-approval gate for pairing, restored client-side.
+ * The server pieces already exist (device choice from 017,
+ * manager_access_requests + decide RPC from 012/015), so no server
+ * change is needed: the screen asks before sending a pairing request. */
+internal enum class RootAdminGate {
+    /** Device opted out, or the requester is the Root Admin: pair directly. */
+    DIRECT_PAIRING,
+    /** Opted-in device, no live request yet: ask the Root Admin first. */
+    REQUEST_ROOT_ADMIN,
+    /** Request is pending: do not send pairing yet. */
+    WAIT_ROOT_ADMIN,
+    /** Approved and unexpired: pairing may be sent (owner still approves). */
+    PAIRING_APPROVED,
+}
+
+internal fun rootAdminGate(
+    deviceAllowsRootAdmin: Boolean,
+    requesterIsRootAdmin: Boolean,
+    requestStatus: String?,
+    requestExpiresAtEpochMs: Long?,
+    nowEpochMs: Long,
+): RootAdminGate = when {
+    !deviceAllowsRootAdmin || requesterIsRootAdmin -> RootAdminGate.DIRECT_PAIRING
+    requestStatus == "APPROVED" &&
+        (requestExpiresAtEpochMs == null || requestExpiresAtEpochMs > nowEpochMs) ->
+        RootAdminGate.PAIRING_APPROVED
+    requestStatus == "PENDING" -> RootAdminGate.WAIT_ROOT_ADMIN
+    // None, REJECTED, EXPIRED, or an approved-but-expired grant.
+    else -> RootAdminGate.REQUEST_ROOT_ADMIN
+}
