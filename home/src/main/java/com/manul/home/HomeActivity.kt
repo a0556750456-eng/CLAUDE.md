@@ -55,6 +55,21 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         rootBackCallback?.isEnabled = isDefaultHome()
+        // One foreground launcher only: while a Manul internal
+        // kiosk/console mode is foreground, this regular Home must
+        // not stay open over it with its own side panel/additions.
+        // Closing the task is safe: exiting the kiosk relaunches
+        // Manul Home when its switch is still on.
+        val internalMode = runCatching {
+            contentResolver.call(
+                android.net.Uri.parse("content://com.manul.lock.home_state"),
+                "foreground_mode", null, null,
+            )?.getString("mode")
+        }.getOrNull()
+        if (!internalMode.isNullOrBlank()) {
+            finishAndRemoveTask()
+            return
+        }
         // The duplicate overlay side panel was removed: the one
         // in-launcher panel is the only side menu. Stop the old
         // service by name so an update kills any copy still running.

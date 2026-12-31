@@ -613,6 +613,16 @@ internal object ManulHomeLauncher {
      * dialog / Home settings were shown and the change is still pending
      * the user's decision (see [resolvePendingHome]).
      */
+    /** Close the separate Home window/task: one foreground only. */
+    fun finishSeparateHomeTask(context: Context) {
+        runCatching {
+            context.sendBroadcast(
+                Intent("com.manul.home.action.FINISH_HOME")
+                    .setPackage(SEPARATE_HOME_PACKAGE),
+            )
+        }
+    }
+
     fun activate(context: Context): Boolean {
         ensureHomeComponentEnabled(context)
         rememberNormalHome(context)
@@ -622,12 +632,14 @@ internal object ManulHomeLauncher {
             // falls through to the explicit system approval from the
             // foreground instead of pretending the mode is fully on.
             if (applyOwnerHomeState(context, active = true)) {
+                finishSeparateHomeTask(context)
                 context.startActivity(launcherIntent(context))
                 return true
             }
             return requestHomeRole(context)
         }
         if (isDefaultHome(context)) {
+            finishSeparateHomeTask(context)
             context.startActivity(launcherIntent(context))
             return true
         }

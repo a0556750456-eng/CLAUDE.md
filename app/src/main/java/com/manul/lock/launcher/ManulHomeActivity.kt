@@ -324,6 +324,9 @@ class ManulHomeActivity : ComponentActivity() {
             return
         }
         activeMode = mode
+        // Internal mode is the one foreground: close any separate
+        // regular Home task left over it (scheduled/boot entry too).
+        ManulHomeLauncher.finishSeparateHomeTask(this)
         activeLaunchConfig = launchConfig(mode, preferences)
         applyImmersiveIfActive()
         if (mode == "single" &&

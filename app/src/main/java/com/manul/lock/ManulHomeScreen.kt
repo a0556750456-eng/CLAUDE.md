@@ -284,7 +284,7 @@ internal fun ManulHomeScreen(
         val url = openUrl
         Box(
             Modifier.fillMaxSize()
-                .padding(top = if (mode == "single" && url == null) 0.dp else 42.dp),
+                .padding(top = if ((mode == "single" && url == null) || mode == "multi_home") 0.dp else 42.dp),
         ) {
         when {
             url != null -> LockedWebTile(
@@ -307,6 +307,11 @@ internal fun ManulHomeScreen(
                 onShade = { floatingExpandRequest++ },
                 onSettingsRequest = { settingsRequest++ },
                 onOpenUrl = { openUrl = it },
+                // Kiosk surface, not the regular Home: approved apps
+                // only everywhere, layout/settings locked. Rendering
+                // the unrestricted regular launcher here was the
+                // stacking the user saw.
+                multiKiosk = true,
             )
             else -> ConsoleHome(
                 preferences,
@@ -328,7 +333,9 @@ internal fun ManulHomeScreen(
                 color = ManulPalette.text,
             )
         }
-        Box(
+        // No extra edge strip in multi kiosk: Poco's own side panel
+        // owns both edges there, and this strip sat on top of it.
+        if (mode != "multi_home") Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .width(18.dp).fillMaxHeight()
                     .pointerInput(homeSettingsRevision) {
@@ -343,7 +350,7 @@ internal fun ManulHomeScreen(
                         )
                     },
         )
-        Box(
+        if (mode != "multi_home") Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
                 .pointerInput(homeSettingsRevision) {
                     var drag = 0f
@@ -364,7 +371,7 @@ internal fun ManulHomeScreen(
         // password-gated: master chooses kiosk or main settings and may
         // exit; kiosk PIN reaches only restricted kiosk settings, never
         // main settings or exit.
-        ManulStatusIndicators(
+        if (mode != "multi_home") ManulStatusIndicators(
             hebrew = hebrew,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
         )

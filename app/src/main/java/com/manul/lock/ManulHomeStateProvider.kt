@@ -49,6 +49,17 @@ internal class ManulHomeStateProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle {
         val result = android.os.Bundle()
         val ctx = context ?: return result
+        if (method == "foreground_mode") {
+            // Internal kiosk/console mode currently foreground, if
+            // any. The separate Home uses this to close itself
+            // instead of stacking over the kiosk.
+            val prefs = (ctx.applicationContext as? ManulApplication)?.securePreferences
+            result.putString(
+                "mode",
+                prefs?.let { ManulHomeLauncher.currentMode(it) },
+            )
+            return result
+        }
         if (method != "apply_managed_home") return result
         val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
         val admin = manulAdminComponent(ctx)

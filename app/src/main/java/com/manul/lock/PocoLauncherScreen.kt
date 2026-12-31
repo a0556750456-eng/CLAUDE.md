@@ -784,6 +784,24 @@ private fun availableIconPacks(context: Context): List<Pair<String, String>> {
     return found.entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
 }
 
+/** Multi-kiosk allowlist: scheduled list while scheduled, else permanent. */
+internal fun pocoKioskAllowedApps(
+    multiKiosk: Boolean,
+    scheduledApps: Set<String>?,
+    permanentApps: Set<String>,
+): Set<String>? = if (!multiKiosk) null else scheduledApps ?: permanentApps
+
+/** Side-panel close: outward travel needed, smaller on release (flick). */
+internal fun pocoSidePanelShouldClose(
+    dxPx: Float,
+    dyPx: Float,
+    rightSide: Boolean,
+    thresholdPx: Float,
+): Boolean {
+    val outward = if (rightSide) dxPx > thresholdPx else dxPx < -thresholdPx
+    return outward && kotlin.math.abs(dxPx) > kotlin.math.abs(dyPx)
+}
+
 @Composable
 internal fun PocoFullLauncher(
     preferences: SharedPreferences,
@@ -793,6 +811,14 @@ internal fun PocoFullLauncher(
     onShade: () -> Unit,
     onSettingsRequest: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    // True only for Manul's internal multi-app kiosk. This is a
+    // different surface from the regular separate Home even though
+    // both render here: in kiosk every surface (Home, dock, drawer,
+    // search, folders, side panel, widgets) shows approved apps
+    // only, and layout/settings editing is locked behind Manul's
+    // password gate. Without this flag the kiosk was literally the
+    // regular launcher with additions on top.
+    multiKiosk: Boolean = false,
 ) {
     val context = LocalContext.current
     val widgetHost = remember { PocoWidgetHost.acquire(context) }
@@ -894,7 +920,7 @@ internal fun PocoFullLauncher(
             if (reloaded != settings) settings = reloaded
         }
     }
-    val scheduledApps = remember(catalogRevision) {
+    val scheduledApps = remember(catalogRevision, settingsRevision) {
         if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
             ScheduledHomeMode.MULTI_KIOSK.name
         ) {
@@ -911,10 +937,18 @@ internal fun PocoFullLauncher(
     }
     val catalogLoaded = catalogState != null
     val catalog = catalogState.orEmpty()
-    val catalogByPackage = remember(catalog, scheduledApps, settings.hideOwnIcon) {
+    val allowedApps = remember(catalogRevision, settingsRevision, multiKiosk, scheduledApps) {
+        pocoKioskAllowedApps(
+            multiKiosk = multiKiosk,
+            scheduledApps = scheduledApps,
+            permanentApps = preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty(),
+        )
+    }
+    val catalogByPackage = remember(catalog, scheduledApps, allowedApps, settings.hideOwnIcon) {
         catalog.associateBy { it.app.packageName }.mapValues { (pkg, appState) ->
             val ownHidden = settings.hideOwnIcon && pkg == "com.manul.home"
-            if ((scheduledApps == null || pkg in scheduledApps) && !ownHidden) appState
+            val allowed = allowedApps == null || pkg in allowedApps
+            if ((scheduledApps == null || pkg in scheduledApps) && allowed && !ownHidden) appState
             else appState.copy(app = appState.app.copy(hidden = true))
         }
     }
@@ -923,10 +957,11 @@ internal fun PocoFullLauncher(
     // disabled, suspended, uninstalled or out-of-schedule app is not in
     // it at all, so no name, icon or sign of it can appear anywhere.
     // Hiding is only ever done in Manul; the launcher has no local hide.
-    val visibleCatalog = remember(catalog, scheduledApps, settings.hideOwnIcon) {
+    val visibleCatalog = remember(catalog, scheduledApps, allowedApps, settings.hideOwnIcon) {
         catalog.filter { appState ->
             !appState.blocked &&
                 (scheduledApps == null || appState.app.packageName in scheduledApps) &&
+                (allowedApps == null || appState.app.packageName in allowedApps) &&
                 !(settings.hideOwnIcon && appState.app.packageName == "com.manul.home")
         }
     }
@@ -967,6 +1002,45 @@ internal fun PocoFullLauncher(
         })
         state = normalized
         preferences.edit().putString(POCO_STATE_KEY, PocoLauncherModel.encode(normalized)).apply()
+    }
+    // Approved apps added after the kiosk layout was first seeded
+    // must appear on Home, not only in the drawer; drawer-only,
+    // folder and dock members keep their chosen surface. Scheduled
+    // kiosk apps likewise belong on Home for that window. Existing
+    // items are never moved, so exact places are preserved.
+    LaunchedEffect(multiKiosk, allowedApps, catalogLoaded) {
+        if (!multiKiosk || !catalogLoaded || allowedApps == null) return@LaunchedEffect
+        val homeMembers = if (scheduledApps != null) {
+            allowedApps
+        } else {
+            resolveHomeMembership(
+                initialized = preferences.getBoolean(MULTI_HOME_INITIALIZED, false),
+                savedHomeApps = preferences.getStringSet(MULTI_HOME_APPS, emptySet()).orEmpty(),
+                approvedApps = allowedApps,
+                drawerOnlyApps = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty(),
+                folderMembers = loadKioskFolders(preferences).values.flatten().toSet(),
+                dockApps = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty(),
+            )
+        }
+        val placed = state.items.mapNotNull { it.packageName }.toSet()
+        val missing = homeMembers.filter { pkg ->
+            pkg !in placed && catalogByPackage[pkg]?.blocked == false
+        }
+        if (missing.isNotEmpty()) {
+            var next = state
+            missing.sorted().forEach { pkg ->
+                next = PocoLauncherModel.addAtFirstFree(
+                    next,
+                    PocoLauncherItem(
+                        id = "app:$pkg", kind = PocoItemKind.APP,
+                        packageName = pkg,
+                        title = catalogByPackage[pkg]?.app?.label.orEmpty(),
+                        order = next.items.size,
+                    ),
+                ) ?: next
+            }
+            if (next != state) persist(next)
+        }
     }
     fun updateSettings(next: PocoSettings) {
         val gridChanged = next.columns != settings.columns || next.rows != settings.rows ||
@@ -1128,6 +1202,11 @@ internal fun PocoFullLauncher(
         }
     }
 
+    // Kiosk layout is admin-owned: no edit mode, drag, resize or
+    // removal from inside the kiosk, whatever the regular Home
+    // layout-lock setting says.
+    val layoutLocked = settings.lockLayout || multiKiosk
+    val surfaceSettings = if (multiKiosk) settings.copy(lockLayout = true) else settings
     val themeOverlay = when (settings.theme) {
         1 -> Color.White.copy(alpha = 0.10f)
         2 -> Color.Black.copy(alpha = 0.42f)
@@ -1144,14 +1223,14 @@ internal fun PocoFullLauncher(
                         }
                     },
                     onLongPress = {
-                        if (!settings.lockLayout) editOpen = true
+                        if (!layoutLocked) editOpen = true
                     },
                 )
             }
             .pointerInput(settings) {
                 if (settings.pinchEdit) {
                     detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom < 0.92f && !settings.lockLayout) editOpen = true
+                        if (zoom < 0.92f && !layoutLocked) editOpen = true
                     }
                 }
             }
@@ -1163,6 +1242,7 @@ internal fun PocoFullLauncher(
                         total += amount
                         if (settings.swipeUpDrawer && total < -110f && !drawerOpen && !editOpen) {
                             when {
+                                multiKiosk -> drawerOpen = true
                                 settings.homeMode == 0 -> { globalSearchKeyboard = false; globalSearchOpen = true }
                                 settings.swipeUpAction == 1 -> { globalSearchKeyboard = false; globalSearchOpen = true }
                                 settings.swipeUpAction == 2 ->
@@ -1231,12 +1311,12 @@ internal fun PocoFullLauncher(
                         displayLayout = displayLayout,
                         page = page,
                         catalog = catalogByPackage,
-                        settings = if (settings.homeMode == 2) settings.copy(
+                        settings = if (settings.homeMode == 2) surfaceSettings.copy(
                             iconScale = (settings.iconScale * 1.2f).coerceAtMost(1.55f),
                             textScale = settings.textScale * 1.15f,
-                        ) else settings,
+                        ) else surfaceSettings,
                         hebrew = hebrew,
-                        editing = editOpen,
+                        editing = editOpen && !multiKiosk,
                         onOpen = { item ->
                             if (editOpen) {
                                 // In edit mode a tap opens the small
@@ -1245,7 +1325,10 @@ internal fun PocoFullLauncher(
                             } else openItem(item)
                         },
                         onLongPress = { item, anchor ->
-                            if (settings.lockLayout) {
+                            if (multiKiosk) {
+                                // Kiosk: long press does nothing; layout
+                                // and settings are admin-only in Manul.
+                            } else if (settings.lockLayout) {
                                 Toast.makeText(
                                     context,
                                     if (hebrew) "פריסת מסך הבית נעולה" else "Home layout is locked",
@@ -1264,9 +1347,9 @@ internal fun PocoFullLauncher(
                                 }
                             }
                         },
-                        onEditStart = { if (!settings.lockLayout) editOpen = true },
+                        onEditStart = { if (!layoutLocked) editOpen = true },
                         onResizeItem = { item, spanX, spanY ->
-                            if (!settings.lockLayout) {
+                            if (!layoutLocked) {
                                 val resized = PocoLauncherModel.resize(state, item.id, spanX, spanY)
                                 if (resized != null) persist(resized) else Toast.makeText(
                                     context,
@@ -1276,7 +1359,7 @@ internal fun PocoFullLauncher(
                             }
                         },
                         onRemoveItem = { item ->
-                            if (!settings.lockLayout) {
+                            if (!layoutLocked) {
                                 if (item.kind == PocoItemKind.WIDGET) deleteWidgetIds(context, item)
                                 persist(PocoLauncherModel.remove(state, item.id))
                             }
@@ -1305,7 +1388,7 @@ internal fun PocoFullLauncher(
                                         )
                                     },
                                 )
-                            } else if (!settings.lockLayout) {
+                            } else if (!layoutLocked) {
                                 val logicalPage = displayLayout.displayPageLogicalPages
                                     .getOrElse(page) { item.page }
                                 // Drop target is a DISPLAY cell: with
@@ -1354,7 +1437,7 @@ internal fun PocoFullLauncher(
                             }
                         },
                         onMoveToPage = { item, delta ->
-                            if (!settings.lockLayout) {
+                            if (!layoutLocked) {
                                 val targetPage = (item.page + delta).coerceAtLeast(0)
                                 val direct = PocoLauncherModel.move(
                                     state, item.id, targetPage, item.row, item.column,
@@ -1388,7 +1471,7 @@ internal fun PocoFullLauncher(
                             }
                         },
                         onRemoveDragged = { item ->
-                            if (!settings.lockLayout) {
+                            if (!layoutLocked) {
                                 if (item.kind == PocoItemKind.WIDGET) {
                                     deleteWidgetIds(context, item)
                                 }
@@ -1405,10 +1488,10 @@ internal fun PocoFullLauncher(
                         onWidgetStackSwipe = { item, direction ->
                             persist(cycleWidgetStack(state, item, direction))
                         },
-                        onEmptyLongPress = { if (!settings.lockLayout) editOpen = true },
+                        onEmptyLongPress = { if (!layoutLocked) editOpen = true },
                     )
                 }
-                if (editOpen) {
+                if (editOpen && !multiKiosk) {
                     PocoEditOverlay(
                         state = state,
                         currentPage = displayLayout.displayPageLogicalPages.getOrElse(pagerState.currentPage) { 0 },
@@ -1463,7 +1546,10 @@ internal fun PocoFullLauncher(
                     Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 2.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(Color.White.copy(alpha = 0.92f))
-                        .clickable { globalSearchKeyboard = true; globalSearchOpen = true }
+                        .clickable {
+                                if (multiKiosk) drawerOpen = true
+                                else { globalSearchKeyboard = true; globalSearchOpen = true }
+                            }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1479,13 +1565,13 @@ internal fun PocoFullLauncher(
                 state = state,
                 hiddenItemIds = hiddenItemIds,
                 catalog = catalogByPackage,
-                settings = settings,
+                settings = surfaceSettings,
                 hebrew = hebrew,
                 onOpen = { item ->
                     if (editOpen) menuItem = item else openItem(item)
                 },
                 onLongPress = { item, anchor ->
-                    if (!settings.lockLayout) {
+                    if (!layoutLocked) {
                         editOpen = true
                         if (item.kind == PocoItemKind.WIDGET) {
                             menuAnchor = anchor
@@ -1493,8 +1579,11 @@ internal fun PocoFullLauncher(
                         }
                     }
                 },
-                onEditStart = { if (!settings.lockLayout) editOpen = true },
-                onDrawer = { if (settings.homeMode == 0) { globalSearchKeyboard = true; globalSearchOpen = true } else drawerOpen = true },
+                onEditStart = { if (!layoutLocked) editOpen = true },
+                onDrawer = {
+                        if (multiKiosk || settings.homeMode != 0) drawerOpen = true
+                        else { globalSearchKeyboard = true; globalSearchOpen = true }
+                    },
                 onDragToHome = { item, row, column ->
                     // Exact Home cell under the drop point on the
                     // current page; swap with its occupant, never
@@ -1582,6 +1671,66 @@ internal fun PocoFullLauncher(
                 
             }
             if (floatingOpen) {
+                // Full-screen scrim under the panel: tap outside closes,
+                // and an outward swipe starting anywhere (not only on
+                // the narrow panel, where travel to the edge is too
+                // short) closes too. Without it off-panel swipes just
+                // changed Home pages and the panel stayed up.
+                Box(
+                    Modifier.fillMaxSize().zIndex(39f)
+                        .pointerInput(settings.sideMenuRight) {
+                            val closeThreshold = 20.dp.toPx()
+                            val releaseThreshold = 12.dp.toPx()
+                            awaitPointerEventScope {
+                                var downX = 0f
+                                var downY = 0f
+                                var tracking = false
+                                var moved = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    when (event.type) {
+                                        PointerEventType.Press -> {
+                                            downX = change.position.x
+                                            downY = change.position.y
+                                            tracking = true
+                                            moved = false
+                                        }
+                                        PointerEventType.Move -> if (tracking) {
+                                            val dx = change.position.x - downX
+                                            val dy = change.position.y - downY
+                                            if (kotlin.math.abs(dx) > 8.dp.toPx() ||
+                                                kotlin.math.abs(dy) > 8.dp.toPx()
+                                            ) moved = true
+                                            if (pocoSidePanelShouldClose(
+                                                    dx, dy, settings.sideMenuRight, closeThreshold,
+                                                )
+                                            ) {
+                                                tracking = false
+                                                floatingOpen = false
+                                                change.consume()
+                                            }
+                                        }
+                                        PointerEventType.Release -> if (tracking) {
+                                            val dx = change.position.x - downX
+                                            val dy = change.position.y - downY
+                                            tracking = false
+                                            if (!moved ||
+                                                pocoSidePanelShouldClose(
+                                                    dx, dy, settings.sideMenuRight, releaseThreshold,
+                                                )
+                                            ) {
+                                                floatingOpen = false
+                                                change.consume()
+                                            }
+                                        }
+                                        PointerEventType.Exit -> tracking = false
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        },
+                )
                 val chosen = sideApps.ifEmpty {
                     state.dockItems().mapNotNull { it.packageName }
                 }
@@ -1590,6 +1739,7 @@ internal fun PocoFullLauncher(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.align(edgeAlign)
                         .padding(horizontal = 8.dp).width(72.dp).heightIn(max = 520.dp).zIndex(40f)
+                        .edgeGestureExclusion()
                         // Drag back out to its edge closes it. This
                         // runs in the Initial pass, before the icons'
                         // click/long-press and the column scroll can
@@ -1597,7 +1747,14 @@ internal fun PocoFullLauncher(
                         // detectHorizontalDragGestures here never
                         // fired, so only Back closed the panel).
                         .pointerInput(settings.sideMenuRight) {
-                            val threshold = with(sideDensity) { 36.dp.toPx() }
+                            // 36dp was unreachable: the panel sits
+                            // 8-80dp from the edge and icons centre at
+                            // ~44dp, so most starts hit the screen edge
+                            // before the threshold. 18dp during the drag
+                            // and 12dp on release (flick) are reachable
+                            // from every point on the panel.
+                            val threshold = with(sideDensity) { 18.dp.toPx() }
+                            val releaseThreshold = with(sideDensity) { 12.dp.toPx() }
                             awaitPointerEventScope {
                                 var downX = 0f
                                 var downY = 0f
@@ -1614,18 +1771,34 @@ internal fun PocoFullLauncher(
                                         PointerEventType.Move -> if (tracking) {
                                             val dx = change.position.x - downX
                                             val dy = change.position.y - downY
-                                            val outward = if (settings.sideMenuRight) {
-                                                dx > threshold
-                                            } else {
-                                                dx < -threshold
-                                            }
-                                            if (outward && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                            if (pocoSidePanelShouldClose(
+                                                    dx, dy, settings.sideMenuRight, threshold,
+                                                )
+                                            ) {
                                                 tracking = false
+                                                floatingOpen = false
+                                                change.consume()
+                                            } else if (kotlin.math.abs(dx) > 8.dp.toPx() &&
+                                                kotlin.math.abs(dx) > kotlin.math.abs(dy)
+                                            ) {
+                                                // Horizontal intent locked:
+                                                // stop scroll/click/long-press
+                                                // competing with the close drag.
+                                                change.consume()
+                                            }
+                                        }
+                                        PointerEventType.Release -> if (tracking) {
+                                            val dx = change.position.x - downX
+                                            val dy = change.position.y - downY
+                                            tracking = false
+                                            if (pocoSidePanelShouldClose(
+                                                    dx, dy, settings.sideMenuRight, releaseThreshold,
+                                                )
+                                            ) {
                                                 floatingOpen = false
                                                 change.consume()
                                             }
                                         }
-                                        PointerEventType.Release,
                                         PointerEventType.Exit -> tracking = false
                                         else -> Unit
                                     }
@@ -1648,7 +1821,9 @@ internal fun PocoFullLauncher(
                                         openApp(appState.app.packageName)
                                     },
                                     onLongClick = {
-                                        saveSideApps(sideApps - appState.app.packageName)
+                                        if (!multiKiosk) {
+                                            saveSideApps(sideApps - appState.app.packageName)
+                                        }
                                     },
                                 ),
                             ) {
@@ -1658,7 +1833,8 @@ internal fun PocoFullLauncher(
                         // Small plus at the end: always visible and
                         // reachable on small screens, never a giant
                         // button taking space when apps are present.
-                        Box(
+                        // Never in kiosk: choosing side apps is admin work.
+                        if (!multiKiosk) Box(
                             Modifier.size(36.dp).clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.22f))
                                 .combinedClickable(
@@ -1762,13 +1938,16 @@ internal fun PocoFullLauncher(
             PocoDrawer(
                 preferences = preferences,
                 catalog = visibleCatalog,
-                settings = settings,
+                settings = surfaceSettings,
                 hebrew = hebrew,
+                readOnly = multiKiosk,
                 onClose = { drawerOpen = false },
                 onOpen = { app -> drawerOpen = false; openApp(app.packageName) },
                 onLongPress = { appState, anchor ->
-                    menuAnchor = anchor
-                    menuApp = appState
+                    if (!multiKiosk) {
+                        menuAnchor = anchor
+                        menuApp = appState
+                    }
                 },
                 onSettings = { if (standaloneHome) settingsOpen = true else onSettingsRequest() },
                 onDragAdd = { app, surface, row, column ->
@@ -1847,7 +2026,7 @@ internal fun PocoFullLauncher(
                 },
             )
         }
-        if (vaultOpen) {
+        if (vaultOpen && !multiKiosk) {
             PocoVault(
                 preferences = preferences,
                 catalog = visibleCatalog,
@@ -1857,7 +2036,7 @@ internal fun PocoFullLauncher(
                 onSearch = { vaultOpen = false; globalSearchKeyboard = false; globalSearchOpen = true },
             )
         }
-        if (globalSearchOpen) {
+        if (globalSearchOpen && !multiKiosk) {
             PocoGlobalSearch(
                 autoKeyboard = globalSearchKeyboard,
                 catalog = visibleCatalog,
@@ -1914,6 +2093,7 @@ internal fun PocoFullLauncher(
                     persist(next)
                 },
                 availableApps = visibleCatalog.filter { !it.blocked }.map { it.app },
+                readOnly = multiKiosk,
             )
         }
     }
@@ -2020,7 +2200,7 @@ internal fun PocoFullLauncher(
             onHide = { menuApp = null },
         )
     }
-    if (settingsOpen) {
+    if (settingsOpen && !multiKiosk) {
         PocoLauncherSettingsDialog(
             preferences = preferences,
             settings = settings,
@@ -2032,7 +2212,7 @@ internal fun PocoFullLauncher(
             onClose = { settingsOpen = false },
         )
     }
-    if (widgetsOpen) {
+    if (widgetsOpen && !multiKiosk) {
         PocoWidgetPicker(
             catalog = visibleCatalog,
             blockedPackages = catalogByPackage.values.filter { it.blocked }
@@ -2070,7 +2250,7 @@ internal fun PocoFullLauncher(
             },
         )
     }
-    if (wallpapersOpen) {
+    if (wallpapersOpen && !multiKiosk) {
         PocoWallpaperDialog(
             preferences = preferences,
             hebrew = hebrew,
@@ -3017,8 +3197,8 @@ private fun PocoDock(
                                     anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
                                 }
                                 .offset { IntOffset(dockDragX.roundToInt(), dockDragY.roundToInt()) }
-                                .pointerInput(item.id, item.column, settings.columns, settings.rows) {
-                                    detectDragGesturesAfterLongPress(
+                                .pointerInput(item.id, item.column, settings.columns, settings.rows, settings.lockLayout) {
+                                    if (!settings.lockLayout) detectDragGesturesAfterLongPress(
                                         onDragStart = {
                                             onEditStart()
                                             dockDragX = 0f; dockDragY = 0f
@@ -3293,6 +3473,7 @@ private fun PocoDrawer(
     catalog: List<PocoAppState>,
     settings: PocoSettings,
     hebrew: Boolean,
+    readOnly: Boolean = false,
     onClose: () -> Unit,
     onOpen: (LauncherApp) -> Unit,
     onLongPress: (PocoAppState, IntOffset) -> Unit,
@@ -3431,8 +3612,8 @@ private fun PocoDrawer(
                                     val (x, y) = pocoPhysicalDragOffsetPx(drawerDragX, drawerDragY)
                                     IntOffset(x, y)
                                 }
-                                .pointerInput(state.app.packageName) {
-                                    detectDragGesturesAfterLongPress(
+                                .pointerInput(state.app.packageName, readOnly) {
+                                    if (!readOnly) detectDragGesturesAfterLongPress(
                                         onDragStart = { offset ->
                                             drawerDragX = 0f; drawerDragY = 0f
                                             drawerStartX = offset.x; drawerStartY = offset.y
@@ -3770,6 +3951,7 @@ private fun PocoFolderDialog(
     onRemoveMember: (PocoLauncherItem) -> Unit,
     onAddApps: (List<String>) -> Unit,
     availableApps: List<LauncherApp>,
+    readOnly: Boolean = false,
 ) {
     var name by remember(folder.id) { mutableStateOf(folder.title) }
     var adding by remember { mutableStateOf(false) }
@@ -3790,12 +3972,20 @@ private fun PocoFolderDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.swipeDownToClose(onClose),
                 ) {
-                    OutlinedTextField(
-                        value = name, onValueChange = { name = it },
-                        modifier = Modifier.weight(1f), singleLine = true,
-                        label = { Text(if (hebrew) "שם התיקייה" else "Folder name") },
-                    )
-                    IconButton(onClick = { onRename(name) }) { Icon(Icons.Filled.Edit, null) }
+                    if (readOnly) {
+                        Text(
+                            folder.title.ifBlank { if (hebrew) "תיקייה" else "Folder" },
+                            modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = name, onValueChange = { name = it },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            label = { Text(if (hebrew) "שם התיקייה" else "Folder name") },
+                        )
+                        IconButton(onClick = { onRename(name) }) { Icon(Icons.Filled.Edit, null) }
+                    }
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Check, null) }
                 }
                 if (members.isEmpty()) {
@@ -3817,7 +4007,7 @@ private fun PocoFolderDialog(
                                 Modifier.height(102.dp)
                                     .combinedClickable(
                                         onClick = { onOpen(member) },
-                                        onLongClick = { onRemoveMember(member) },
+                                        onLongClick = { if (!readOnly) onRemoveMember(member) },
                                     ),
                             ) {
                                 Column(
@@ -3842,7 +4032,7 @@ private fun PocoFolderDialog(
                             }
                         }
                     }
-                    Text(
+                    if (!readOnly) Text(
                         if (hebrew) {
                             "${members.size} אפליקציות · לחיצה ארוכה מוציאה מהתיקייה"
                         } else {
@@ -3851,7 +4041,7 @@ private fun PocoFolderDialog(
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!readOnly) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     pocoFolderColors.forEachIndexed { index, color ->
                         Box(
                             Modifier.size(34.dp).clip(CircleShape).background(color)
@@ -3863,11 +4053,11 @@ private fun PocoFolderDialog(
                         )
                     }
                 }
-                Button(onClick = { adding = !adding }, modifier = Modifier.fillMaxWidth()) {
+                if (!readOnly) Button(onClick = { adding = !adding }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp))
                     Text(if (hebrew) "הוסף אפליקציות" else "Add apps")
                 }
-                if (adding) {
+                if (adding && !readOnly) {
                     val existing = members.mapNotNull { it.packageName }.toSet()
                     LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(availableApps.filter { it.packageName !in existing },
