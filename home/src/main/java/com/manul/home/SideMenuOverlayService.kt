@@ -2,6 +2,7 @@ package com.manul.home
 
 import android.app.Service
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.os.IBinder
 import android.provider.Settings
@@ -26,6 +27,44 @@ class SideMenuOverlayService : Service() {
     private var panel: LinearLayout? = null
     private var handleRight: Boolean? = null
 
+    // Changing the chosen side or switching the menu off in Home
+    // settings closes any open panel and moves/removes the handle
+    // at once. Without this the old-side panel stayed on screen
+    // next to the new-side one (two panels, left AND right).
+    private val prefsListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == "poco_side_menu" || key == "poco_side_menu_right") {
+                closePanel()
+                if (!prefs.getBoolean("poco_side_menu", true)) {
+                    removeHandle()
+                    stopSelf()
+                } else {
+                    val right = prefs.getBoolean("poco_side_menu_right", true)
+                    if (handleRight != right) {
+                        removeHandle()
+                        showHandle(right)
+                    }
+                }
+            }
+        }
+
+    override fun onCreate() {
+        super.onCreate()
+        getSharedPreferences("manul_home", MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(prefsListener)
+    }
+
+    private fun closePanel() {
+        panel?.let { runCatching { windowManager?.removeView(it) } }
+        panel = null
+    }
+
+    private fun removeHandle() {
+        handle?.let { runCatching { windowManager?.removeView(it) } }
+        handle = null
+        handleRight = null
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -37,9 +76,11 @@ class SideMenuOverlayService : Service() {
         // first handle forever, so switching left/right (or an update
         // that restarted the service with new prefs) left a dead or
         // wrong-side strip.
+        // Every (re)start begins closed: a panel left open in the
+        // previous app / previous side never carries over.
+        closePanel()
         if (handle == null || handleRight != right) {
-            panel?.let { runCatching { windowManager?.removeView(it) } }; panel = null
-            handle?.let { runCatching { windowManager?.removeView(it) } }; handle = null
+            removeHandle()
             showHandle(right)
         }
         return START_STICKY
@@ -131,6 +172,7 @@ class SideMenuOverlayService : Service() {
     }
 
     private fun showPanel(right: Boolean) {
+        if (panel != null) return // one panel only, never a second
         val wm = windowManager ?: return
         val packages = sidePackages()
         val density = resources.displayMetrics.density
@@ -222,10 +264,12 @@ class SideMenuOverlayService : Service() {
     }
 
     override fun onDestroy() {
-        val wm = windowManager
-        handle?.let { runCatching { wm?.removeView(it) } }
-        panel?.let { runCatching { wm?.removeView(it) } }
-        handle = null; panel = null; handleRight = null
+        runCatching {
+            getSharedPreferences("manul_home", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(prefsListener)
+        }
+        closePanel()
+        removeHandle()
         super.onDestroy()
     }
 }

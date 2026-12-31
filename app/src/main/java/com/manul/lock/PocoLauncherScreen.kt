@@ -824,6 +824,12 @@ internal fun PocoFullLauncher(
     var dragEdgeHint by remember { mutableIntStateOf(0) }
     var stackTargetId by remember { mutableStateOf<String?>(null) }
     var floatingOpen by remember { mutableStateOf(false) }
+    // Switching the chosen side (or turning the menu off) closes
+    // any open panel at once: the old-side panel must never stay
+    // up next to a new-side one.
+    LaunchedEffect(settings.sideMenu, settings.sideMenuRight) {
+        floatingOpen = false
+    }
     var sidePickerOpen by remember { mutableStateOf(false) }
     var sideApps by remember {
         mutableStateOf(

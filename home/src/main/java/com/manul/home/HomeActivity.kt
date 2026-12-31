@@ -55,7 +55,18 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         rootBackCallback?.isEnabled = isDefaultHome()
-        // Side menu over other apps only with the user's overlay grant.
+        // ONE side panel only: while Home itself is in front, the
+        // in-launcher panel owns the edge. The overlay service must
+        // not also draw its own panel/handle over Home (that gave
+        // two panels at once, one on each side after switching the
+        // chosen side). Stopping it removes any stale panel.
+        runCatching { stopService(Intent(this, SideMenuOverlayService::class.java)) }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Leaving Home for another app: only now may the overlay
+        // side menu appear, and only with the user's overlay grant.
         if (android.provider.Settings.canDrawOverlays(this)) {
             runCatching { startService(Intent(this, SideMenuOverlayService::class.java)) }
         }
