@@ -53,7 +53,8 @@ class SideMenuOverlayService : Service() {
         }
         return WindowManager.LayoutParams(
             width, height, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             // Physical side, never RTL-relative: Gravity.END is the
@@ -105,16 +106,47 @@ class SideMenuOverlayService : Service() {
         }
     }
 
+    /** Chosen side apps, else the dock apps (same fallback as the
+     *  in-launcher panel), parsed from the stored launcher state. */
+    private fun sidePackages(): List<String> {
+        val prefs = getSharedPreferences("manul_home", MODE_PRIVATE)
+        val chosen = prefs.getString("poco_side_apps", "").orEmpty()
+            .split(",").filter { it.isNotBlank() }
+        if (chosen.isNotEmpty()) return chosen.take(8)
+        return runCatching {
+            val root = org.json.JSONObject(
+                prefs.getString("poco_launcher_state_v1", "{}").orEmpty(),
+            )
+            val items = root.optJSONArray("items") ?: return@runCatching emptyList()
+            val dock = mutableListOf<Pair<Int, String>>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("surface") == "DOCK") {
+                    val pkg = item.optString("packageName")
+                    if (pkg.isNotBlank()) dock += item.optInt("column") to pkg
+                }
+            }
+            dock.sortedBy { it.first }.map { it.second }.distinct().take(8)
+        }.getOrDefault(emptyList())
+    }
+
     private fun showPanel(right: Boolean) {
         val wm = windowManager ?: return
-        val prefs = getSharedPreferences("manul_home", MODE_PRIVATE)
-        val packages = prefs.getString("poco_side_apps", "").orEmpty()
-            .split(",").filter { it.isNotBlank() }.take(8)
+        val packages = sidePackages()
         val density = resources.displayMetrics.density
+        // Rounded translucent panel, never a bare black rectangle.
+        val background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(0xC7000000.toInt())
+            cornerRadius = 24f * density
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xC7000000.toInt())
-            setPadding(16, 24, 16, 24)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackground(background)
+            setPadding(
+                (10 * density).toInt(), (14 * density).toInt(),
+                (10 * density).toInt(), (14 * density).toInt(),
+            )
         }
         fun close() {
             panel?.let { runCatching { wm.removeView(it) } }
@@ -138,11 +170,35 @@ class SideMenuOverlayService : Service() {
             }
             column.addView(image)
         }
-        // No X anywhere: drag the panel back out to its edge to close.
+        if (column.childCount == 0) {
+            // Nothing chosen and an empty dock: a single clear plus
+            // that opens Manul Home, never an empty black rectangle.
+            val plus = TextView(this).apply {
+                text = "+"; textSize = 26f
+                setTextColor(0xFFFFFFFF.toInt())
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    (52 * density).toInt(), (52 * density).toInt(),
+                )
+                setOnClickListener {
+                    close()
+                    runCatching {
+                        startActivity(
+                            Intent(this@SideMenuOverlayService, HomeActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
+            }
+            column.addView(plus)
+        }
+        // No X anywhere: drag the panel back out to its edge, or tap
+        // outside it, to close.
         var panelDownX = 0f
         val closeThreshold = 44f * density
         column.setOnTouchListener { _, event ->
             when (event.action) {
+                MotionEvent.ACTION_OUTSIDE -> { close(); true }
                 MotionEvent.ACTION_DOWN -> { panelDownX = event.rawX; true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - panelDownX
