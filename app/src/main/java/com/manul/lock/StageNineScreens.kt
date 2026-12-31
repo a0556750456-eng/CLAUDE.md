@@ -2982,6 +2982,21 @@ internal fun FloatingIconsDraftDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                // Grant pre-check, before entering the kiosk: tiles
+                // Android would refuse are warned about here and stay
+                // hidden in the shade until the grant exists.
+                val tileGrants = remember(context) { readKioskTileGrants(context) }
+                if (kioskFloatingIcons.any {
+                        kioskTileMissingGrant(it.key, tileGrants) ==
+                            KioskTileGrant.INSTALLER_WRITE_SECURE
+                    }
+                ) {
+                    Text(
+                        kioskTileInstallerHint(hebrew),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 kioskFloatingIcons.forEach { item ->
                     val checked = draft[item.key] == true
                     Row(
@@ -3003,6 +3018,18 @@ internal fun FloatingIconsDraftDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                kioskTileMissingGrant(item.key, tileGrants)?.let { grant ->
+                                    Text(
+                                        "⚠ " + kioskTileGrantLabel(grant, hebrew) +
+                                            if (kioskTileHiddenInShade(grant)) {
+                                                if (hebrew) " — לא יופיע בתפריט" else " — hidden in the menu"
+                                            } else {
+                                                ""
+                                            },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                         val onChange: (Boolean) -> Unit = { draft = draft + (item.key to it) }
@@ -3029,6 +3056,18 @@ internal fun FloatingIconsDraftDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                kioskTileMissingGrant(item.key, tileGrants)?.let { grant ->
+                                    Text(
+                                        "⚠ " + kioskTileGrantLabel(grant, hebrew) +
+                                            if (kioskTileHiddenInShade(grant)) {
+                                                if (hebrew) " — לא יופיע בתפריט" else " — hidden in the menu"
+                                            } else {
+                                                ""
+                                            },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }

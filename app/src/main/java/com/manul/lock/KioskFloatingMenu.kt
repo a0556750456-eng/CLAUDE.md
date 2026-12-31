@@ -294,8 +294,13 @@ internal fun KioskFloatingMenu(
     }
     val tileEnabled = remember(prefsRevision) {
         val runningMode = ManulHomeLauncher.currentMode(preferences)
+        // Pre-checked grants: a tile Android would refuse (missing
+        // installer/write-settings/owner grant) never appears in the
+        // shade as a dead button; kiosk settings warn about it instead.
+        val grants = readKioskTileGrants(context)
         kioskFloatingIcons.associate {
-            it.key to isKioskFloatingIconEnabled(preferences, runningMode, it.key)
+            it.key to (isKioskFloatingIconEnabled(preferences, runningMode, it.key) &&
+                !kioskTileHiddenInShade(kioskTileMissingGrant(it.key, grants)))
         }
     }
     // Settings/exit go through the password gate. Nothing runs on tap.

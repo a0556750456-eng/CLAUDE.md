@@ -6,6 +6,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.app.NotificationManager
 import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
@@ -148,4 +149,140 @@ internal fun secureSettingTileBlocker(
     blockedByRestriction -> "blocked_by_restriction"
     !hasWriteSecureSettings -> "missing_write_secure_settings"
     else -> null
+}
+
+/** Grant a kiosk quick tile needs before it can really toggle. */
+internal enum class KioskTileGrant {
+    /** Installer/ADB WRITE_SECURE_SETTINGS (airplane, battery saver). */
+    INSTALLER_WRITE_SECURE,
+    /** Modify-system-settings app-op (hotspot, rotation). */
+    WRITE_SETTINGS,
+    /** Write-settings app-op, or owner setSystemSetting (brightness). */
+    WRITE_SETTINGS_OR_OWNER,
+    /** Device/Profile Owner silent toggle (Wi-Fi). */
+    OWNER,
+    /** Device Owner only (location, reboot). */
+    DEVICE_OWNER,
+    /** Signature MODIFY_PHONE_STATE / carrier privilege (cellular). */
+    CARRIER,
+    NOTIFICATION_POLICY,
+    NOTIFICATION_LISTENER,
+    ACCESSIBILITY,
+    BLUETOOTH,
+    CAMERA,
+}
+
+/** Read-back grant snapshot; pure decisions below take this, not Context. */
+internal data class KioskTileGrants(
+    val writeSecureSettings: Boolean = false,
+    val writeSettings: Boolean = false,
+    val owner: Boolean = false,
+    val deviceOwner: Boolean = false,
+    val carrier: Boolean = false,
+    val notificationPolicy: Boolean = false,
+    val notificationListener: Boolean = false,
+    val accessibility: Boolean = false,
+    val bluetooth: Boolean = false,
+    val camera: Boolean = false,
+)
+
+/**
+ * The grant [tileKey] is missing, or null when it can toggle.
+ * Checked in kiosk settings before entering the mode, so a tile that
+ * Android would refuse is warned about there (and hidden in the shade)
+ * instead of failing on tap inside the kiosk. Runtime grants an owner
+ * can give itself (Bluetooth/camera) count as present when owner.
+ */
+internal fun kioskTileMissingGrant(tileKey: String, grants: KioskTileGrants): KioskTileGrant? =
+    when (tileKey) {
+        "airplane", "battery_saver" ->
+            KioskTileGrant.INSTALLER_WRITE_SECURE.takeUnless { grants.writeSecureSettings }
+        "hotspot", "rotation" ->
+            KioskTileGrant.WRITE_SETTINGS.takeUnless { grants.writeSettings }
+        "brightness" ->
+            KioskTileGrant.WRITE_SETTINGS_OR_OWNER
+                .takeUnless { grants.writeSettings || grants.owner }
+        "wifi" -> KioskTileGrant.OWNER.takeUnless { grants.owner }
+        "location", "power" ->
+            KioskTileGrant.DEVICE_OWNER.takeUnless { grants.deviceOwner }
+        "cellular" -> KioskTileGrant.CARRIER.takeUnless { grants.carrier }
+        "dnd" ->
+            KioskTileGrant.NOTIFICATION_POLICY.takeUnless { grants.notificationPolicy }
+        "media", "notifications" ->
+            KioskTileGrant.NOTIFICATION_LISTENER.takeUnless { grants.notificationListener }
+        "screenshot" ->
+            KioskTileGrant.ACCESSIBILITY.takeUnless { grants.accessibility }
+        "bluetooth" ->
+            KioskTileGrant.BLUETOOTH.takeUnless { grants.bluetooth || grants.owner }
+        "flashlight" ->
+            KioskTileGrant.CAMERA.takeUnless { grants.camera || grants.owner }
+        else -> null
+    }
+
+/**
+ * True when a tile missing [grant] must not appear in the kiosk shade:
+ * the grant cannot be obtained from inside the kiosk. Runtime
+ * Bluetooth/camera stay visible — they can still be requested there.
+ */
+internal fun kioskTileHiddenInShade(grant: KioskTileGrant?): Boolean = when (grant) {
+    null, KioskTileGrant.BLUETOOTH, KioskTileGrant.CAMERA -> false
+    else -> true
+}
+
+internal fun kioskTileGrantLabel(grant: KioskTileGrant, hebrew: Boolean): String =
+    when (grant) {
+        KioskTileGrant.INSTALLER_WRITE_SECURE ->
+            if (hebrew) "חסרה הרשאת מתקין" else "Installer grant missing"
+        KioskTileGrant.WRITE_SETTINGS, KioskTileGrant.WRITE_SETTINGS_OR_OWNER ->
+            if (hebrew) "חסרה הרשאת שינוי הגדרות מערכת" else "Modify system settings missing"
+        KioskTileGrant.OWNER ->
+            if (hebrew) "דורש מנהל מערכת" else "Needs Device/Profile Owner"
+        KioskTileGrant.DEVICE_OWNER ->
+            if (hebrew) "דורש Device Owner" else "Needs Device Owner"
+        KioskTileGrant.CARRIER ->
+            if (hebrew) "Android לא מאפשרת לאפליקציה" else "Android blocks apps from this"
+        KioskTileGrant.NOTIFICATION_POLICY ->
+            if (hebrew) "חסרה גישת נא לא להפריע" else "Do Not Disturb access missing"
+        KioskTileGrant.NOTIFICATION_LISTENER ->
+            if (hebrew) "חסרה גישה להתראות" else "Notification access missing"
+        KioskTileGrant.ACCESSIBILITY ->
+            if (hebrew) "שירות הנגישות כבוי" else "Accessibility service is off"
+        KioskTileGrant.BLUETOOTH ->
+            if (hebrew) "חסרה הרשאת Bluetooth" else "Bluetooth permission missing"
+        KioskTileGrant.CAMERA ->
+            if (hebrew) "חסרה הרשאת מצלמה" else "Camera permission missing"
+    }
+
+/** The one installer instruction, shown once — not per tile. */
+internal fun kioskTileInstallerHint(hebrew: Boolean): String =
+    if (hebrew) "אריחים עם ״חסרה הרשאת מתקין״: הרץ את מתקין מנעול פעם אחת והם יעבדו."
+    else "Tiles marked \"installer grant missing\": run the Manul installer once and they will work."
+
+/** Live read-back of every grant the tiles need; no grant attempts. */
+internal fun readKioskTileGrants(context: Context): KioskTileGrants {
+    val bluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Manifest.permission.BLUETOOTH_CONNECT
+    } else {
+        Manifest.permission.BLUETOOTH
+    }
+    return KioskTileGrants(
+        writeSecureSettings = QuickTileSupport.hasWriteSecureSettings(context),
+        writeSettings = QuickTileSupport.canWriteSettings(context),
+        owner = QuickTileSupport.isOwner(context),
+        deviceOwner = QuickTileSupport.isDeviceOwner(context),
+        carrier = context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED,
+        notificationPolicy = runCatching {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .isNotificationPolicyAccessGranted
+        }.getOrDefault(false),
+        notificationListener = ManulMediaNotificationListener.hasAccess(context),
+        accessibility = runCatching {
+            isManulAccessibilityServiceEnabled(context, AppLockAccessibilityService::class.java)
+        }.getOrDefault(false),
+        bluetooth = context.checkSelfPermission(bluetoothPermission) ==
+            PackageManager.PERMISSION_GRANTED,
+        camera = context.checkSelfPermission(Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED,
+    )
 }
