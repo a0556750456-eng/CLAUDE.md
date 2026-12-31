@@ -59,4 +59,88 @@ class HomeModeActiveTest {
         assertNull(ManulHomeLauncher.scheduledHomeAfterExit(null, true))
         assertEquals("NORMAL", ManulHomeLauncher.scheduledHomeAfterExit("NORMAL", true))
     }
+
+    @Test
+    fun foregroundLayerOrderScheduledManualRegularOriginal() {
+        val single = ManulHomeLauncher.SINGLE_KIOSK_ACTIVE
+        val multi = ManulHomeLauncher.MULTI_KIOSK_ACTIVE
+        val console = ManulHomeLauncher.CONSOLE_ENABLED
+        // Scheduled above manual above regular/separate above original.
+        assertEquals(
+            "scheduled:CONSOLE",
+            ManulHomeLauncher.resolveForegroundLayer(
+                "CONSOLE", true, true, false, listOf(single, multi), true, true,
+            ),
+        )
+        assertEquals(
+            "manual:multi_home",
+            ManulHomeLauncher.resolveForegroundLayer(
+                null, true, true, false, listOf(single, multi), true, false,
+            ),
+        )
+        // Turning the foreground manual off returns the one underneath.
+        assertEquals(
+            "manual:single",
+            ManulHomeLauncher.resolveForegroundLayer(
+                null, true, false, false, listOf(single), true, false,
+            ),
+        )
+        // Either independent Home switch keeps Manul Home underneath.
+        assertEquals(
+            "regular_home",
+            ManulHomeLauncher.resolveForegroundLayer(
+                null, false, false, false, emptyList(), true, false,
+            ),
+        )
+        assertEquals(
+            "regular_home",
+            ManulHomeLauncher.resolveForegroundLayer(
+                null, false, false, false, emptyList(), false, true,
+            ),
+        )
+        // Original only when every layer is off.
+        assertEquals(
+            "original_home",
+            ManulHomeLauncher.resolveForegroundLayer(
+                null, false, false, false, emptyList(), false, false,
+            ),
+        )
+        assertEquals(
+            "manual:console",
+            ManulHomeLauncher.resolveForegroundLayer(
+                "NORMAL", false, false, true, listOf(console), false, false,
+            ),
+        )
+    }
+
+    @Test
+    fun exitTurnsOffOnlyForegroundLayer() {
+        val single = ManulHomeLauncher.SINGLE_KIOSK_ACTIVE
+        val multi = ManulHomeLauncher.MULTI_KIOSK_ACTIVE
+        val console = ManulHomeLauncher.CONSOLE_ENABLED
+        assertEquals(
+            "scheduled",
+            ManulHomeLauncher.exitForegroundPlan(
+                "MULTI_KIOSK", true, false, true, listOf(single, console),
+            ),
+        )
+        assertEquals(
+            console,
+            ManulHomeLauncher.exitForegroundPlan(
+                null, true, false, true, listOf(single, console),
+            ),
+        )
+        assertEquals(
+            single,
+            ManulHomeLauncher.exitForegroundPlan(
+                null, true, false, false, listOf(single),
+            ),
+        )
+        assertEquals(
+            "none",
+            ManulHomeLauncher.exitForegroundPlan(
+                null, false, false, false, emptyList(),
+            ),
+        )
+    }
 }

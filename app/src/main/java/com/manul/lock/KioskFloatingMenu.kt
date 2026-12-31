@@ -308,7 +308,7 @@ internal fun KioskFloatingMenu(
     // nothing to verify against and the shade refuses outright.
 fun exitKiosk() {
         try {
-            ManulHomeLauncher.exitAll(context, preferences)
+            ManulHomeLauncher.exitForeground(context, preferences)
         } catch (failure: SecurityException) {
             Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
         } catch (failure: IllegalStateException) {

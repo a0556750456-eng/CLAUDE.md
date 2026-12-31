@@ -45,9 +45,17 @@ object BootLaunch {
      * BOOT_COMPLETED / USER_UNLOCKED arrived after Manul Home was already
      * opened and Manul jumped over it into MainActivity.
      */
-    internal fun bootTarget(mode: String?, defaultHomePackage: String?): BootTarget = when {
+    internal fun bootTarget(
+        mode: String?,
+        defaultHomePackage: String?,
+        homeLayerDesired: Boolean = false,
+    ): BootTarget = when {
         mode != null -> BootTarget.INTERNAL_HOME
         defaultHomePackage == "com.manul.home" -> BootTarget.SEPARATE_HOME
+        // Regular/separate layer on but another Home is default (manual
+        // change or lost role): surface the exact Home choice instead
+        // of silently cancelling the layer or hijacking Home.
+        homeLayerDesired -> BootTarget.HOME_SETTINGS
         defaultHomePackage == "com.manul.lock" -> BootTarget.HOME_SETTINGS
         else -> BootTarget.NONE
     }
@@ -63,7 +71,11 @@ object BootLaunch {
             if (ManulHomeLauncher.isOwner(context)) {
                 ManulHomeLauncher.applyOwnerHomeState(context, active = mode != null)
             }
-            val target = bootTarget(mode, defaultHomePackage(context))
+            val target = bootTarget(
+                mode,
+                defaultHomePackage(context),
+                ManulHomeLauncher.homeLayerDesired(context),
+            )
             if (target == BootTarget.NONE) return
             val intent = when (target) {
                 BootTarget.INTERNAL_HOME -> Intent(context, ManulHomeActivity::class.java)

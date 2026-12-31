@@ -956,7 +956,12 @@ internal fun StageNineScreen(
                         onEndLockTask = {
                             try {
                                 ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                                if (ManulHomeLauncher.stopLockTaskVerified(context)) {
+                                // Lock Task belongs to the foreground layer:
+                                // stop it only when no layer underneath
+                                // (scheduled/manual) is still foreground.
+                                if (ManulHomeLauncher.isActive(preferences) ||
+                                    ManulHomeLauncher.stopLockTaskVerified(context)
+                                ) {
                                     notice = strings.lockTaskEnded
                                 } else {
                                     error = strings.policyFailed(
@@ -1355,7 +1360,7 @@ internal fun StageNineScreen(
                                         )
                                     }
                                     Switch(
-                                        checked = ManulHomeLauncher.regularLauncherActive(context, preferences),
+                                        checked = ManulHomeLauncher.regularSwitchOn(preferences),
                                         colors = manulSwitchColors(),
                                         onCheckedChange = { checked ->
                                             try {
@@ -1766,8 +1771,11 @@ internal fun StageNineScreen(
                                 ManulHomeLauncher.MODE_MULTI -> "MULTI_KIOSK"
                                 else -> "CONSOLE"
                             }
-                            val enabled = preferences.getBoolean(key, false) ||
-                                scheduledMode == scheduledName
+                            // Switch = this manual mode only. A scheduled
+                            // layer above it is shown as its own note and
+                            // is never cancelled by this switch.
+                            val enabled = preferences.getBoolean(key, false)
+                            val scheduledActive = scheduledMode == scheduledName
                             // Tapping the mode card itself (not just the
                             // button below) opens that mode's options
                             // menu: floating-menu icons, wallpapers and
@@ -1793,7 +1801,12 @@ internal fun StageNineScreen(
                                         Column(Modifier.weight(1f)) {
                                             Text(title, style = MaterialTheme.typography.titleMedium)
                                             Text(
-                                                if (hebrew) "לחץ לפתיחת אפשרויות המצב" else "Tap to open this mode's options",
+                                                when {
+                                                scheduledActive && hebrew -> "פעיל עכשיו מניהול זמנים"
+                                                scheduledActive -> "Now active from time management"
+                                                hebrew -> "לחץ לפתיחת אפשרויות המצב"
+                                                else -> "Tap to open this mode's options"
+                                            },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -3716,7 +3729,7 @@ private fun KioskToggle(
 private fun ExitKioskButton(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
     val exit = {
         try {
-            ManulHomeLauncher.exitAll(context, preferences)
+            ManulHomeLauncher.exitForeground(context, preferences)
         } catch (failure: SecurityException) {
             android.widget.Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", android.widget.Toast.LENGTH_LONG).show()
         } catch (failure: IllegalStateException) {
@@ -3729,7 +3742,7 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
         onClick = exit,
         modifier = Modifier.fillMaxWidth().controllerActivation(exit).stageNineFocusRing().focusable(),
     ) {
-        Text(if (hebrew) "צא מקיוסק וחזור למסך הבית הרגיל" else "Exit kiosk and return to normal Home")
+        Text(if (hebrew) "צא מהמצב הנוכחי וחזור למצב שמתחתיו" else "Exit current mode and return to the one underneath")
     }
 }
 

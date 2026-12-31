@@ -575,8 +575,20 @@ internal object StageTenAutomation {
             }
         } else null
         synchronized(ManulHomeLauncher) {
+            val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+            val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
+            val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
+            val scheduledMode = guardedHome?.name
+            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(
+                scheduledMode, exitingHome, overrideMode,
+            )
+            // Scheduled app list belongs to the scheduled layer only:
+            // after an admin exit of that window it must not leak into
+            // the manual mode underneath.
             val overlayEditor = preferences.edit()
-            if (scheduledLauncherApps != null) {
+            if (scheduledLauncherApps != null && newHome != null &&
+                newHome == scheduledMode
+            ) {
                 overlayEditor
                     .putString(PREF_SCHEDULED_LAUNCHER_MODE, guardedHome?.name)
                     .putStringSet(PREF_SCHEDULED_LAUNCHER_APPS, scheduledLauncherApps)
@@ -586,13 +598,6 @@ internal object StageTenAutomation {
                     .remove(PREF_SCHEDULED_LAUNCHER_APPS)
             }
             check(overlayEditor.commit()) { "Could not save scheduled launcher apps." }
-            val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
-            val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
-            val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
-            val scheduledMode = guardedHome?.name
-            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(
-                scheduledMode, exitingHome, overrideMode,
-            )
             // The override ends with its own window: once that window is
             // gone, or a different scheduled mode takes over, clear it so
             // the next window applies normally.
@@ -642,7 +647,7 @@ internal object StageTenAutomation {
                     // window never cancels either switch.
                     ManulHomeLauncher.applyRegularHomeIfDesired(app, preferences) -> Unit
                     ManulHomeLauncher.isDefaultHome(app) -> {
-                        ManulHomeLauncher.goHomeAfterExit(app)
+                        ManulHomeLauncher.goHomeAfterExit(app, preferences)
                     }
                     !MainActivity.settingsVisible -> {
                         app.startActivity(ManulHomeLauncher.stockHomeIntent(app))

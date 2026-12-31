@@ -967,7 +967,7 @@ private suspend fun applyManagedCommandInternal(
                     }
                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
                 }
-                "off" -> ManulHomeLauncher.exitAll(context, preferences)
+                "off" -> ManulHomeLauncher.exitForeground(context, preferences)
                 else -> error("Unsupported remote Home mode.")
             }
             app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")

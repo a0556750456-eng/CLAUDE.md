@@ -32,4 +32,19 @@ class BootLaunchTest {
             BootLaunch.bootTarget(null, "com.manul.lock"),
         )
     }
+
+    @Test fun homeLayerDesiredSurfacesChoiceInsteadOfSilentCancel() {
+        assertEquals(
+            BootLaunch.BootTarget.HOME_SETTINGS,
+            BootLaunch.bootTarget(null, "com.example.launcher", homeLayerDesired = true),
+        )
+        assertEquals(
+            BootLaunch.BootTarget.SEPARATE_HOME,
+            BootLaunch.bootTarget(null, "com.manul.home", homeLayerDesired = true),
+        )
+        assertEquals(
+            BootLaunch.BootTarget.INTERNAL_HOME,
+            BootLaunch.bootTarget("console", "com.manul.home", homeLayerDesired = true),
+        )
+    }
 }
