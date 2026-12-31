@@ -1120,6 +1120,10 @@ class ManulVpnService : VpnService() {
                             (application as ManulApplication)
                                 .recordLog("WARN", error)
                         }
+                        // Release the automatic VPN-settings lock
+                        // before the always-on assignment it took, so
+                        // the previous state is restored exactly.
+                        syncVpnConfigLock(filteringEnabled = false)
                         ManulVpnLockSupport.releaseIfOwned(
                             this@ManulVpnService, stopPreferences,
                         )
@@ -1160,6 +1164,7 @@ class ManulVpnService : VpnService() {
                     )?.let { error ->
                         (application as ManulApplication).recordLog("WARN", error)
                     }
+                    syncVpnConfigLock(filteringEnabled = false)
                     ManulVpnLockSupport.releaseIfOwned(this@ManulVpnService, preferences)
                 }
                 stopSelf(startId)
@@ -1195,6 +1200,13 @@ class ManulVpnService : VpnService() {
                                 (application as ManulApplication)
                                     .recordLog("WARN", error)
                             }
+                            // Lock VPN settings automatically while
+                            // filtering runs. Reconcile first makes
+                            // Manul the always-on VPN, the one path
+                            // DISALLOW_CONFIG_VPN exempts, so this
+                            // cannot block Manul itself; a failure is
+                            // logged and the tunnel still starts.
+                            syncVpnConfigLock(filteringEnabled = true)
                             if (ManulVpnLockSupport.ensureCanStart(
                                     this@ManulVpnService, preferences,
                                 )
@@ -2295,8 +2307,8 @@ class ManulVpnService : VpnService() {
             // before giving up, then report clearly in Hebrew.
             forwardDnsUdp(current, query, question, preferences, netFreeDetected)?.let { return it }
             reportUpstreamProblem(
-                "אין חיבור DNS: גם DNS דרך HTTPS בפורט 443 וגם DNS רגיל לא הגיבו. " +
-                    "ייתכן שהראוטר חוסם גם 443 לשרת ה־DNS או שאין אינטרנט.",
+                "אין חיבור DNS עבור ${question.domain}: גם DNS דרך HTTPS בפורט 443 " +
+                    "וגם DNS רגיל לא הגיבו בזמן. הסיבה לא הוכחה (לא בהכרח חסימה בראוטר).",
             )
             return null
         }
@@ -2305,7 +2317,8 @@ class ManulVpnService : VpnService() {
         if (permanent) {
             forwardDnsDoh(current, query, question)?.let { return it }
             reportUpstreamProblem(
-                "אין חיבור ל־GitHub/Supabase: ה־DNS הרגיל חסום וגם DNS דרך HTTPS בפורט 443 לא הצליח.",
+                "אין חיבור ל־${question.domain}: ה־DNS הרגיל לא הגיב בזמן וגם " +
+                    "DNS דרך HTTPS בפורט 443 לא הצליח. הסיבה לא הוכחה.",
             )
         }
         return null
@@ -2399,7 +2412,18 @@ class ManulVpnService : VpnService() {
             reportUpstreamProblem("אין שרת DNS פיזי ידוע; עובר זמנית ל-DNS ציבורי")
             resolvers = VpnPacketCodec.publicDnsResolvers()
         }
-        val deadline = System.nanoTime() + DNS_TIMEOUT_MILLIS * 1_000_000L
+        // Permanent infrastructure names (GitHub updates, Supabase)
+        // get a longer budget: the short browsing budget turned a
+        // merely slow upstream resolver into SERVFAIL for an uncached
+        // api.github.com while cached browsing kept working, which
+        // then surfaced as "no internet / DNS blocked in the router".
+        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain)
+        val totalTimeoutMillis =
+            if (permanent) PERMANENT_DNS_TIMEOUT_MILLIS else DNS_TIMEOUT_MILLIS
+        val perResolverCapMillis =
+            if (permanent) PERMANENT_PER_RESOLVER_TIMEOUT_MILLIS
+            else PER_RESOLVER_TIMEOUT_MILLIS
+        val deadline = System.nanoTime() + totalTimeoutMillis * 1_000_000L
         for ((index, resolver) in resolvers.withIndex()) {
             val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
             if (!current.active.get() || remainingMillis <= 0) break
@@ -2420,7 +2444,7 @@ class ManulVpnService : VpnService() {
                         // over to the next one quickly.
                         socket.soTimeout = minOf(
                             budget / (resolvers.size - index),
-                            PER_RESOLVER_TIMEOUT_MILLIS,
+                            perResolverCapMillis,
                         ).toInt().coerceAtLeast(1)
                         socket.send(DatagramPacket(query, query.size))
                         val buffer = dnsResponseBuffer.get()!!
@@ -2706,6 +2730,32 @@ class ManulVpnService : VpnService() {
         mutableStatus.value = ManulVpnStatus(state, detail)
     }
 
+    /**
+     * Automatic DISALLOW_CONFIG_VPN while filtering is wanted, so the
+     * VPN profile cannot be deleted/changed in Android Settings.
+     * Best-effort by design: a lock failure is logged but never
+     * blocks Manul's own tunnel from starting or stopping (reconcile
+     * makes Manul the always-on VPN before adding the restriction,
+     * and releases only the filtering source's own claim on stop —
+     * a pre-existing manual/external lock is restored exactly).
+     */
+    private fun syncVpnConfigLock(filteringEnabled: Boolean) {
+        runCatching {
+            SettingPolicyEnforcementManager.setVpnFilteringRestriction(
+                this, filteringEnabled,
+            )
+        }.onFailure { error ->
+            (application as ManulApplication).recordLog(
+                "ERROR",
+                if (filteringEnabled) {
+                    "נעילת הגדרות VPN האוטומטית לא הופעלה: ${error.message}"
+                } else {
+                    "שחרור נעילת הגדרות VPN האוטומטית נכשל: ${error.message}"
+                },
+            )
+        }
+    }
+
     companion object {
         @Volatile
         private var activeService: java.lang.ref.WeakReference<ManulVpnService>? = null
@@ -2719,6 +2769,22 @@ class ManulVpnService : VpnService() {
             val service = activeService?.get() ?: return true
             if (service.session?.active?.get() != true) return true
             return runCatching { service.protect(socket) }.getOrDefault(false)
+        }
+
+        /** True while Manul's own tunnel is actually established. */
+        fun isTunnelActive(): Boolean =
+            activeService?.get()?.session?.active?.get() == true
+
+        /**
+         * Physical underlay network for permanent-infrastructure
+         * sockets, so they can be bound off the VPN network exactly
+         * like the tunnel's own DoH forwarding already is. Null when
+         * no tunnel is up (the default network is already direct).
+         */
+        fun infrastructureNetwork(): Network? {
+            val service = activeService?.get() ?: return null
+            if (service.session?.active?.get() != true) return null
+            return service.upstream.network
         }
 
         private val mutableStatus = MutableStateFlow(ManulVpnStatus())
@@ -2742,8 +2808,10 @@ class ManulVpnService : VpnService() {
         // keep the real upstream load far below this ceiling.
         private const val MAX_PENDING_QUERIES = 128
         private const val DNS_TIMEOUT_MILLIS = 1_600L
+        private const val PERMANENT_DNS_TIMEOUT_MILLIS = 4_000L
         private const val DOH_TIMEOUT_MILLIS = 5_000L
         private const val PER_RESOLVER_TIMEOUT_MILLIS = 700L
+        private const val PERMANENT_PER_RESOLVER_TIMEOUT_MILLIS = 1_500L
         // Event-driven refresh debounce + warning throttle. There is no
         // periodic polling interval anymore, and no wake lock is held.
         private const val REFRESH_DEBOUNCE_MILLIS = 300L

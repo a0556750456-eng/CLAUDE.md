@@ -234,6 +234,22 @@ class ManulApplication : Application() {
         }
 
         loggingScope.launch {
+            // Automatic VPN-settings lock follows filtering state on
+            // every app start too, not only on tunnel start/stop: an
+            // install that updated with filtering already on (tunnel
+            // kept by Always-on, service never restarted) still gets
+            // DISALLOW_CONFIG_VPN, and one with filtering off releases
+            // only the filtering source's claim, restoring any
+            // pre-existing manual/external lock exactly.
+            runCatching {
+                SettingPolicyEnforcementManager.setVpnFilteringRestriction(
+                    this@ManulApplication,
+                    ManulVpnLockSupport.tunnelWanted(securePreferences),
+                )
+            }.onFailure { Log.w("VpnConfigLock", "VPN config lock sync failed", it) }
+        }
+
+        loggingScope.launch {
             // Hidden apps from older versions (or before an OEM update
             // started listing them) get the Settings-list layer too.
             runCatching { reapplyHiddenSettingsLayer(this@ManulApplication) }

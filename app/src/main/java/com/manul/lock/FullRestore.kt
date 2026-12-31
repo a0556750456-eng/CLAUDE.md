@@ -253,6 +253,10 @@ internal object FullRestore {
         SettingRestrictionSource.REMOTE_PROTECTION,
         SettingRestrictionSource.HOTSPOT,
         SettingRestrictionSource.LOCATION_ZONES,
+        // Automatic VPN-settings lock claimed while filtering ran;
+        // clearing the source releases only Manul's claim, a manual
+        // or external DISALLOW_CONFIG_VPN stays untouched.
+        SettingRestrictionSource.VPN_FILTERING,
     )
 
     /**
@@ -708,6 +712,13 @@ internal object FullRestore {
             check(editor.commit()) {
                 t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.")
             }
+            // Release the automatic VPN-settings lock with the
+            // filters (only Manul's filtering claim; a manual or
+            // external DISALLOW_CONFIG_VPN is not touched). The
+            // restrictions step clears the source again and verifies.
+            SettingPolicyEnforcementManager.setVpnFilteringRestriction(
+                appContext, filteringEnabled = false,
+            )
             runCatching {
                 appContext.startService(
                     Intent(appContext, ManulVpnService::class.java)

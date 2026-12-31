@@ -12,7 +12,24 @@ internal enum class SettingRestrictionSource(val preferenceKey: String) {
     REMOTE_PROTECTION("setting_policy_remote_protections"),
     HOTSPOT("setting_policy_hotspot"),
     LOCATION_ZONES("setting_policy_location_zones"),
+
+    // Automatic while Manul's VPN filtering tunnel is wanted: the
+    // VPN profile cannot be deleted or changed in Android Settings
+    // behind the filter's back. It is a separate source, so turning
+    // filtering off releases only this claim — a manual/remote
+    // "Lock VPN configuration" switch, or a restriction another
+    // administrator already had on, stays exactly as it was (the
+    // ownership ledger never adopts a pre-existing restriction).
+    VPN_FILTERING("setting_policy_vpn_filtering"),
 }
+
+/** Restrictions the VPN-filtering source claims while filtering is on. */
+internal fun vpnFilteringRestrictions(filteringEnabled: Boolean): Set<String> =
+    if (filteringEnabled) {
+        setOf(UserManager.DISALLOW_CONFIG_VPN)
+    } else {
+        emptySet()
+    }
 
 internal val presetSettingRestrictionOptions = listOf(
     UserManager.DISALLOW_CONFIG_WIFI to "Wi-Fi settings",
@@ -193,6 +210,33 @@ internal object SettingPolicyEnforcementManager {
             SettingRestrictionSource.HOTSPOT,
             if (enabled && !netFree) setOf(UserManager.DISALLOW_CONFIG_TETHERING) else emptySet(),
         )
+    }
+
+    /**
+     * Sync the automatic VPN-settings lock with filtering state.
+     * Reconcile makes Manul the always-on VPN before adding
+     * DISALLOW_CONFIG_VPN (see [reconcile]), so the restriction can
+     * never lock Manul's own tunnel out; without Device/Profile
+     * Owner Android cannot enforce it and the desired state is only
+     * recorded, to apply if ownership is granted later.
+     */
+    @Synchronized
+    fun setVpnFilteringRestriction(context: Context, filteringEnabled: Boolean) {
+        val desired = vpnFilteringRestrictions(filteringEnabled)
+        val preferences = (context.applicationContext as ManulApplication).securePreferences
+        if (sourceRestrictions(preferences, SettingRestrictionSource.VPN_FILTERING) == desired) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as DevicePolicyManager
+            val isOwner = dpm.isDeviceOwnerApp(context.packageName) ||
+                dpm.isProfileOwnerApp(context.packageName)
+            // Already recorded and nothing Android can enforce (or
+            // release) without ownership: do not log the same
+            // "requires Device Owner" error on every tunnel start.
+            // With ownership, fall through so reconcile self-heals a
+            // restriction that is recorded but not actually enforced.
+            if (!isOwner) return
+        }
+        setSourceRestrictions(context, SettingRestrictionSource.VPN_FILTERING, desired)
     }
 
     @Synchronized

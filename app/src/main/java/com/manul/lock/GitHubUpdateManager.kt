@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import org.json.JSONArray
 import java.io.File
+import java.io.IOException
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,10 +39,36 @@ object GitHubUpdateManager {
         require(isValidRepositoryPart(owner) && isValidRepositoryPart(repo)) {
             "GitHub owner or repository name is invalid."
         }
+        // One retry on a network failure only: a transient resolver
+        // or connection failure on a working network must not fail
+        // the whole update check. HTTP/version errors are answers,
+        // not transients, and are never retried.
+        var firstFailure: IOException? = null
+        repeat(2) { attempt ->
+            try {
+                return checkForUpdateOnce(channel, owner, repo, token)
+            } catch (error: IOException) {
+                if (attempt == 1) {
+                    firstFailure?.let { error.addSuppressed(it) }
+                    throw error
+                }
+                firstFailure = error
+                runCatching { Thread.sleep(700L) }
+            }
+        }
+        throw firstFailure ?: IOException("Update check failed.")
+    }
+
+    private fun checkForUpdateOnce(
+        channel: UpdateChannel,
+        owner: String,
+        repo: String,
+        token: String?,
+    ): GitHubRelease {
         val releasesUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=30"
         val connection = PermanentHttps.open(releasesUrl).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
+            connectTimeout = 10_000
+            readTimeout = 10_000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
