@@ -93,6 +93,22 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // One unexpected failure in a single event must never kill the
+        // guard service and with it all enforcement.
+        try {
+            handleAccessibilityEvent(event)
+        } catch (error: Exception) {
+            android.util.Log.e("ManulGuard", "Accessibility event failed", error)
+            runCatching {
+                (applicationContext as? ManulApplication)?.recordLog(
+                    "ERROR",
+                    "אירוע נגישות של ההגנות נכשל: ${error.message}",
+                )
+            }
+        }
+    }
+
+    private fun handleAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val sourcePackage = event.packageName?.toString() ?: return
         if ((scope == GuardScope.MEDIA || scope == GuardScope.WHATSAPP) &&

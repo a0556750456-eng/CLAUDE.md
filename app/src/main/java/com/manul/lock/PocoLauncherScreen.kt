@@ -11,9 +11,11 @@ import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
@@ -186,6 +188,7 @@ private const val POCO_STATE_KEY = "poco_launcher_state_v1"
 private const val POCO_HIDDEN_KEY = "poco_launcher_hidden_apps"
 private const val POCO_CATEGORIES_KEY = "poco_launcher_custom_categories"
 private const val POCO_RECENT_KEY = "poco_launcher_recent_apps"
+private const val POCO_KNOWN_PACKAGES_KEY = "poco_known_packages"
 private const val POCO_WIDGET_HOST_ID = 0x504f434f
 
 /**
@@ -661,6 +664,12 @@ private fun PocoAppIcon(
     }
 }
 
+/** Packages present in the catalog that were not known before:
+ *  genuinely newly installed apps (not ones merely unhidden, since
+ *  the catalog is loaded with MATCH_ALL and keeps hidden rows). */
+internal fun pocoNewPackages(known: Set<String>, catalog: Set<String>): Set<String> =
+    catalog - known
+
 /** Which revision a preference change must bump. Catalog changes
  * (scheduled/hidden apps) reload the app catalog; launcher settings
  * (wallpaper, grid, labels...) must not: one shared revision made
@@ -917,6 +926,27 @@ internal fun PocoFullLauncher(
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
+    // Newly installed/removed/updated apps must reach the launcher at
+    // once. The Home activity lives for days and no preference changes
+    // on install, so without this the catalog stayed stale and a new
+    // app never appeared in the drawer, search or Home.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                catalogRevision++
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
     // External settings changes (from Manul) reload settings only;
     // the catalog is untouched. Saving our own settings writes the
     // same values back, so this reload is a no-op then.
@@ -1047,6 +1077,44 @@ internal fun PocoFullLauncher(
             }
             if (next != state) persist(next)
         }
+    }
+    // "Add new apps to Home" was a dead setting: nothing ever placed a
+    // newly installed app. Track the known catalog; on first load seed
+    // it (no flooding Home with every existing drawer app), afterwards
+    // a genuinely new, unblocked app goes to the first free Home slot
+    // when the setting is on. Existing items never move. Kiosk keeps
+    // its own approved-only placement above.
+    LaunchedEffect(catalog, catalogLoaded, settings.addNewAppsToHome, multiKiosk) {
+        if (!catalogLoaded || multiKiosk) return@LaunchedEffect
+        val catalogPackages = catalog.map { it.app.packageName }.toSet()
+        val known = preferences.getStringSet(POCO_KNOWN_PACKAGES_KEY, null)
+        if (known == null) {
+            preferences.edit().putStringSet(POCO_KNOWN_PACKAGES_KEY, catalogPackages).apply()
+            return@LaunchedEffect
+        }
+        val fresh = pocoNewPackages(known, catalogPackages)
+        // Known always tracks the current catalog, so an uninstalled
+        // app that is installed again counts as new again.
+        if (known != catalogPackages) {
+            preferences.edit().putStringSet(POCO_KNOWN_PACKAGES_KEY, catalogPackages).apply()
+        }
+        if (!settings.addNewAppsToHome || fresh.isEmpty()) return@LaunchedEffect
+        val placed = state.items.mapNotNull { it.packageName }.toSet()
+        var next = state
+        fresh.sorted().forEach { pkg ->
+            val appState = catalogByPackage[pkg]
+            if (pkg in placed || appState == null || appState.blocked) return@forEach
+            next = PocoLauncherModel.addAtFirstFree(
+                next,
+                PocoLauncherItem(
+                    id = "app:$pkg", kind = PocoItemKind.APP,
+                    packageName = pkg,
+                    title = appState.app.label,
+                    order = next.items.size,
+                ),
+            ) ?: next
+        }
+        if (next != state) persist(next)
     }
     fun updateSettings(next: PocoSettings) {
         val gridChanged = next.columns != settings.columns || next.rows != settings.rows ||
