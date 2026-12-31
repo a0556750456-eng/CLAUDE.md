@@ -1142,7 +1142,7 @@ internal fun PocoFullLauncher(
                         onClose = { editOpen = false },
                         onWidgets = { widgetsOpen = true },
                         onWallpapers = { wallpapersOpen = true },
-                        onSettings = { settingsOpen = true },
+                        onSettings = { if (standaloneHome) settingsOpen = true else onSettingsRequest() },
                         onAddPage = {
                             persist(state.copy(pageCount = state.pageCount + 1))
                             scope.launch { pagerState.animateScrollToPage(displayLayout.pageCount) }
@@ -1429,7 +1429,7 @@ internal fun PocoFullLauncher(
                     menuAnchor = anchor
                     menuApp = appState
                 },
-                onSettings = { settingsOpen = true },
+                onSettings = { if (standaloneHome) settingsOpen = true else onSettingsRequest() },
                 onDragAdd = { app, toDock ->
                     drawerOpen = false
                     if (toDock) {

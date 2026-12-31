@@ -742,29 +742,65 @@ private fun ManulApp(
             settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN)
     }
     var protectionListUnlocked by remember { mutableStateOf(false) }
+    // True only for the current visit to the password settings, after the
+    // entry gate verified the master password. Reset on leaving, so the
+    // next entry asks again.
+    var passwordsEntryVerified by remember { mutableStateOf(false) }
+    // The floating-menu token was master-verified there; it gets the
+    // same timed session a password entry here would get.
+    var adminSessionUntil by remember {
+        mutableStateOf(
+            if (settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN ||
+                settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN
+            ) System.currentTimeMillis() + 5 * 60_000L else 0L,
+        )
+    }
     // Restoring straight into the Updates Center must not demand a
     // password either; management rights follow the configured access.
     var appCenterAdmin by remember {
         mutableStateOf(
             isAdminSessionUnlocked ||
-                passwordManager.appCenterAccess == AppCenterAccess.OPEN,
+                (!passwordManager.hasMasterPassword &&
+                    passwordManager.appCenterAccess == AppCenterAccess.OPEN),
         )
     }
+    // Admin session: granted only by a fresh master verification (or the
+    // floating-menu token), expires after a few minutes, and ends the
+    // moment Manul leaves the foreground — entering the launcher locks
+    // Manul exactly like exiting the app. The launcher is a separate
+    // app with its own settings; it never carries Manul rights.
+    fun adminSessionValid(): Boolean =
+        isAdminSessionUnlocked && System.currentTimeMillis() < adminSessionUntil
+    fun grantAdminSession() {
+        isAdminSessionUnlocked = true
+        adminSessionUntil = System.currentTimeMillis() + 5 * 60_000L
+    }
+    fun endAdminSession() {
+        isAdminSessionUnlocked = false
+        adminSessionUntil = 0L
+        protectionListUnlocked = false
+        passwordsEntryVerified = false
+        appCenterAdmin = !passwordManager.hasMasterPassword &&
+            passwordManager.appCenterAccess == AppCenterAccess.OPEN
+    }
     fun requireMaster(action: () -> Unit) {
-        if (isAdminSessionUnlocked) action() else pendingPasswordAction = action
+        if (!passwordManager.hasMasterPassword || adminSessionValid()) action()
+        else {
+            endAdminSession()
+            pendingPasswordAction = action
+        }
     }
     fun openSettings(action: () -> Unit) {
-        if (passwordManager.settingsLocked) requireMaster(action) else action()
+        // A master password exists to protect management: settings,
+        // favorites, schedules and every management screen ask for it.
+        // No master password = nothing to ask against.
+        if (passwordManager.hasMasterPassword) requireMaster(action) else action()
     }
     // Managing another device always requires the admin (master) password,
     // when one is set, regardless of the settings-lock toggle.
     fun openRemoteManagement(action: () -> Unit) {
         if (passwordManager.hasMasterPassword) requireMaster(action) else action()
     }
-    // True only for the current visit to the password settings, after the
-    // entry gate below verified the master password. Reset on leaving, so
-    // the next entry asks again.
-    var passwordsEntryVerified by remember { mutableStateOf(false) }
     fun openPasswords(returnScreen: String) {
         val entryBlocked = preferences.getBoolean("password_change", false)
         if (entryBlocked && passwordManager.hasMasterPassword) {
@@ -812,9 +848,12 @@ private fun ManulApp(
         // immediately and only its management parts stay protected
         // behind the in-screen master-password unlock.
         when (passwordManager.appCenterAccess) {
-            AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
+            AppCenterAccess.OPEN -> {
+                appCenterAdmin = !passwordManager.hasMasterPassword || adminSessionValid()
+                screen = "app_center"
+            }
             AppCenterAccess.UPDATES_ONLY -> {
-                appCenterAdmin = isAdminSessionUnlocked
+                appCenterAdmin = adminSessionValid()
                 screen = "app_center"
             }
             AppCenterAccess.LOCKED -> requireMaster {
@@ -828,6 +867,25 @@ private fun ManulApp(
     // keeps the master-password gate when settings are locked.
     fun isPasswordFreeScreen(value: String): Boolean =
         value == "home" || value == "wizard" || value == "app_center"
+    LaunchedEffect(screen, isAdminSessionUnlocked, adminSessionUntil) {
+        if (!kioskSettingsOnly && passwordManager.hasMasterPassword &&
+            !isPasswordFreeScreen(screen)
+        ) {
+            val remaining = adminSessionUntil - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                endAdminSession()
+                screen = "home"
+                selectedCategory = null
+            } else {
+                kotlinx.coroutines.delay(remaining)
+                if (!isPasswordFreeScreen(screen) && !adminSessionValid()) {
+                    endAdminSession()
+                    screen = "home"
+                    selectedCategory = null
+                }
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (kioskSettingsOnly) {
@@ -842,31 +900,25 @@ private fun ManulApp(
                     protectionListUnlocked = false
                 }
             } else if (event == Lifecycle.Event.ON_START) {
-                if (relockPending && passwordManager.settingsLocked && !isAdminSessionUnlocked &&
-                    !isPasswordFreeScreen(screen)
-                ) {
-                    // Same screen as before leaving, behind a fresh gate.
-                    requireMaster {
-                        relockPending = false
-                        if (openStageNine) screen = "stage_nine"
-                    }
-                } else {
-                    relockPending = false
-                    if (openStageNine && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
-                        requireMaster { screen = "stage_nine" }
-                    }
+                relockPending = false
+                if (openStageNine && passwordManager.hasMasterPassword && !adminSessionValid()) {
+                    requireMaster { screen = "stage_nine" }
                 }
             } else if (event == Lifecycle.Event.ON_STOP) {
-                isAdminSessionUnlocked = false
-                protectionListUnlocked = false
+                // Leaving Manul — to the launcher, another app, recents
+                // or screen-off — locks it exactly like exiting: the
+                // admin session ends and protected navigation resets
+                // home, so returning never lands inside settings,
+                // schedules, kiosk management or the app center's
+                // management parts without the master password.
+                endAdminSession()
                 pendingPasswordAction = null
-                // Keep the current screen for the return trip (unless the
-                // app is closed or auto-close removes the task); only the
-                // admin session ends. ON_START re-gates protected settings
-                // screens only — home and updates return password-free.
-                relockPending = passwordManager.settingsLocked && !isPasswordFreeScreen(screen)
-                if (relockPending) showInfo = false
-                appCenterAdmin = passwordManager.appCenterAccess == AppCenterAccess.OPEN
+                relockPending = false
+                showInfo = false
+                if (!isPasswordFreeScreen(screen)) {
+                    screen = "home"
+                    selectedCategory = null
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -4141,7 +4193,7 @@ private fun ManulApp(
                             onCredential = {
                                 val action = pendingPasswordAction
                                 pendingPasswordAction = null
-                                isAdminSessionUnlocked = true
+                                grantAdminSession()
                                 action?.invoke()
                                 null
                             },
@@ -4161,7 +4213,7 @@ private fun ManulApp(
                         if (passwordManager.verifyMasterPassword(secret)) {
                             val action = pendingPasswordAction
                             pendingPasswordAction = null
-                            isAdminSessionUnlocked = true
+                            grantAdminSession()
                             action?.invoke()
                             null
                         } else if (hebrew) "סיסמה שגויה." else "Incorrect password."
