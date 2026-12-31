@@ -8,6 +8,7 @@ package com.manul.lock
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
@@ -62,6 +63,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -121,7 +123,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -134,6 +138,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -151,6 +157,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -189,6 +196,46 @@ private const val POCO_WIDGET_HOST_ID = 0x504f434f
 internal object PocoHomePressSignal {
     var count by mutableIntStateOf(0)
 }
+
+/**
+ * Every launcher search opens ready to type: tapping Search (Home
+ * search bar, App Vault, swipe-up), opening the drawer, the widget
+ * picker search and the built-in launcher searches all focus their
+ * field and raise the keyboard at once, instead of waiting for a
+ * second tap inside the field. Each search surface is composed only
+ * while open, so this runs again on every open.
+ */
+@Composable
+internal fun Modifier.launcherSearchAutoFocus(): Modifier {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(focusRequester) {
+        // One frame for the drawer/dialog to place the field; asking
+        // before placement can drop the request (and the keyboard).
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+    }
+    DisposableEffect(focusRequester) {
+        // Closing the search takes the keyboard with it.
+        onDispose { keyboard?.hide() }
+    }
+    return this.focusRequester(focusRequester)
+}
+
+/** The provider's original/default span (see [pocoWidgetDefaultSpan]). */
+private fun pocoOriginalWidgetSpan(
+    info: AppWidgetProviderInfo,
+    maxColumns: Int = Int.MAX_VALUE,
+    maxRows: Int = Int.MAX_VALUE,
+): Pair<Int, Int> = pocoWidgetDefaultSpan(
+    minWidthDp = info.minWidth,
+    minHeightDp = info.minHeight,
+    targetCellWidth = if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0,
+    targetCellHeight = if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0,
+    maxColumns = maxColumns,
+    maxRows = maxRows,
+)
 
 private data class PocoSettings(
     val columns: Int = 4,
@@ -488,33 +535,114 @@ private fun PocoAppIcon(
     }
 }
 
-private fun loadIconPackBitmap(context: Context, pack: String, packageName: String): Bitmap? {
-    if (pack.isBlank()) return null
-    return runCatching {
+/** Which revision a preference change must bump. Catalog changes
+ * (scheduled/hidden apps) reload the app catalog; launcher settings
+ * (wallpaper, grid, labels...) must not: one shared revision made
+ * every settings tweak re-scan every installed app. */
+internal enum class PocoRevisionTarget { CATALOG, SETTINGS, BOTH, NONE }
+
+internal fun pocoRevisionTarget(key: String?): PocoRevisionTarget = when {
+    key == null -> PocoRevisionTarget.BOTH
+    key.startsWith("stage10_") || key == POCO_HIDDEN_KEY ||
+        "hidden" in key || "blocked" in key || "schedule" in key ->
+        PocoRevisionTarget.CATALOG
+    key.startsWith("poco_") || key.startsWith("stage9_") ->
+        PocoRevisionTarget.SETTINGS
+    // Unrelated Manul preferences share this file in the built-in
+    // launcher; they must not re-scan the catalog or reload settings.
+    else -> PocoRevisionTarget.NONE
+}
+
+/** Wallpaper blur: real RenderEffect blur only exists on API 31+;
+ * below that the fallback is a stronger scrim, never a fake blur. */
+internal enum class PocoWallpaperBlurMode { NONE, BLUR, SCRIM_FALLBACK }
+
+internal fun pocoWallpaperBlurMode(sdkInt: Int, overlayOpen: Boolean): PocoWallpaperBlurMode =
+    when {
+        !overlayOpen -> PocoWallpaperBlurMode.NONE
+        sdkInt >= 31 -> PocoWallpaperBlurMode.BLUR
+        else -> PocoWallpaperBlurMode.SCRIM_FALLBACK
+    }
+
+/** Exact package of an appfilter component value, e.g.
+ * "ComponentInfo{com.example.app/com.example.app.Main}" -> the package.
+ * Substring matching could pick another app whose name contains it. */
+internal fun appfilterComponentPackage(component: String): String? {
+    val inner = component.substringAfter('{', component).substringBefore('}')
+    val pkg = inner.substringBefore('/').trim()
+    return pkg.takeIf { it.isNotBlank() && '/' in inner }
+}
+
+// Parsed appfilter per icon pack (pack + its update time), and the
+// rendered bitmaps: parsing the whole XML for every single icon made
+// the drawer re-read the pack hundreds of times.
+private val appfilterCache = HashMap<String, Map<String, String>>()
+private val iconPackBitmapCache = HashMap<String, Bitmap?>()
+
+private fun loadAppfilter(context: Context, pack: String): Map<String, String> {
+    val stamp = runCatching {
+        context.packageManager.getPackageInfo(pack, 0).lastUpdateTime
+    }.getOrDefault(0L)
+    val cacheKey = "$pack@$stamp"
+    synchronized(appfilterCache) {
+        appfilterCache[cacheKey]?.let { return it }
+    }
+    val parsed = runCatching {
         val packContext = context.createPackageContext(pack, 0)
         val parser = packContext.assets.openXmlResourceParser("appfilter.xml")
-        var drawableName: String? = null
+        val map = HashMap<String, String>()
         var event = parser.eventType
         while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
             if (event == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "item") {
-                val component = parser.getAttributeValue(null, "component").orEmpty()
-                if (component.contains(packageName)) {
-                    drawableName = parser.getAttributeValue(null, "drawable")
-                    break
+                val pkg = appfilterComponentPackage(
+                    parser.getAttributeValue(null, "component").orEmpty(),
+                )
+                val drawable = parser.getAttributeValue(null, "drawable")
+                if (pkg != null && !drawable.isNullOrBlank()) {
+                    map.putIfAbsent(pkg, drawable)
                 }
             }
             event = parser.next()
         }
-        val name = drawableName ?: return@runCatching null
+        map
+    }.getOrDefault(emptyMap())
+    synchronized(appfilterCache) {
+        // One pack at a time is the real use; drop other packs/stamps.
+        appfilterCache.clear()
+        appfilterCache[cacheKey] = parsed
+    }
+    return parsed
+}
+
+private fun loadIconPackBitmap(context: Context, pack: String, packageName: String): Bitmap? {
+    if (pack.isBlank()) return null
+    val packStamp = runCatching {
+        context.packageManager.getPackageInfo(pack, 0).lastUpdateTime
+    }.getOrDefault(0L)
+    val bitmapKey = "$pack@$packStamp|$packageName"
+    synchronized(iconPackBitmapCache) {
+        if (iconPackBitmapCache.containsKey(bitmapKey)) {
+            return iconPackBitmapCache[bitmapKey]
+        }
+    }
+    val bitmap = runCatching {
+        val name = loadAppfilter(context, pack)[packageName]
+            ?: return@runCatching null
+        val packContext = context.createPackageContext(pack, 0)
         val id = packContext.resources.getIdentifier(name, "drawable", pack)
         if (id == 0) return@runCatching null
         val drawable = packContext.getDrawable(id) ?: return@runCatching null
         val size = 192
-        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
+        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
             drawable.setBounds(0, 0, size, size)
-            drawable.draw(android.graphics.Canvas(bitmap))
+            drawable.draw(android.graphics.Canvas(bmp))
         }
     }.getOrNull()
+    synchronized(iconPackBitmapCache) {
+        if (iconPackBitmapCache.size > 256) iconPackBitmapCache.clear()
+        iconPackBitmapCache[bitmapKey] = bitmap
+    }
+    return bitmap
 }
 
 private fun availableIconPacks(context: Context): List<Pair<String, String>> {
@@ -555,7 +683,11 @@ internal fun PocoFullLauncher(
         onDispose { runCatching { widgetHost.stopListening() } }
     }
     val scope = rememberCoroutineScope()
-    var revision by remember { mutableIntStateOf(0) }
+    // Split revisions: catalog (apps/schedule/hidden) vs settings
+    // (wallpaper/grid/labels). One shared revision re-scanned the
+    // whole app catalog on every settings change.
+    var catalogRevision by remember { mutableIntStateOf(0) }
+    var settingsRevision by remember { mutableIntStateOf(0) }
     var settings by remember { mutableStateOf(loadPocoSettings(preferences)) }
     // Language: Hebrew by default, switchable in Home settings.
     @Suppress("NAME_SHADOWING") val hebrew = settings.language == 0
@@ -614,15 +746,30 @@ internal fun PocoFullLauncher(
 
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key.startsWith("poco_") || key.startsWith("stage9_") ||
-                key.startsWith("stage10_")
-            ) revision++
+            when (pocoRevisionTarget(key)) {
+                PocoRevisionTarget.CATALOG -> catalogRevision++
+                PocoRevisionTarget.SETTINGS -> settingsRevision++
+                PocoRevisionTarget.BOTH -> {
+                    catalogRevision++
+                    settingsRevision++
+                }
+                PocoRevisionTarget.NONE -> Unit
+            }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    val scheduledApps = remember(revision) {
+    // External settings changes (from Manul) reload settings only;
+    // the catalog is untouched. Saving our own settings writes the
+    // same values back, so this reload is a no-op then.
+    LaunchedEffect(settingsRevision) {
+        if (settingsRevision > 0) {
+            val reloaded = loadPocoSettings(preferences)
+            if (reloaded != settings) settings = reloaded
+        }
+    }
+    val scheduledApps = remember(catalogRevision) {
         if (preferences.getString(StageTenAutomation.PREF_SCHEDULED_LAUNCHER_MODE, null) ==
             ScheduledHomeMode.MULTI_KIOSK.name
         ) {
@@ -634,7 +781,7 @@ internal fun PocoFullLauncher(
     // Null until the first catalog load finishes. Rendering Home/dock
     // items before Manul's blocked/hidden state is known would flash a
     // hidden app's icon and name, revealing it.
-    val catalogState by produceState<List<PocoAppState>?>(initialValue = null, context, revision) {
+    val catalogState by produceState<List<PocoAppState>?>(initialValue = null, context, catalogRevision) {
         value = withContext(Dispatchers.IO) { loadPocoCatalog(context) }
     }
     val catalogLoaded = catalogState != null
@@ -662,7 +809,7 @@ internal fun PocoFullLauncher(
     var state by remember {
         mutableStateOf(
             PocoLauncherModel.decode(preferences.getString(POCO_STATE_KEY, null))
-                ?: seedPocoState(preferences, settings),
+                ?: seedPocoState(context, preferences, settings),
         )
     }
     LaunchedEffect(Unit) {
@@ -670,7 +817,7 @@ internal fun PocoFullLauncher(
         // that way to Home/drawer, exact slots untouched. Manul-managed
         // hiding/blocking (app.hidden) is separate and unchanged.
         if (preferences.contains(POCO_HIDDEN_KEY)) {
-            preferences.edit().remove(POCO_HIDDEN_KEY).apply(); revision++
+            preferences.edit().remove(POCO_HIDDEN_KEY).apply(); catalogRevision++
         }
         if (preferences.getString(POCO_STATE_KEY, null) == null) {
             preferences.edit().putString(POCO_STATE_KEY, PocoLauncherModel.encode(state)).apply()
@@ -906,7 +1053,13 @@ internal fun PocoFullLauncher(
                 )
             },
     ) {
-        PocoWallpaperLayer(preferences, revision)
+        PocoWallpaperLayer(
+            preferences,
+            settingsRevision,
+            overlayOpen = drawerOpen || settingsOpen || widgetsOpen ||
+                wallpapersOpen || vaultOpen || globalSearchOpen ||
+                openedFolderId != null || menuItem != null || menuApp != null,
+        )
         // Physical LTR for pager/grid/dock: in RTL Compose mirrors
         // offsets and pager direction, so finger and content moved
         // opposite. Hebrew labels still render RTL as text.
@@ -1671,7 +1824,11 @@ internal fun PocoFullLauncher(
     }
 }
 
-private fun seedPocoState(preferences: SharedPreferences, settings: PocoSettings): PocoLauncherState {
+private fun seedPocoState(
+    context: Context,
+    preferences: SharedPreferences,
+    settings: PocoSettings,
+): PocoLauncherState {
     val approved = preferences.getStringSet("stage9_multi_apps", emptySet()).orEmpty()
     val drawerOnly = preferences.getStringSet("stage9_multi_drawer_only", emptySet()).orEmpty()
     val dock = preferences.getStringSet("stage9_multi_dock_apps", emptySet()).orEmpty().sorted()
@@ -1693,6 +1850,13 @@ private fun seedPocoState(preferences: SharedPreferences, settings: PocoSettings
                 ?: return@mapNotNull null
             id to provider
         }
+    // Migrated widgets keep their provider's original size.
+    val widgetManager = AppWidgetManager.getInstance(context)
+    val widgetSpans = widgets.mapNotNull { (widgetId, _) ->
+        widgetManager.getAppWidgetInfo(widgetId)?.let { info ->
+            widgetId to pocoOriginalWidgetSpan(info, settings.columns, settings.rows)
+        }
+    }.toMap()
     return PocoLauncherModel.seedFromLegacy(
         homeOrder = order,
         homeApps = home,
@@ -1702,6 +1866,7 @@ private fun seedPocoState(preferences: SharedPreferences, settings: PocoSettings
             .filter(::validLockedUrl).sorted(),
         widgets = widgets,
         grid = PocoGridSpec(settings.columns, settings.rows),
+        widgetSpans = widgetSpans,
     )
 }
 
@@ -1973,6 +2138,10 @@ private fun PocoGridItem(
     var dragging by remember(item.id) { mutableStateOf(false) }
     var anchor by remember(item.id) { mutableStateOf(IntOffset.Zero) }
     var edgeMoved by remember(item.id) { mutableStateOf(false) }
+    // Live snapped size while a resize handle is dragged; committed
+    // (and persisted) on release.
+    var resizePreview by remember(item.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(editing) { if (!editing) resizePreview = null }
     val density = LocalDensity.current
     // Live edge page change: hold at the edge and the item moves to the
     // neighbouring page during the same drag, like the stock launcher.
@@ -2047,7 +2216,10 @@ private fun PocoGridItem(
         contentAlignment = Alignment.Center,
     ) {
         when (item.kind) {
-            PocoItemKind.WIDGET -> PocoWidgetView(item, hebrew, settings.cornerRadius, onWidgetStackSwipe)
+            PocoItemKind.WIDGET -> PocoWidgetView(
+                item, hebrew, settings.cornerRadius, onWidgetStackSwipe,
+                cellWidthDp = cellWidthDp, cellHeightDp = cellHeightDp,
+            )
             PocoItemKind.FOLDER -> PocoFolderIcon(item, catalog, settings, hebrew)
             PocoItemKind.WEB -> PocoWebIcon(item, settings)
             PocoItemKind.APP, PocoItemKind.SHORTCUT -> {
@@ -2074,11 +2246,22 @@ private fun PocoGridItem(
             if (item.kind == PocoItemKind.WIDGET || item.kind == PocoItemKind.FOLDER) {
                 // Resize by dragging the side/corner, like a computer
                 // window: right edge = width, bottom edge = height,
-                // corner = both. Snaps to whole cells on release.
+                // corner = both. Absolute (physical) alignment, not
+                // RTL-relative End: the stored span grows right/down
+                // in the grid, so in Hebrew the old CenterEnd handle
+                // sat on the left edge and pulling it outward shrank
+                // the widget instead of growing it. The snapped size
+                // previews live and is saved on release.
+                val preview: (Int, Int) -> Unit = { dxCells, dyCells ->
+                    resizePreview = (item.spanX + dxCells).coerceAtLeast(1) to
+                        (item.spanY + dyCells).coerceAtLeast(1)
+                }
                 PocoResizeHandle(
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    modifier = Modifier.align(AbsoluteAlignment.CenterRight),
                     cellWidthDp = cellWidthDp, cellHeightDp = cellHeightDp,
                     horizontal = true, vertical = false,
+                    onPreviewCells = preview,
+                    onPreviewEnd = { resizePreview = null },
                 ) { dxCells, dyCells ->
                     onResize(item.spanX + dxCells, item.spanY + dyCells)
                 }
@@ -2086,15 +2269,41 @@ private fun PocoGridItem(
                     modifier = Modifier.align(Alignment.BottomCenter),
                     cellWidthDp = cellWidthDp, cellHeightDp = cellHeightDp,
                     horizontal = false, vertical = true,
+                    onPreviewCells = preview,
+                    onPreviewEnd = { resizePreview = null },
                 ) { dxCells, dyCells ->
                     onResize(item.spanX + dxCells, item.spanY + dyCells)
                 }
                 PocoResizeHandle(
-                    modifier = Modifier.align(Alignment.BottomEnd),
+                    modifier = Modifier.align(AbsoluteAlignment.BottomRight),
                     cellWidthDp = cellWidthDp, cellHeightDp = cellHeightDp,
                     horizontal = true, vertical = true,
+                    onPreviewCells = preview,
+                    onPreviewEnd = { resizePreview = null },
                 ) { dxCells, dyCells ->
                     onResize(item.spanX + dxCells, item.spanY + dyCells)
+                }
+            }
+            resizePreview?.let { (previewX, previewY) ->
+                Box(
+                    Modifier.align(AbsoluteAlignment.TopLeft)
+                        .requiredSize(
+                            width = (previewX * cellWidthDp).dp,
+                            height = (previewY * cellHeightDp).dp,
+                        )
+                        .zIndex(5f)
+                        .clip(RoundedCornerShape(settings.cornerRadius.dp))
+                        .background(Color.White.copy(alpha = 0.20f))
+                        .border(
+                            2.dp, Color.White.copy(alpha = 0.9f),
+                            RoundedCornerShape(settings.cornerRadius.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "$previewX×$previewY", color = Color.White,
+                        fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    )
                 }
             }
         }
@@ -2112,36 +2321,58 @@ private fun PocoResizeHandle(
     cellHeightDp: Float,
     horizontal: Boolean,
     vertical: Boolean,
+    onPreviewCells: (Int, Int) -> Unit = { _, _ -> },
+    onPreviewEnd: () -> Unit = {},
     onResizeCells: (Int, Int) -> Unit,
 ) {
     val density = LocalDensity.current
+    // Latest callbacks/cell size: pointerInput below is keyed only by
+    // direction, so capturing the parameters directly froze the first
+    // composition's span -- a second resize drag computed from the
+    // original size and the new size was not what got saved.
+    val currentResize by rememberUpdatedState(onResizeCells)
+    val currentPreview by rememberUpdatedState(onPreviewCells)
+    val currentPreviewEnd by rememberUpdatedState(onPreviewEnd)
+    val currentCellWidth by rememberUpdatedState(cellWidthDp)
+    val currentCellHeight by rememberUpdatedState(cellHeightDp)
     var totalX by remember { mutableStateOf(0f) }
     var totalY by remember { mutableStateOf(0f) }
+    fun deltaCells(): Pair<Int, Int> = pocoResizeDeltaCells(
+        dragXDp = with(density) { totalX.toDp().value },
+        dragYDp = with(density) { totalY.toDp().value },
+        cellWidthDp = currentCellWidth,
+        cellHeightDp = currentCellHeight,
+        horizontal = horizontal,
+        vertical = vertical,
+    )
     Box(
         modifier
-            .size(width = if (horizontal && !vertical) 22.dp else 30.dp,
-                height = if (vertical && !horizontal) 22.dp else 30.dp)
+            .size(width = if (horizontal && !vertical) 28.dp else 36.dp,
+                height = if (vertical && !horizontal) 28.dp else 36.dp)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.92f))
             .border(1.dp, Color.Black.copy(alpha = 0.25f), CircleShape)
             .pointerInput(horizontal, vertical) {
                 detectDragGestures(
-                    onDragStart = { totalX = 0f; totalY = 0f },
+                    onDragStart = {
+                        totalX = 0f; totalY = 0f
+                        currentPreview(0, 0)
+                    },
                     onDragEnd = {
-                        val dxDp = with(density) { totalX.toDp().value }
-                        val dyDp = with(density) { totalY.toDp().value }
-                        val dxCells = if (horizontal && cellWidthDp > 0f) {
-                            (dxDp / cellWidthDp).roundToInt()
-                        } else 0
-                        val dyCells = if (vertical && cellHeightDp > 0f) {
-                            (dyDp / cellHeightDp).roundToInt()
-                        } else 0
-                        if (dxCells != 0 || dyCells != 0) onResizeCells(dxCells, dyCells)
+                        val (dxCells, dyCells) = deltaCells()
+                        currentPreviewEnd()
+                        if (dxCells != 0 || dyCells != 0) {
+                            currentResize(dxCells, dyCells)
+                        }
                         totalX = 0f; totalY = 0f
                     },
-                    onDragCancel = { totalX = 0f; totalY = 0f },
+                    onDragCancel = {
+                        totalX = 0f; totalY = 0f; currentPreviewEnd()
+                    },
                 ) { change, amount ->
                     change.consume(); totalX += amount.x; totalY += amount.y
+                    val (dxCells, dyCells) = deltaCells()
+                    currentPreview(dxCells, dyCells)
                 }
             },
         contentAlignment = Alignment.Center,
@@ -2296,6 +2527,8 @@ private fun PocoWidgetView(
     hebrew: Boolean,
     cornerRadius: Int,
     onStackSwipe: (Int) -> Unit,
+    cellWidthDp: Float = 72f,
+    cellHeightDp: Float = 72f,
 ) {
     val context = LocalContext.current
     val widgetId = item.widgetId
@@ -2334,23 +2567,35 @@ private fun PocoWidgetView(
                 )
             }
         } else {
+            // The host view must learn every saved size, not only the
+            // first: AndroidView's factory runs once, so a drag-resize
+            // changed the cell span while the widget itself kept
+            // rendering at its old size until the launcher restarted.
+            val appliedSize = remember(widgetId) { arrayOfNulls<Pair<Int, Int>>(1) }
+            fun applyWidgetSize(view: AppWidgetHostView) {
+                val widthDp = (item.spanX * cellWidthDp).roundToInt().coerceAtLeast(1)
+                val heightDp = (item.spanY * cellHeightDp).roundToInt().coerceAtLeast(1)
+                if (appliedSize[0] == widthDp to heightDp) return
+                appliedSize[0] = widthDp to heightDp
+                val options = Bundle().apply {
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, widthDp)
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, widthDp)
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, heightDp)
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, heightDp)
+                }
+                @Suppress("DEPRECATION")
+                view.updateAppWidgetSize(options, widthDp, heightDp, widthDp, heightDp)
+            }
             key(widgetId) {
                 AndroidView(
                     factory = { ctx ->
                         AppWidgetHost(ctx.applicationContext, POCO_WIDGET_HOST_ID)
                             .createView(ctx, widgetId, info).apply {
                                 setAppWidget(widgetId, info)
-                                val options = Bundle().apply {
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, item.spanX * 72)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, item.spanX * 72)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, item.spanY * 72)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, item.spanY * 72)
-                                }
-                                @Suppress("DEPRECATION")
-                                updateAppWidgetSize(options, item.spanX * 72, item.spanY * 72,
-                                    item.spanX * 72, item.spanY * 72)
+                                applyWidgetSize(this)
                             }
                     },
+                    update = { view -> applyWidgetSize(view) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -2752,7 +2997,7 @@ private fun PocoDrawer(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).launcherSearchAutoFocus(),
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     placeholder = {
@@ -3015,7 +3260,8 @@ private fun PocoGlobalSearch(
                 }
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth().launcherSearchAutoFocus(),
+                    singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     placeholder = { Text(if (hebrew) "אפליקציה או חיפוש ברשת" else "App or web search") },
                     shape = RoundedCornerShape(28.dp),
@@ -4191,22 +4437,38 @@ private fun PocoLauncherSettingsDialog(
                     }
                 } else {
                     // Standalone Home: no Manul settings shown; only an
-                    // option to install Manul from here.
+                    // option to install Manul from here. Download and
+                    // install inside the phone from the experiment
+                    // channel (the same channel this Home came from),
+                    // never the GitHub "latest" stable page/APK.
+                    var installingManul by remember { mutableStateOf(false) }
+                    var installManulMessage by remember { mutableStateOf("") }
+                    val installScope = rememberCoroutineScope()
                     OutlinedButton(
+                        enabled = !installingManul,
                         onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/a0556750456-eng/CLAUDE.md/releases/latest/download/app-release.apk"),
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
+                            installingManul = true
+                            installManulMessage = if (hebrew) {
+                                "מוריד את מנעול בתוך הטלפון…"
+                            } else "Downloading Manul inside the phone…"
+                            installScope.launch {
+                                installManulMessage = withContext(Dispatchers.IO) {
+                                    downloadAndInstallManulExperiment(context, hebrew)
+                                }
+                                installingManul = false
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Filled.Lock, null); Spacer(Modifier.width(8.dp))
                         Text(if (hebrew) "התקנת מנעול" else "Install Manul")
+                    }
+                    if (installManulMessage.isNotBlank()) {
+                        Text(
+                            installManulMessage,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 Text(
@@ -4257,8 +4519,10 @@ private fun PocoWidgetPicker(
             .sortedBy { it.loadLabel(context.packageManager).lowercase() }
     }
     fun finish(id: Int, info: AppWidgetProviderInfo) {
-        val spanX = maxOf(1, (info.minWidth + 71) / 72).coerceAtMost(4)
-        val spanY = maxOf(1, (info.minHeight + 71) / 72).coerceAtMost(4)
+        // Original provider size by default; the caller clamps only
+        // to the actual grid. (The old code capped every widget at
+        // 4x4 and guessed from the minimum dp with a wrong formula.)
+        val (spanX, spanY) = pocoOriginalWidgetSpan(info)
         onAdded(id, info.provider, spanX, spanY)
     }
     val configureLauncher = rememberLauncherForActivityResult(
@@ -4334,7 +4598,8 @@ private fun PocoWidgetPicker(
                 }
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth().launcherSearchAutoFocus(),
+                    singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     placeholder = { Text(if (hebrew) "חיפוש ווידג׳טים" else "Search widgets") },
                     shape = RoundedCornerShape(28.dp),
@@ -4358,7 +4623,9 @@ private fun PocoWidgetPicker(
                             Column(Modifier.weight(1f)) {
                                 Text(info.loadLabel(context.packageManager), fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${maxOf(1, (info.minWidth + 71) / 72)}×${maxOf(1, (info.minHeight + 71) / 72)} · ${info.provider.packageName}",
+                                    pocoOriginalWidgetSpan(info).let { (spanX, spanY) ->
+                                        "$spanX×$spanY · ${info.provider.packageName}"
+                                    },
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -4424,7 +4691,11 @@ private fun loadPocoWallpaperBitmap(context: Context, index: Int): Bitmap? {
  * what makes our wallpapers work on every device.
  */
 @Composable
-private fun PocoWallpaperLayer(preferences: SharedPreferences, revision: Int) {
+private fun PocoWallpaperLayer(
+    preferences: SharedPreferences,
+    revision: Int,
+    overlayOpen: Boolean = false,
+) {
     val context = LocalContext.current
     val mode = remember(revision) {
         preferences.getString("poco_wallpaper_mode", null)
@@ -4461,21 +4732,45 @@ private fun PocoWallpaperLayer(preferences: SharedPreferences, revision: Int) {
             }
         }
     }
+    val blurMode = pocoWallpaperBlurMode(android.os.Build.VERSION.SDK_INT, overlayOpen)
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize()
-                .background(Brush.verticalGradient(pocoWallpaperGradients[index])),
-        )
-        bitmap?.let {
-            Image(
-                it.asImageBitmap(), contentDescription = null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                .then(
+                    if (blurMode == PocoWallpaperBlurMode.BLUR) {
+                        Modifier.blur(24.dp)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(pocoWallpaperGradients[index])),
             )
+            bitmap?.let {
+                Image(
+                    it.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                )
+            }
         }
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.10f), Color.Black.copy(alpha = 0.26f)),
+                    if (blurMode == PocoWallpaperBlurMode.SCRIM_FALLBACK) {
+                        // API < 31 has no RenderEffect blur: a real,
+                        // stronger scrim instead of pretending to blur.
+                        listOf(
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.60f),
+                        )
+                    } else {
+                        listOf(
+                            Color.Black.copy(alpha = 0.10f),
+                            Color.Black.copy(alpha = 0.26f),
+                        )
+                    },
                 ),
             ),
         )
@@ -4664,5 +4959,81 @@ private fun PocoWallpaperDialog(
                 }
             }
         }
+    }
+}
+
+
+/** Newest experiment-channel Manul asset name in a release, or null.
+ * Experiment releases carry manul-experiment.apk (and app-release.apk);
+ * the stable "latest" channel is deliberately never used here. */
+internal fun manulExperimentAssetName(assetNames: List<String>): String? =
+    listOf("manul-experiment.apk", "app-release.apk").firstOrNull { it in assetNames }
+
+/**
+ * Standalone Home installing Manul: find the newest prerelease with a
+ * Manul experiment APK, download it to cache and open the system
+ * installer inside the phone. No GitHub page, no latest/stable APK.
+ * Network + file IO: run off the main thread.
+ */
+private fun downloadAndInstallManulExperiment(context: Context, hebrew: Boolean): String {
+    val found = runCatching {
+        val text = java.net.URL(
+            "https://api.github.com/repos/a0556750456-eng/CLAUDE.md/releases?per_page=15",
+        ).openStream().bufferedReader().use { it.readText() }
+        val releases = org.json.JSONArray(text)
+        var result: Pair<String, String>? = null
+        for (i in 0 until releases.length()) {
+            val release = releases.optJSONObject(i) ?: continue
+            // Experiment/test channel only: prereleases, never latest.
+            if (!release.optBoolean("prerelease", false)) continue
+            val assets = release.optJSONArray("assets") ?: continue
+            val byName = buildMap {
+                for (j in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(j) ?: continue
+                    put(asset.optString("name"), asset.optString("browser_download_url"))
+                }
+            }
+            val assetName = manulExperimentAssetName(byName.keys.toList()) ?: continue
+            val url = byName[assetName].orEmpty()
+            if (url.isBlank()) continue
+            result = release.optString("tag_name") to url
+            break
+        }
+        result
+    }.getOrNull() ?: return if (hebrew) {
+        "לא נמצאה גרסת ניסיון של מנעול להורדה כרגע."
+    } else "No Manul experiment build found to download."
+    return try {
+        val file = java.io.File(context.cacheDir, "manul-experiment-install.apk")
+        java.net.URL(found.second).openStream().use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+        }
+        check(file.length() > 1_000_000L) { "downloaded file is too small" }
+        val installer = context.packageManager.packageInstaller
+        val params = android.content.pm.PackageInstaller.SessionParams(
+            android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+        )
+        params.setAppPackageName("com.manul.lock")
+        val sessionId = installer.createSession(params)
+        installer.openSession(sessionId).use { session ->
+            session.openWrite("manul.apk", 0, file.length()).use { out ->
+                file.inputStream().use { it.copyTo(out) }
+                session.fsync(out)
+            }
+            val intent = Intent(context, context.javaClass)
+            val pending = android.app.PendingIntent.getActivity(
+                context, sessionId, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_MUTABLE,
+            )
+            session.commit(pending.intentSender)
+        }
+        if (hebrew) {
+            "הורדה מנעול ${found.first} ונפתחה ההתקנה בתוך הטלפון."
+        } else "Downloaded Manul ${found.first}; installer opened."
+    } catch (failure: Exception) {
+        if (hebrew) {
+            "הורדת מנעול נכשלה: ${failure.localizedMessage.orEmpty()}"
+        } else "Manul download failed: ${failure.localizedMessage.orEmpty()}"
     }
 }
