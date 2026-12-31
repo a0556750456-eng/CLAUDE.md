@@ -57,6 +57,25 @@ class SecondSpaceKindTest {
     }
 
     @Test
+    fun managedWithoutProfileOwnerProofWarns() {
+        assertTrue(
+            SecondSpace.managedUnverifiedWarning(SecondSpace.Kind.MANAGED, false),
+        )
+        assertFalse(
+            SecondSpace.managedUnverifiedWarning(SecondSpace.Kind.MANAGED, true),
+        )
+        assertFalse(
+            SecondSpace.managedUnverifiedWarning(SecondSpace.Kind.UNKNOWN, false),
+        )
+        val status = SecondSpace.Status(
+            deviceOwner = true, exists = true, userId = 10, currentUserId = 0,
+            kind = SecondSpace.Kind.MANAGED, message = "",
+            profileOwnerVerified = false,
+        )
+        assertTrue(status.unverifiedWarning)
+    }
+
+    @Test
     fun entryOnlyForManaged() {
         assertTrue(SecondSpace.entryAllowed(SecondSpace.Kind.MANAGED))
         assertFalse(SecondSpace.entryAllowed(SecondSpace.Kind.LEGACY_UNMANAGED))

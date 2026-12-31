@@ -102,6 +102,16 @@ object SecondSpace {
 
     fun entryAllowed(kind: Kind): Boolean = kind == Kind.MANAGED
 
+    /**
+     * MANAGED from the local creation record alone is not proof: only
+     * Android saying Manul is the profile owner inside is proof. When
+     * proof is missing the space may still be entered (the record came
+     * from createAndManageUser), but the user must see this warning
+     * first instead of a plain "managed, ready" claim.
+     */
+    fun managedUnverifiedWarning(kind: Kind, profileOwnerVerified: Boolean): Boolean =
+        kind == Kind.MANAGED && !profileOwnerVerified
+
     data class Status(
         val deviceOwner: Boolean,
         val exists: Boolean,
@@ -111,7 +121,11 @@ object SecondSpace {
         val message: String,
         val manulReady: Boolean = false,
         val homeReady: Boolean = false,
+        /** True only when Android proved Manul is profile owner inside. */
+        val profileOwnerVerified: Boolean = false,
     ) {
+        val unverifiedWarning: Boolean
+            get() = managedUnverifiedWarning(kind, profileOwnerVerified)
         val ready: Boolean get() = kind == Kind.MANAGED && manulReady && homeReady
         fun missingNames(hebrew: Boolean): List<String> = buildList {
             if (!manulReady) add(if (hebrew) "מנעול" else "Manul")
@@ -300,8 +314,20 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             else -> if (hebrew) "אי אפשר לאמת את המרחב השני. כניסה חסומה."
                 else "Cannot verify second space. Entry blocked."
         }
+        val fullMessage = if (managedUnverifiedWarning(kind, ownerKnown == true)) {
+            message + if (hebrew) {
+                " אזהרה: המערכת לא הוכיחה שמנעול היא המנהלת בפנים; " +
+                    "זה ידוע רק מרישום היצירה במכשיר. אם כפתור החזרה לא יעבוד, " +
+                    "כיבוי והדלקה מחזירים למרחב הראשון."
+            } else {
+                " Warning: Android did not prove Manul is the admin inside; " +
+                    "this is known only from the local creation record. If the " +
+                    "return button fails, restart returns to the first space."
+            }
+        } else message
         return Status(owner, handle != null || current != 0,
-            handle?.let { userIdOf(it) } ?: current, current, kind, message, manulReady, homeReady)
+            handle?.let { userIdOf(it) } ?: current, current, kind, fullMessage,
+            manulReady, homeReady, profileOwnerVerified = ownerKnown == true)
     }
 
     /**

@@ -1481,10 +1481,20 @@ internal fun StageNineScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            secondSpaceMessage = SecondSpace.switchBack(
-                                                context, adminComponent, hebrew,
-                                            )
-                                            secondSpaceTick++
+                                            // switchBack sleeps between
+                                            // logout retries: never on the
+                                            // main thread.
+                                            secondSpaceScope.launch {
+                                                secondSpaceMessage =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        SecondSpace.switchBack(
+                                                            context, adminComponent, hebrew,
+                                                        )
+                                                    }
+                                                secondSpaceTick++
+                                            }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
@@ -1549,19 +1559,29 @@ internal fun StageNineScreen(
                                     // Home installs from inside.
                                     OutlinedButton(
                                         onClick = {
-                                            secondSpaceMessage = when {
-                                                secondSpacePassword.length < 4 ->
-                                                    if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
-                                                !SecondSpace.hasPassword(preferences) -> {
-                                                    SecondSpace.setPassword(preferences, secondSpacePassword)
-                                                    if (hebrew) "הסיסמה נשמרה. עכשיו לחץ מעבר למרחב השני." else "Password saved. Now tap switch."
-                                                }
-                                                SecondSpace.checkPassword(preferences, secondSpacePassword) ->
-                                                    if (hebrew) "הסיסמה נכונה. עכשיו לחץ מעבר למרחב השני." else "Password correct. Now tap switch."
-                                                else ->
-                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                            // PBKDF2 hashing is IO/CPU work:
+                                            // run it off the main thread.
+                                            val entered = secondSpacePassword
+                                            secondSpaceScope.launch {
+                                                secondSpaceMessage =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        when {
+                                                            entered.length < 4 ->
+                                                                if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                            !SecondSpace.hasPassword(preferences) -> {
+                                                                SecondSpace.setPassword(preferences, entered)
+                                                                if (hebrew) "הסיסמה נשמרה. עכשיו לחץ מעבר למרחב השני." else "Password saved. Now tap switch."
+                                                            }
+                                                            SecondSpace.checkPassword(preferences, entered) ->
+                                                                if (hebrew) "הסיסמה נכונה. עכשיו לחץ מעבר למרחב השני." else "Password correct. Now tap switch."
+                                                            else ->
+                                                                if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                                        }
+                                                    }
+                                                secondSpaceTick++
                                             }
-                                            secondSpaceTick++
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
@@ -1573,26 +1593,44 @@ internal fun StageNineScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            secondSpaceMessage = when {
-                                                secondSpacePassword.length < 4 ->
-                                                    if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
-                                                !SecondSpace.hasPassword(preferences) -> {
-                                                    SecondSpace.setPassword(preferences, secondSpacePassword)
-                                                    if (hebrew) "הסיסמה נשמרה, עוברים למרחב השני להתקנה מבפנים…" else "Password saved, switching…"
+                                            // One password check, on IO
+                                            // (PBKDF2), then the switch on
+                                            // IO too. Before, the main
+                                            // thread hashed twice per tap.
+                                            val entered = secondSpacePassword
+                                            secondSpaceScope.launch {
+                                                val verdict =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        when {
+                                                            entered.length < 4 -> false to
+                                                                if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                            !SecondSpace.hasPassword(preferences) -> {
+                                                                SecondSpace.setPassword(preferences, entered)
+                                                                true to
+                                                                    if (hebrew) "הסיסמה נשמרה, עוברים למרחב השני להתקנה מבפנים…" else "Password saved, switching…"
+                                                            }
+                                                            !SecondSpace.checkPassword(preferences, entered) ->
+                                                                false to
+                                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                                            else -> true to
+                                                                if (hebrew) "הסיסמה נכונה, עוברים למרחב השני…" else "Password correct, switching…"
+                                                        }
+                                                    }
+                                                secondSpaceMessage = verdict.second
+                                                if (verdict.first) {
+                                                    secondSpaceMessage =
+                                                        kotlinx.coroutines.withContext(
+                                                            kotlinx.coroutines.Dispatchers.IO,
+                                                        ) {
+                                                            SecondSpace.switchTo(
+                                                                context, preferences,
+                                                                adminComponent, hebrew,
+                                                            )
+                                                        }
                                                 }
-                                                !SecondSpace.checkPassword(preferences, secondSpacePassword) ->
-                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
-                                                else -> if (hebrew) "הסיסמה נכונה, עוברים למרחב השני…" else "Password correct, switching…"
-                                            }
-                                            if (secondSpacePassword.length >= 4 &&
-                                                SecondSpace.checkPassword(preferences, secondSpacePassword)
-                                            ) {
-                                                secondSpaceScope.launch {
-                                                    secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.switchTo(
-                                                        context, preferences, adminComponent, hebrew,
-                                                    ) }
-                                                    secondSpaceTick++
-                                                }
+                                                secondSpaceTick++
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
