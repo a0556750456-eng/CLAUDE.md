@@ -108,7 +108,7 @@ internal object RemoteSettingsMirror {
         add(Entry("launcher_multi_columns", LAUNCHER_HE, LAUNCHER_EN, "עמודות בקיוסק מרובה", "Multi-kiosk columns",
             "stage9_multi_columns", kind = Kind.INT, defaultInt = 3, intRange = 2..4))
         add(Entry("launcher_wallpaper", LAUNCHER_HE, LAUNCHER_EN, "רקע לאונצ'ר (0–7)", "Launcher wallpaper (0–7)",
-            "stage9_wallpaper", kind = Kind.INT, defaultInt = 0, intRange = 0..7))
+            "stage9_wallpaper", kind = Kind.INT, defaultInt = 0, intRange = 0..11))
         add(Entry("launcher_website", LAUNCHER_HE, LAUNCHER_EN, "אתר קיוסק", "Kiosk website",
             "stage9_website_url", kind = Kind.STRING))
         add(Entry("launcher_global_landscape", LAUNCHER_HE, LAUNCHER_EN, "נוף גלובלי", "Global landscape",

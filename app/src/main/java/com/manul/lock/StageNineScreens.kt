@@ -228,10 +228,11 @@ internal data class LauncherApp(
     val system: Boolean = false,
     val hidden: Boolean = false,
 )
-internal const val MANUL_WALLPAPER_COUNT = 8
+internal const val MANUL_WALLPAPER_COUNT = 12
 private val wallpaperBaseColors = listOf(
     Color(0xFF2A2370), Color(0xFF123A6E), Color(0xFF11614A), Color(0xFF8A3D1C),
     Color(0xFF1B3A7A), Color(0xFF7A2E12), Color(0xFF4A3410), Color(0xFF5E2452),
+    Color(0xFF073B4C), Color(0xFF14532D), Color(0xFF1B1035), Color(0xFF0B1D3A),
 )
 
 @Composable
@@ -4233,10 +4234,12 @@ private fun restoreGlobalLandscape(
 private val wallpaperNames = listOf(
     "Aurora Lake", "Silk Waves", "Forest Waterfall", "Sunset Beach",
     "Snowy Mountain Night", "Autumn Lake", "Night Gold", "Rose Mist",
+    "Ocean Dawn", "Misty Valley", "Violet Silk", "Desert Moon",
 )
 private val hebrewWallpaperNames = listOf(
     "אגם הזוהר", "גלי משי", "מפל ביער", "שקיעה בחוף",
     "הר מושלג בלילה", "אגם סתיו", "זהב לילה", "ורוד ערפל",
+    "שחר על הים", "עמק ערפל", "משי סגול", "ירח במדבר",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -4253,13 +4256,19 @@ private fun wallpaperColor(index: Int): Color =
 // The photos ship as Base64 text assets (assets/wallpapers/*.b64.txt,
 // JPEG 1024px) instead of binary drawable resources, so they can be
 // pushed through text-only tooling; they are decoded once and cached.
-private val wallpaperAssetNames = listOf(
+private val wallpaperAssetNames = listOf<String?>(
     "manul_wallpaper_aurora_lake",
     "manul_wallpaper_silk_waves",
     "manul_wallpaper_waterfall",
     "manul_wallpaper_sunset_beach",
     "manul_wallpaper_snowy_mountain",
     "manul_wallpaper_autumn_lake",
+    null,
+    null,
+    "manul_wallpaper_ocean_dawn",
+    "manul_wallpaper_misty_valley",
+    "manul_wallpaper_violet_silk",
+    "manul_wallpaper_desert_moon",
 )
 
 private val wallpaperBitmapCache = HashMap<String, android.graphics.Bitmap?>()
@@ -4291,9 +4300,10 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
         initialValue = null,
         normalized,
     ) {
-        value = if (normalized < wallpaperAssetNames.size) {
+        val asset = wallpaperAssetNames.getOrNull(normalized)
+        value = if (asset != null) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                loadWallpaperBitmap(context, wallpaperAssetNames[normalized])
+                loadWallpaperBitmap(context, asset)
             }
         } else {
             null

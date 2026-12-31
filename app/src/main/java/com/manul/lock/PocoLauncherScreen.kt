@@ -611,24 +611,30 @@ private fun PocoAppIcon(
     iconStyle: Int = 0,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(app.packageName, iconPack) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(app.packageName, iconPack) {
+        mutableStateOf(if (iconPack.isBlank()) LauncherIconCache.peek(app.packageName) else null)
+    }
     LaunchedEffect(app.packageName, iconPack) {
-        bitmap = withContext(Dispatchers.IO) {
-            loadIconPackBitmap(context, iconPack, app.packageName)
-                ?: LauncherIconCache.load(context, app.packageName)
+        // Real icon, with retries: a transient PackageManager failure
+        // must never leave a permanent generic tile. No letter
+        // placeholder either -- a letter tile marked hidden apps out.
+        var attempt = 0
+        while (bitmap == null && attempt < 4) {
+            bitmap = withContext(Dispatchers.IO) {
+                loadIconPackBitmap(context, iconPack, app.packageName)
+                    ?: LauncherIconCache.load(context, app.packageName)
+            }
+            if (bitmap == null) {
+                attempt++
+                kotlinx.coroutines.delay(350L * attempt)
+            }
         }
     }
     if (bitmap == null) {
         Box(
             modifier.clip(RoundedCornerShape(cornerRadius.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF3E63DD), Color(0xFF8E4EC6)))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                app.label.firstOrNull()?.uppercase() ?: "?",
-                color = Color.White, fontWeight = FontWeight.Bold,
-            )
-        }
+                .background(Color(0xFF2A3350)),
+        )
     } else {
         val background = pocoFolderColors.getOrNull(iconBackground)
         // Classic style / chosen icon background: a real plate behind a
@@ -1099,8 +1105,12 @@ internal fun PocoFullLauncher(
     // not visibly pop in one icon at a time.
     LaunchedEffect(catalog, state) {
         withContext(Dispatchers.IO) {
-            val packages = (state.items.mapNotNull { it.packageName } +
-                catalog.map { it.app.packageName }).distinct()
+            // Only Home/dock/folder items: preloading the whole catalog
+            // starved the drawer's visible icons behind hundreds of
+            // background loads, leaving letter tiles on screen.
+            val packages = state.items.flatMap { item ->
+                listOfNotNull(item.packageName) + item.members
+            }.distinct()
             packages.forEach { pkg -> LauncherIconCache.load(context, pkg) }
         }
     }
@@ -2849,7 +2859,7 @@ private fun PocoAppCell(
     labelOverride: String? = null,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val labelReserve = if (settings.showLabels) 30.dp else 4.dp
+    val labelReserve = if (settings.showLabels) 42.dp else 4.dp
     val iconSize = minOf(
         (54f * settings.iconScale).dp,
         (maxHeight - labelReserve).coerceAtLeast(28.dp),
@@ -2887,11 +2897,10 @@ private fun PocoAppCell(
             Text(
                 (labelOverride ?: app.label).ifBlank { " " },
                 color = Color.White,
-                fontSize = (12f * settings.textScale).sp,
-                lineHeight = (16f * settings.textScale).sp,
+                fontSize = (11.5f * settings.textScale).sp,
+                lineHeight = (14f * settings.textScale).sp,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 2.dp, vertical = 2.dp),
@@ -2982,7 +2991,9 @@ private fun PocoFolderIcon(
             Spacer(Modifier.height(5.dp))
             Text(
                 item.title.ifBlank { if (hebrew) "תיקייה" else "Folder" },
-                color = Color.White, fontSize = (12f * settings.textScale).sp, maxLines = 1,
+                color = Color.White, fontSize = (11.5f * settings.textScale).sp, maxLines = 2,
+                lineHeight = (14f * settings.textScale).sp,
+                textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -3599,7 +3610,7 @@ private fun PocoDrawer(
                         var drawerStartX by remember(state.app.packageName) { mutableStateOf(0f) }
                         var drawerStartY by remember(state.app.packageName) { mutableStateOf(0f) }
                         Box(
-                            Modifier.fillMaxWidth().height(108.dp)
+                            Modifier.fillMaxWidth().height(118.dp)
                                 .onGloballyPositioned { coordinates ->
                                     val pos = coordinates.positionInWindow()
                                     anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
@@ -3678,7 +3689,8 @@ private fun PocoDrawer(
                                 Text(
                                     state.app.label,
                                     color = if (drawerDark) Color.White else Color.Black,
-                                    fontSize = (12f * settings.textScale).sp, maxLines = 1,
+                                    fontSize = (11.5f * settings.textScale).sp, maxLines = 2,
+                                    lineHeight = (14f * settings.textScale).sp,
                                     textAlign = TextAlign.Center,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -5318,13 +5330,22 @@ private fun PocoWidgetPicker(
 // Manul) and two code gradients. The launcher draws the chosen one
 // itself, so it works even when an OEM blocks WallpaperManager; with
 // SET_WALLPAPER declared it is also applied as the system wallpaper.
-private val pocoWallpaperAssets = listOf(
+// 12 wallpapers: indices 0-5 original photos, 6-7 gradients (kept so
+// an existing choice never changes), 8-11 new high-quality photos.
+internal const val POCO_WALLPAPER_COUNT = 12
+private val pocoWallpaperAssets = listOf<String?>(
     "manul_wallpaper_aurora_lake",
     "manul_wallpaper_silk_waves",
     "manul_wallpaper_waterfall",
     "manul_wallpaper_sunset_beach",
     "manul_wallpaper_snowy_mountain",
     "manul_wallpaper_autumn_lake",
+    null,
+    null,
+    "manul_wallpaper_ocean_dawn",
+    "manul_wallpaper_misty_valley",
+    "manul_wallpaper_violet_silk",
+    "manul_wallpaper_desert_moon",
 )
 private val pocoWallpaperGradients = listOf(
     listOf(Color(0xFF2A2370), Color(0xFF123A6E), Color(0xFF486581)),
@@ -5335,11 +5356,15 @@ private val pocoWallpaperGradients = listOf(
     listOf(Color(0xFF7A2E12), Color(0xFFB45309), Color(0xFFD97706)),
     listOf(Color(0xFF2A2118), Color(0xFF4A3410), Color(0xFFB98A2E)),
     listOf(Color(0xFF3A1A4A), Color(0xFF7A3568), Color(0xFFD98AA6)),
+    listOf(Color(0xFF073B4C), Color(0xFF118AB2), Color(0xFFFFD166)),
+    listOf(Color(0xFF14532D), Color(0xFF40916C), Color(0xFFF4E9D8)),
+    listOf(Color(0xFF1B1035), Color(0xFF5E2452), Color(0xFF8E4EC6)),
+    listOf(Color(0xFF0B1D3A), Color(0xFF7A4A21), Color(0xFFF2C14E)),
 )
 private val pocoWallpaperCache = HashMap<String, Bitmap?>()
 
 private fun loadPocoWallpaperBitmap(context: Context, index: Int): Bitmap? {
-    val asset = pocoWallpaperAssets.getOrNull(Math.floorMod(index, 8)) ?: return null
+    val asset = pocoWallpaperAssets.getOrNull(Math.floorMod(index, POCO_WALLPAPER_COUNT)) ?: return null
     return synchronized(pocoWallpaperCache) {
         if (pocoWallpaperCache.containsKey(asset)) {
             pocoWallpaperCache[asset]
@@ -5377,7 +5402,7 @@ private fun PocoWallpaperLayer(
         preferences.getString("stage9_custom_wallpaper_uri", null)
     }
     val index = remember(revision) {
-        Math.floorMod(preferences.getInt("stage9_wallpaper", 0), 8)
+        Math.floorMod(preferences.getInt("stage9_wallpaper", 0), POCO_WALLPAPER_COUNT)
     }
     val bitmap by produceState<Bitmap?>(initialValue = null, customUri, index) {
         value = withContext(Dispatchers.IO) {
@@ -5459,7 +5484,7 @@ private fun PocoWallpaperDialog(
     var target by remember { mutableIntStateOf(0) } // 0 home, 1 lock, 2 both
     var wallpaperMessage by remember { mutableStateOf("") }
     var selected by remember {
-        mutableIntStateOf(Math.floorMod(preferences.getInt("stage9_wallpaper", 0), 8))
+        mutableIntStateOf(Math.floorMod(preferences.getInt("stage9_wallpaper", 0), POCO_WALLPAPER_COUNT))
     }
     fun applySystemWallpaper(bitmap: Bitmap): Boolean = runCatching {
         val wm = android.app.WallpaperManager.getInstance(context)
