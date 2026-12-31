@@ -18,7 +18,13 @@ class CrashFallbackActivity : Activity() {
         // A missing/empty trace is not a crash to report: never block
         // startup on it, go straight back into Manul.
         val report = try {
-            openFileInput(ManulApplication.CRASH_FILE).bufferedReader().use { it.readText() }
+            // Sanitized: the trace is shown and can be sent to a
+            // public GitHub issue, so IP/MAC/token/coordinate text
+            // from exception messages must not ride along raw.
+            ErrorReporting.sanitize(
+                openFileInput(ManulApplication.CRASH_FILE).bufferedReader()
+                    .use { it.readText() },
+            )
         } catch (error: IOException) {
             Log.w("ManulCrash", "No crash trace to show", error)
             ""

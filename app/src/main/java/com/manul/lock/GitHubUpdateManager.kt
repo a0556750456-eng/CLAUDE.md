@@ -60,6 +60,17 @@ object GitHubUpdateManager {
                 // Skip non-version tags (e.g. installer releases) instead of
                 // failing the whole check while comparing versions.
                 .filter { versionTag.matches(it.optString("tag_name")) }
+                // A newest release without a Manul APK asset
+                // (home-only / installer) must not block updating
+                // from the newest release that actually has one.
+                .filter { release ->
+                    val assets = release.optJSONArray("assets")
+                    assets != null && hasManulApkAsset(
+                        (0 until assets.length()).map {
+                            assets.getJSONObject(it).optString("name")
+                        },
+                    )
+                }
             // Keep channels strictly separate. A prerelease channel must
             // never silently install a stable release, or the selected mode
             // would not match the user's expectation.
@@ -251,7 +262,8 @@ object GitHubUpdateManager {
      * updater loops offering versionCode 2259 that cannot install.
      */
     internal fun testBuildNumber(version: String): Long? =
-        Regex("""test\.(\d+)""").find(version)?.groupValues?.get(1)?.toLongOrNull()
+        Regex("""(?:test|experiment)\.(\d+)""")
+            .find(version)?.groupValues?.get(1)?.toLongOrNull()
 
     internal fun compareReleaseVersions(left: String, right: String): Int {
         val leftBuild = testBuildNumber(left)
@@ -265,6 +277,9 @@ object GitHubUpdateManager {
 
     internal fun selectManulApkAssetName(assetNames: List<String>): String? =
         listOf("app-release.apk", "manul-experiment.apk").firstOrNull { it in assetNames }
+
+    internal fun hasManulApkAsset(assetNames: List<String>): Boolean =
+        selectManulApkAssetName(assetNames) != null
 
     internal fun isNewerRelease(
         candidateVersion: String,
@@ -372,15 +387,17 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.EXTRA_STATUS,
             PackageInstaller.STATUS_FAILURE,
         )
-        val app = context.applicationContext as ManulApplication
+        // Logging is best-effort; the confirmation launch below
+        // must still run even if the Application is unexpected.
+        val app = context.applicationContext as? ManulApplication
         val isAppInstall = intent.getStringExtra(EXTRA_INSTALL_KIND) == KIND_APP
         when (status) {
-            PackageInstaller.STATUS_SUCCESS -> app.recordLog(
+            PackageInstaller.STATUS_SUCCESS -> app?.recordLog(
                 "INFO",
                 if (isAppInstall) "התקנת האפליקציה הושלמה בהצלחה." else "התקנת העדכון הושלמה בהצלחה.",
             )
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                app.recordLog(
+                app?.recordLog(
                     "INFO",
                     if (isAppInstall) "נדרש אישור משתמש להשלמת התקנת אפליקציה."
                     else "נדרשת אישור משתמש להשלמת התקנת העדכון.",
@@ -396,7 +413,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             else -> {
                 val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                app.recordLog(
+                app?.recordLog(
                     "ERROR",
                     "${if (isAppInstall) "התקנת האפליקציה" else "התקנת העדכון"} נכשלה: ${detail ?: "קוד מצב $status"}",
                 )

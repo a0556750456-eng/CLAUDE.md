@@ -34,6 +34,14 @@ class SupabaseSessionRefreshTest {
         assertTrue(isSupabaseSessionExpiredError(401, "JWT expired"))
         assertTrue(isSupabaseSessionExpiredError(403, "PGRST303 JWT expired"))
         assertFalse(isSupabaseSessionExpiredError(403, "row-level security policy"))
+        // A bare 401 (RLS / apikey / permission) must not clear a
+        // still-valid session; only JWT/PGRST303 evidence counts.
+        assertFalse(isSupabaseSessionExpiredError(401, "row-level security policy"))
+        assertFalse(isSupabaseSessionExpiredError(401, ""))
+        assertFalse(isSupabaseSessionExpiredError(401, "permission denied"))
+        assertTrue(isSupabaseSessionExpiredError(401, "PGRST303"))
+        assertTrue(isSupabaseSessionExpiredError(401, "Invalid JWT"))
+        assertFalse(isSupabaseSessionExpiredError(500, "JWT expired"))
         assertEquals(
             "ההתחברות פגה. יש להתחבר מחדש לחשבון הניהול מרחוק.",
             SupabaseSessionExpiredException().message,

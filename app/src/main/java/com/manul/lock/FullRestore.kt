@@ -156,6 +156,19 @@ internal data class FullRestoreReport(
      * is not a Profile Owner (profile ownership cannot be released here).
      */
     val canDeactivate: Boolean get() = criticalFailures.isEmpty() && !profileOwner
+
+    /**
+     * Fully clean: no failed/partial step and nothing left for
+     * manual action. A restore can allow deactivation yet not be
+     * clean (e.g. special access Android cannot remove itself);
+     * that must never be logged/reported as plain success (#129).
+     * SKIPPED (the honest-limits note) does not dirty a restore.
+     */
+    val isClean: Boolean
+        get() = manualActions.isEmpty() && steps.none {
+            it.status == FullRestoreStatus.FAILED ||
+                it.status == FullRestoreStatus.PARTIAL
+        }
 }
 
 private class FullRestoreSkip(val detail: String) : Exception(detail)
@@ -1495,8 +1508,14 @@ internal object FullRestore {
             manualActions.distinctBy { it.id },
         )
         (appContext as? ManulApplication)?.recordLog(
-            if (report.canDeactivate) "INFO" else "ERROR",
-            "שחזור מלא לפני ביטול ניהול: " + steps.joinToString { "${it.id}=${it.status}" },
+            when {
+                report.isClean -> "INFO"
+                report.canDeactivate -> "WARN"
+                else -> "ERROR"
+            },
+            "שחזור מלא לפני ביטול ניהול: isClean=${report.isClean} " +
+                "canDeactivate=${report.canDeactivate} " +
+                steps.joinToString { "${it.id}=${it.status}" },
         )
         return report
     }

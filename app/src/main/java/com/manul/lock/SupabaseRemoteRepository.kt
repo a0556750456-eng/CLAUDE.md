@@ -102,13 +102,17 @@ internal fun isSupabaseAccessTokenExpiring(
 }
 
 internal fun isSupabaseSessionExpiredError(statusCode: Int, detail: String): Boolean {
+    // A bare 401 is not proof the session expired: RLS, a wrong
+    // apikey or a permission denial also return 401, and treating
+    // those as expiry cleared a still-valid session. Only an
+    // explicit JWT/PostgREST auth error counts.
+    if (statusCode != 401 && statusCode != 403) return false
     val text = detail.lowercase()
-    return statusCode == 401 ||
+    return "pgrst303" in text ||
         "jwt expired" in text ||
         "token is expired" in text ||
         "invalid jwt" in text ||
-        "invalid token" in text ||
-        "pgrst303" in text
+        "invalid token" in text
 }
 
 internal fun isSupabaseRefreshTokenRejected(statusCode: Int, detail: String): Boolean {

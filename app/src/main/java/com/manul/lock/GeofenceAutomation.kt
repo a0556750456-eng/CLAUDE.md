@@ -461,9 +461,18 @@ internal object ZonePresenceState {
 
 class GeofenceTransitionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // A malformed intent / unexpected Application must never
+        // crash the process from a location broadcast (#168):
+        // UNKNOWN keeps the proven zone state, exactly like a
+        // Play-services error.
+        runCatching { handleReceive(context, intent) }
+            .onFailure { Log.e(TAG, "Geofence broadcast ignored", it) }
+    }
+
+    private fun handleReceive(context: Context, intent: Intent) {
         if (intent.action != GeofenceAutomation.ACTION_GEOFENCE) return
         val event = GeofencingEvent.fromIntent(intent) ?: return
-        val app = context.applicationContext as ManulApplication
+        val app = context.applicationContext as? ManulApplication ?: return
         if (event.hasError()) {
             Log.e(TAG, "Geofence transition error ${event.errorCode}")
             app.recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
@@ -626,16 +635,24 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             suspendCancellableCoroutine { continuation ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val signal = CancellationSignal()
-                    continuation.invokeOnCancellation { signal.cancel() }
+                    // Owned here and always shut down: a fresh
+                    // executor per fix leaked a thread every time.
+                    val executor = Executors.newSingleThreadExecutor()
+                    continuation.invokeOnCancellation {
+                        signal.cancel()
+                        executor.shutdownNow()
+                    }
                     runCatching {
                         manager.getCurrentLocation(
                             LocationManager.GPS_PROVIDER,
                             signal,
-                            Executors.newSingleThreadExecutor(),
+                            executor,
                         ) { location ->
+                            executor.shutdown()
                             if (continuation.isActive) continuation.resume(location)
                         }
                     }.onFailure {
+                        executor.shutdownNow()
                         if (continuation.isActive) continuation.resume(null)
                     }
                 } else {

@@ -184,6 +184,22 @@ internal object ErrorReporting {
         text = text.replace(Regex("(?i)sb_(publishable|secret)_[A-Za-z0-9_-]+"), "[redacted]")
         text = text.replace(Regex("(?i)gh[pousr]_[A-Za-z0-9_]{20,}"), "[redacted]")
         text = text.replace(Regex("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"), "[redacted]")
+        // Network identifiers: hotspot/DNS/VPN logs carry client
+        // IP and MAC addresses, which identify a device/person.
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b"), "[mac]")
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{4}\\.){2}[0-9a-f]{4}\\b"), "[mac]")
+        text = text.replace(Regex("(?i)::ffff:(?:\\d{1,3}\\.){3}\\d{1,3}"), "[ip]")
+        text = text.replace(Regex("(?i)\\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\\](?::\\d{1,5})?"), "[ip]")
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b"), "[ip]")
+        text = text.replace(
+            Regex("(?i)\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![0-9a-z])"),
+            "[ip]",
+        )
+        text = text.replace(
+            Regex("(?i)(?<![0-9a-z:])::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*(?![0-9a-z])"),
+            "[ip]",
+        )
+        text = text.replace(Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?\\b"), "[ip]")
         // Personal data.
         text = text.replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[email]")
         text = text.replace(Regex("(?<!\\d)(\\+?\\d[\\d\\s-]{7,}\\d)(?!\\d)"), "[phone]")
