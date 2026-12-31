@@ -1,5 +1,6 @@
 package com.manul.lock
 
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,6 +27,77 @@ internal data class PocoGridSpec(
         require(rows in 4..9)
         require(dockColumns in 4..6)
     }
+}
+
+/**
+ * A widget's original (default) span, as its provider declares it.
+ * On Android 12+ [targetCellWidth]/[targetCellHeight] are that exact
+ * default size in cells and win. Older providers only declare a
+ * minimum size in dp, converted with Android's widget sizing formula
+ * cells = ceil((dp + 30) / 70) (40dp = 1 cell, 110 = 2, 180 = 3,
+ * 250 = 4, 320 = 5). The result is clamped only to the grid itself,
+ * never to an arbitrary cap: a 5-wide widget on a 5/6-column Home
+ * keeps its original 5 columns instead of being squeezed to 4.
+ */
+internal fun pocoWidgetDefaultSpan(
+    minWidthDp: Int,
+    minHeightDp: Int,
+    targetCellWidth: Int = 0,
+    targetCellHeight: Int = 0,
+    maxColumns: Int = Int.MAX_VALUE,
+    maxRows: Int = Int.MAX_VALUE,
+): Pair<Int, Int> {
+    fun cells(dp: Int): Int = if (dp <= 0) 1 else ((dp + 99) / 70).coerceAtLeast(1)
+    val spanX = if (targetCellWidth > 0) targetCellWidth else cells(minWidthDp)
+    val spanY = if (targetCellHeight > 0) targetCellHeight else cells(minHeightDp)
+    return spanX.coerceIn(1, maxColumns.coerceAtLeast(1)) to
+        spanY.coerceIn(1, maxRows.coerceAtLeast(1))
+}
+
+/**
+ * Whole-cell delta for a resize drag: the drag snaps to the nearest
+ * cell, so pulling at least half a cell grows/shrinks by one. The
+ * handles sit on the physical right/bottom edge (the direction the
+ * stored span grows), so a positive drag always means bigger, in
+ * Hebrew RTL exactly as in English.
+ */
+internal fun pocoResizeDeltaCells(
+    dragXDp: Float,
+    dragYDp: Float,
+    cellWidthDp: Float,
+    cellHeightDp: Float,
+    horizontal: Boolean,
+    vertical: Boolean,
+): Pair<Int, Int> {
+    val dx = if (horizontal && cellWidthDp > 0f) (dragXDp / cellWidthDp).roundToInt() else 0
+    val dy = if (vertical && cellHeightDp > 0f) (dragYDp / cellHeightDp).roundToInt() else 0
+    return dx to dy
+}
+
+/**
+ * Physical drag offset in pixels: the dragged icon follows the finger
+ * exactly, in Hebrew (RTL) exactly as in English (LTR). Pointer drag
+ * amounts are physical (positive x = finger moved right), so they must
+ * never be mirrored by layout direction; the drawer therefore applies
+ * this with `absoluteOffset`, not the RTL-aware `offset`, which moved
+ * the icon opposite the finger in Hebrew.
+ */
+internal fun pocoPhysicalDragOffsetPx(dragX: Float, dragY: Float): Pair<Int, Int> =
+    dragX.roundToInt() to dragY.roundToInt()
+
+/**
+ * Folder-icon preview layout: (columns, icons shown, overflow count).
+ * Up to nine member icons are shown in a clear 1x1 / 2x2 / 3x3 mini
+ * grid sized to fit the folder box; beyond nine, eight icons plus a
+ * "+N" cell say exactly how many more are inside, instead of icons
+ * overflowing and being clipped half-hidden.
+ */
+internal fun pocoFolderPreview(memberCount: Int): Triple<Int, Int, Int> = when {
+    memberCount <= 0 -> Triple(0, 0, 0)
+    memberCount == 1 -> Triple(1, 1, 0)
+    memberCount <= 4 -> Triple(2, memberCount, 0)
+    memberCount <= 9 -> Triple(3, memberCount, 0)
+    else -> Triple(3, 8, memberCount - 8)
 }
 
 internal data class PocoLauncherItem(
@@ -232,6 +304,66 @@ internal object PocoLauncherModel {
     }
 
     /**
+     * Remove one app from a folder. A folder left with a single app
+     * cancels itself automatically: that app takes the folder's exact
+     * place (same surface, page, row, column and order, as a plain
+     * 1x1 app) and the folder record disappears. A folder left empty
+     * disappears too. With two or more apps left the folder stays and
+     * only its member list is refreshed. The count is of stored
+     * members, so a blocked/hidden member still counts and is never
+     * revealed or moved by this.
+     */
+    fun removeFolderMember(state: PocoLauncherState, memberId: String): PocoLauncherState {
+        val member = state.item(memberId) ?: return state
+        val folderId = member.folderId
+        if (member.surface != PocoSurface.FOLDER || folderId == null) {
+            return remove(state, memberId)
+        }
+        val folder = state.item(folderId)
+        val withoutMember = state.copy(items = state.items.filterNot { it.id == memberId })
+        val remaining = withoutMember.folderItems(folderId)
+        return when {
+            folder == null || remaining.size >= 2 -> withoutMember.copy(
+                items = withoutMember.items.map { item ->
+                    if (item.id == folderId) {
+                        item.copy(members = remaining.mapNotNull { it.packageName })
+                    } else item
+                },
+            )
+            remaining.isEmpty() -> withoutMember.copy(
+                items = withoutMember.items.filterNot { it.id == folderId },
+            )
+            else -> {
+                val sole = remaining.single()
+                val canonicalId = sole.packageName?.let { "app:$it" }
+                    ?.takeIf { id -> withoutMember.items.none { it.id == id } }
+                val restored = sole.copy(
+                    id = canonicalId ?: sole.id,
+                    kind = PocoItemKind.APP,
+                    surface = folder.surface,
+                    page = folder.page,
+                    row = folder.row,
+                    column = folder.column,
+                    spanX = 1,
+                    spanY = 1,
+                    folderId = null,
+                    members = emptyList(),
+                    widgetOptions = "",
+                    order = folder.order,
+                )
+                withoutMember.copy(
+                    items = withoutMember.items
+                        .filterNot { it.id == folderId || it.id == sole.id } + restored,
+                    pageCount = maxOf(
+                        withoutMember.pageCount,
+                        if (restored.surface == PocoSurface.HOME) restored.page + 1 else 1,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
      * Reorder only the visible 1x1 Home items on one page while other
      * items are hidden/blocked. The visible items keep the exact set of
      * logical cells they already owned (sorted), reassigned in the new
@@ -326,6 +458,9 @@ internal object PocoLauncherModel {
         webTiles: List<String>,
         widgets: List<Pair<Int, String>>,
         grid: PocoGridSpec = PocoGridSpec(),
+        // Original provider span per legacy widget id, when known:
+        // a migrated widget keeps its own size, not a guessed 4x2.
+        widgetSpans: Map<Int, Pair<Int, Int>> = emptyMap(),
     ): PocoLauncherState {
         var state = PocoLauncherState(grid = grid, initialized = true)
         dockApps.distinct().take(grid.dockColumns).forEachIndexed { index, pkg ->
@@ -380,11 +515,14 @@ internal object PocoLauncherModel {
             ) ?: state
         }
         widgets.forEachIndexed { index, (widgetId, provider) ->
+            val original = widgetSpans[widgetId]
             state = addAtFirstFree(
                 state,
                 PocoLauncherItem(
                     id = "widget:$widgetId", kind = PocoItemKind.WIDGET,
-                    spanX = minOf(4, grid.columns), spanY = 2,
+                    spanX = (original?.first ?: minOf(4, grid.columns))
+                        .coerceIn(1, grid.columns),
+                    spanY = (original?.second ?: 2).coerceIn(1, grid.rows),
                     widgetId = widgetId, widgetProvider = provider,
                     packageName = provider.substringBefore('/'),
                     order = 30_000 + index,

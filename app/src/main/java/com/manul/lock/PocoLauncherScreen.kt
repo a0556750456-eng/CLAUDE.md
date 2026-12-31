@@ -48,6 +48,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -1640,7 +1641,14 @@ internal fun PocoFullLauncher(
                         if (it.id == folderId) it.copy(widgetOptions = index.toString()) else it
                     }))
                 },
-                onRemoveMember = { item -> persist(PocoLauncherModel.remove(state, item.id)) },
+                onRemoveMember = { item ->
+                    // Left with one app, the folder cancels itself and
+                    // that app returns to the folder's exact place;
+                    // close the now-gone folder dialog with it.
+                    val next = PocoLauncherModel.removeFolderMember(state, item.id)
+                    if (next.item(folderId) == null) openedFolderId = null
+                    persist(next)
+                },
                 onAddApps = { packages ->
                     var next = state
                     packages.forEach { pkg ->
@@ -2475,18 +2483,53 @@ private fun PocoFolderIcon(
                 .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(settings.cornerRadius.dp))
                 .padding(7.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item.members.filter { catalog[it]?.blocked != true }.take(maxOf(4, item.spanX * item.spanY * 4)).chunked(maxOf(2, item.spanX * 2)).forEach { rowApps ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        rowApps.forEach { pkg ->
-                            val app = catalog[pkg]?.app ?: LauncherApp(pkg, pkg, -1)
-                            PocoAppIcon(app, Modifier.size(20.dp), settings.iconPack, settings.cornerRadius)
+            // Clear preview of what is inside: up to nine member icons
+            // in a mini grid sized to fit the box (the old fixed 20dp
+            // icons overflowed and were clipped), plus a "+N" cell when
+            // there are more. Blocked members never appear.
+            val visibleMembers = item.members.filter { catalog[it]?.blocked != true }
+            val (previewColumns, previewShown, previewOverflow) =
+                pocoFolderPreview(visibleMembers.size)
+            if (previewColumns == 0) {
+                Icon(Icons.Filled.Folder, null, tint = Color.White,
+                    modifier = Modifier.align(Alignment.Center).size(30.dp))
+            } else {
+                val boxDp = 54f * settings.iconScale * maxOf(item.spanX, item.spanY)
+                val gapDp = 3f
+                val miniDp = ((boxDp - 14f - gapDp * (previewColumns - 1)) / previewColumns)
+                    .coerceAtLeast(10f)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(gapDp.dp),
+                    modifier = Modifier.align(Alignment.Center),
+                ) {
+                    val previewRows = visibleMembers.take(previewShown)
+                        .chunked(previewColumns)
+                    previewRows.forEachIndexed { rowIndex, rowApps ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(gapDp.dp)) {
+                            rowApps.forEach { pkg ->
+                                val app = catalog[pkg]?.app ?: LauncherApp(pkg, pkg, -1)
+                                PocoAppIcon(
+                                    app, Modifier.size(miniDp.dp),
+                                    settings.iconPack, settings.cornerRadius,
+                                )
+                            }
+                            if (previewOverflow > 0 && rowIndex == previewRows.lastIndex) {
+                                // Ninth cell: exactly how many more are inside.
+                                Box(
+                                    Modifier.size(miniDp.dp)
+                                        .clip(RoundedCornerShape(settings.cornerRadius.dp))
+                                        .background(Color.Black.copy(alpha = 0.35f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "+$previewOverflow", color = Color.White,
+                                        fontSize = (miniDp * 0.42f).sp,
+                                        fontWeight = FontWeight.Bold, maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-                if (item.members.none { catalog[it]?.blocked != true }) {
-                    Icon(Icons.Filled.Folder, null, tint = Color.White,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).size(30.dp))
                 }
             }
         }
@@ -2896,7 +2939,8 @@ private fun pocoLetterOrder(letter: Char): Int {
 @Composable
 private fun Modifier.swipeDownToClose(onClose: () -> Unit): Modifier {
     var offsetY by remember { mutableStateOf(0f) }
-    return this.offset { IntOffset(0, offsetY.roundToInt()) }
+    // Physical offset: content follows the finger in both languages.
+    return this.absoluteOffset { IntOffset(0, offsetY.roundToInt()) }
         .pointerInput(onClose) {
             detectVerticalDragGestures(
                 onDragEnd = { if (offsetY > 160f) onClose(); offsetY = 0f },
@@ -2988,7 +3032,8 @@ private fun PocoDrawer(
                 blue = drawerBase.blue + (accent.blue - drawerBase.blue) * mix,
             )
         } ?: drawerBase).copy(alpha = settings.drawerTransparency),
-        modifier = Modifier.fillMaxSize().offset { IntOffset(0, pullOffset.value.roundToInt()) }
+        modifier = Modifier.fillMaxSize()
+            .absoluteOffset { IntOffset(0, pullOffset.value.roundToInt()) }
             .nestedScroll(pullConnection),
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -3042,7 +3087,14 @@ private fun PocoDrawer(
                                     val pos = coordinates.positionInWindow()
                                     anchor = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
                                 }
-                                .offset { IntOffset(drawerDragX.roundToInt(), drawerDragY.roundToInt()) }
+                                // Physical, never RTL-mirrored: the drawer
+                                // sits outside the Home LTR wrapper, and
+                                // the RTL-aware offset moved the icon
+                                // opposite the finger in Hebrew.
+                                .absoluteOffset {
+                                    val (x, y) = pocoPhysicalDragOffsetPx(drawerDragX, drawerDragY)
+                                    IntOffset(x, y)
+                                }
                                 .pointerInput(state.app.packageName) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { drawerDragX = 0f; drawerDragY = 0f },
@@ -3362,9 +3414,16 @@ private fun PocoFolderDialog(
         member.packageName?.let { catalog[it]?.blocked } != true
     }
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = RoundedCornerShape(30.dp), color = if (settings.folderGlass) MaterialTheme.colorScheme.surface.copy(alpha = 0.82f) else MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp).swipeDownToClose(onClose)) {
+        // Near-opaque so every icon and name inside is clear over any
+        // wallpaper. Swipe-down-to-close lives on the header only: on
+        // the whole surface it stole the grid's vertical scroll, so
+        // apps below the fold could not be reached or seen.
+        Surface(shape = RoundedCornerShape(30.dp), color = if (settings.folderGlass) MaterialTheme.colorScheme.surface.copy(alpha = 0.97f) else MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.swipeDownToClose(onClose),
+                ) {
                     OutlinedTextField(
                         value = name, onValueChange = { name = it },
                         modifier = Modifier.weight(1f), singleLine = true,
@@ -3376,38 +3435,53 @@ private fun PocoFolderDialog(
                 if (members.isEmpty()) {
                     Text(if (hebrew) "התיקייה ריקה" else "This folder is empty")
                 } else {
+                    // Every member is in this one grid, large and
+                    // labelled, and it scrolls freely to the last app.
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(settings.folderColumns),
-                        modifier = Modifier.heightIn(max = 360.dp),
+                        modifier = Modifier.heightIn(max = 480.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(members, key = { it.id }) { member ->
                             val appState = member.packageName?.let { catalog[it] }
+                            val label = appState?.app?.label
+                                ?: member.title.ifBlank { member.packageName.orEmpty() }
                             Box(
-                                Modifier.height(92.dp)
+                                Modifier.height(102.dp)
                                     .combinedClickable(
                                         onClick = { onOpen(member) },
                                         onLongClick = { onRemoveMember(member) },
                                     ),
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
                                     PocoAppIcon(
-                                        appState?.app ?: LauncherApp(member.title, member.packageName.orEmpty(), -1),
-                                        Modifier.size(50.dp), settings.iconPack, settings.cornerRadius,
+                                        appState?.app ?: LauncherApp(label, member.packageName.orEmpty(), -1),
+                                        Modifier.size(56.dp), settings.iconPack, settings.cornerRadius,
                                     )
-                                    Spacer(Modifier.height(4.dp))
+                                    Spacer(Modifier.height(5.dp))
                                     Text(
-                                        appState?.app?.label ?: member.title,
-                                        fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center,
+                                        label,
+                                        fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2, textAlign = TextAlign.Center,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .padding(horizontal = 2.dp),
                                     )
                                 }
                             }
                         }
                     }
                     Text(
-                        if (hebrew) "לחיצה ארוכה מוציאה מהתיקייה" else "Long press removes from folder",
+                        if (hebrew) {
+                            "${members.size} אפליקציות · לחיצה ארוכה מוציאה מהתיקייה"
+                        } else {
+                            "${members.size} apps · Long press removes from folder"
+                        },
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

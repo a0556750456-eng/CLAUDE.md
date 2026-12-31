@@ -206,6 +206,156 @@ class PocoLauncherModelTest {
         assertEquals(0 to 1, reordered.item("app:hidden")!!.let { it.row to it.column })
     }
 
+    @Test fun widgetDefaultSpanIsProvidersOriginalSize() {
+        // Android 12+ target cells are the exact default and win over
+        // the minimum dp; no arbitrary 4x4 cap on a wider grid.
+        assertEquals(5 to 3, pocoWidgetDefaultSpan(
+            minWidthDp = 250, minHeightDp = 110,
+            targetCellWidth = 5, targetCellHeight = 3,
+            maxColumns = 6, maxRows = 9,
+        ))
+        // Pre-31 fallback: Android sizing formula ceil((dp+30)/70).
+        assertEquals(1 to 1, pocoWidgetDefaultSpan(40, 40))
+        assertEquals(2 to 2, pocoWidgetDefaultSpan(110, 110))
+        assertEquals(3 to 2, pocoWidgetDefaultSpan(180, 110))
+        assertEquals(4 to 4, pocoWidgetDefaultSpan(250, 250))
+        assertEquals(5 to 1, pocoWidgetDefaultSpan(320, 40))
+        assertEquals(1 to 1, pocoWidgetDefaultSpan(0, 0))
+        // Clamped only to the real grid, never below one cell.
+        assertEquals(4 to 6, pocoWidgetDefaultSpan(
+            minWidthDp = 390, minHeightDp = 460,
+            targetCellWidth = 6, targetCellHeight = 7,
+            maxColumns = 4, maxRows = 6,
+        ))
+    }
+
+    @Test fun resizeDragSnapsToWholeCells() {
+        // Half a cell is the snap point; each axis only when dragged.
+        assertEquals(0 to 0, pocoResizeDeltaCells(35f, 35f, 90f, 90f, true, true))
+        assertEquals(1 to 0, pocoResizeDeltaCells(50f, 200f, 90f, 90f, true, false))
+        assertEquals(0 to -1, pocoResizeDeltaCells(200f, -60f, 90f, 90f, false, true))
+        assertEquals(-2 to 2, pocoResizeDeltaCells(-170f, 170f, 90f, 90f, true, true))
+        // Degenerate cell size never divides by zero.
+        assertEquals(0 to 0, pocoResizeDeltaCells(100f, 100f, 0f, 0f, true, true))
+    }
+
+    @Test fun dragResizedWidgetSpanSurvivesEncodeDecode() {
+        var state = PocoLauncherModel.add(PocoLauncherState(pageCount = 1), PocoLauncherItem(
+            id = "widget:5", kind = PocoItemKind.WIDGET, page = 0, row = 0,
+            column = 0, spanX = 4, spanY = 2, widgetId = 5,
+            widgetProvider = "com.example/.Widget", packageName = "com.example",
+        ))!!
+        // Two successive drag resizes: the second starts from the
+        // first saved size, and both persist through encode/decode.
+        state = PocoLauncherModel.resize(state, "widget:5", 2, 3)!!
+        state = PocoLauncherModel.resize(state, "widget:5", 3, 3)!!
+        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state))!!
+        assertEquals(3, decoded.item("widget:5")!!.spanX)
+        assertEquals(3, decoded.item("widget:5")!!.spanY)
+        assertEquals(5, decoded.item("widget:5")!!.widgetId)
+    }
+
+    @Test fun legacySeedKeepsOriginalWidgetSpanWhenKnown() {
+        val state = PocoLauncherModel.seedFromLegacy(
+            homeOrder = emptyList(), homeApps = emptySet(), dockApps = emptyList(),
+            folders = emptyMap(), webTiles = emptyList(),
+            widgets = listOf(7 to "com.example/.Clock", 8 to "com.example/.Wide"),
+            widgetSpans = mapOf(7 to (2 to 1), 8 to (5 to 2)),
+            grid = PocoGridSpec(columns = 5, rows = 6),
+        )
+        assertEquals(2, state.item("widget:7")!!.spanX)
+        assertEquals(1, state.item("widget:7")!!.spanY)
+        // Wider than the old guessed 4: kept whole on a 5-column grid.
+        assertEquals(5, state.item("widget:8")!!.spanX)
+        assertEquals(2, state.item("widget:8")!!.spanY)
+    }
+
+    @Test fun drawerDragOffsetIsPhysicalInHebrewAndEnglish() {
+        // Finger right/down moves the icon right/down, finger left/up
+        // moves it left/up: identical in RTL and LTR, never mirrored.
+        assertEquals(120 to 40, pocoPhysicalDragOffsetPx(120f, 40f))
+        assertEquals(-120 to -40, pocoPhysicalDragOffsetPx(-120f, -40f))
+        assertEquals(0 to 0, pocoPhysicalDragOffsetPx(0f, 0f))
+    }
+
+    private fun folderState(
+        surface: PocoSurface = PocoSurface.HOME,
+        members: List<String> = listOf("a", "b"),
+    ): PocoLauncherState {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 2)
+        state = PocoLauncherModel.add(state, PocoLauncherItem(
+            id = "folder:1", kind = PocoItemKind.FOLDER, surface = surface,
+            page = 1, row = if (surface == PocoSurface.DOCK) 0 else 2,
+            column = if (surface == PocoSurface.DOCK) 3 else 2,
+            spanX = if (surface == PocoSurface.DOCK) 1 else 2,
+            spanY = if (surface == PocoSurface.DOCK) 1 else 2, title = "Tools", members = members, order = 7,
+        ))!!
+        members.forEachIndexed { index, pkg ->
+            state = PocoLauncherModel.addAtFirstFree(state, PocoLauncherItem(
+                id = "folder-app:folder:1:$pkg", kind = PocoItemKind.APP,
+                surface = PocoSurface.FOLDER, folderId = "folder:1",
+                packageName = pkg, order = index,
+            ))!!
+        }
+        return state
+    }
+
+    @Test fun folderLeftWithOneAppCancelsAndAppTakesFolderPlace() {
+        val next = PocoLauncherModel.removeFolderMember(
+            folderState(), "folder-app:folder:1:a",
+        )
+        // Folder gone, removed app gone, sole app exactly where the
+        // folder was (page/row/column/order), as a plain 1x1 app.
+        assertNull(next.item("folder:1"))
+        assertTrue(next.items.none { it.packageName == "a" })
+        val sole = next.item("app:b")!!
+        assertEquals(PocoSurface.HOME, sole.surface)
+        assertEquals(Triple(1, 2, 2), Triple(sole.page, sole.row, sole.column))
+        assertEquals(1, sole.spanX)
+        assertEquals(1, sole.spanY)
+        assertEquals(7, sole.order)
+        assertNull(sole.folderId)
+        assertTrue(sole.members.isEmpty())
+        assertEquals(1, next.items.size)
+    }
+
+    @Test fun dockFolderLeftWithOneAppCancelsIntoDockPlace() {
+        val next = PocoLauncherModel.removeFolderMember(
+            folderState(surface = PocoSurface.DOCK), "folder-app:folder:1:b",
+        )
+        assertNull(next.item("folder:1"))
+        val sole = next.item("app:a")!!
+        assertEquals(PocoSurface.DOCK, sole.surface)
+        assertEquals(0, sole.row)
+        assertEquals(3, sole.column)
+        assertEquals(1, next.items.size)
+    }
+
+    @Test fun folderWithTwoOrMoreLeftStaysAndEmptyFolderDisappears() {
+        val three = folderState(members = listOf("a", "b", "c"))
+        val two = PocoLauncherModel.removeFolderMember(three, "folder-app:folder:1:a")
+        assertEquals(listOf("b", "c"), two.item("folder:1")!!.members)
+        assertEquals(
+            listOf("b", "c"),
+            two.folderItems("folder:1").map { it.packageName },
+        )
+        // Removing the last member of a one-app folder leaves nothing.
+        val empty = PocoLauncherModel.removeFolderMember(
+            folderState(members = listOf("a")), "folder-app:folder:1:a",
+        )
+        assertTrue(empty.items.isEmpty())
+        // Unknown member is a no-op.
+        assertEquals(three, PocoLauncherModel.removeFolderMember(three, "nope"))
+    }
+
+    @Test fun folderPreviewShowsAllUpToNineAndCountsOverflow() {
+        assertEquals(Triple(0, 0, 0), pocoFolderPreview(0))
+        assertEquals(Triple(1, 1, 0), pocoFolderPreview(1))
+        assertEquals(Triple(2, 4, 0), pocoFolderPreview(4))
+        assertEquals(Triple(3, 9, 0), pocoFolderPreview(9))
+        assertEquals(Triple(3, 8, 4), pocoFolderPreview(12))
+    }
+
     @Test fun arrangeIconsCompactsInReadingOrderKeepingWidget() {
         var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 2)
         state = PocoLauncherModel.add(state, app("a", 1, 3, 2))!!

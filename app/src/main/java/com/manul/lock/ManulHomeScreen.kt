@@ -868,7 +868,8 @@ private fun MultiHome(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    .launcherSearchAutoFocus(),
                 singleLine = true,
             )
         }
@@ -1515,7 +1516,8 @@ private fun ConsoleHome(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
-                modifier = Modifier.fillMaxWidth().stageNineFocusRing(),
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing()
+                    .launcherSearchAutoFocus(),
                 singleLine = true,
             )
         }
