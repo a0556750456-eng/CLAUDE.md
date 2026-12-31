@@ -33,7 +33,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
@@ -793,8 +792,18 @@ private fun ManulApp(
     // screen that looks stuck, so fall back to where the category was
     // opened from instead.
     fun backToCategory() {
-        screen = if (selectedCategory != null) "category"
-            else categoryReturnScreen.takeIf { it != "category" } ?: "home"
+        // Only categories with a real screen may be returned to. The
+        // accessibility category opens stage_five directly; returning
+        // to "category" for it showed the empty construction preview.
+        val realCategoryScreens = setOf(
+            "network", "system", "communications", "apps", "protection", "schedules",
+        )
+        if (selectedCategory?.id in realCategoryScreens) {
+            screen = "category"
+        } else {
+            selectedCategory = null
+            screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
+        }
     }
     fun openAppCenter() {
         // Entering Manul and reaching updates never asks for a password.
@@ -3607,12 +3616,6 @@ private fun ManulApp(
                     },
                 )
 
-                                "quick_preferences" -> PageShell(
-                    if (hebrew) "הגדרות" else "Settings",
-                    strings.back,
-                    onBack = { screen = "home" },
-                ) { }
-
                 "preferences" -> PreferencesScreen(
                     strings = strings,
                     hebrew = hebrew,
@@ -3882,7 +3885,14 @@ private fun ManulApp(
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null })
                     } else {
-                        CategoryScreen(category, strings, onBack = { screen = "home"; selectedCategory = null })
+                        // No construction/empty category window exists:
+                        // categories without a real screen here open
+                        // their direct screen from Settings, so a stale
+                        // restored state returns to Settings instead.
+                        LaunchedEffect(category.id) {
+                            selectedCategory = null
+                            screen = "preferences"
+                        }
                     }
                 }
 
@@ -4106,7 +4116,7 @@ private fun ManulApp(
                     protectionListUnlocked = protectionListUnlocked,
                     darkMode = darkMode,
                     onPreferences = { openSettings { screen = "preferences" } },
-                    onQuickPreferences = { openSettings { screen = "quick_preferences" } },
+                    onQuickPreferences = { openSettings { screen = "preferences" } },
                     onPasswords = { openPasswords("home") },
                     onFavorites = { openSettings { screen = "favorites" } },
                     onUpdates = { openAppCenter() },
@@ -4907,11 +4917,6 @@ private fun ManulHomeActionCard(
             topEnd = 10.dp,
             bottomEnd = 22.dp,
             bottomStart = 10.dp,
-        ),
-        border = BorderStroke(
-            1.dp,
-            if (darkMode) ManulPalette.steel.copy(alpha = 0.72f)
-            else MaterialTheme.colorScheme.outline,
         ),
     ) {
         Column(

@@ -11,7 +11,8 @@ import android.net.Uri
  * Signature-protected state link to the separate Manul Home app
  * (com.manul.home, same signing key). Manul stays the brain:
  * blocking, hiding, suspension, schedules and location all resolve
- * here; Home only renders the result, leaving exact empty slots.
+ * here; Home renders the result compacted, with no hole or sign
+ * revealing a hidden app; stored places return exactly on unhide.
  * Protocol 1: rows of (package, protocol) for currently blocked apps.
  */
 internal class ManulHomeStateProvider : ContentProvider() {

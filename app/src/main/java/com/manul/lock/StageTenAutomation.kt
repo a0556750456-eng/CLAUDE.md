@@ -588,11 +588,13 @@ internal object StageTenAutomation {
                             app.startActivity(ManulHomeLauncher.launcherIntent(app))
                         }
                     }
+                    // Window end: a manual mode underneath was already
+                    // handled by reconcile (active). With none, the
+                    // regular launcher switch decides: on -> Manul Home
+                    // takes over again; off -> original Home. A timed
+                    // window never cancels either switch.
+                    ManulHomeLauncher.applyRegularHomeIfDesired(app, preferences) -> Unit
                     ManulHomeLauncher.isDefaultHome(app) -> {
-                        // Window end, no manual mode underneath: owner
-                        // restore already ran; without ownership open the
-                        // exact Home selection instead of leaving Manul
-                        // default behind the stock launcher.
                         ManulHomeLauncher.goHomeAfterExit(app)
                     }
                     !MainActivity.settingsVisible -> {

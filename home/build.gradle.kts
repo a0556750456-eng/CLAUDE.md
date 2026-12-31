@@ -87,6 +87,7 @@ android {
             // this app adds its own HOME activity and standalone
             // catalog/launch implementations.
             java.srcDirs("src/main/java", layout.buildDirectory.dir("generated/shared-launcher"))
+            assets.srcDirs("src/main/assets", layout.buildDirectory.dir("generated/shared-assets"))
         }
     }
 }
@@ -108,3 +109,11 @@ val syncSharedLauncher = tasks.register<Copy>("syncSharedLauncher") {
     into(layout.buildDirectory.dir("generated/shared-launcher/com/manul/lock"))
 }
 tasks.named("preBuild") { dependsOn(syncSharedLauncher) }
+
+val syncWallpaperAssets = tasks.register<Copy>("syncWallpaperAssets") {
+    from(rootProject.file("app/src/main/assets/wallpapers")) {
+        into("wallpapers")
+    }
+    into(layout.buildDirectory.dir("generated/shared-assets"))
+}
+tasks.named("preBuild") { dependsOn(syncWallpaperAssets) }

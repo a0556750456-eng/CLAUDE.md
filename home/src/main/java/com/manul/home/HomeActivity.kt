@@ -27,8 +27,8 @@ import java.util.Locale
 /**
  * Manul Home: separate Home app, same signing key as Manul.
  * Works standalone; when Manul is installed its blocked state is
- * merged through the signature-protected provider, leaving exact
- * empty slots. Admin/settings exit opens Manul (its own password
+ * merged through the signature-protected provider and rendered
+ * compacted with no revealing hole; exact places return on unhide. Admin/settings exit opens Manul (its own password
  * gate), never a duplicate lock here.
  */
 class HomeActivity : ComponentActivity() {

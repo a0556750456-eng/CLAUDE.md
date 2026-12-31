@@ -278,7 +278,9 @@ internal fun ManulHomeScreen(
                 )
             },
     ) {
-        HomeWallpaper(preferences)
+        // In multi-app launcher mode the Poco layer draws our wallpaper
+        // itself (or steps aside for the phone wallpaper in system mode).
+        if (mode != "multi_home") HomeWallpaper(preferences)
         val url = openUrl
         Box(
             Modifier.fillMaxSize()

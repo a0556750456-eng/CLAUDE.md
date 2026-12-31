@@ -8,8 +8,10 @@ import org.json.JSONObject
  *
  * The important invariant is placement, not relative order: every item owns
  * an exact page/row/column/span. Hiding, suspending, scheduling or otherwise
- * restricting an app never deletes or moves its record, so the renderer can
- * leave a same-size hole and later restore the item to the identical cell.
+ * restricting an app never deletes or moves its record. The renderer hides
+ * it completely and compacts the visible arrangement so no hole, slot or
+ * other sign reveals it; when it returns, the untouched record puts it back
+ * in the identical cell and the full internal order is restored.
  */
 internal enum class PocoItemKind { APP, FOLDER, WIDGET, SHORTCUT, WEB }
 internal enum class PocoSurface { HOME, DOCK, FOLDER }
@@ -227,6 +229,46 @@ internal object PocoLauncherModel {
             state.items.filterNot { it.id == id }
         }
         return state.copy(items = items)
+    }
+
+    /**
+     * Reorder only the visible 1x1 Home items on one page while other
+     * items are hidden/blocked. The visible items keep the exact set of
+     * logical cells they already owned (sorted), reassigned in the new
+     * order, so hidden records and their cells are never touched and
+     * unhiding restores the full internal arrangement exactly.
+     */
+    fun reorderVisibleHome(
+        state: PocoLauncherState,
+        page: Int,
+        orderedVisibleIds: List<String>,
+    ): PocoLauncherState? {
+        val visible = orderedVisibleIds.mapNotNull { state.item(it) }
+        if (visible.size != orderedVisibleIds.size) return null
+        if (visible.any { it.surface != PocoSurface.HOME || it.page != page ||
+                it.spanX != 1 || it.spanY != 1 }) return null
+        val cells = visible.map { it.row to it.column }.sortedWith(
+            compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second },
+        )
+        val reassigned = visible.zip(cells).associate { (item, cell) ->
+            item.id to item.copy(row = cell.first, column = cell.second)
+        }
+        return state.copy(items = state.items.map { reassigned[it.id] ?: it })
+    }
+
+    /** Dock twin of [reorderVisibleHome]: visible items keep their columns. */
+    fun reorderVisibleDock(
+        state: PocoLauncherState,
+        orderedVisibleIds: List<String>,
+    ): PocoLauncherState? {
+        val visible = orderedVisibleIds.mapNotNull { state.item(it) }
+        if (visible.size != orderedVisibleIds.size) return null
+        if (visible.any { it.surface != PocoSurface.DOCK || it.spanX != 1 }) return null
+        val columns = visible.map { it.column }.sorted()
+        val reassigned = visible.zip(columns).associate { (item, column) ->
+            item.id to item.copy(column = column)
+        }
+        return state.copy(items = state.items.map { reassigned[it.id] ?: it })
     }
 
     /**
@@ -517,6 +559,7 @@ internal fun pocoDisplayLayout(
     state: PocoLauncherState,
     columns: Int,
     rows: Int,
+    hiddenItemIds: Set<String> = emptySet(),
 ): PocoDisplayLayout {
     val displayColumns = columns.coerceIn(3, 6)
     val displayRows = rows.coerceIn(4, 9)
@@ -553,8 +596,45 @@ internal fun pocoDisplayLayout(
     for (logicalPage in 0 until maxOf(1, state.pageCount)) {
         val firstDisplayPage = nextDisplayPage
         ensurePage(firstDisplayPage, logicalPage)
-        val items = state.homePage(logicalPage)
+        val allItems = state.homePage(logicalPage)
+        val items = allItems.filter { it.id !in hiddenItemIds }
         val overflow = mutableListOf<PocoLauncherItem>()
+        if (items.size != allItems.size) {
+            // Something on this page is hidden/blocked: compact the
+            // visible items in their internal order, first-fit, so the
+            // arrangement shows no hole or slot that reveals a hidden
+            // app. Stored cells are untouched; unhiding restores the
+            // exact arrangement. Overflow spills to continuation pages.
+            var compactLastPage = firstDisplayPage
+            for (item in items) {
+                val spanX = minOf(item.spanX, displayColumns)
+                val spanY = minOf(item.spanY, displayRows)
+                var placed = false
+                var displayPage = firstDisplayPage
+                while (!placed) {
+                    ensurePage(displayPage, logicalPage)
+                    var found: Pair<Int, Int>? = null
+                    for (row in 0..displayRows - spanY) {
+                        for (column in 0..displayColumns - spanX) {
+                            if (free(displayPage, row, column, spanX, spanY)) {
+                                found = row to column
+                                break
+                            }
+                        }
+                        if (found != null) break
+                    }
+                    if (found != null) {
+                        place(item, displayPage, found.first, found.second)
+                        compactLastPage = maxOf(compactLastPage, displayPage)
+                        placed = true
+                    } else {
+                        displayPage++
+                    }
+                }
+            }
+            nextDisplayPage = compactLastPage + 1
+            continue
+        }
         // Pass 1: preserve every exact cell that fits on this screen.
         for (item in items) {
             val spanX = minOf(item.spanX, displayColumns)

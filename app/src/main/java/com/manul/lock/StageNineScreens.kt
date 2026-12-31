@@ -1693,18 +1693,31 @@ internal fun StageNineScreen(
                                 }
                             }
                         }
-                        // Exactly one switch can be on: the resolved mode.
-                        // A scheduled mode therefore shows as the active
-                        // launcher instead of hiding behind the manual
-                        // flags, and turning it off here returns to the
-                        // manual launcher underneath (or stock Home).
+                        // Every mode is a separate switch (regular
+                        // launcher above included): turning one on or
+                        // off never cancels another. The foreground is
+                        // the scheduled mode, else the last manual mode
+                        // turned on; turning it off returns underneath.
                         val modes = buildList {
                             if (consoleModeOptionVisible) add(Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE))
                             if (singleKioskOptionVisible) add(Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE))
                             if (multiKioskOptionVisible) add(Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI))
                         }
                         modes.forEach { (key, title, modeName) ->
-                            val enabled = resolvedMode == modeName
+                            // Each switch shows its own mode only: its
+                            // manual flag, or this mode running from
+                            // time management. Another mode being
+                            // foreground does not turn this switch off.
+                            val scheduledMode = preferences.getString(
+                                ManulHomeLauncher.SCHEDULED_HOME_MODE, null,
+                            )
+                            val scheduledName = when (modeName) {
+                                ManulHomeLauncher.MODE_SINGLE -> "SINGLE_KIOSK"
+                                ManulHomeLauncher.MODE_MULTI -> "MULTI_KIOSK"
+                                else -> "CONSOLE"
+                            }
+                            val enabled = preferences.getBoolean(key, false) ||
+                                scheduledMode == scheduledName
                             // Tapping the mode card itself (not just the
                             // button below) opens that mode's options
                             // menu: floating-menu icons, wallpapers and

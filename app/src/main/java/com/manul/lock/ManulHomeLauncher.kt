@@ -82,6 +82,12 @@ internal object ManulHomeLauncher {
     private const val SEPARATE_HOME_DESIRED = "separate_home_desired"
     const val SEPARATE_HOME_PACKAGE = "com.manul.home"
     private const val LOCK_TASK_OWNED_PACKAGES = "stage9_lock_task_owned_packages"
+    // Manual modes are independent switches, not one exclusive choice:
+    // enabling one never turns another (or the regular launcher) off.
+    // This stack records enable order; the last still-enabled manual
+    // mode is foreground, and turning it off returns to the mode
+    // underneath instead of cancelling it.
+    private const val MANUAL_MODE_STACK = "stage9_manual_mode_stack"
 
     @Synchronized
     fun setMode(
@@ -170,14 +176,15 @@ internal object ManulHomeLauncher {
             editor.remove(PENDING_HOME_LAUNCHED)
             editor.remove(PENDING_HOME_MODE)
         }
-        if (enabled) {
-            // Exactly one manual mode at a time: enabling one launcher turns
-            // the other two off in the same commit.
-            listOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)
-                .forEach { editor.putBoolean(it, it == key) }
-        } else {
-            editor.putBoolean(key, false)
-        }
+        // Each mode is separate: enabling this one leaves the other
+        // manual modes and the regular launcher exactly as they are.
+        // It becomes foreground (top of stack); turning it off later
+        // returns to whatever is underneath.
+        editor.putBoolean(key, enabled)
+        val stack = manualModeStack(preferences).toMutableList()
+        stack.remove(key)
+        if (enabled) stack.add(key)
+        editor.putString(MANUAL_MODE_STACK, stack.joinToString(","))
         check(editor.commit()) {
             "Could not save Manul home mode."
         }
@@ -207,7 +214,9 @@ internal object ManulHomeLauncher {
             }
         } else if (modeBefore != null) {
             stopLockTaskVerified(context)
-            goHomeAfterExit(context)
+            if (!applyRegularHomeIfDesired(context, preferences)) {
+                goHomeAfterExit(context)
+            }
         }
     }
 
@@ -234,10 +243,15 @@ internal object ManulHomeLauncher {
         } else {
             editor.remove(HOME_EXIT_OVERRIDE_MODE)
         }
+        editor.remove(MANUAL_MODE_STACK)
         check(editor.commit()) { "Could not disable Manul Home modes." }
         stopLockTaskVerified(context)
         reconcile(context, preferences)
-        goHomeAfterExit(context)
+        // Exiting kiosk/console never cancels the regular launcher:
+        // if it is on, it becomes Home again; otherwise the original.
+        if (!applyRegularHomeIfDesired(context, preferences)) {
+            goHomeAfterExit(context)
+        }
     }
 
     /**
@@ -533,7 +547,9 @@ internal object ManulHomeLauncher {
     ).joinToString(",") { if (it) "1" else "0" } +
         "|" + preferences.getString(SCHEDULED_HOME_MODE, null).orEmpty() +
         "|" + if (preferences.getBoolean(HOME_EXIT_OVERRIDE, false)) "1" else "0" +
-        "|" + preferences.getString(HOME_EXIT_OVERRIDE_MODE, null).orEmpty()
+        "|" + preferences.getString(HOME_EXIT_OVERRIDE_MODE, null).orEmpty() +
+        "|" + preferences.getString(MANUAL_MODE_STACK, null).orEmpty() +
+        "|" + if (preferences.getBoolean(REGULAR_LAUNCHER_ACTIVE, false)) "1" else "0"
 
     private fun restoreHomeSnapshot(preferences: SharedPreferences, snapshot: String) {
         val parts = snapshot.split("|")
@@ -552,6 +568,12 @@ internal object ManulHomeLauncher {
         val overrideMode = parts.getOrNull(3).orEmpty()
         if (overrideMode.isBlank()) editor.remove(HOME_EXIT_OVERRIDE_MODE)
         else editor.putString(HOME_EXIT_OVERRIDE_MODE, overrideMode)
+        val stack = parts.getOrNull(4).orEmpty()
+        if (stack.isBlank()) editor.remove(MANUAL_MODE_STACK)
+        else editor.putString(MANUAL_MODE_STACK, stack)
+        if (parts.size > 5) {
+            editor.putBoolean(REGULAR_LAUNCHER_ACTIVE, parts.getOrNull(5) == "1")
+        }
         check(editor.commit()) { "Could not roll back the Manul Home mode change." }
     }
 
@@ -890,7 +912,12 @@ internal object ManulHomeLauncher {
     fun applySeparateHomeAsOwner(context: Context): Pair<String?, Boolean> {
         if (!isOwner(context)) return null to false
         val competing = bootCachedMode(context)
-        if (competing != null) return competing to false
+        if (competing != null) {
+            // Internal kiosk/console is foreground and is not cancelled;
+            // remember the regular launcher underneath it.
+            bootPrefs(context).edit().putBoolean(SEPARATE_HOME_DESIRED, true).commit()
+            return competing to false
+        }
         // Capture the vendor/original Home before taking over, on
         // every entry path (Manul toggle and Home settings button),
         // so turning off can restore exactly it.
@@ -953,9 +980,16 @@ internal object ManulHomeLauncher {
                     "Manul Home (separate app) is not installed. Install it first."
             }
             rememberNormalHome(context)
-            if (isActive(preferences)) exitAll(context, preferences)
+            // Regular launcher is its own switch: turning it on never
+            // cancels a kiosk/console mode. While an internal mode is
+            // active it stays foreground and the regular launcher is
+            // remembered underneath, taking over when that mode ends.
             check(preferences.edit().putBoolean(REGULAR_LAUNCHER_ACTIVE, true).commit()) {
                 "Could not save regular launcher mode."
+            }
+            bootPrefs(context).edit().putBoolean(SEPARATE_HOME_DESIRED, true).commit()
+            if (isActive(preferences)) {
+                return
             }
             if (isOwner(context)) {
                 val (_, ok) = applySeparateHomeAsOwner(context)
@@ -977,6 +1011,11 @@ internal object ManulHomeLauncher {
                 "Could not save regular launcher mode."
             }
             bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
+            if (isActive(preferences)) {
+                // Kiosk/console stays foreground and untouched; the
+                // regular launcher simply will not take over after it.
+                return
+            }
             if (isOwner(context)) {
                 // Restore previous normal Home (vendor) exactly and go
                 // straight there, automatically. Verify Android really
@@ -1052,6 +1091,53 @@ internal object ManulHomeLauncher {
         )
     }
 
+    /**
+     * After an internal mode ends: if the regular launcher switch is
+     * still on, Manul Home becomes Home again (owner silently, else
+     * open it / Home settings). Returns false when regular is off and
+     * the caller should restore the original Home instead.
+     */
+    fun applyRegularHomeIfDesired(context: Context, preferences: SharedPreferences): Boolean {
+        if (isActive(preferences)) return false
+        val desired = preferences.getBoolean(REGULAR_LAUNCHER_ACTIVE, false) ||
+            separateHomeDesired(context)
+        if (!desired) return false
+        val installed = runCatching {
+            context.packageManager.getPackageInfo(SEPARATE_HOME_PACKAGE, 0)
+        }.isSuccess
+        if (!installed) return false
+        bootPrefs(context).edit().putBoolean(SEPARATE_HOME_DESIRED, true).commit()
+        if (isOwner(context)) {
+            val (_, ok) = applySeparateHomeAsOwner(context)
+            if (ok) {
+                context.packageManager.getLaunchIntentForPackage(SEPARATE_HOME_PACKAGE)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ?.let { runCatching { context.startActivity(it) } }
+                return true
+            }
+            return false
+        }
+        if (currentHomePackage(context) == SEPARATE_HOME_PACKAGE) {
+            context.packageManager.getLaunchIntentForPackage(SEPARATE_HOME_PACKAGE)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?.let { runCatching { context.startActivity(it) } }
+            return true
+        }
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_HOME_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        return true
+    }
+
+    internal fun manualModeStack(preferences: SharedPreferences): List<String> =
+        preferences.getString(MANUAL_MODE_STACK, null).orEmpty()
+            .split(",").filter {
+                it in setOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)
+            }
+
     fun regularLauncherActive(context: Context, preferences: SharedPreferences): Boolean =
         preferences.getBoolean(REGULAR_LAUNCHER_ACTIVE, false) ||
             (separateHomeDesired(context) &&
@@ -1068,9 +1154,10 @@ internal object ManulHomeLauncher {
         val home = ComponentName(context, ManulHomeActivity::class.java)
         return runCatching {
             if (active) {
-                // An explicitly active internal launcher/kiosk wins over
-                // the separate Home app; never fight it silently.
-                bootPrefs(context).edit().remove(SEPARATE_HOME_DESIRED).commit()
+                // An active internal launcher/kiosk is foreground, but
+                // the regular launcher switch stays as the user set it:
+                // SEPARATE_HOME_DESIRED is kept so it takes over again
+                // when the internal mode ends.
                 rememberNormalHome(context)
                 val admin = manulAdminComponent(context)
                 // Clear competing persistent HOME preferences first so
@@ -1284,9 +1371,9 @@ internal object ManulHomeLauncher {
 
     /**
      * The one resolved Home mode, or null when no Manul launcher is active.
-     * A scheduled mode overlays the manual mode underneath it; the manual
-     * flags themselves are mutually exclusive (see [setMode] and
-     * [normalizeManualModeFlags]). There is deliberately no default mode:
+     * A scheduled mode overlays the manual modes underneath it; manual
+     * modes are independent switches stacked in enable order, and the
+     * regular launcher is separate again. No default mode:
      * falling back to the console hid which launcher was really active and
      * made every entry point open the same screen.
      */
@@ -1295,6 +1382,7 @@ internal object ManulHomeLauncher {
         preferences.getBoolean(MULTI_KIOSK_ACTIVE, false),
         preferences.getBoolean(CONSOLE_ENABLED, false),
         preferences.getString(SCHEDULED_HOME_MODE, null),
+        manualModeStack(preferences),
     )
 
     internal fun resolveHomeMode(
@@ -1302,15 +1390,26 @@ internal object ManulHomeLauncher {
         multi: Boolean,
         console: Boolean,
         scheduled: String?,
+        stack: List<String> = emptyList(),
     ): String? = when (scheduled) {
         "SINGLE_KIOSK" -> MODE_SINGLE
         "MULTI_KIOSK" -> MODE_MULTI
         "CONSOLE" -> MODE_CONSOLE
-        else -> when {
-            single -> MODE_SINGLE
-            multi -> MODE_MULTI
-            console -> MODE_CONSOLE
-            else -> null
+        else -> {
+            // Foreground = most recently enabled still-on manual mode.
+            // Modes underneath stay on and return when it turns off.
+            val enabled = buildMap {
+                if (single) put(SINGLE_KIOSK_ACTIVE, MODE_SINGLE)
+                if (multi) put(MULTI_KIOSK_ACTIVE, MODE_MULTI)
+                if (console) put(CONSOLE_ENABLED, MODE_CONSOLE)
+            }
+            stack.lastOrNull { it in enabled }?.let { enabled[it] }
+                ?: when {
+                    single -> MODE_SINGLE
+                    multi -> MODE_MULTI
+                    console -> MODE_CONSOLE
+                    else -> null
+                }
         }
     }
 
@@ -1321,12 +1420,19 @@ internal object ManulHomeLauncher {
      * Settings and the launcher that actually opens always agree.
      */
     private fun normalizeManualModeFlags(preferences: SharedPreferences) {
+        // Modes are independent now: several flags on is valid state.
+        // Only repair the stack so it lists exactly the enabled modes.
         val enabledKeys = listOf(SINGLE_KIOSK_ACTIVE, MULTI_KIOSK_ACTIVE, CONSOLE_ENABLED)
             .filter { preferences.getBoolean(it, false) }
-        if (enabledKeys.size <= 1) return
-        val editor = preferences.edit()
-        enabledKeys.drop(1).forEach { editor.putBoolean(it, false) }
-        check(editor.commit()) { "Could not normalize Manul home modes." }
+        val stack = manualModeStack(preferences).filter { it in enabledKeys }
+        val repaired = stack + enabledKeys.filter { it !in stack }
+        if (repaired != manualModeStack(preferences)) {
+            check(
+                preferences.edit()
+                    .putString(MANUAL_MODE_STACK, repaired.joinToString(","))
+                    .commit(),
+            ) { "Could not normalize Manul home modes." }
+        }
     }
 
     fun isActive(preferences: SharedPreferences): Boolean = currentMode(preferences) != null

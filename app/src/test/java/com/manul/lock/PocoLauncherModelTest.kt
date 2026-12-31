@@ -12,7 +12,7 @@ class PocoLauncherModelTest {
         column = column, packageName = id,
     )
 
-    @Test fun blockedItemKeepsExactCellAndOthersDoNotCompact() {
+    @Test fun blockedItemKeepsExactCellAndDisplayCompactsWithoutHole() {
         var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 2)
         state = PocoLauncherModel.add(state, app("a", 1, 2, 3))!!
         state = PocoLauncherModel.add(state, app("b", 1, 2, 2))!!
@@ -20,6 +20,16 @@ class PocoLauncherModelTest {
         val blocked = setOf("a")
         val visible = state.homePage(1).filter { it.packageName !in blocked }
         assertEquals(listOf("b"), visible.map { it.packageName })
+        // Display compacts: b shows at the first cell, no hole for a,
+        // and a is not placed at all.
+        val layout = pocoDisplayLayout(state, 4, 6, hiddenItemIds = setOf("app:a"))
+        assertNull(layout.placements["app:a"])
+        assertEquals(0, layout.placements["app:b"]!!.row)
+        assertEquals(0, layout.placements["app:b"]!!.column)
+        // Unhiding restores the exact internal arrangement.
+        val restored = pocoDisplayLayout(state, 4, 6)
+        assertEquals(3, restored.placements["app:a"]!!.column)
+        assertEquals(2, restored.placements["app:b"]!!.column)
         assertEquals(Triple(1, 2, 3), state.item("app:a")!!.let { Triple(it.page, it.row, it.column) })
         assertEquals(Triple(1, 2, 2), state.item("app:b")!!.let { Triple(it.page, it.row, it.column) })
     }
@@ -172,6 +182,28 @@ class PocoLauncherModelTest {
                 it.column + it.spanX <= columns && it.row + it.spanY <= rows
             })
         }
+    }
+
+    @Test fun compactDisplayKeepsInternalOrderAndReorderSkipsHiddenCells() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 1)
+        state = PocoLauncherModel.add(state, app("a", 0, 0, 0))!!
+        state = PocoLauncherModel.add(state, app("hidden", 0, 0, 1))!!
+        state = PocoLauncherModel.add(state, app("b", 0, 0, 2))!!
+        state = PocoLauncherModel.add(state, app("c", 0, 1, 0))!!
+        val layout = pocoDisplayLayout(state, 4, 6, hiddenItemIds = setOf("app:hidden"))
+        // a, b, c compact in internal order with no revealing hole.
+        assertEquals(0 to 0, layout.placements["app:a"]!!.let { it.row to it.column })
+        assertEquals(0 to 1, layout.placements["app:b"]!!.let { it.row to it.column })
+        assertEquals(0 to 2, layout.placements["app:c"]!!.let { it.row to it.column })
+        // Reordering visible items reuses only their own logical cells;
+        // the hidden cell (0,1) stays reserved for its exact return.
+        val reordered = PocoLauncherModel.reorderVisibleHome(
+            state, 0, listOf("app:c", "app:a", "app:b"),
+        )!!
+        assertEquals(0 to 0, reordered.item("app:c")!!.let { it.row to it.column })
+        assertEquals(0 to 2, reordered.item("app:a")!!.let { it.row to it.column })
+        assertEquals(1 to 0, reordered.item("app:b")!!.let { it.row to it.column })
+        assertEquals(0 to 1, reordered.item("app:hidden")!!.let { it.row to it.column })
     }
 
     @Test fun arrangeIconsCompactsInReadingOrderKeepingWidget() {
