@@ -450,7 +450,10 @@ class SingleKioskOverlayService : Service(), LifecycleOwner, SavedStateRegistryO
         private const val NOTIFICATION_ID = 9341
 
         fun shouldRun(context: Context, preferences: SharedPreferences): Boolean =
-            ManulHomeLauncher.currentMode(preferences) == ManulHomeLauncher.MODE_SINGLE &&
+            // Verified HOME only: never float kiosk additions over
+            // the outside launcher when approval is missing.
+            ManulHomeLauncher.isDefaultHome(context) &&
+                ManulHomeLauncher.currentMode(preferences) == ManulHomeLauncher.MODE_SINGLE &&
                 ManulHomeLauncher.effectiveSingleKioskTarget(preferences).isNotBlank() &&
                 Settings.canDrawOverlays(context)
 

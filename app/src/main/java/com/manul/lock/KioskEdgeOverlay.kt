@@ -38,7 +38,11 @@ internal class KioskEdgeOverlay(
 
     fun refresh() {
         val target = ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
-        val needed = ManulHomeLauncher.isSingleMode(preferences) && target.isNotBlank() && !drawerVisible
+        // Overlay additions only over a verified kiosk foreground:
+        // a mode flag without Manul really holding HOME must not
+        // leave edge strips on the outside launcher.
+        val needed = ManulHomeLauncher.isSingleMode(preferences) && target.isNotBlank() &&
+            !drawerVisible && ManulHomeLauncher.isDefaultHome(service)
         if (!needed) {
             removeStrips()
         } else if (strips.isEmpty()) {
