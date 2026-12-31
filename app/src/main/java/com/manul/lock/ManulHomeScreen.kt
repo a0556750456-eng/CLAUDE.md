@@ -1516,8 +1516,7 @@ private fun ConsoleHome(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
-                modifier = Modifier.fillMaxWidth().stageNineFocusRing()
-                    .launcherSearchAutoFocus(),
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing(), // drawer: no auto keyboard
                 singleLine = true,
             )
         }

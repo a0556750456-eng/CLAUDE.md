@@ -21,6 +21,31 @@ object HomeUpdater {
         context.packageManager.getPackageInfo("com.manul.home", 0).versionName
     }.getOrNull()
 
+    fun installedHomeVersionCode(context: Context): Long? = runCatching {
+        val info = context.packageManager.getPackageInfo("com.manul.home", 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }.getOrNull()
+
+    fun ownVersionCode(context: Context): Long? = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }.getOrNull()
+
+    /**
+     * Manul and Manul Home ship with the same versionCode in every
+     * experiment build. Updating Manul alone therefore leaves Home
+     * behind -- its side menu/drawer code simply is not the new code,
+     * however new Manul looks. A lower Home versionCode is a stale
+     * Home that needs its own update, detectable without network.
+     */
+    fun homeIsStale(context: Context): Boolean {
+        val home = installedHomeVersionCode(context) ?: return false
+        val own = ownVersionCode(context) ?: return false
+        return home < own
+    }
+
     /** Network call: run off the main thread. */
     fun latest(): Latest? = runCatching {
         val text = URL(

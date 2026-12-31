@@ -1377,7 +1377,18 @@ internal fun StageNineScreen(
                                     // Automatic update check for Manul
                                     // Home, only if it is installed.
                                     val installed = HomeUpdater.installedHomeVersion(context)
-                                    if (installed != null) {
+                                    if (installed != null && HomeUpdater.homeIsStale(context)) {
+                                        // Manul was updated alone: Home is
+                                        // still the old build, so its side
+                                        // menu/drawer are old code. Say so
+                                        // plainly; the button below updates
+                                        // Home itself inside the phone.
+                                        homeUpdateChecked = if (hebrew) {
+                                            "מסך הבית בגרסה ישנה ($installed) ולא התעדכן עם מנעול. לחצו על הורדת מסך הבית כדי לעדכן גם אותו."
+                                        } else {
+                                            "Manul Home is an older build ($installed) and did not update with Manul. Use the Manul Home download button to update it too."
+                                        }
+                                    } else if (installed != null) {
                                         val latest = kotlinx.coroutines.withContext(
                                             kotlinx.coroutines.Dispatchers.IO,
                                         ) { HomeUpdater.latest() }
@@ -1385,7 +1396,8 @@ internal fun StageNineScreen(
                                             latest == null -> if (hebrew) {
                                                 "מסך הבית מותקן ($installed); לא נמצא עדכון."
                                             } else "Manul Home $installed; no update found."
-                                            latest.tag.contains(installed.substringAfterLast('.')) ->
+                                            latest.tag.substringAfterLast('.') ==
+                                                installed.substringAfterLast('.') ->
                                                 if (hebrew) "מסך הבית מעודכן ($installed)."
                                                 else "Manul Home is up to date ($installed)."
                                             else -> if (hebrew) {

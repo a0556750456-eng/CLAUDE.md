@@ -4970,6 +4970,10 @@ private fun ManulHomeActionCard(
             bottomEnd = 22.dp,
             bottomStart = 10.dp,
         ),
+        // Same frame as every other main-screen card (protection
+        // status, protection list, updates): Settings/Favorites were
+        // the only two without a border.
+        border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),

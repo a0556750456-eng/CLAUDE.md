@@ -24,6 +24,7 @@ class SideMenuOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var handle: TextView? = null
     private var panel: LinearLayout? = null
+    private var handleRight: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -31,7 +32,16 @@ class SideMenuOverlayService : Service() {
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
         val prefs = getSharedPreferences("manul_home", MODE_PRIVATE)
         if (!prefs.getBoolean("poco_side_menu", true)) { stopSelf(); return START_NOT_STICKY }
-        if (handle == null) showHandle(prefs.getBoolean("poco_side_menu_right", true))
+        val right = prefs.getBoolean("poco_side_menu_right", true)
+        // Rebuild when the chosen side changed: the old code kept the
+        // first handle forever, so switching left/right (or an update
+        // that restarted the service with new prefs) left a dead or
+        // wrong-side strip.
+        if (handle == null || handleRight != right) {
+            panel?.let { runCatching { windowManager?.removeView(it) } }; panel = null
+            handle?.let { runCatching { windowManager?.removeView(it) } }; handle = null
+            showHandle(right)
+        }
         return START_STICKY
     }
 
@@ -46,7 +56,10 @@ class SideMenuOverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.CENTER_VERTICAL or if (right) Gravity.END else Gravity.START
+            // Physical side, never RTL-relative: Gravity.END is the
+            // LEFT edge in a Hebrew locale, so a right-side menu was
+            // drawn on the left and waited for a leftward drag there.
+            gravity = Gravity.CENTER_VERTICAL or if (right) Gravity.RIGHT else Gravity.LEFT
         }
     }
 
@@ -62,12 +75,13 @@ class SideMenuOverlayService : Service() {
             gravity = Gravity.CENTER
         }
         var downX = 0f
+        val threshold = 52f * density
         view.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> { downX = event.rawX; true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
-                    val inward = if (right) dx < -110f else dx > 110f
+                    val inward = if (right) dx < -threshold else dx > threshold
                     if (inward && panel == null) showPanel(right)
                     true
                 }
@@ -75,8 +89,19 @@ class SideMenuOverlayService : Service() {
             }
         }
         handle = view
+        handleRight = right
         runCatching {
-            wm.addView(view, params((26 * density).toInt(), (260 * density).toInt(), right))
+            wm.addView(view, params((34 * density).toInt(), (300 * density).toInt(), right))
+        }
+        // Keep the system back-gesture off this strip (small screens).
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            view.post {
+                runCatching {
+                    view.systemGestureExclusionRects = listOf(
+                        android.graphics.Rect(0, 0, view.width, view.height),
+                    )
+                }
+            }
         }
     }
 
@@ -113,12 +138,21 @@ class SideMenuOverlayService : Service() {
             }
             column.addView(image)
         }
-        val closeView = TextView(this).apply {
-            text = "✕"; textSize = 20f; setTextColor(0xFFFFFFFF.toInt())
-            gravity = Gravity.CENTER
-            setOnClickListener { close() }
+        // No X anywhere: drag the panel back out to its edge to close.
+        var panelDownX = 0f
+        val closeThreshold = 44f * density
+        column.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { panelDownX = event.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - panelDownX
+                    val outward = if (right) dx > closeThreshold else dx < -closeThreshold
+                    if (outward) close()
+                    true
+                }
+                else -> true
+            }
         }
-        column.addView(closeView)
         panel = column
         runCatching {
             wm.addView(
@@ -135,7 +169,7 @@ class SideMenuOverlayService : Service() {
         val wm = windowManager
         handle?.let { runCatching { wm?.removeView(it) } }
         panel?.let { runCatching { wm?.removeView(it) } }
-        handle = null; panel = null
+        handle = null; panel = null; handleRight = null
         super.onDestroy()
     }
 }

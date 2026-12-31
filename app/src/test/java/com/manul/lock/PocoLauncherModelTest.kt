@@ -370,4 +370,33 @@ class PocoLauncherModelTest {
         assertEquals(4, arranged.item("widget:7")!!.spanX)
         assertEquals(1, arranged.pageCount)
     }
+
+    @Test fun exactSlotEverywhereHomeDockAndDrawerAdd() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6, dockColumns = 5), pageCount = 1)
+        state = PocoLauncherModel.add(state, app("a", 0, 0, 0))!!
+        // Far drag inside the page lands in that exact cell.
+        state = PocoLauncherModel.move(state, "app:a", 0, 5, 3)!!
+        assertEquals(Triple(0, 5, 3), state.item("app:a")!!.let { Triple(it.page, it.row, it.column) })
+        // Home -> rightmost dock slot stays rightmost, gaps included.
+        state = PocoLauncherModel.move(state, "app:a", 0, 0, 4, PocoSurface.DOCK)!!
+        assertEquals(PocoSurface.DOCK, state.item("app:a")!!.surface)
+        assertEquals(4, state.item("app:a")!!.column)
+        // Dock -> exact Home cell.
+        state = PocoLauncherModel.move(state, "app:a", 0, 3, 2, PocoSurface.HOME)!!
+        assertEquals(Triple(0, 3, 2), state.item("app:a")!!.let { Triple(it.page, it.row, it.column) })
+        // Drawer add at the exact dropped slot, not first-free.
+        state = PocoLauncherModel.add(state, app("b", 0, 4, 1))!!
+        assertEquals(Triple(0, 4, 1), state.item("app:b")!!.let { Triple(it.page, it.row, it.column) })
+        val dockAdd = PocoLauncherItem(
+            id = "app:c", kind = PocoItemKind.APP, surface = PocoSurface.DOCK,
+            column = 3, packageName = "c",
+        )
+        state = PocoLauncherModel.add(state, dockAdd)!!
+        assertEquals(3, state.item("app:c")!!.column)
+        // Swap keeps both exact slots across surfaces.
+        state = PocoLauncherModel.swap(state, "app:a", "app:c")!!
+        assertEquals(PocoSurface.DOCK, state.item("app:a")!!.surface)
+        assertEquals(3, state.item("app:a")!!.column)
+        assertEquals(Triple(0, 3, 2), state.item("app:c")!!.let { Triple(it.page, it.row, it.column) })
+    }
 }
