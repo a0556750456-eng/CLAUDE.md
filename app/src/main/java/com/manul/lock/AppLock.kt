@@ -1064,7 +1064,11 @@ class AppLockGateActivity : ComponentActivity() {
                     appLabel = appLabel,
                     onUnlocked = {
                         AppLockStore.unlock(preferences, targetPackage)
-                        packageManager.getLaunchIntentForPackage(targetPackage)
+                        (if (isMainSettingsPackage(targetPackage)) {
+                            mainSettingsIntent(this@AppLockGateActivity)
+                        } else {
+                            packageManager.getLaunchIntentForPackage(targetPackage)
+                        })
                             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             ?.let { runCatching { startActivity(it) } }
                         finish()

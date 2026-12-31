@@ -100,6 +100,40 @@ internal fun pocoFolderPreview(memberCount: Int): Triple<Int, Int, Int> = when {
     else -> Triple(3, 8, memberCount - 8)
 }
 
+/**
+ * Picks the MAIN system Settings activity from candidates
+ * (package to class). Safety & Emergency / SOS sub-screens are never
+ * the main Settings screen, whatever order Android returns them in
+ * or what a launch intent resolves to on a vendor build.
+ */
+internal fun chooseMainSettingsComponent(
+    candidates: List<Pair<String, String>>,
+): Pair<String, String>? {
+    fun rejected(className: String): Boolean {
+        val c = className.lowercase()
+        return "emergency" in c || "safety" in c || ".sos" in c ||
+            "sosactivity" in c || "panic" in c
+    }
+    val usable = candidates.filterNot { rejected(it.second) }
+    fun score(candidate: Pair<String, String>): Int {
+        val (pkg, cls) = candidate
+        val simple = cls.substringAfterLast('.')
+        var value = 0
+        if (pkg == "com.android.settings") value += 40
+        if (pkg.endsWith(".settings")) value += 10
+        value += when (simple) {
+            "Settings" -> 30
+            "MainSettings" -> 28
+            "SettingsActivity" -> 26
+            "MainSettingsActivity" -> 24
+            else -> 0
+        }
+        if (cls == "$pkg.Settings" || cls == "$pkg.MainSettings") value += 5
+        return value
+    }
+    return usable.maxByOrNull { score(it) }?.takeIf { score(it) > 0 }
+}
+
 internal data class PocoLauncherItem(
     val id: String,
     val kind: PocoItemKind,

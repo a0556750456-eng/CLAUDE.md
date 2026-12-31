@@ -187,6 +187,100 @@ private const val POCO_RECENT_KEY = "poco_launcher_recent_apps"
 private const val POCO_WIDGET_HOST_ID = 0x504f434f
 
 /**
+ * The one AppWidgetHost for this app process. Every widget view,
+ * allocation, bind, configure and delete goes through this same
+ * listening host: views created by a fresh non-listening host render
+ * the cached RemoteViews once and then never receive updates or
+ * clicks, which is exactly "shows a widget but does not run it".
+ */
+internal object PocoWidgetHost {
+    private var host: AppWidgetHost? = null
+    private var listeners = 0
+
+    @Synchronized
+    fun get(context: Context): AppWidgetHost {
+        val existing = host
+        if (existing != null) return existing
+        return AppWidgetHost(context.applicationContext, POCO_WIDGET_HOST_ID)
+            .also { host = it }
+    }
+
+    @Synchronized
+    fun acquire(context: Context): AppWidgetHost {
+        val current = get(context)
+        if (listeners == 0) runCatching { current.startListening() }
+        listeners++
+        return current
+    }
+
+    @Synchronized
+    fun release() {
+        listeners = (listeners - 1).coerceAtLeast(0)
+        if (listeners == 0) host?.let { runCatching { it.stopListening() } }
+    }
+}
+
+/** Asks a bound widget's provider for a fresh RemoteViews update. */
+internal fun requestPocoWidgetUpdate(context: Context, widgetId: Int) {
+    val manager = AppWidgetManager.getInstance(context)
+    val info = manager.getAppWidgetInfo(widgetId) ?: return
+    runCatching {
+        context.sendBroadcast(
+            Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .setComponent(info.provider)
+                .putExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_IDS,
+                    intArrayOf(widgetId),
+                ),
+        )
+    }
+}
+
+/**
+ * Main system Settings, never Safety & Emergency. A raw
+ * ACTION_SETTINGS or getLaunchIntentForPackage("com.android.settings")
+ * resolves to the emergency sub-screen alias on some vendor builds,
+ * so the verified main component is named explicitly and the task
+ * is cleared of any sub-screen left on top.
+ */
+internal fun mainSettingsIntent(context: Context): Intent {
+    val pm = context.packageManager
+    val candidates = mutableListOf<Pair<String, String>>()
+    listOf(
+        "com.android.settings" to "com.android.settings.Settings",
+        "com.android.settings" to "com.android.settings.MainSettings",
+        "com.android.settings" to "com.android.settings.SettingsActivity",
+    ).forEach { candidate ->
+        val enabled = runCatching {
+            pm.getActivityInfo(ComponentName(candidate.first, candidate.second), 0)
+                .let { it.enabled && it.applicationInfo.enabled }
+        }.getOrDefault(false)
+        if (enabled) candidates += candidate
+    }
+    runCatching {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(
+            Intent(Settings.ACTION_SETTINGS), PackageManager.MATCH_ALL,
+        )
+    }.getOrDefault(emptyList()).forEach { resolved ->
+        val info = resolved.activityInfo ?: return@forEach
+        if (info.enabled) candidates += info.packageName to info.name
+    }
+    val chosen = chooseMainSettingsComponent(candidates.distinct())
+    return if (chosen != null) {
+        Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(chosen.first, chosen.second))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    } else {
+        Intent(Settings.ACTION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    }
+}
+
+internal fun isMainSettingsPackage(packageName: String): Boolean =
+    packageName == "com.android.settings" || packageName.endsWith(".settings")
+
+/**
  * Bumped by ManulHomeActivity on every HOME intent. The full launcher
  * observes it and resets to the default page with drawer, folder,
  * search and edit closed, like the stock launcher. Recents and the
@@ -699,12 +793,9 @@ internal fun PocoFullLauncher(
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val widgetHost = remember {
-        AppWidgetHost(context.applicationContext, POCO_WIDGET_HOST_ID)
-    }
+    val widgetHost = remember { PocoWidgetHost.acquire(context) }
     DisposableEffect(widgetHost) {
-        runCatching { widgetHost.startListening() }
-        onDispose { runCatching { widgetHost.stopListening() } }
+        onDispose { PocoWidgetHost.release() }
     }
     val scope = rememberCoroutineScope()
     // Split revisions: catalog (apps/schedule/hidden) vs settings
@@ -2065,7 +2156,7 @@ private fun cycleWidgetStack(
 }
 
 private fun deleteWidgetIds(context: Context, item: PocoLauncherItem) {
-    val host = AppWidgetHost(context.applicationContext, POCO_WIDGET_HOST_ID)
+    val host = PocoWidgetHost.get(context)
     widgetStackIds(item).forEach { id -> runCatching { host.deleteAppWidgetId(id) } }
 }
 
@@ -2714,20 +2805,13 @@ private fun PocoWidgetView(
     val widgetId = item.widgetId
     val manager = remember { AppWidgetManager.getInstance(context) }
     val info = remember(widgetId) { widgetId?.let { manager.getAppWidgetInfo(it) } }
+    // No gesture layer over the widget body: it stole the touches
+    // meant for the widget's own buttons/PendingIntents, so the
+    // widget looked alive but never reacted. Stack cycling lives on
+    // the small indicator strip at the bottom only.
     Box(
         Modifier.fillMaxSize().clip(RoundedCornerShape(cornerRadius.dp))
-            .background(Color.White.copy(alpha = 0.16f))
-            .pointerInput(item.id, item.widgetOptions) {
-                var total = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
-                    onVerticalDrag = { change, amount ->
-                        total += amount
-                        if (total < -80f) { onStackSwipe(1); total = 0f; change.consume() }
-                        else if (total > 80f) { onStackSwipe(-1); total = 0f; change.consume() }
-                    },
-                )
-            },
+            .background(Color.White.copy(alpha = 0.16f)),
     ) {
         if (widgetId == null || info == null) {
             Column(
@@ -2769,10 +2853,11 @@ private fun PocoWidgetView(
             key(widgetId) {
                 AndroidView(
                     factory = { ctx ->
-                        AppWidgetHost(ctx.applicationContext, POCO_WIDGET_HOST_ID)
+                        PocoWidgetHost.get(ctx)
                             .createView(ctx, widgetId, info).apply {
                                 setAppWidget(widgetId, info)
                                 applyWidgetSize(this)
+                                requestPocoWidgetUpdate(ctx, widgetId)
                             }
                     },
                     update = { view -> applyWidgetSize(view) },
@@ -2783,7 +2868,19 @@ private fun PocoWidgetView(
         val stackCount = widgetStackIds(item).size
         if (stackCount > 1) {
             Row(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp),
+                Modifier.align(Alignment.BottomCenter)
+                    .pointerInput(item.id, item.widgetOptions) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onVerticalDrag = { change, amount ->
+                                total += amount
+                                if (total < -40f) { onStackSwipe(1); total = 0f; change.consume() }
+                                else if (total > 40f) { onStackSwipe(-1); total = 0f; change.consume() }
+                            },
+                        )
+                    }
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 repeat(stackCount) {
@@ -3449,7 +3546,7 @@ private fun PocoVault(
                 val vaultContext = LocalContext.current
                 val tools = listOf(
                     (if (hebrew) "הגדרות הטלפון" else "Phone settings") to
-                        Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                        mainSettingsIntent(vaultContext),
                     (if (hebrew) "Wi-Fi" else "Wi-Fi") to
                         Intent(Settings.ACTION_WIFI_SETTINGS),
                     (if (hebrew) "Bluetooth" else "Bluetooth") to
@@ -3593,7 +3690,7 @@ private fun PocoGlobalSearch(
                     val searchContext = LocalContext.current
                     listOf(
                         (if (hebrew) "חיפוש בהגדרות הטלפון" else "Search phone settings") to
-                            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                            mainSettingsIntent(searchContext),
                         (if (hebrew) "חיפוש אנשי קשר" else "Search contacts") to
                             Intent(Intent.ACTION_SEARCH).setPackage("com.android.contacts")
                                 .putExtra("query", query),
@@ -4813,7 +4910,8 @@ private fun PocoWidgetPicker(
     val context = LocalContext.current
     val activity = context as? Activity
     val manager = remember { AppWidgetManager.getInstance(context) }
-    val host = remember { AppWidgetHost(context.applicationContext, POCO_WIDGET_HOST_ID) }
+    val host = remember { PocoWidgetHost.acquire(context) }
+    DisposableEffect(host) { onDispose { PocoWidgetHost.release() } }
     var pendingId by remember { mutableStateOf<Int?>(null) }
     var pendingInfo by remember { mutableStateOf<AppWidgetProviderInfo?>(null) }
     var query by remember { mutableStateOf("") }
@@ -4825,10 +4923,23 @@ private fun PocoWidgetPicker(
             .sortedBy { it.loadLabel(context.packageManager).lowercase() }
     }
     fun finish(id: Int, info: AppWidgetProviderInfo) {
+        // Verified bound to this provider before it is placed; an
+        // unbound id would render a dead placeholder forever.
+        val boundInfo = manager.getAppWidgetInfo(id)
+        if (boundInfo == null || boundInfo.provider != info.provider) {
+            runCatching { host.deleteAppWidgetId(id) }
+            Toast.makeText(
+                context,
+                if (hebrew) "לא ניתן להוסיף את הווידג׳ט" else "Widget could not be added",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         // Original provider size by default; the caller clamps only
         // to the actual grid. (The old code capped every widget at
         // 4x4 and guessed from the minimum dp with a wrong formula.)
         val (spanX, spanY) = pocoOriginalWidgetSpan(info)
+        requestPocoWidgetUpdate(context, id)
         onAdded(id, info.provider, spanX, spanY)
     }
     val configureLauncher = rememberLauncherForActivityResult(
@@ -4853,10 +4964,19 @@ private fun PocoWidgetPicker(
         val id = pendingId; val info = pendingInfo
         if (result.resultCode == Activity.RESULT_OK && id != null && info != null) {
             if (info.configure != null) {
-                val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
-                    .setComponent(info.configure)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                configureLauncher.launch(intent)
+                // launchConfigure is declared below; inline guarded launch.
+                val launched = runCatching {
+                    configureLauncher.launch(
+                        Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+                            .setComponent(info.configure)
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!launched) {
+                    runCatching { host.deleteAppWidgetId(id) }
+                    pendingId = null; pendingInfo = null
+                }
             } else finish(id, info)
         } else {
             id?.let { runCatching { host.deleteAppWidgetId(it) } }
@@ -4868,25 +4988,59 @@ private fun PocoWidgetPicker(
             pendingId = null; pendingInfo = null
         }
     }
+    fun launchConfigure(id: Int, info: AppWidgetProviderInfo): Boolean =
+        runCatching {
+            configureLauncher.launch(
+                Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+                    .setComponent(info.configure)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+            )
+            true
+        }.getOrDefault(false)
+    fun failPending(id: Int?) {
+        id?.let { runCatching { host.deleteAppWidgetId(it) } }
+        pendingId = null; pendingInfo = null
+        Toast.makeText(
+            context,
+            if (hebrew) "לא ניתן להוסיף את הווידג׳ט" else "Widget could not be added",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
     fun choose(info: AppWidgetProviderInfo) {
-        val id = host.allocateAppWidgetId()
+        val id = runCatching { host.allocateAppWidgetId() }.getOrElse {
+            Toast.makeText(
+                context,
+                if (hebrew) "לא ניתן להוסיף את הווידג׳ט" else "Widget could not be added",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         pendingId = id; pendingInfo = info
-        val bound = runCatching { manager.bindAppWidgetIdIfAllowed(id, info.provider) }
-            .getOrDefault(false)
+        val options = Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, info.minWidth)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, info.minHeight)
+        }
+        val bound = runCatching {
+            manager.bindAppWidgetIdIfAllowed(id, info.provider, options)
+        }.getOrDefault(false)
         if (bound) {
             if (info.configure != null) {
-                configureLauncher.launch(
-                    Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
-                        .setComponent(info.configure)
-                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
-                )
-            } else finish(id, info)
+                if (!launchConfigure(id, info)) failPending(id)
+            } else {
+                pendingId = null; pendingInfo = null
+                finish(id, info)
+            }
         } else {
-            bindLauncher.launch(
-                Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider),
-            )
+            val launched = runCatching {
+                bindLauncher.launch(
+                    Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, options),
+                )
+                true
+            }.getOrDefault(false)
+            if (!launched) failPending(id)
         }
     }
     Dialog(onDismissRequest = onClose) {

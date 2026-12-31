@@ -407,7 +407,7 @@ internal fun DnsFilteringScreen(
                         val opened = listOf(
                             Intent("android.settings.PRIVATE_DNS_SETTINGS"),
                             Intent(Settings.ACTION_WIRELESS_SETTINGS),
-                            Intent(Settings.ACTION_SETTINGS),
+                            mainSettingsIntent(context),
                         ).any { intent ->
                             runCatching {
                                 context.startActivity(intent)

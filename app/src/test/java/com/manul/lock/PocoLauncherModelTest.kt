@@ -399,4 +399,37 @@ class PocoLauncherModelTest {
         assertEquals(3, state.item("app:a")!!.column)
         assertEquals(Triple(0, 3, 2), state.item("app:c")!!.let { Triple(it.page, it.row, it.column) })
     }
+
+    @Test
+    fun mainSettingsNeverSafetyEmergency() {
+        // Emergency alias first, as vendor launch intents return it.
+        assertEquals(
+            "com.android.settings" to "com.android.settings.Settings",
+            chooseMainSettingsComponent(
+                listOf(
+                    "com.android.settings" to
+                        "com.android.settings.emergency.SafetyEmergencyActivity",
+                    "com.android.settings" to "com.android.settings.Settings",
+                ),
+            ),
+        )
+        assertEquals(
+            "com.android.settings" to "com.android.settings.MainSettings",
+            chooseMainSettingsComponent(
+                listOf(
+                    "com.android.emergency" to "com.android.emergency.EmergencyActivity",
+                    "com.android.settings" to "com.android.settings.MainSettings",
+                ),
+            ),
+        )
+        assertEquals(
+            null,
+            chooseMainSettingsComponent(
+                listOf(
+                    "com.android.settings" to
+                        "com.android.settings.safety.SafetyActivity",
+                ),
+            ),
+        )
+    }
 }

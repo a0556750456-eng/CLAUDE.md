@@ -236,7 +236,13 @@ internal fun launchApp(
         Toast.makeText(context, strings.appLaunchUnavailable, Toast.LENGTH_LONG).show()
         return
     }
-    val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+    // Settings: main screen only, never Safety & Emergency (the
+    // launch intent resolves to that alias on some vendor builds).
+    val intent = if (isMainSettingsPackage(packageName)) {
+        mainSettingsIntent(context)
+    } else {
+        context.packageManager.getLaunchIntentForPackage(packageName)
+    }
     if (intent == null) {
         Toast.makeText(context, strings.appLaunchUnavailable, Toast.LENGTH_LONG).show()
         return
