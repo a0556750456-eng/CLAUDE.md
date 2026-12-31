@@ -76,6 +76,9 @@ private data class ManagedApp(
     val uninstallBlocked: Boolean?,
     val hidden: Boolean,
     val disabled: Boolean,
+    // Hidden, but the Settings-list layer was not applied: it may
+    // still be visible in the phone's own Settings app list.
+    val hiddenMayShowInSettings: Boolean = false,
 )
 
 private enum class AppFilter { LAUNCHER, USER, SYSTEM, BLOCKED, DISABLED, ALL, PROTECTED, HIDDEN }
@@ -776,6 +779,7 @@ fun AppCatalogScreen(
                             )
                         }
                         if (app.hidden) HiddenAppBadge(hebrew)
+                        if (app.hiddenMayShowInSettings) HiddenInSettingsBadge(hebrew)
                         if (app.disabled || app.suspended == true) DisabledAppBadge(hebrew)
                         if (app.uninstallBlocked == true) StatusBadge(if (hebrew) "מוגנת מהסרה" else "Uninstall protected")
                     }
@@ -897,6 +901,7 @@ fun AppCatalogScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (app.hidden) HiddenAppBadge(hebrew)
+                    if (app.hiddenMayShowInSettings) HiddenInSettingsBadge(hebrew)
                     Text(
                         if (hebrew) "המתגים האלה דורשים הרשאת Device Owner." else "These controls require Device Owner privileges.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1264,6 +1269,9 @@ private suspend fun loadManagedApps(
         (context.applicationContext as ManulApplication).securePreferences,
         RestrictionSource.DISABLED,
     )
+    // Every catalog refresh re-applies the Settings-list layer to
+    // hidden apps that do not have it yet (best-effort per package).
+    runCatching { reapplyHiddenSettingsLayer(context) }
     val hiddenRecords = manulHiddenAppRecords(context)
     val hiddenPackages = hiddenRecords.mapTo(mutableSetOf()) { it.packageName }
     val launchablePackages = packageManager.queryIntentActivities(
@@ -1315,6 +1323,10 @@ private suspend fun loadManagedApps(
                             uninstallBlocked = uninstallBlocked,
                             hidden = hidden,
                             disabled = disabled,
+                            hiddenMayShowInSettings = hidden && hiddenMayShowInSettings(
+                                hiddenRecords.firstOrNull { it.packageName == packageName }
+                                    ?.settingsDisableApplied == true,
+                            ),
                         )
                     } catch (error: PackageManager.NameNotFoundException) {
                         android.util.Log.i("AppCatalog", "Package disappeared during scan: ${info.packageName}")
@@ -1341,6 +1353,8 @@ private suspend fun loadManagedApps(
                 uninstallBlocked = null,
                 hidden = true,
                 disabled = false,
+                hiddenMayShowInSettings =
+                    hiddenMayShowInSettings(record.settingsDisableApplied),
             )
         }
     (installedApps + syntheticHidden)

@@ -655,6 +655,30 @@ internal fun isManulHiddenApp(context: Context, packageName: String): Boolean =
 internal fun isInHiddenAppLedger(context: Context, packageName: String): Boolean =
     packageName in hiddenAppLedger(context)
 
+/**
+ * True when the extra Settings-list layer was not applied to a hidden
+ * app, so it may still be visible in the phone's own Settings list.
+ * Pure so the indication is unit-testable without a device.
+ */
+internal fun hiddenMayShowInSettings(settingsDisableApplied: Boolean): Boolean =
+    !settingsDisableApplied
+
+@Composable
+internal fun HiddenInSettingsBadge(hebrew: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Text(
+            if (hebrew) "ייתכן שעדיין נראית בהגדרות הטלפון" else "May still show in phone Settings",
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
+
 @Composable
 internal fun HiddenAppBadge(hebrew: Boolean, modifier: Modifier = Modifier) {
     Surface(

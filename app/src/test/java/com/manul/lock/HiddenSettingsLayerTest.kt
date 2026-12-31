@@ -59,4 +59,10 @@ class HiddenSettingsLayerTest {
             ),
         )
     }
+
+    @Test
+    fun indicationOnlyWhenLayerNotApplied() {
+        assertTrue(hiddenMayShowInSettings(settingsDisableApplied = false))
+        assertFalse(hiddenMayShowInSettings(settingsDisableApplied = true))
+    }
 }

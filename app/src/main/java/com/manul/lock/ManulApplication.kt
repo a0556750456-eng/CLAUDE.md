@@ -234,6 +234,13 @@ class ManulApplication : Application() {
         }
 
         loggingScope.launch {
+            // Hidden apps from older versions (or before an OEM update
+            // started listing them) get the Settings-list layer too.
+            runCatching { reapplyHiddenSettingsLayer(this@ManulApplication) }
+                .onFailure { Log.w("HiddenSettings", "Hidden settings layer reapply failed", it) }
+        }
+
+        loggingScope.launch {
             // Device/Profile Owner can silently grant Manul's declared
             // runtime permissions; do it on startup so enabling device
             // management is enough for those. Special access and roles
@@ -272,21 +279,41 @@ class ManulApplication : Application() {
             val traceFile = getFileStreamPath(CRASH_FILE)
             val modifiedAt = traceFile.lastModified()
             val crashPreferences = getSharedPreferences("manul_crash", MODE_PRIVATE)
-            if (modifiedAt > 0 && modifiedAt != crashPreferences.getLong("imported_trace_at", 0)) {
-                val summary = traceFile.bufferedReader().use { it.readLine() }.orEmpty()
-                database.logDao().insert(
-                    LogEntity(
-                        timestampMillis = modifiedAt,
-                        severity = "ERROR",
-                        description = "קריסת אפליקציה: $summary",
-                    ),
+            if (shouldImportCrashTrace(
+                    modifiedAt,
+                    crashPreferences.getLong("imported_trace_at", 0),
                 )
-                check(crashPreferences.edit().putLong("imported_trace_at", modifiedAt).commit()) {
-                    "Could not save crash log import marker"
-                }
+            ) {
+                // Read once, import once, then delete: a trace left on
+                // disk was re-imported (duplicate log/report) whenever
+                // the marker write failed, and kept raw crash text
+                // around indefinitely. On failure the file stays for
+                // one retry on the next start; the marker (committed
+                // before deletion) still blocks a duplicate if the
+                // delete itself fails.
                 runCatching {
-                    ErrorReporting.enqueueCrashTrace(this@ManulApplication, traceFile.readText())
-                }
+                    val trace = traceFile.readText()
+                    val summary = ErrorReporting.sanitize(
+                        trace.lineSequence().firstOrNull().orEmpty(),
+                    )
+                    database.logDao().insert(
+                        LogEntity(
+                            timestampMillis = modifiedAt,
+                            severity = "ERROR",
+                            description = "קריסת אפליקציה: $summary",
+                        ),
+                    )
+                    ErrorReporting.enqueueCrashTrace(this@ManulApplication, trace)
+                    check(
+                        crashPreferences.edit()
+                            .putLong("imported_trace_at", modifiedAt).commit(),
+                    ) { "Could not save crash log import marker" }
+                    traceFile.delete()
+                }.onFailure { Log.w("ManulCrash", "Could not import crash trace", it) }
+            } else if (modifiedAt > 0) {
+                // Already imported on an earlier start: drop the stale
+                // raw trace instead of keeping/re-showing it.
+                runCatching { traceFile.delete() }
             }
             // Send anything queued while offline / before a crash.
             if (ErrorReporting.consent(this@ManulApplication) &&
@@ -376,15 +403,20 @@ class ManulApplication : Application() {
     }
 
     fun recordLog(severity: String, description: String) {
+        // Sanitize before anything is persisted or queued for
+        // reporting: callers interpolate exception messages that can
+        // carry IP/MAC, tokens, emails, coordinates or file paths,
+        // and the local log DB must not store them raw either.
+        val safeDescription = ErrorReporting.sanitize(description).take(2_000)
         if (severity == "ERROR") {
-            runCatching { ErrorReporting.enqueueLog(this, description) }
+            runCatching { ErrorReporting.enqueueLog(this, safeDescription) }
         }
         loggingScope.launch {
             database.logDao().insert(
                 LogEntity(
                     timestampMillis = Instant.now().toEpochMilli(),
                     severity = severity,
-                    description = description,
+                    description = safeDescription,
                 ),
             )
         }
@@ -396,11 +428,13 @@ class ManulApplication : Application() {
 
         fun saveCrashReport(context: Context, report: String) {
             try {
+                val safeReport = ErrorReporting.sanitize(report).take(4_000)
                 context.getSharedPreferences("manul_crash", MODE_PRIVATE).edit()
-                    .putString("last_crash", report)
+                    .putString("last_crash", safeReport)
                     .putLong("last_crash_at", System.currentTimeMillis())
                     .apply()
-                (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "קריסת הפעלה: " + report)
+                (context.applicationContext as? ManulApplication)
+                    ?.recordLog("ERROR", "קריסת הפעלה: " + safeReport)
             } catch (_: Throwable) {
             }
         }
@@ -549,3 +583,7 @@ class ManulApplication : Application() {
         }
     }
 }
+
+/** A crash trace is imported exactly once per file modification. */
+internal fun shouldImportCrashTrace(modifiedAtMillis: Long, importedAtMillis: Long): Boolean =
+    modifiedAtMillis > 0 && modifiedAtMillis != importedAtMillis
