@@ -31,3 +31,5 @@
 -keep class androidx.arch.core.** { *; }
 -keep class kotlinx.coroutines.** { *; }
 -keep class kotlin.** { *; }
+-keep class com.manul.lock.ManulApplication { *; }
+-keep class com.manul.lock.ManulApplication$Companion { *; }

@@ -3466,7 +3466,7 @@ private fun ManulApp(
             screen == "manul_browser" -> backToCategory()
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
+            screen == "device_health" || screen == "installation_management" || screen == "privacy_terms" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "factory_qr" -> screen = "initial_setup"
             // Parental controls returns to its app-management parent.
@@ -3522,7 +3522,7 @@ private fun ManulApp(
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
-                            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
+                            screen == "device_health" || screen == "installation_management" || screen == "privacy_terms" -> screen = "preferences"
                             // Same as system back: leave passwords to
                             // wherever they were opened from, unverified.
                             screen == "passwords" -> {
@@ -3697,8 +3697,11 @@ private fun ManulApp(
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onDeviceHealth = { screen = "device_health" },
                     onInstallationManagement = { screen = "installation_management" },
+                    onPrivacyTerms = { screen = "privacy_terms" },
                     onBack = { screen = "home" },
                 )
+
+                "privacy_terms" -> PrivacyTermsScreen(hebrew = hebrew, onBack = { screen = "preferences" })
 
                 "passwords" -> PageShell(
                     if (hebrew) "סיסמאות" else "Passwords",
@@ -5641,6 +5644,7 @@ private fun PreferencesScreen(
     onSetup: () -> Unit,
     onDeviceHealth: () -> Unit,
     onInstallationManagement: () -> Unit,
+    onPrivacyTerms: () -> Unit,
     onBack: () -> Unit,
 ) {
     var categoryQuery by rememberSaveable { mutableStateOf("") }
@@ -5733,6 +5737,48 @@ private fun PreferencesScreen(
                 vectorIcon = Icons.Default.Shield,
                 onClick = onDeviceHealth,
             )
+        }
+        // Legal information is never behind the admin password:
+        // the user must always be able to read it, offline too.
+        ManulCard(
+            title = if (hebrew) "מדיניות פרטיות, תנאי שימוש ואי־אחריות" else "Privacy policy, terms of use & disclaimer",
+            subtitle = if (hebrew) {
+                "מה מנעול אוספת, הרשאות רגישות, אחריות המשתמש והמנהל, מחיקת חשבון ונתונים. הטקסט המלא בתוך האפליקציה, גם בלי אינטרנט."
+            } else {
+                "What Manul collects, sensitive permissions, user and admin responsibility, account and data deletion. Full text in the app, offline too."
+            },
+            icon = "§",
+            vectorIcon = Icons.Default.Shield,
+            onClick = onPrivacyTerms,
+        )
+    }
+}
+
+@Composable
+private fun PrivacyTermsScreen(hebrew: Boolean, onBack: () -> Unit) {
+    val sections: List<Pair<String, String>> = if (hebrew) listOf(
+        "מדיניות פרטיות" to "מנעול היא כלי ניהול וחסימה למכשיר. רוב ההגדרות, הרשימות, לוחות הזמנים והאזורים נשמרים במכשיר עצמו. אם הופעל ניהול מרחוק, נשלחים לשרת רק הנתונים הדרושים לצימוד ולניהול המכשיר שהמנהל אישר, כגון מזהה מכשיר, שם תצוגה והגדרות ניהול. דוחות שגיאה נשלחים רק אם ניתנה הסכמה, וכוללים גרסה, רמת Android, מסך, פעולה וסוג שגיאה מטוהרים — בלי סיסמאות, בלי תוכן שיחות ובלי כתובות שהמשתמש ניסה לפתוח. מנעול אינה מוכרת מידע אישי ואינה משתמשת בו לפרסום.",
+        "הרשאות רגישות — למה הן נדרשות" to "מנהל מערכת / בעל מכשיר: חסימה, הסתרה והשבתה של אפליקציות ומדיניות מכשיר. נגישות: שמירה על מסכי הגדרות וחסימות שהמנהל הפעיל. VPN מקומי: סינון DNS במכשיר עצמו; התעבורה אינה עוברת דרך שרת VPN חיצוני של מנעול. מיקום: רק אם הופעל אזור מיקום, כדי לדעת אם המכשיר בתוך האזור שהוגדר. התראות, Bluetooth, NFC ומצלמה: רק לתכונות שהמנהל הפעיל. כל הרשאה אפשר לכבות בהגדרות Android, אך כיבויה עלול להשבית את ההגנה התלויה בה.",
+        "תנאי שימוש ואחריות" to "השימוש במנעול הוא באחריות המשתמש והמנהל שהתקין אותה. המנהל אחראי לקבל הסכמה מהמשתמש במכשיר, או להיות מוסמך כדין לנהל אותו (למשל הורה, אפוטרופוס או בעל המכשיר). אין להשתמש במנעול למעקב, כפייה או פגיעה בפרטיות של אדם אחר שלא כדין. המנהל אחראי לשמור את סיסמת המנהל, לבדוק הגדרות לפני הפעלה, ולוודא דרך יציאה ושחזור לפני הפעלת קיוסק, מרחב שני או חסימות חזקות.",
+        "אי־אחריות" to "מנעול ניתנת כמות שהיא (AS IS), בלי אחריות מכל סוג, מפורשת או משתמעת, לרבות התאמה למטרה מסוימת או פעולה רציפה בלי תקלות. יצרן Android, יצרן המכשיר ועדכוני מערכת יכולים לשנות התנהגות, ומנעול אינה יכולה להבטיח חסימה מוחלטת בכל מכשיר ובכל מצב. במידה המרבית שהחוק מאפשר, המפתח לא יישא באחריות לנזק ישיר או עקיף, אובדן נתונים, נעילת מכשיר או אובדן גישה הנובעים מהשימוש, מהגדרה שגויה או מאובדן סיסמה. אין באמור לגרוע מזכויות שאי אפשר לוותר עליהן לפי חוק.",
+        "מחיקת חשבון ונתונים" to "אם נוצר חשבון ניהול מרחוק, אפשר לנתק את המכשיר מהניהול בתוך האפליקציה; הניתוק מוחק את רישום המכשיר מהשרת. למחיקת חשבון מלאה ונתוניו יש לפנות למפתח בכתובת הדוא״ל שבחנות האפליקציות או במסך העדכונים, והמחיקה תבוצע בתוך זמן סביר. נתונים מקומיים נמחקים עם הסרת האפליקציה או ניקוי הנתונים שלה בהגדרות Android, בכפוף למגבלות בעל המכשיר שהמנהל הפעיל.",
+        "שינויים ויצירת קשר" to "המדיניות והתנאים יכולים להתעדכן; הנוסח המחייב הוא הנוסח המוצג באפליקציה בגרסה המותקנת. שאלות על פרטיות, מחיקת נתונים או תנאי השימוש: דרך כתובת הדוא״ל של המפתח בחנות האפליקציות.",
+    ) else listOf(
+        "Privacy policy" to "Manul is a device management and blocking tool. Most settings, lists, schedules and zones stay on the device. If remote management is enabled, only the data needed to pair and manage the approved device is sent to the server, such as a device identifier, display name and management settings. Error reports are sent only with consent and contain sanitized version, Android level, screen, action and error type — no passwords, no conversation content and no addresses the user tried to open. Manul does not sell personal data or use it for advertising.",
+        "Sensitive permissions — why they are needed" to "Device admin / device owner: blocking, hiding and disabling apps and device policy. Accessibility: guarding Settings screens and blocks the admin enabled. Local VPN: on-device DNS filtering; traffic does not pass through a Manul external VPN server. Location: only if a location zone is enabled, to know whether the device is inside the defined zone. Notifications, Bluetooth, NFC and camera: only for features the admin enabled. Any permission can be turned off in Android Settings, but doing so may disable the protection that depends on it.",
+        "Terms of use and responsibility" to "Use of Manul is the responsibility of the user and the admin who installed it. The admin is responsible for obtaining the device user's consent or being legally authorized to manage the device (for example a parent, guardian or device owner). Manul must not be used for unlawful tracking, coercion or invasion of another person's privacy. The admin is responsible for keeping the admin password, checking settings before enabling them, and verifying an exit and recovery path before enabling kiosk, second space or strong blocks.",
+        "Disclaimer" to "Manul is provided AS IS, without warranty of any kind, express or implied, including fitness for a particular purpose or uninterrupted operation. Android, the device maker and system updates can change behavior, and Manul cannot guarantee absolute blocking on every device and in every state. To the maximum extent permitted by law, the developer is not liable for direct or indirect damage, data loss, device lockout or loss of access arising from use, misconfiguration or a lost password. Nothing here limits rights that cannot be waived by law.",
+        "Account and data deletion" to "If a remote-management account was created, the device can be disconnected from management inside the app; disconnecting deletes the device record from the server. For full account and data deletion, contact the developer at the email address in the app store listing or the updates screen, and deletion will be performed within a reasonable time. Local data is deleted when the app is uninstalled or its data is cleared in Android Settings, subject to device-owner limits the admin enabled.",
+        "Changes and contact" to "This policy and these terms may be updated; the binding text is the one shown in the installed app version. Questions about privacy, data deletion or terms: via the developer email address in the app store listing.",
+    )
+    PageShell(
+        if (hebrew) "מדיניות פרטיות ותנאי שימוש" else "Privacy policy & terms",
+        if (hebrew) "חזרה" else "Back",
+        onBack,
+    ) {
+        sections.forEach { (title, body) ->
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
