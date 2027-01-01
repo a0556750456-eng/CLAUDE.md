@@ -40,22 +40,9 @@ class PocoLauncherModelTest {
             column = 0, spanX = 4, spanY = 2, widgetId = 42,
             widgetProvider = "com.example/.Widget", packageName = "com.example",
         )
-        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)
-        assertNotNull("add-stage", state)
-        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state!!))
-        assertNotNull("decode-stage", decoded)
-        val item = decoded!!.item("widget:42")
-        assertNotNull("item-stage", item)
-        assertEquals(widget.id, item!!.id)
-        assertEquals(widget.kind, item.kind)
-        assertEquals(widget.page, item.page)
-        assertEquals(widget.row, item.row)
-        assertEquals(widget.column, item.column)
-        assertEquals(widget.spanX, item.spanX)
-        assertEquals(widget.spanY, item.spanY)
-        assertEquals(widget.widgetId, item.widgetId)
-        assertEquals(widget.widgetProvider, item.widgetProvider)
-        assertEquals(widget.packageName, item.packageName)
+        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
+        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state))!!
+        assertEquals(widget, decoded.item("widget:42"))
         assertEquals(2, decoded.pageCount)
     }
 
@@ -529,7 +516,7 @@ class PocoLauncherModelTest {
         )!!
         state = PocoLauncherModel.add(state, app("hidden", 0, 0, 2))!!
         state = PocoLauncherModel.add(state, app("a", 0, 0, 3))!!
-        state = PocoLauncherModel.add(state, app("b", 0, 1, 0))!!
+        state = PocoLauncherModel.add(state, app("b", 0, 2, 0))!!
         val hidden = setOf("app:hidden")
         // Display: widget (0,0) 2x2, a (0,2), b (0,3). Dropping b on
         // a's display cell swaps them exactly, widget notwithstanding.
