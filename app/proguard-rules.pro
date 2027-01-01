@@ -27,3 +27,5 @@
 -keep class com.manul.lock.SetupCheck { *; }
 -keep class com.manul.lock.LogEntity { *; }
 -keep class com.manul.lock.IgnoredUpdate { *; }
+-keep class androidx.sqlite.** { *; }
+-keep class androidx.arch.core.** { *; }
