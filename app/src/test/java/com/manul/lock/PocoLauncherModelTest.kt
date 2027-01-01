@@ -633,6 +633,6 @@ class PocoLauncherModelTest {
     }
 }
 
-class AddStageFailed(cause: Throwable) : RuntimeException(cause)
-class EncodeStageFailed(cause: Throwable) : RuntimeException(cause)
-class DecodeStageFailed(encoded: String) : RuntimeException(encoded)
+class AddStageFailed(cause: Throwable) : RuntimeException("add")
+class EncodeStageFailed(cause: Throwable) : RuntimeException("encode")
+class DecodeStageFailed(encoded: String) : RuntimeException("decode")
