@@ -904,6 +904,10 @@ private fun ManulApp(
                 if (openStageNine && passwordManager.hasMasterPassword && !adminSessionValid()) {
                     requireMaster { screen = "stage_nine" }
                 }
+            } else if (event == Lifecycle.Event.ON_STOP && ExternalResultPending.active) {
+                // System file picker for backup: keep the screen and
+                // its result launcher alive until the result returns.
+                Unit
             } else if (event == Lifecycle.Event.ON_STOP) {
                 // Leaving Manul — to the launcher, another app, recents
                 // or screen-off — locks it exactly like exiting: the

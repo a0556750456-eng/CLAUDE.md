@@ -60,13 +60,21 @@ class HomeActivity : ComponentActivity() {
         // not stay open over it with its own side panel/additions.
         // Closing the task is safe: exiting the kiosk relaunches
         // Manul Home when its switch is still on.
-        val internalMode = runCatching {
+        val manulInstalled = runCatching {
+            packageManager.getPackageInfo("com.manul.lock", 0)
+        }.isSuccess
+        val internalModeResult = runCatching {
             contentResolver.call(
                 android.net.Uri.parse("content://com.manul.lock.home_state"),
                 "foreground_mode", null, null,
-            )?.getString("mode")
-        }.getOrNull()
-        if (!internalMode.isNullOrBlank()) {
+            )
+        }
+        val internalMode = internalModeResult.getOrNull()?.getString("mode")
+        // Fail closed: Manul installed but its provider did not answer
+        // must not be read as "no kiosk" over an active internal mode.
+        if ((manulInstalled && internalModeResult.isFailure) ||
+            !internalMode.isNullOrBlank()
+        ) {
             finishAndRemoveTask()
             return
         }
@@ -94,11 +102,19 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val filter = IntentFilter("com.manul.home.action.FINISH_HOME")
+        // Only Manul (same signing key, HOME_STATE signature
+        // permission) may close Home; any other app sending this
+        // action is rejected by Android before delivery.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(finishReceiver, filter, RECEIVER_EXPORTED)
+            registerReceiver(
+                finishReceiver, filter,
+                "com.manul.permission.HOME_STATE", null, RECEIVER_EXPORTED,
+            )
         } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(finishReceiver, filter)
+            registerReceiver(
+                finishReceiver, filter,
+                "com.manul.permission.HOME_STATE", null,
+            )
         }
         // Back is swallowed at the root only while this app really
         // is the default Home. Opened manually from Apps while

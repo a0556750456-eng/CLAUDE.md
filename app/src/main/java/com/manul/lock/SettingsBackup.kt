@@ -14,7 +14,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import com.manul.lock.security.PasswordManager
 import org.json.JSONObject
 
 /**
@@ -64,7 +68,15 @@ private val SENSITIVE_PHRASES = listOf(
     "app_lock", "error_report", "error_reporting",
 )
 
-private val SENSITIVE_EXACT = setOf("frp", "onboarding_done")
+private val SENSITIVE_EXACT = setOf(
+    "frp", "onboarding_done", "self_protection_consent",
+    "protection_list_requires_password", "password_settings_locked",
+    "update_protections_lifted",
+)
+
+private val SENSITIVE_PREFIXES = listOf(
+    "guard_settings_", "setting_policy_", "password_",
+)
 
 // The app-lock unlock-duration choice carries no secret; only the
 // password/selection state around it stays out of backups.
@@ -77,6 +89,7 @@ internal fun isSensitiveBackupKey(key: String): Boolean {
     val lower = key.lowercase()
     if (lower in BACKUP_ALLOWED_EXACT) return false
     if (lower in SENSITIVE_EXACT) return true
+    if (SENSITIVE_PREFIXES.any { lower.startsWith(it) }) return true
     if (SENSITIVE_PHRASES.any { lower == it || lower.startsWith("${it}_") || lower.endsWith("_$it") || "_${it}_" in lower }) {
         return true
     }
@@ -124,6 +137,45 @@ private fun decodePreferenceValue(obj: JSONObject): Any? {
         }
         else -> null
     }
+}
+
+internal fun encryptSettingsBackup(plain: String, password: String): String {
+    require(password.length >= 4) { "Backup password must be at least 4 characters." }
+    val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+    val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+    val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+    val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        .generateSecret(spec).encoded
+    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(
+        javax.crypto.Cipher.ENCRYPT_MODE,
+        javax.crypto.spec.SecretKeySpec(key, "AES"),
+        javax.crypto.spec.GCMParameterSpec(128, iv),
+    )
+    fun b64(bytes: ByteArray) =
+        android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    return "MANUL-BACKUP-2:" + b64(salt) + ":" + b64(iv) + ":" +
+        b64(cipher.doFinal(plain.toByteArray()))
+}
+
+internal fun decryptSettingsBackup(text: String, password: String): String {
+    if (!text.startsWith("MANUL-BACKUP-2:")) return text
+    require(password.isNotBlank()) { "Backup password required." }
+    val parts = text.removePrefix("MANUL-BACKUP-2:").split(":")
+    require(parts.size == 3) { "Damaged backup file." }
+    fun unb64(value: String) = android.util.Base64.decode(value, android.util.Base64.NO_WRAP)
+    val spec = javax.crypto.spec.PBEKeySpec(
+        password.toCharArray(), unb64(parts[0]), 120_000, 256,
+    )
+    val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        .generateSecret(spec).encoded
+    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(
+        javax.crypto.Cipher.DECRYPT_MODE,
+        javax.crypto.spec.SecretKeySpec(key, "AES"),
+        javax.crypto.spec.GCMParameterSpec(128, unb64(parts[1])),
+    )
+    return String(cipher.doFinal(unb64(parts[2])))
 }
 
 private suspend fun buildBackupJson(app: ManulApplication, preferences: SharedPreferences): String {
@@ -411,6 +463,10 @@ private suspend fun applyBackup(
         }
     }
     check(editor.commit()) { "Could not save restored preferences." }
+    // Restored policy must be enforced now, not after a restart, and
+    // a crafted file must not leave protections silently weakened:
+    // sensitive protection keys were already rejected on import.
+    runCatching { SettingPolicyEnforcementManager.reconcileNow(app) }
 }
 
 @Composable
@@ -424,6 +480,14 @@ internal fun SettingsBackupSection(
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Pair<ParsedBackup, BackupPreview>?>(null) }
+    var backupPassword by remember { mutableStateOf("") }
+    var adminPassword by remember { mutableStateOf("") }
+    val passwordManager = remember(preferences) {
+        PasswordManager(EncryptedPasswordStore(preferences))
+    }
+    fun freshAdminOk(): Boolean =
+        !passwordManager.hasMasterPassword ||
+            passwordManager.verifyMasterPassword(adminPassword)
 
     fun fail(error: Throwable) {
         busy = false
@@ -434,11 +498,15 @@ internal fun SettingsBackupSection(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
+        ExternalResultPending.active = false
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             try {
-                val json = withContext(Dispatchers.IO) { buildBackupJson(app, preferences) }
+                val json = encryptSettingsBackup(
+                    withContext(Dispatchers.IO) { buildBackupJson(app, preferences) },
+                    backupPassword,
+                )
                 withContext(Dispatchers.IO) {
                     val stream = context.contentResolver.openOutputStream(uri, "wt")
                         ?: error(if (hebrew) "לא ניתן לפתוח את הקובץ לכתיבה." else "Could not open the file for writing.")
@@ -459,6 +527,7 @@ internal fun SettingsBackupSection(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
+        ExternalResultPending.active = false
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
@@ -466,7 +535,10 @@ internal fun SettingsBackupSection(
                 val parsed = withContext(Dispatchers.IO) {
                     val stream = context.contentResolver.openInputStream(uri)
                         ?: error(if (hebrew) "לא ניתן לפתוח את הקובץ." else "Could not open the file.")
-                    parseBackupJson(stream.bufferedReader().use { it.readText() })
+                    val text = stream.bufferedReader().use { it.readText() }
+                    // Legacy plain backups are accepted only behind
+                    // the fresh admin check done before the picker.
+                    parseBackupJson(decryptSettingsBackup(text, backupPassword))
                 }
                 val preview = withContext(Dispatchers.IO) { previewBackup(app, preferences, parsed) }
                 pending = parsed to preview
@@ -490,7 +562,7 @@ internal fun SettingsBackupSection(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                if (hebrew) "גיבוי ושחזור הגדרות (JSON)" else "Settings backup & restore (JSON)",
+                if (hebrew) "גיבוי ושחזור הגדרות מוצפן" else "Encrypted settings backup & restore",
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
@@ -502,14 +574,42 @@ internal fun SettingsBackupSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            OutlinedTextField(
+                value = backupPassword, onValueChange = { backupPassword = it },
+                label = { Text(if (hebrew) "סיסמת גיבוי (4+ תווים)" else "Backup password (4+ chars)") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            if (passwordManager.hasMasterPassword) {
+                OutlinedTextField(
+                    value = adminPassword, onValueChange = { adminPassword = it },
+                    label = { Text(if (hebrew) "סיסמת מנהל לאישור טרי" else "Master password (fresh check)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { exportLauncher.launch("manul-settings-backup.json") },
+                    onClick = {
+                        if (backupPassword.length < 4) {
+                            status = if (hebrew) "גיבוי חייב סיסמה של 4 תווים לפחות" else "Backup needs a password of at least 4 characters"
+                        } else if (!freshAdminOk()) {
+                            status = if (hebrew) "סיסמת מנהל שגויה" else "Wrong master password"
+                        } else {
+                            ExternalResultPending.active = true
+                            exportLauncher.launch("manul-settings-backup.json")
+                        }
+                    },
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) { Text(if (hebrew) "ייצוא גיבוי" else "Export backup") }
                 Button(
-                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
+                    onClick = {
+                        if (!freshAdminOk()) {
+                            status = if (hebrew) "סיסמת מנהל שגויה" else "Wrong master password"
+                        } else {
+                            ExternalResultPending.active = true
+                            importLauncher.launch(arrayOf("application/json", "text/plain"))
+                        }
+                    },
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) { Text(if (hebrew) "שחזור מגיבוי" else "Restore backup") }
@@ -581,6 +681,10 @@ internal fun SettingsBackupSection(
                 TextButton(
                     enabled = !busy,
                     onClick = {
+                        if (!freshAdminOk()) {
+                            status = if (hebrew) "סיסמת מנהל שגויה" else "Wrong master password"
+                            return@TextButton
+                        }
                         busy = true
                         scope.launch {
                             try {

@@ -392,7 +392,13 @@ fun exitKiosk() {
             }
         }
 
-    LaunchedEffect(expanded) { onExpandedChanged(expanded) }
+    LaunchedEffect(expanded, pendingAction, masterSettingsChoice, powerChoice) {
+        // The quick-drawer host finishes when the shade closes; a
+        // pending password gate/choice is still open UI, not a close.
+        onExpandedChanged(
+            expanded || pendingAction != null || masterSettingsChoice || powerChoice,
+        )
+    }
     if (!overlayMode) {
         BackHandler(enabled = expanded) { expanded = false }
     }

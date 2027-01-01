@@ -298,6 +298,16 @@ internal object PocoHomePressSignal {
     var count by mutableIntStateOf(0)
 }
 
+/** A system flow (widget bind/configure, file picker, role request)
+ * is waiting for its result: hosts must not close the dialog that
+ * owns the result launcher on ON_PAUSE/ON_STOP, or the result is lost. */
+internal object ExternalResultPending {
+    @Volatile var active: Boolean = false
+}
+
+internal fun pocoShouldCloseOverlaysOnPause(externalResultPending: Boolean): Boolean =
+    !externalResultPending
+
 /**
  * Keyboard autofocus is ONLY for an explicit tap on Search on the
  * Home screen. Opening the drawer (swipe up / drawer button), the
@@ -894,16 +904,18 @@ internal fun PocoFullLauncher(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
                 drawerOpen = false
                 editOpen = false
-                settingsOpen = false
-                widgetsOpen = false
-                wallpapersOpen = false
                 vaultOpen = false
                 globalSearchOpen = false
                 openedFolderId = null
                 menuItem = null
                 menuApp = null
-                stackTargetId = null
                 floatingOpen = false
+                if (pocoShouldCloseOverlaysOnPause(ExternalResultPending.active)) {
+                    settingsOpen = false
+                    widgetsOpen = false
+                    wallpapersOpen = false
+                    stackTargetId = null
+                }
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -1145,18 +1157,34 @@ internal fun PocoFullLauncher(
     // out-of-schedule apps and shortcuts, widgets of blocked apps, and
     // folders whose every member is blocked. Before the catalog loads,
     // everything is withheld rather than flashing a hidden app.
-    val hiddenItemIds = remember(state, catalogByPackage, catalogLoaded) {
+    val hiddenItemIds = remember(state, catalogByPackage, catalogLoaded, multiKiosk, allowedApps) {
         if (!catalogLoaded) {
             state.items.map { it.id }.toSet()
         } else {
+            val widgetManager = android.appwidget.AppWidgetManager.getInstance(context)
             state.items.filter { item ->
                 val appState = item.packageName?.let { catalogByPackage[it] }
                 when (item.kind) {
-                    PocoItemKind.APP, PocoItemKind.SHORTCUT -> appState?.blocked == true
-                    PocoItemKind.WIDGET -> item.widgetId == null || appState?.blocked == true
-                    PocoItemKind.FOLDER -> item.members.isNotEmpty() &&
-                        item.members.all { catalogByPackage[it]?.blocked == true }
-                    PocoItemKind.WEB -> false
+                    // Fail closed: not in the catalog (uninstalled,
+                    // no launcher icon, provider state unknown) is
+                    // hidden, never shown/clickable from stored title.
+                    PocoItemKind.APP, PocoItemKind.SHORTCUT ->
+                        appState == null || appState.blocked
+                    PocoItemKind.WIDGET -> {
+                        val ids = widgetStackIds(item)
+                        item.widgetId == null || ids.isEmpty() || ids.any { id ->
+                            val provider = runCatching {
+                                widgetManager.getAppWidgetInfo(id)?.provider?.packageName
+                            }.getOrNull()
+                            provider == null ||
+                                catalogByPackage[provider]?.blocked != false ||
+                                (multiKiosk && allowedApps != null && provider !in allowedApps)
+                        }
+                    }
+                    PocoItemKind.FOLDER -> item.members.isEmpty() ||
+                        item.members.all { catalogByPackage[it]?.blocked != false }
+                    // Websites are never kiosk-approved apps.
+                    PocoItemKind.WEB -> multiKiosk
                 }
             }.map { it.id }.toSet()
         }
@@ -1215,7 +1243,7 @@ internal fun PocoFullLauncher(
     }
     fun openApp(pkg: String) {
         val appState = catalogByPackage[pkg]
-        if (appState?.blocked == true) {
+        if (appState == null || appState.blocked) {
             Toast.makeText(
                 context,
                 if (hebrew) "האפליקציה חסומה כרגע" else "This app is currently blocked",
@@ -1230,8 +1258,10 @@ internal fun PocoFullLauncher(
         when (item.kind) {
             PocoItemKind.APP -> item.packageName?.let(::openApp)
             PocoItemKind.FOLDER -> openedFolderId = item.id
-            PocoItemKind.WEB -> item.url?.let(onOpenUrl)
-            PocoItemKind.SHORTCUT -> openShortcut(context, item, hebrew)
+            PocoItemKind.WEB -> if (!multiKiosk) item.url?.let(onOpenUrl)
+            PocoItemKind.SHORTCUT -> if (item.packageName?.let { catalogByPackage[it]?.blocked } == false) {
+                openShortcut(context, item, hebrew)
+            }
             PocoItemKind.WIDGET -> Unit
         }
     }
@@ -3009,7 +3039,7 @@ private fun PocoFolderIcon(
             // in a mini grid sized to fit the box (the old fixed 20dp
             // icons overflowed and were clipped), plus a "+N" cell when
             // there are more. Blocked members never appear.
-            val visibleMembers = item.members.filter { catalog[it]?.blocked != true }
+            val visibleMembers = item.members.filter { catalog[it]?.blocked == false }
             val (previewColumns, previewShown, previewOverflow) =
                 pocoFolderPreview(visibleMembers.size)
             if (previewColumns == 0) {
@@ -4039,7 +4069,7 @@ private fun PocoFolderDialog(
     // or empty slot); the grid compacts and their folder records stay
     // untouched for exact return when unhidden in Manul.
     val members = state.folderItems(folder.id).filter { member ->
-        member.packageName?.let { catalog[it]?.blocked } != true
+        member.packageName?.let { catalog[it]?.blocked } == false
     }
     Dialog(onDismissRequest = onClose) {
         // Near-opaque so every icon and name inside is clear over any
@@ -4413,7 +4443,7 @@ private fun PocoLauncherSettingsDialog(
     val isManulHomeDefault = currentHomePackage == "com.manul.home"
     val homeRoleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) { homeStatusTick++ }
+    ) { ExternalResultPending.active = false; homeStatusTick++ }
     var restoreText by remember { mutableStateOf("") }
     var showRestore by remember { mutableStateOf(false) }
     val iconPacks = remember { availableIconPacks(context) }
@@ -4475,6 +4505,18 @@ private fun PocoLauncherSettingsDialog(
         if (listOf("password", "token", "secret", "hash", "pin", "credential", "key")
             .any { it in lower }
         ) return false
+        // Never restore live mode/ownership state from a file: an
+        // old or crafted backup must not turn kiosk/launcher modes
+        // on or off, or rewrite the original-Home/lock-task records.
+        if (key in setOf(
+                "stage9_single_kiosk_active", "stage9_multi_kiosk_active",
+                "stage9_console_enabled", "stage9_regular_launcher_active",
+                "stage9_pending_home_mode", "stage9_pending_home_launched",
+                "stage9_pending_home_snapshot", "stage9_lock_task_owned_packages",
+                "stage9_manual_mode_stack", "stage9_home_exit_override",
+                "stage9_home_exit_override_mode",
+            ) || key.startsWith("stage9_profile_")
+        ) return false
         return key.startsWith("poco_") || key.startsWith("stage9_") ||
             key.startsWith("stage10_")
     }
@@ -4525,6 +4567,7 @@ private fun PocoLauncherSettingsDialog(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        ExternalResultPending.active = false
         if (uri != null) {
             if (backupPassword.length < 4) {
                 Toast.makeText(
@@ -4552,6 +4595,7 @@ private fun PocoLauncherSettingsDialog(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        ExternalResultPending.active = false
         if (uri != null) {
             val text = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
@@ -4974,10 +5018,10 @@ private fun PocoLauncherSettingsDialog(
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { exportLauncher.launch("manul-home-layout.json") }) {
+                    Button(onClick = { ExternalResultPending.active = true; exportLauncher.launch("manul-home-layout.json") }) {
                         Text(if (hebrew) "ייצוא" else "Export")
                     }
-                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
+                    OutlinedButton(onClick = { ExternalResultPending.active = true; importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
                         Text(if (hebrew) "ייבוא" else "Import")
                     }
                     OutlinedButton(onClick = { showRestore = !showRestore }) {
@@ -5034,13 +5078,14 @@ private fun PocoLauncherSettingsDialog(
                                     ) && !roleManager.isRoleHeld(
                                         android.app.role.RoleManager.ROLE_HOME,
                                     ) && runCatching {
-                                        homeRoleLauncher.launch(
+                                        ExternalResultPending.active = true; homeRoleLauncher.launch(
                                             roleManager.createRequestRoleIntent(
                                                 android.app.role.RoleManager.ROLE_HOME,
                                             ),
                                         )
                                     }.isSuccess
                                 if (!requested) {
+                                    ExternalResultPending.active = false
                                     runCatching {
                                         context.startActivity(
                                             Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
@@ -5237,6 +5282,7 @@ private fun PocoWidgetPicker(
     val configureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        ExternalResultPending.active = false
         val id = pendingId; val info = pendingInfo
         if (result.resultCode == Activity.RESULT_OK && id != null && info != null) {
             finish(id, info)
@@ -5258,7 +5304,7 @@ private fun PocoWidgetPicker(
             if (info.configure != null) {
                 // launchConfigure is declared below; inline guarded launch.
                 val launched = runCatching {
-                    configureLauncher.launch(
+                    ExternalResultPending.active = true; configureLauncher.launch(
                         Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
                             .setComponent(info.configure)
                             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
@@ -5266,11 +5312,16 @@ private fun PocoWidgetPicker(
                     true
                 }.getOrDefault(false)
                 if (!launched) {
+                    ExternalResultPending.active = false
                     runCatching { host.deleteAppWidgetId(id) }
                     pendingId = null; pendingInfo = null
                 }
-            } else finish(id, info)
+            } else {
+                ExternalResultPending.active = false
+                finish(id, info)
+            }
         } else {
+            ExternalResultPending.active = false
             id?.let { runCatching { host.deleteAppWidgetId(it) } }
             Toast.makeText(
                 context,
@@ -5282,7 +5333,7 @@ private fun PocoWidgetPicker(
     }
     fun launchConfigure(id: Int, info: AppWidgetProviderInfo): Boolean =
         runCatching {
-            configureLauncher.launch(
+            ExternalResultPending.active = true; configureLauncher.launch(
                 Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
                     .setComponent(info.configure)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
@@ -5290,6 +5341,7 @@ private fun PocoWidgetPicker(
             true
         }.getOrDefault(false)
     fun failPending(id: Int?) {
+        ExternalResultPending.active = false
         id?.let { runCatching { host.deleteAppWidgetId(it) } }
         pendingId = null; pendingInfo = null
         Toast.makeText(
@@ -5324,7 +5376,7 @@ private fun PocoWidgetPicker(
             }
         } else {
             val launched = runCatching {
-                bindLauncher.launch(
+                ExternalResultPending.active = true; bindLauncher.launch(
                     Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
@@ -5589,6 +5641,7 @@ private fun PocoWallpaperDialog(
     val imageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
+        ExternalResultPending.active = false
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
@@ -5689,7 +5742,7 @@ private fun PocoWallpaperDialog(
                         }
                     }
                 }
-                Button(onClick = { imageLauncher.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { ExternalResultPending.active = true; imageLauncher.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (hebrew) "בחירת רקע מהגלריה" else "Choose wallpaper from gallery")
                 }
                 OutlinedButton(

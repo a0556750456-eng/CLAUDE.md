@@ -734,7 +734,7 @@ internal object DnsFilterPolicy {
             return DnsDecision(true, normalized, "חסום", "האפליקציה $blockedApp חסומה לגמרי בהגדרות DNS")
         }
 
-        if (policy.strictNetFree && netFreeDetected == false) {
+        if (policy.strictNetFree && netFreeDetected != true) {
             return if (isNetFreeEndpoint(normalized)) {
                 DnsDecision(false, normalized, "מותר", "מצב Strict: כתובת NetFree מוחרגת")
             } else {
@@ -1492,9 +1492,12 @@ class ManulVpnService : VpnService() {
                 "INFO", "מנוע מלא כובה: ה-VPN המקומי מעביר רק DNS.",
             )
         }
-        val requestedFullTraffic = false
         val strictNetFree = overrideStrictNetFree
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
+        // Regular filtering stays DNS-only for battery. Strict is the
+        // one mode that promises near-total blocking, so only Strict
+        // runs the full-traffic engine (direct IPs, DoH/DoT, QUIC).
+        val requestedFullTraffic = overrideFullTraffic ?: strictNetFree
         // Prefer the background snapshot; only the very first start (before
         // the first background refresh) scans encrypted preferences.
         val appModes = snapshot?.appModes ?: preferences.all.entries
@@ -1641,10 +1644,13 @@ class ManulVpnService : VpnService() {
                 )
                 descriptor = establish(fullTraffic = true, withIpv6 = false)
             }
+            if (descriptor == null && strictNetFree) {
+                // Fail closed: silently downgrading Strict to DNS-only
+                // would leave direct-IP/DoH bypasses while the switch
+                // still promises near-total blocking.
+                error("Strict full-traffic tunnel could not be established.")
+            }
             if (descriptor == null) {
-                (application as ManulApplication).recordLog(
-                    "WARN", "מנוע מלא Strict לא נפתח; חוזר לסינון DNS בלבד (split-tunnel).",
-                )
                 effectiveFullTraffic = false
             }
         }

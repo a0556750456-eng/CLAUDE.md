@@ -92,4 +92,12 @@ class AppCenterGitHubUpdateTest {
             GitHubUpdateManager.isNewerRelease("1.4.4-test.1268", "1.4.3", 2259),
         )
     }
+
+    @Test
+    fun cancelledOrFailedUpdateRestoresProtections() {
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_FAILURE))
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_SUCCESS))
+        assertFalse(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION))
+    }
 }

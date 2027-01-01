@@ -364,6 +364,24 @@ enum class UpdateChannel {
     PREBUILD,
 }
 
+internal fun updateProtectionRestoreAction(status: Int): Boolean =
+    status != PackageInstaller.STATUS_PENDING_USER_ACTION
+
+fun restoreUpdateProtections(context: Context) {
+    runCatching {
+        val app = context.applicationContext as? ManulApplication ?: return
+        val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        if (dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)) {
+            dpm.setUninstallBlocked(
+                manulAdminComponent(context), context.packageName,
+                app.securePreferences.getBoolean("self_protection_consent", false),
+            )
+        }
+        SettingPolicyEnforcementManager.reconcileNow(context)
+        app.securePreferences.edit().remove("update_protections_lifted").commit()
+    }
+}
+
 fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolean) {
     // Manul's own uninstall/install blocks must not block updating
     // Manul itself over the installed version (no uninstall, data kept).
@@ -373,10 +391,15 @@ fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolea
         val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
         val admin = manulAdminComponent(context)
         if (dpm.isDeviceOwnerApp(context.packageName)) {
+            (context.applicationContext as? ManulApplication)?.securePreferences
+                ?.edit()?.putBoolean("update_protections_lifted", true)?.commit()
             dpm.setUninstallBlocked(admin, context.packageName, false)
-            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
-            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-            dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
+            listOf(
+                android.os.UserManager.DISALLOW_UNINSTALL_APPS,
+                android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                android.os.UserManager.DISALLOW_INSTALL_APPS,
+            ).filter { SettingPolicyEnforcementManager.isRestrictionRequested(context, it) }
+                .forEach { dpm.clearUserRestriction(admin, it) }
         }
     }
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -404,6 +427,7 @@ fun installUpdate(context: Context, apkFile: File, silentWhenDeviceOwner: Boolea
         // Like the other installers: never leak an orphan session
         // (it holds the staged APK) when writing/committing fails.
         installer.abandonSession(sessionId)
+        restoreUpdateProtections(context)
         throw error
     }
 }
@@ -445,6 +469,9 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     "${if (isAppInstall) "התקנת האפליקציה" else "התקנת העדכון"} נכשלה: ${detail ?: "קוד מצב $status"}",
                 )
             }
+        }
+        if (!isAppInstall && updateProtectionRestoreAction(status)) {
+            restoreUpdateProtections(context)
         }
         if (isAppInstall) {
             context.sendBroadcast(

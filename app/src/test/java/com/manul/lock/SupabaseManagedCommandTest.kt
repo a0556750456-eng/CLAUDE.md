@@ -25,4 +25,11 @@ class SupabaseManagedCommandTest {
         assertNull(remoteProtectionRestriction("arbitrary"))
         assertNull(remoteProtectionRestriction(""))
     }
+
+    @Test
+    fun maintenanceAlarmOnlyForFutureEnd() {
+        assertEquals(2_000L, maintenanceAlarmTarget(2_000L, 1_000L))
+        assertNull(maintenanceAlarmTarget(1_000L, 1_000L))
+        assertNull(maintenanceAlarmTarget(0L, 1_000L))
+    }
 }

@@ -20,6 +20,11 @@ class SettingsBackupTest {
             "adb_private_key",
             "app_lock_enabled",
             "app_lock_packages",
+            "password_settings_locked",
+            "protection_list_requires_password",
+            "self_protection_consent",
+            "guard_settings_apps",
+            "setting_policy_manual",
         ).forEach { assertTrue(it, isSensitiveBackupKey(it)) }
     }
 

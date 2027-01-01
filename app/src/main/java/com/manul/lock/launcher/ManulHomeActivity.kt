@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
@@ -175,7 +176,10 @@ class ManulHomeActivity : ComponentActivity() {
                 ManulHomeLauncher.isDefaultHome(this)
             ) {
                 ManulHomeLauncher.reconcile(this, preferences)
-                ManulHomeLauncher.startLockTaskVerified(this)
+                if (!ManulHomeLauncher.startLockTaskVerified(this)) {
+                    homeGateRequired = true
+                    recreate()
+                }
             }
         }
     }
@@ -349,12 +353,10 @@ class ManulHomeActivity : ComponentActivity() {
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(stopLockTaskReceiver, stopFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(stopLockTaskReceiver, stopFilter)
-        }
+        ContextCompat.registerReceiver(
+            this, stopLockTaskReceiver, stopFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         stopReceiverRegistered = true
         val hebrew = preferences.getBoolean("hebrew", true)
         setContent {

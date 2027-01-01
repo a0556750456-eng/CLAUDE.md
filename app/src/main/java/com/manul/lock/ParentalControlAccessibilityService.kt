@@ -662,7 +662,8 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
                 screenText = text,
                 viewIds = collectViewIds(root),
             ) -> true
-            prefs.getBoolean("guard_status_bar", false) &&
+            (prefs.getBoolean("guard_status_bar", false) ||
+                ManulHomeLauncher.isActive(prefs)) &&
                 matchesAny(text, shadeLabels) -> true
             prefs.getBoolean("guard_hardware_power", false) &&
                 matchesAny(text, powerMenuLabels) -> true

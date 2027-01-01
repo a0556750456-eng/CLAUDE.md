@@ -215,6 +215,7 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         // Space deleted: restore the system logout button too, so every
         // toggle is fully reversible.
         runCatching { manager.setLogoutEnabled(admin, true) }
+        runCatching { manager.setGlobalSetting(admin, "user_switcher_enabled", "1") }
     }
 
     /**
@@ -313,6 +314,10 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 else "Old unmanaged space. Entry blocked."
             else -> if (hebrew) "אי אפשר לאמת את המרחב השני. כניסה חסומה."
                 else "Cannot verify second space. Entry blocked."
+        }
+        if (current == 0 && owner && kind == Kind.MANAGED) {
+            applyStealth(context, admin)
+            lockUserSwitchUi(manager, admin)
         }
         val fullMessage = if (managedUnverifiedWarning(kind, ownerKnown == true)) {
             message + if (hebrew) {
@@ -454,9 +459,8 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
                 .apply()
             ensureAffiliation(manager, admin)
-            // Do not lock user-switch UI before exit is verified inside;
-            // DISALLOW_USER_SWITCH can block logoutUser() return.
-            unlockUserSwitchUi(manager, admin)
+            applyStealth(context, admin)
+            lockUserSwitchUi(manager, admin)
             runCatching { manager.startUserInBackground(admin, handle) }
             val installed = installApps(context, preferences, admin, hebrew)
             if (hebrew) "נוצר מרחב שני. $installed" else "Second space created. $installed"
@@ -498,8 +502,8 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             runCatching { installApps(context, preferences, admin, hebrew) }
         }
         ensureAffiliation(manager, admin)
-        // Keep return path open until exit verified from inside.
-        unlockUserSwitchUi(manager, admin)
+        applyStealth(context, admin)
+        lockUserSwitchUi(manager, admin)
         runCatching { manager.startUserInBackground(admin, handleOf(0)) }
         return try {
             val ok = manager.switchUser(admin, handleOf(current.userId))
@@ -644,12 +648,13 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         val manager = dpm(context)
         val current = status(context, preferences, admin, hebrew)
         if (!current.exists) {
+            preferences.edit().remove(KEY_PASSWORD_HASH).remove(KEY_PASSWORD_SALT).apply()
             return if (hebrew) "אין מרחב שני למחוק." else "No second space to delete."
         }
         return try {
             val ok = manager.removeUser(admin, handleOf(current.userId))
             if (ok) {
-                preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID).apply()
+                preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID).remove(KEY_PASSWORD_HASH).remove(KEY_PASSWORD_SALT).apply()
                 unlockUserSwitchUi(manager, admin)
                 if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
                 else "Second space deleted with all its data."

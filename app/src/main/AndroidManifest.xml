@@ -250,6 +250,15 @@
         </receiver>
 
         <receiver
+            android:name=".SupabaseMaintenanceReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".GeofenceTransitionReceiver"
             android:exported="false" />
 

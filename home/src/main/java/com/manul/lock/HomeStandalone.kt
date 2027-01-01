@@ -166,23 +166,40 @@ internal object LauncherIconCache {
  * Home app then works standalone. Compatibility: provider protocol
  * version is read first; unknown major versions are ignored safely.
  */
-internal fun manulBlockedPackages(context: Context): Set<String> {
+internal fun manulBlockedPackages(context: Context): Set<String>? {
     if (context.packageName == "com.manul.lock") return emptySet()
-    return runCatching {
+    val manulInstalled = runCatching {
+        context.packageManager.getPackageInfo("com.manul.lock", 0)
+    }.isSuccess
+    if (!manulInstalled) return emptySet()
+    val cache = context.getSharedPreferences("manul_home_blocked_cache", Context.MODE_PRIVATE)
+    val result = runCatching {
         val uri = android.net.Uri.parse("content://com.manul.lock.home_state/blocked")
         val blocked = mutableSetOf<String>()
-        context.contentResolver.query(uri, arrayOf("package", "protocol"), null, null, null)
-            ?.use { cursor ->
-                val pkgIndex = cursor.getColumnIndex("package")
-                val protocolIndex = cursor.getColumnIndex("protocol")
-                while (cursor.moveToNext()) {
-                    val protocol = if (protocolIndex >= 0) cursor.getInt(protocolIndex) else 1
-                    if (protocol != 1) return@runCatching emptySet()
-                    if (pkgIndex >= 0) cursor.getString(pkgIndex)?.let { blocked += it }
-                }
+        val cursor = context.contentResolver.query(
+            uri, arrayOf("package", "protocol"), null, null, null,
+        ) ?: error("Manul provider returned no cursor")
+        cursor.use {
+            val pkgIndex = it.getColumnIndex("package")
+            val protocolIndex = it.getColumnIndex("protocol")
+            check(pkgIndex >= 0 && protocolIndex >= 0) { "Manul provider protocol missing" }
+            while (it.moveToNext()) {
+                check(it.getInt(protocolIndex) == 1) { "Unknown Manul provider protocol" }
+                it.getString(pkgIndex)?.let { pkg -> blocked += pkg }
             }
+        }
         blocked
-    }.getOrDefault(emptySet())
+    }
+    return result.fold(
+        onSuccess = { blocked ->
+            cache.edit().putStringSet("blocked", blocked).apply()
+            blocked
+        },
+        // Fail closed with the last known blocked set; with no cache
+        // yet, null tells the catalog to show nothing rather than
+        // reveal disabled/suspended/hidden apps by name and icon.
+        onFailure = { cache.getStringSet("blocked", null)?.toSet() },
+    )
 }
 
 /** Internal vendor/system services are not user apps: keep them out of
@@ -246,7 +263,7 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
         @Suppress("DEPRECATION")
         context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
     }
-    val blocked = manulBlockedPackages(context)
+    val blocked = manulBlockedPackages(context) ?: return emptyList()
     return resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null

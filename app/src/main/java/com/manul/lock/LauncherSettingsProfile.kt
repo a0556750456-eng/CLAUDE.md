@@ -177,7 +177,6 @@ internal object LauncherSettingsProfile {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
             as DevicePolicyManager
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        if (preferences.getBoolean(OWNER_HIDE_SETTINGS, false)) return
         val regularGuard = regularValue(
             preferences, REGULAR_STATUS_BAR,
             preferences.getBoolean(REGULAR_STATUS_BAR, false),
@@ -185,7 +184,8 @@ internal object LauncherSettingsProfile {
         // Kiosk/console always hides the regular status bar while a
         // Manul mode is active, regardless of the old toggle. Exit
         // restores exactly the regular guard.
-        val desired = if (launcherActive) true else regularGuard
+        val desired = launcherActive || regularGuard ||
+            preferences.getBoolean(OWNER_HIDE_SETTINGS, false)
         check(dpm.setStatusBarDisabled(manulAdminComponent(context), desired)) {
             "Android did not apply the Manul status-bar policy."
         }

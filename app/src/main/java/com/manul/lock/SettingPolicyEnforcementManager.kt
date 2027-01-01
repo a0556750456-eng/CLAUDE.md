@@ -339,6 +339,11 @@ internal object SettingPolicyEnforcementManager {
         }
     }
 
+    fun reconcileNow(context: Context) {
+        val app = context.applicationContext as ManulApplication
+        reconcile(context, app.securePreferences)
+    }
+
     @Synchronized
     private fun reconcile(context: Context, preferences: android.content.SharedPreferences) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
