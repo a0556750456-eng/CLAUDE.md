@@ -18,6 +18,19 @@ import android.net.Uri
 internal class ManulHomeStateProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
+    /**
+     * Manifest read/write permissions do not cover call(), so verify
+     * the caller explicitly: only Manul itself or an app holding the
+     * signature-level HOME_STATE permission (the separate Home app,
+     * same signing key) may read state or trigger owner actions.
+     */
+    private fun callerAllowed(): Boolean {
+        val ctx = context ?: return false
+        if (android.os.Binder.getCallingUid() == android.os.Process.myUid()) return true
+        return ctx.checkCallingPermission("com.manul.permission.HOME_STATE") ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     override fun query(
         uri: Uri,
         projection: Array<out String>?,
@@ -26,6 +39,7 @@ internal class ManulHomeStateProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor {
         val cursor = MatrixCursor(arrayOf("package", "protocol"))
+        if (!callerAllowed()) return cursor
         val ctx = context ?: return cursor
         val blocked = mutableSetOf<String>()
         blocked += manulHiddenAppRecords(ctx).map { it.packageName }
@@ -48,6 +62,7 @@ internal class ManulHomeStateProvider : ContentProvider() {
      */
     override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle {
         val result = android.os.Bundle()
+        if (!callerAllowed()) return result
         val ctx = context ?: return result
         if (method == "foreground_mode") {
             // Internal kiosk/console mode currently foreground, if
