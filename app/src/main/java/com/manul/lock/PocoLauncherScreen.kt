@@ -1692,10 +1692,6 @@ internal fun PocoFullLauncher(
                     )
                 },
             )
-                        },
-                    )
-                },
-            )
         }
         }
 
@@ -2106,65 +2102,6 @@ internal fun PocoFullLauncher(
                             else "No free place on this page",
                             Toast.LENGTH_LONG,
                         ).show()
-                    }
-                },
-            )
-                    val existing = state.items.firstOrNull {
-                        it.kind == PocoItemKind.APP && it.packageName == app.packageName &&
-                            it.surface != PocoSurface.FOLDER
-                    }
-                    val occupant = state.items.firstOrNull { other ->
-                        other.id != existing?.id && other.id !in hiddenItemIds &&
-                            other.surface == surface &&
-                            (surface != PocoSurface.HOME || other.page == page) &&
-                            targetRow in other.row until other.row + other.spanY &&
-                            targetColumn in other.column until other.column + other.spanX
-                    }
-                    when {
-                        existing != null && occupant != null ->
-                            persist(PocoLauncherModel.swap(state, existing.id, occupant.id))
-                        existing != null -> persist(
-                            PocoLauncherModel.move(
-                                state, existing.id, page, targetRow, targetColumn, surface,
-                            ),
-                        )
-                        occupant == null -> persist(
-                            PocoLauncherModel.add(
-                                state,
-                                PocoLauncherItem(
-                                    id = "app:${app.packageName}", kind = PocoItemKind.APP,
-                                    surface = surface, page = page,
-                                    row = targetRow, column = targetColumn,
-                                    packageName = app.packageName, title = app.label,
-                                    order = state.items.size,
-                                ),
-                            ),
-                        )
-                        else -> {
-                            val free = PocoLauncherModel.firstFreeCell(
-                                state, surface, preferredPage = page,
-                            )
-                            val movedOccupant = free?.let {
-                                PocoLauncherModel.move(
-                                    state, occupant.id, it.first, it.second, it.third, surface,
-                                )
-                            }
-                            persist(
-                                movedOccupant?.let { next ->
-                                    PocoLauncherModel.add(
-                                        next,
-                                        PocoLauncherItem(
-                                            id = "app:${app.packageName}",
-                                            kind = PocoItemKind.APP,
-                                            surface = surface, page = page,
-                                            row = targetRow, column = targetColumn,
-                                            packageName = app.packageName, title = app.label,
-                                            order = next.items.size,
-                                        ),
-                                    )
-                                },
-                            )
-                        }
                     }
                 },
             )
