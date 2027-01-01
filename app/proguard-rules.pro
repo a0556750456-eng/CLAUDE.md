@@ -29,3 +29,5 @@
 -keep class com.manul.lock.IgnoredUpdate { *; }
 -keep class androidx.sqlite.** { *; }
 -keep class androidx.arch.core.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlin.** { *; }
