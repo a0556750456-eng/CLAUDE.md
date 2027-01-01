@@ -1,5 +1,3 @@
 # Manul Home
--keep class com.manul.** { *; }
--keep class androidx.** { *; }
--keep class com.google.** { *; }
--dontwarn **
+-keep class androidx.startup.** { *; }
+-keep class androidx.lifecycle.ProcessLifecycleOwner { *; }
